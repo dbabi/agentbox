@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"testing/iotest"
 
 	"agentbox/internal/depreport"
+	"agentbox/internal/treediff"
 	"agentbox/internal/wsfs"
 )
 
@@ -748,7 +750,7 @@ func TestReviewLeavesNothingOut(t *testing.T) {
 			if lines < least {
 				t.Fatalf("%d lines were enough, and the page needs %d\n%.3000s", lines, least, page)
 			}
-			if err != nil || !slices.Equal(got.items, all.items) || got.digest != all.digest || got.diff != all.diff || got.added != all.added || got.changed != all.changed || got.deleted != all.deleted {
+			if err != nil || !reflect.DeepEqual(got.items, all.items) || got.digest != all.digest || got.diff != all.diff || got.added != all.added || got.changed != all.changed || got.deleted != all.deleted {
 				t.Fatalf("with %d of %d lines: %v\n%.3000s\nwant\n%.3000s", lines, used, err, page, whole)
 			}
 			if took := taken(got); took != lines-l.Lines {
@@ -913,9 +915,9 @@ func (r *reviewRig) asks(t *testing.T, id string) string {
 }
 
 // #955: an install that writes the same bytes again adds no item, and the approval asks for yes. With one byte more it is one item.
-// This compares as a box does, by inode and ctime (stamp), and no file of the two snapshots shares either.
+// This compares as a box does, by inode and ctime (treediff.Stamp), and no file of the two snapshots shares either.
 func TestReviewSamePackages(t *testing.T) {
-	was := stamp
+	was := treediff.Stamp
 	r := newReviewRig(t)
 	files := map[string]string{"node_modules/a/index.js": "a\n", "node_modules/a/lib/b.js": "b\n", "node_modules/@s/c/index.js": "c\n", "main.js": "main\n"}
 	install := func() {
@@ -926,7 +928,7 @@ func TestReviewSamePackages(t *testing.T) {
 	}
 	install()
 	base := r.baseline(t)
-	stamp = was // the rig's compares the content, as the clear of a copied tree needs it, and would hide all of what follows
+	treediff.Stamp = was // the rig's compares the content, as the clear of a copied tree needs it, and would hide all of what follows
 	for _, c := range []struct{ content, list, asks string }{
 		{"a\n", "", "Type yes to approve: yes"},
 		{"a\n\n", "1 changed: a, node_modules/a\n", "Type the number of high-risk items to sign: 1"},

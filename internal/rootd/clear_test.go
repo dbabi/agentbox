@@ -30,6 +30,7 @@ import (
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
+	"agentbox/internal/treediff"
 	"agentbox/internal/webauthn"
 	"agentbox/internal/wsfs"
 )
@@ -407,8 +408,8 @@ func TestClearAcceptsForNoOther(t *testing.T) {
 // replaced has the account steps in after run once the clear looked the agent up, while it reads the live tree.
 func (r *clearRig) replaced(t *testing.T, after func(Accounts) Accounts) {
 	t.Helper()
-	was := stamp
-	lower(t, &stamp, func(e wsfs.Entry) (string, error) {
+	was := treediff.Stamp
+	lower(t, &treediff.Stamp, func(e wsfs.Entry) (string, error) {
 		if r.block() != "" { // so the clear has looked
 			r.s.tasks.cfg.Accounts = after(dirAccounts{r.ws, r.snaps})
 		}
@@ -424,8 +425,8 @@ func (r *clearRig) refusedWrite(t *testing.T) {
 	t.Helper()
 	fi, err := os.Stat(filepath.Join(r.ws, "a.txt"))
 	must(t, err)
-	ino, was := fi.Sys().(*syscall.Stat_t).Ino, stamp
-	lower(t, &stamp, func(e wsfs.Entry) (string, error) {
+	ino, was := fi.Sys().(*syscall.Stat_t).Ino, treediff.Stamp
+	lower(t, &treediff.Stamp, func(e wsfs.Entry) (string, error) {
 		s, err := was(e)
 		if e.Ino == ino {
 			s = "later " + s
@@ -482,8 +483,8 @@ func TestClearRefusedWrite(t *testing.T) {
 					t.Errorf("%s outside the lock of the account steps", what)
 				}
 			}
-			looks, was := 0, stamp
-			lower(t, &stamp, func(e wsfs.Entry) (string, error) {
+			looks, was := 0, treediff.Stamp
+			lower(t, &treediff.Stamp, func(e wsfs.Entry) (string, error) {
 				if copies, _ := filepath.Glob(r.ws + ".undo-*"); len(copies) > 0 {
 					looks++
 					locked("a look at the second snapshot")
@@ -1900,8 +1901,8 @@ func TestReviewReadBefore(t *testing.T) {
 	nothing := func(*testing.T, *clearRig, string) {}
 	change := func(t *testing.T, r *clearRig, _ string) { r.put(t, "a.txt", "two\n") }
 	touch := func(t *testing.T, r *clearRig, _ string) { // as a reinstall does
-		was := stamp
-		lower(t, &stamp, func(e wsfs.Entry) (string, error) { s, err := was(e); return "later " + s, err })
+		was := treediff.Stamp
+		lower(t, &treediff.Stamp, func(e wsfs.Entry) (string, error) { s, err := was(e); return "later " + s, err })
 	}
 	says := func(old, new string) func(*testing.T, *clearRig, string) { // the clear before, with its hash
 		return func(t *testing.T, r *clearRig, _ string) {

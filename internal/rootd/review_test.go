@@ -34,6 +34,7 @@ import (
 	"agentbox/internal/render"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
+	"agentbox/internal/treediff"
 	"agentbox/internal/wsfs"
 )
 
@@ -765,14 +766,14 @@ func (c *countdown) Err() error {
 
 // holdRead makes the next review stop at the first file that it reads, until release; reading is closed once it is there.
 func holdRead(t *testing.T) (reading chan struct{}, release func()) {
-	was, free := stamp, make(chan struct{})
+	was, free := treediff.Stamp, make(chan struct{})
 	reading = make(chan struct{})
 	var once sync.Once
-	stamp = func(e wsfs.Entry) (string, error) {
+	treediff.Stamp = func(e wsfs.Entry) (string, error) {
 		once.Do(func() { close(reading); <-free })
 		return was(e)
 	}
-	t.Cleanup(func() { stamp = was })
+	t.Cleanup(func() { treediff.Stamp = was })
 	return reading, sync.OnceFunc(func() { close(free) })
 }
 
@@ -858,8 +859,8 @@ func TestReviewLife(t *testing.T) {
 	// the box fails while rootd reads: the error names no credential
 	const token = "ghp_0123456789abcdefghijABCDEFGHIJ012345"
 	r.put(t, token, "x\n")
-	was := stamp
-	stamp = func(e wsfs.Entry) (string, error) {
+	was := treediff.Stamp
+	treediff.Stamp = func(e wsfs.Entry) (string, error) {
 		if e.Rel == token {
 			defer os.Remove(filepath.Join(r.snaps, r.rowsOf(reviewKind)[0], token))
 		}
@@ -873,7 +874,7 @@ func TestReviewLife(t *testing.T) {
 	if got := logs.String(); !strings.Contains(got, "taint.review: openat2 (a name holding a github-pat): no such file or directory\n") || strings.Contains(got, token) {
 		t.Errorf("rootd's log of a file that is gone:\n%s", got)
 	}
-	stamp = was
+	treediff.Stamp = was
 	os.Remove(filepath.Join(r.ws, token))
 
 	// a client that takes nothing is as good as gone

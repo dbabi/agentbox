@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"agentbox/internal/rootd/quota"
+	"agentbox/internal/treediff"
 	"agentbox/internal/wsfs"
 )
 
@@ -296,9 +297,9 @@ func installed(t *testing.T, ws string) {
 	}
 	must(t, os.RemoveAll(ws+"/app"), os.RemoveAll(ws+"/zz"))
 
-	was := stamp
+	was := treediff.Stamp
 	r := newReviewRig(t)
-	stamp = was // the rig's reads each file once more
+	treediff.Stamp = was // the rig's reads each file once more
 	snaps := ws + ".snapshots"
 	r.s.tasks.cfg.Accounts, r.s.tasks.cfg.Btrfs = dirAccounts{ws, snaps}, realSnapshots{}
 	t.Cleanup(func() {

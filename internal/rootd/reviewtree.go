@@ -19,6 +19,7 @@ import (
 	"agentbox/internal/gitdir"
 	"agentbox/internal/linediff"
 	"agentbox/internal/rootd/attach"
+	"agentbox/internal/treediff"
 	"agentbox/internal/wsfs"
 )
 
@@ -87,11 +88,11 @@ func readReview(l *wsfs.Limit, base, snap string, trees [2]attach.Tree, commits 
 
 // walk gives differ each path that differs, and the digest of S. see is what gets each entry of tree t.
 func (r *reading) walk(see func(t int) func(wsfs.Entry) error) (digest string, err error) {
-	var old iter.Seq2[node, error] = func(func(node, error) bool) {}
+	var old iter.Seq2[treediff.Node, error] = func(func(treediff.Node, error) bool) {}
 	if r.roots[0] != "" {
-		old = nodesIn(r.l, r.roots[0], see(0))
+		old = treediff.Nodes(r.l, r.roots[0], see(0))
 	}
-	digests, err := inStep(old, nodesIn(r.l, r.roots[1], see(1)), r.differ)
+	digests, err := treediff.InStep(old, treediff.Nodes(r.l, r.roots[1], see(1)), r.differ)
 	return digests[1], err
 }
 
@@ -137,18 +138,18 @@ func (r *reading) turned(rel string) turned {
 	return asBefore
 }
 
-// differ takes a path whose metadata differs between the two trees (inStep). A regular file of S is read later, and what only the
+// differ takes a path whose metadata differs between the two trees (treediff.InStep). A regular file of S is read later, and what only the
 // packages' part of the page shows is for the second walk.
-func (r *reading) differ(a, b *node) error {
+func (r *reading) differ(a, b *treediff.Node) error {
 	n, t := b, 1
 	if b == nil {
 		n, t = a, 0
 	}
-	link := func(n *node) bool { return n != nil && n.e.Mode&fs.ModeSymlink != 0 }
-	c := &pathChange{rel: n.rel, class: project, dir: n.dir, link: link(a) || link(b)}
-	_, was := r.named(0, n.rel)
-	_, is := r.named(1, n.rel)
-	dir, rest := r.trees[t].Roots.InGit(n.rel)
+	link := func(n *treediff.Node) bool { return n != nil && n.E.Mode&fs.ModeSymlink != 0 }
+	c := &pathChange{rel: n.Rel, class: project, dir: n.Dir, link: link(a) || link(b)}
+	_, was := r.named(0, n.Rel)
+	_, is := r.named(1, n.Rel)
+	dir, rest := r.trees[t].Roots.InGit(n.Rel)
 	size, big := toRead(a, b)
 	if p, in := r.packageOf(c); in && !p.Loose && !was && !is && !gitdir.IsGits(rest) {
 		if c.class = dependency; !r.second {
@@ -162,7 +163,7 @@ func (r *reading) differ(a, b *node) error {
 		return nil
 	}
 	if was || is {
-		c.class, r.differs[n.rel] = control, true
+		c.class, r.differs[n.Rel] = control, true
 	} else if gitdir.IsGits(rest) {
 		own, objects, err := r.own(t, n, dir, rest)
 		if err == nil && own && a != nil && b != nil { // else what the base had there is shown nowhere
@@ -184,19 +185,19 @@ func (r *reading) differ(a, b *node) error {
 	var old *meta
 	var err error
 	switch {
-	case a == nil && b.rel == ".": // the root of the empty tree is as agentbox makes a workspace (accounts.EnsureStore)
-		old = &meta{mode: fs.ModeDir | 0o700, uid: b.e.UID, gid: b.e.GID}
-	case a != nil && !(a.e.Mode.IsRegular() && b.e.Mode.IsRegular()):
-		if old, err = readMeta(a.e); err != nil {
+	case a == nil && b.Rel == ".": // the root of the empty tree is as agentbox makes a workspace (accounts.EnsureStore)
+		old = &meta{mode: fs.ModeDir | 0o700, uid: b.E.UID, gid: b.E.GID}
+	case a != nil && !(a.E.Mode.IsRegular() && b.E.Mode.IsRegular()):
+		if old, err = readMeta(a.E); err != nil {
 			return err
 		}
 	}
 	turned := asBefore
 	if a != nil {
-		turned = r.turned(b.rel)
+		turned = r.turned(b.Rel)
 	}
-	if b.e.Mode.IsRegular() {
-		j := job{rel: b.rel, class: c.class, old: old, turned: turned, in: [2]bool{a != nil && old == nil, true}, big: big}
+	if b.E.Mode.IsRegular() {
+		j := job{rel: b.Rel, class: c.class, old: old, turned: turned, in: [2]bool{a != nil && old == nil, true}, big: big}
 		if !r.second {
 			return r.later(b, j)
 		}
@@ -205,7 +206,7 @@ func (r *reading) differ(a, b *node) error {
 		}
 		return r.read(&j)
 	}
-	new, err := readMeta(b.e)
+	new, err := readMeta(b.E)
 	if err != nil {
 		return err
 	}
@@ -226,46 +227,46 @@ func (r *reading) differ(a, b *node) error {
 func linkTo(target string) string { return "    to: " + shownPath(target) + "\n" }
 
 // later is a file to read once the walk is over.
-func (r *reading) later(n *node, j job) error {
+func (r *reading) later(n *treediff.Node, j job) error {
 	r.jobs = append(r.jobs, j)
-	return n.e.Keep(len(j.rel) + 64)
+	return n.E.Keep(len(j.rel) + 64)
 }
 
 // own reports whether n, at rest below dir, is one of the own files of the git dir dir in tree t, and how many objects it holds
 // (gitdir.Dir.Own). A log is read for it, all of them from an eighth of reviewContent, because the control paths are read later.
 // One that isn't read is no log of git's, so it shows as any other file does.
-func (r *reading) own(t int, n *node, dir, rest string) (own bool, objects int64, err error) {
+func (r *reading) own(t int, n *treediff.Node, dir, rest string) (own bool, objects int64, err error) {
 	d := r.git[t][dir]
-	if in, _ := r.trees[t].Roots.InGit(n.rel); d == nil || in != dir { // another git dir can have been around it in the base
+	if in, _ := r.trees[t].Roots.InGit(n.Rel); d == nil || in != dir { // another git dir can have been around it in the base
 		return false, 0, nil
 	}
-	if n.e.Mode.IsRegular() && gitdir.IsLog(rest) {
-		if n.e.Size > min(reviewFile, reviewContent/8-r.content) {
+	if n.E.Mode.IsRegular() && gitdir.IsLog(rest) {
+		if n.E.Size > min(reviewFile, reviewContent/8-r.content) {
 			return false, 0, nil
 		}
-		r.content += n.e.Size
+		r.content += n.E.Size
 	}
-	return d.Own(n.e, rest)
+	return d.Own(n.E, rest)
 }
 
 // gitsOwn takes a difference in what is git's own on each side that has it, rest below the git dir dir.
-func (r *reading) gitsOwn(a, b *node, dir, rest string, objects int64) error {
+func (r *reading) gitsOwn(a, b *treediff.Node, dir, rest string, objects int64) error {
 	g, log := r.part(dir), gitdir.IsLog(rest)
 	switch {
-	case b == nil && !a.dir:
+	case b == nil && !a.Dir:
 		g.changed(rest, false)
 		return r.gitsIn(dir, "delete")
-	case b == nil || b.dir && a != nil:
+	case b == nil || b.Dir && a != nil:
 		g.changed(rest, b != nil)
-	case b.dir: // a new one says nothing that what is in it doesn't
+	case b.Dir: // a new one says nothing that what is in it doesn't
 	case a != nil: // git touches an object that it would write again
-		j := job{rel: b.rel, class: gitOwn, objects: objects, in: [2]bool{true, true}, big: max(a.e.Size, b.e.Size) > reviewFile}
+		j := job{rel: b.Rel, class: gitOwn, objects: objects, in: [2]bool{true, true}, big: max(a.E.Size, b.E.Size) > reviewFile}
 		if log {
 			j.class = gitLog
 		}
 		return r.later(b, j)
 	case log:
-		return r.later(b, job{rel: b.rel, class: gitLog, in: [2]bool{1: true}})
+		return r.later(b, job{rel: b.Rel, class: gitLog, in: [2]bool{1: true}})
 	default:
 		g.new(rest, objects)
 		return r.gitsIn(dir, "add")
@@ -642,7 +643,7 @@ func (h *heaviest) Len() int      { return len(h.changes) }
 func (h *heaviest) Swap(i, j int) { h.changes[i], h.changes[j] = h.changes[j], h.changes[i] }
 func (h *heaviest) Less(i, j int) bool {
 	a, b := h.changes[i], h.changes[j]
-	return len(a.text) > len(b.text) || len(a.text) == len(b.text) && before(b.rel, a.rel)
+	return len(a.text) > len(b.text) || len(a.text) == len(b.text) && treediff.Before(b.rel, a.rel)
 }
 
 func (h *heaviest) Push(x any) {

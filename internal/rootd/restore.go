@@ -16,6 +16,7 @@ import (
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/rootd/quota"
+	"agentbox/internal/treediff"
 )
 
 // A workspace.restore is a signed restore of one of the workspace's snapshots (ARCHITECTURE.md §5.3 Snapshots carry
@@ -80,7 +81,7 @@ func (s *server) bindRestore(acct Account, task, snap, ws, kind, pre string, wai
 	if unlock == nil {
 		return nil, nil, errBusy
 	}
-	d, err := diffTrees(nodes(acct.Workspace), nodes(filepath.Join(acct.Snaps, snap)))
+	d, err := diffTrees(treediff.Nodes(nil, acct.Workspace, nil), treediff.Nodes(nil, filepath.Join(acct.Snaps, snap), nil))
 	unlock()
 	if err != nil {
 		return nil, nil, fmt.Errorf("the diff: %s", diffErr(err, acct)) // a walk error names a workspace path

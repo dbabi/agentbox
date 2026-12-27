@@ -18,6 +18,7 @@ import (
 	"agentbox/internal/escape"
 	"agentbox/internal/gitdir"
 	"agentbox/internal/rootd/attach"
+	"agentbox/internal/treediff"
 	"agentbox/internal/wsfs"
 )
 
@@ -384,7 +385,7 @@ func (r *reading) finish(digest string) error {
 	}
 	// stable, because a path that is another thing now has two changes
 	slices.SortStableFunc(r.changes, func(a, b *pathChange) int { return order(a.rel, b.rel) })
-	for i := 1; i < len(r.changes); i++ { // what stands in a directory's place comes after all that was in it, as in a walk (inStep)
+	for i := 1; i < len(r.changes); i++ { // what stands in a directory's place comes after all that was in it, as in a walk (treediff.InStep)
 		c := r.changes[i]
 		if was := r.changes[i-1]; !was.dir || c.dir || c.rel != was.rel {
 			continue
@@ -613,12 +614,12 @@ func (p *reviewed) page(out func(part, text string) error) error {
 	return inParts(out, parts...)
 }
 
-// order is before as a comparison.
+// order is treediff.Before as a comparison.
 func order(a, b string) int {
 	switch {
 	case a == b:
 		return 0
-	case before(a, b):
+	case treediff.Before(a, b):
 		return -1
 	}
 	return 1

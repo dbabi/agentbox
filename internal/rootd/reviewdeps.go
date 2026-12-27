@@ -14,6 +14,7 @@ import (
 
 	"agentbox/internal/depreport"
 	"agentbox/internal/rootd/attach"
+	"agentbox/internal/treediff"
 	"agentbox/internal/wsfs"
 )
 
@@ -70,13 +71,13 @@ func venvsOf(trees [2]attach.Tree) depreport.Venvs {
 }
 
 // toRead is how much of the content of a file a review reads, both sides of it, and whether one of them is too large to show.
-func toRead(a, b *node) (size int64, big bool) {
-	if b == nil || !b.e.Mode.IsRegular() {
+func toRead(a, b *treediff.Node) (size int64, big bool) {
+	if b == nil || !b.E.Mode.IsRegular() {
 		return 0, false
 	}
-	for _, n := range []*node{a, b} {
-		if n != nil && n.e.Mode.IsRegular() {
-			size, big = size+n.e.Size, big || n.e.Size > reviewFile
+	for _, n := range []*treediff.Node{a, b} {
+		if n != nil && n.E.Mode.IsRegular() {
+			size, big = size+n.E.Size, big || n.E.Size > reviewFile
 		}
 	}
 	return size, big
