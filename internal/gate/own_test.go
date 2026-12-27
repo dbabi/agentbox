@@ -25,6 +25,7 @@ import (
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
+	"agentbox/internal/rootd/accounts"
 )
 
 // Two bus tasks and a workspace, as auditd names them.
@@ -133,7 +134,7 @@ type ledger struct {
 	mu    sync.Mutex
 	hook  func(rec map[string]any, send func() error) error // what becomes of a record of the gate; nil: auditd gets it
 	gone  bool                                              // auditd doesn't answer the gate
-	asked []string                                          // the holders whose views the gate got
+	asked []string                                          // the holders whose views the gate got, and the subjects that it asked for
 
 	down   sync.RWMutex
 	closed bool
@@ -189,17 +190,19 @@ func (l *ledger) serve(s *Server) {
 		}
 		return send()
 	}
-	s.TaintGet = func(holder string) ([]byte, error) {
+	ask := func(what, about, key string) ([]byte, error) {
 		l.mu.Lock()
-		l.asked = append(l.asked, holder)
+		l.asked = append(l.asked, about)
 		gone := l.gone
 		l.mu.Unlock()
 		if gone {
 			return nil, errors.New("connect: connection refused")
 		}
-		b, _ := json.Marshal(map[string]any{"type": "taint.get", "holder": holder})
+		b, _ := json.Marshal(map[string]any{"type": what, key: about})
 		return json.Marshal(l.Handle("agentboxd", uid, 1, b))
 	}
+	s.TaintGet = func(holder string) ([]byte, error) { return ask("taint.get", holder, "holder") }
+	s.TaintSubject = func(subject string) ([]byte, error) { return ask("taint.subject", subject, "subject") }
 	s.BudgetLeft = func(string) ([]byte, error) { return []byte(`{"ok":true,"cents":1234}`), nil }
 }
 
@@ -242,14 +245,20 @@ func (l *ledger) chain(t testing.TB, typ string) (out []map[string]any) {
 	return out
 }
 
-// tainted is the tainted subjects of holder's view.
-func (l *ledger) tainted(t testing.TB, holder string) (out []string) {
+// view is auditd's answer to holder's taint.get.
+func (l *ledger) view(t testing.TB, holder string) audit.Reply {
 	t.Helper()
 	rep := l.Handle("agentboxd", uint32(os.Getuid()), 1, []byte(`{"type":"taint.get","holder":"`+holder+`"}`))
 	if !rep.OK {
 		t.Fatalf("taint.get %s: %+v", holder, rep)
 	}
-	for _, r := range rep.View.Subjects {
+	return rep
+}
+
+// tainted is the tainted subjects of holder's view.
+func (l *ledger) tainted(t testing.TB, holder string) (out []string) {
+	t.Helper()
+	for _, r := range l.view(t, holder).View.Subjects {
 		if r.Tainted {
 			out = append(out, r.Subject)
 		}
@@ -501,8 +510,9 @@ func TestOwnHolder(t *testing.T) {
 	session := "ses_01JF0000000000000000000000"
 	l.rootd(t, `{"type":"WRITER_ADD","holder":"session:`+session+`","workspace":"`+ws+`"}`, `{"type":"WRITER_ADD","holder":"task:`+reader+`","workspace":"workspace:claude#2"}`,
 		`{"type":"TAINT","subject":"`+ws+`","source":"x"}`, `{"type":"TAINT","subject":"workspace:claude#2","source":"x"}`)
-	for id, bound := range map[string]bool{session: false, reader: true} {
-		tk := addTask(t, s, id)
+	for id, n := range map[string]uint32{session: 1, reader: 2} {
+		tk, bound := addTask(t, s, id), n == 2
+		tk.uid = accounts.UIDBase + n // of the agent whose workspace it writes
 		st.reset(st.d)
 		l.asked = nil
 		r := call(t, s, tk, req("memory.write", `{"scope":"agent/claude","title":"t","body":"b"}`))

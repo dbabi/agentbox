@@ -66,13 +66,11 @@ func newPropRig(t *testing.T) *propRig {
 		g.mu.Lock()
 		ws := g.wsTaint
 		g.mu.Unlock()
-		subs := []taintSubject{{Subject: h, Tainted: tainted, Epoch: epoch(tainted)}, {Subject: undoWS, Tainted: ws, Epoch: epoch(ws)}}
+		subs := []ops.TaintRow{{Subject: h, Tainted: tainted, Epoch: epoch(tainted)}, {Subject: undoWS, Tainted: ws, Epoch: epoch(ws)}}
 		if h == "task:"+maker {
-			subs = append(subs, taintSubject{Subject: "snap:" + propSnap, Tainted: ws, Epoch: epoch(ws)})
+			subs = append(subs, ops.TaintRow{Subject: "snap:" + propSnap, Tainted: ws, Epoch: epoch(ws)})
 		}
-		return &auditReply{OK: true, View: &struct {
-			Subjects []taintSubject `json:"subjects"`
-		}{Subjects: subs}}, nil
+		return &auditReply{OK: true, View: &auditView{Subjects: subs}}, nil
 	}
 	// workspace snapshots, and propSnap, which the cases' restores name, of a kind no prune deletes
 	d := g.withSnapshots(t)
@@ -215,10 +213,11 @@ func propCedar(rng *rand.Rand, op string) map[string]any {
 // SubmitCost of the submit's reply; an inexact one's equals the submit with each skipped input at its worst case:
 // every arg it left out given a fresh valid value, and agentbox-git's checks passing, with the reason unchecked
 // standing for signed. A quote calls no agentbox-git and writes no pending row, task_denials row or INTENT, so no
-// binder forgot its quote-mode skips. A memory op's price and its submit's reply are agentboxd's, here a stand-in's
-// (gateItem, #34; TestMemoryQuotes in internal/gate has the real ones). A canary hit, a quote's one side effect, is checked
-// on its own (TestQuoteCanary).
+// binder forgot its quote-mode skips. A memory op's price and its submit's reply are agentboxd's: here a stand-in's
+// (gateItem, #34), for each outcome that Cedar could have, and then, where the gate can serve a task, those of the real one
+// (gateQuotes, #961). A canary hit, a quote's one side effect, is checked on its own (TestQuoteCanary).
 func TestQuoteMatchesSubmit(t *testing.T) {
+	var gated []gateCase
 	var quotable, bound []ops.Op // bound: the ops rootd binds, whose paths reach past FLOOR_NEVER, 3 cases in 4
 	for _, o := range ops.Registry {
 		if o.Quotable {
@@ -376,6 +375,7 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 			sub = rpcOf(r)
 		} else {
 			sub = rpcOf(gateReply(o.Name, gateItem(o.Name, filled, cedar)))
+			gated = append(gated, gateCase{n, o.Name, quoted, filled})
 		}
 		s := ops.SubmitCost(o.Name, args, sub)
 		if q.Cost != s.Cost || q.Reason != s.Reason && !(!q.Exact && q.Reason == "unchecked" && s.Reason == "signed") {
@@ -399,7 +399,21 @@ func TestQuoteMatchesSubmit(t *testing.T) {
 			t.Errorf("%d cases priced %s", stats[k], k)
 		}
 	}
+	if gateQuotes != nil {
+		gateQuotes(t, gated)
+	}
 }
+
+// gateCase is one case of an op that agentboxd runs itself: its args in the quote and in the submit.
+type gateCase struct {
+	n              int
+	op             string
+	quoted, filled map[string]any
+}
+
+// gateQuotes has agentboxd's own gate quote and run each case, on the socket of a task (quote_prop_linux_test.go). nil where the
+// gate can't serve one: it has to read the uid of its peer.
+var gateQuotes func(t *testing.T, cases []gateCase)
 
 // oidOf is a fresh valid OID for case n: a head tip no stored row binds.
 func oidOf(n int) string { return fmt.Sprintf("%040x", n+1<<40) }

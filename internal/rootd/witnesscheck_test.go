@@ -207,10 +207,7 @@ func TestWitnessAlert(t *testing.T) {
 	taintWait = time.Minute // so a busy machine answers in time: only the slow read below runs into its bound
 	// what each taint read answers. It is in place before the first stop, whose drain goes on after it and asks too
 	q := r.t.query
-	dirty := &auditReply{OK: true}
-	dirty.View = &struct {
-		Subjects []taintSubject `json:"subjects"`
-	}{Subjects: []taintSubject{{"task:x", true, 1}}}
+	dirty := &auditReply{OK: true, View: &auditView{Subjects: []ops.TaintRow{{Subject: "task:x", Tainted: true, Epoch: 1}}}}
 	late := make(chan struct{})
 	defer close(late)
 	var qmu sync.Mutex

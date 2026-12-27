@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -28,7 +29,7 @@ const (
 )
 
 // free is limits that no test reaches by accident.
-var free = Limits{Rows: large, Bytes: large, File: large}
+var free = Limits{Rows: large, Bytes: large, File: large, Bound: large}
 
 // t0 is the time at which most facts of these tests are written.
 var t0 = time.Date(2026, 12, 24, 19, 0, 0, 0, time.UTC)
@@ -188,14 +189,16 @@ func TestOpenLater(t *testing.T) {
 			t.Errorf("%s: %v is about a setting: %v", c.path, err, wrong)
 		}
 		uses := map[string]func() error{
-			"Used":   func() error { _, err := s.Used("claude#1", "claude", "task_1"); return err },
-			"Put":    func() error { _, err := s.Put(a(), free); return err },
-			"Find":   func() error { _, err := s.Find("fact_1", own, Reader{Now: clock(t0)}); return err },
-			"Read":   func() error { _, err := s.Read(context.Background(), own, Reader{Now: clock(t0)}, ""); return err },
-			"Forget": func() error { _, err := s.Forget(Fact{}, Reader{Now: clock(t0)}, "op_1"); return err },
-			"Holds":  func() error { _, err := s.Holds("op_1"); return err },
-			"Sweep":  func() error { return s.Sweep(t0) },
-			"Retire": func() error { return s.Retire("claude", "claude#1") },
+			"Used":       func() error { _, err := s.Used("claude#1", "claude", "task_1", ws, 1); return err },
+			"Put":        func() error { _, err := s.Put(a(), free); return err },
+			"Find":       func() error { _, err := s.Find("fact_1", own, Reader{Now: clock(t0)}); return err },
+			"Read":       func() error { _, err := s.Read(context.Background(), own, Reader{Now: clock(t0)}, ""); return err },
+			"Forget":     func() error { _, err := s.Forget(Fact{}, Reader{Now: clock(t0)}, "op_1"); return err },
+			"Holds":      func() error { _, err := s.Holds("op_1"); return err },
+			"Sweep":      func() error { return s.Sweep(t0, nil) },
+			"End":        func() error { return s.End(ws, 1, t0) },
+			"Workspaces": func() error { _, err := s.Workspaces(true, ""); return err },
+			"Retire":     func() error { return s.Retire("claude", "claude#1") },
 			"List": func() error {
 				_, _, err := s.List("", true, "", t0, func(Fact, int64) bool { return true })
 				return err
@@ -262,7 +265,7 @@ func TestLimits(t *testing.T) {
 	put(t, s, a(says("t", text), task("task_1"), other))
 	want := Used{Task: 2, Rows: 3, Bytes: 12}
 	for _, name := range []string{"the first process", "the next one"} {
-		u, err := s.Used("claude#1", "claude", "task_1")
+		u, err := s.Used("claude#1", "claude", "task_1", "", 0)
 		if u.File == 0 || err != nil {
 			t.Fatalf("%s: %+v, %v", name, u, err)
 		}
@@ -277,7 +280,7 @@ func TestLimits(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	u, err := s.Used("claude#1", "claude", "task_1")
+	u, err := s.Used("claude#1", "claude", "task_1", "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,11 +289,11 @@ func TestLimits(t *testing.T) {
 		l    Limits
 		want *Cap
 	}{
-		{"the fourth of 4 facts", Limits{4, large, large}, nil},
-		{"the fifth", Limits{4, large, large}, &Cap{"memory_rows", 4}},
-		{"the 20th of 20 bytes", Limits{large, 20, large}, nil},
-		{"the 24th", Limits{large, 23, large}, &Cap{"memory_bytes", 23}},
-		{"a file that is full", Limits{large, large, u.File}, &Cap{"memory_bytes", u.File}},
+		{"the fourth of 4 facts", Limits{4, large, large, 0}, nil},
+		{"the fifth", Limits{4, large, large, 0}, &Cap{"memory_rows", 4}},
+		{"the 20th of 20 bytes", Limits{large, 20, large, 0}, nil},
+		{"the 24th", Limits{large, 23, large, 0}, &Cap{"memory_bytes", 23}},
+		{"a file that is full", Limits{large, large, u.File, 0}, &Cap{"memory_bytes", u.File}},
 	} {
 		full, err := s.Put(a(says("t", text), task("task_9")), c.l)
 		if err != nil || (full == nil) != (c.want == nil) || full != nil && *full != *c.want {
@@ -305,7 +308,7 @@ func TestLimits(t *testing.T) {
 	if full, err := s.Put(a(task("task_1")), free); err != nil || full == nil || *full != (Cap{"memory_writes_task", ops.MaxTaskFacts}) {
 		t.Errorf("one more: %v, %v", full, err)
 	}
-	if u, err := s.Used("claude#1", "claude", "task_1"); err != nil || u.Task != ops.MaxTaskFacts || u.Rows != 5+ops.MaxTaskFacts-2 {
+	if u, err := s.Used("claude#1", "claude", "task_1", "", 0); err != nil || u.Task != ops.MaxTaskFacts || u.Rows != 5+ops.MaxTaskFacts-2 {
 		t.Errorf("a refused fact counts: %+v, %v", u, err)
 	}
 	// two at once for the last place
@@ -314,7 +317,7 @@ func TestLimits(t *testing.T) {
 	for i := range fulls {
 		wg.Go(func() {
 			var err error
-			if fulls[i], err = s.Put(a(other, task(fmt.Sprint("task_", i))), Limits{2, large, large}); err != nil {
+			if fulls[i], err = s.Put(a(other, task(fmt.Sprint("task_", i))), Limits{2, large, large, 0}); err != nil {
 				t.Error(err)
 			}
 		})
@@ -349,7 +352,7 @@ func TestPutBesideReads(t *testing.T) {
 }
 
 // #34: a read, a count and a search for one id each go through an index, so none takes longer for the facts of others. A start
-// after a crash has one too: it asks for each op that was cut short.
+// after a crash has one too: it asks for each op that was cut short. So do the count of an epoch's facts and its end (#961).
 func TestPlans(t *testing.T) {
 	s := open(t)
 	r := Reader{Now: clock(t0)}
@@ -358,8 +361,10 @@ func TestPlans(t *testing.T) {
 		{"a count", `SELECT count(*) FROM facts WHERE author = :scope AND first = :scope`, "facts_author (author=? AND first=?)"},
 		{"a forget", `SELECT n FROM facts WHERE id = :scope AND ` + readable, "sqlite_autoindex_facts_1 (id=?)"},
 		{"a start", `SELECT n FROM facts WHERE ` + ofOp, "facts_op (<expr>=?)"},
+		{"a count of an epoch's facts", `SELECT count(*) FROM facts WHERE ` + ofEpoch, "facts_ws (ws_subject=? AND ws_epoch=?)"},
+		{"the end of an epoch", `SELECT n FROM facts WHERE ` + over, "facts_ws (ws_subject=? AND ws_epoch<?)"},
 	} {
-		rows, err := s.db.Read().Query(`EXPLAIN QUERY PLAN `+c.query, r.args(sql.Named("scope", own), sql.Named("op", "op_1"))...)
+		rows, err := s.db.Read().Query(`EXPLAIN QUERY PLAN `+c.query, r.args(sql.Named("scope", own), sql.Named("op", "op_1"), sql.Named("epoch", 1))...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -757,8 +762,9 @@ func TestHostileQueries(t *testing.T) {
 }
 
 // #34: a sweep deletes a fact 30 days and 1 ms after it was forgotten, quarantined or expired, and not 1 ms before 30 days.
-// Each was made long before that. An active fact stays, and one with a binding in any state. Until sweeps have followed
-// one another for a day, nothing goes, so a start with a clock that is wrong by far deletes nothing.
+// Each was made long before that. An active fact stays, and one with a binding in any state while nobody knows of its epoch
+// (TestSweepBound). Until sweeps have followed one another for a day, nothing goes, so a start with a clock that is wrong by
+// far deletes nothing.
 func TestSweep(t *testing.T) {
 	s := open(t)
 	old := func(f *Fact) { f.Created = t0.Add(-200 * day).UnixMilli() }
@@ -771,7 +777,7 @@ func TestSweep(t *testing.T) {
 	}
 	sweep := func(now time.Time) []string {
 		t.Helper()
-		if err := s.Sweep(now); err != nil {
+		if err := s.Sweep(now, nil); err != nil {
 			t.Fatal(err)
 		}
 		rows, err := s.db.Read().Query(`SELECT title FROM facts ORDER BY title`)
@@ -893,7 +899,7 @@ func TestSecureDelete(t *testing.T) {
 	old := func(f *Fact) { f.State, f.Changed = Forgotten, t0.Add(-31*day).UnixMilli() }
 	for name, clean := range map[string]func(*Store) error{
 		"Retire": func(s *Store) error { return s.Retire("claude", "claude#1") },
-		"Sweep":  func(s *Store) error { return errors.Join(s.Sweep(t0), s.Sweep(t0.Add(25*time.Hour))) },
+		"Sweep":  func(s *Store) error { return errors.Join(s.Sweep(t0, nil), s.Sweep(t0.Add(25*time.Hour), nil)) },
 	} {
 		for _, where := range []string{"memory.db-wal", "memory.db"} {
 			s := open(t)
@@ -930,7 +936,7 @@ func TestSecureDelete(t *testing.T) {
 		t.Fatalf("a clean-up beside a read: %v, and the text is in %v", err, has(s))
 	}
 	read.Rollback()
-	if err := s.Sweep(t0); err != nil || len(has(s)) != 0 {
+	if err := s.Sweep(t0, nil); err != nil || len(has(s)) != 0 {
 		t.Errorf("the next sweep: %v, and the text is still in %v", err, has(s))
 	}
 }
@@ -938,9 +944,18 @@ func TestSecureDelete(t *testing.T) {
 // racing says that the race detector is on (race_test.go).
 var racing bool
 
-// #34: with 2,000 facts and 4 MiB in one scope, a search for 32 words, each in many of them, takes at most 500 ms. A busy host
-// can only make it slower, so one of ten searches has to be that fast. The race detector makes each several times slower,
-// so with it the test only logs the time.
+// cpu is the CPU time this process has used. What else the host does moves it far less than a clock (#1037).
+func cpu(t *testing.T) time.Duration {
+	var u syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &u); err != nil {
+		t.Fatal(err)
+	}
+	return time.Duration(u.Utime.Nano() + u.Stime.Nano())
+}
+
+// #34: with 2,000 facts and 4 MiB in one scope, a search for 32 words, each in many of them, takes at most 500 ms of CPU time.
+// A busy host can only add to it, so one of ten searches has to be that fast. The race detector makes each several times
+// slower, so with it the test only logs the time.
 func TestSearchTime(t *testing.T) {
 	s := open(t)
 	if err := s.db.Write(context.Background(), func(tx *sql.Tx) error {
@@ -967,7 +982,7 @@ func TestSearchTime(t *testing.T) {
 	for i := range 32 {
 		words = append(words, fmt.Sprint("w", i))
 	}
-	u, err := s.Used("claude#1", "claude", "")
+	u, err := s.Used("claude#1", "claude", "", "", 0)
 	if err != nil || u.Rows != 2000 || u.Bytes < 4<<20-32*2000 {
 		t.Fatalf("%+v, %v", u, err)
 	}
@@ -977,14 +992,14 @@ func TestSearchTime(t *testing.T) {
 		tries = 1
 	}
 	for ; tries > 0 && best > limit; tries-- {
-		start := time.Now()
+		start := cpu(t)
 		if p := read(t, s, own, Reader{Now: clock(t0)}, strings.Join(words, " ")); len(p.Facts) != maxEach || !p.More {
 			t.Fatalf("%d facts, more %v", len(p.Facts), p.More)
 		}
-		best = min(best, time.Since(start))
+		best = min(best, cpu(t)-start)
 	}
-	t.Logf("%v for %d facts with %d bytes", best, u.Rows, u.Bytes)
+	t.Logf("%v of CPU time for %d facts with %d bytes", best, u.Rows, u.Bytes)
 	if best > limit && !racing {
-		t.Errorf("a search takes %v", best)
+		t.Errorf("a search takes %v of CPU time", best)
 	}
 }

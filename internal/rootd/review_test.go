@@ -1076,7 +1076,7 @@ func TestReviewIsOfItsSnapshot(t *testing.T) {
 	r.put(t, "CLAUDE.md", "be brief\n")
 	first := r.review(t)
 	first.hangUp()
-	taints := func() taintSubject { return r.taintOf(t, undoWS) }
+	taints := func() ops.TaintRow { return r.taintOf(t, undoWS) }
 	was := taints()
 	reading, release := holdRead(t)
 	v := r.start(t, "claude")

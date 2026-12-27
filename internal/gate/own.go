@@ -16,6 +16,7 @@ import (
 	"agentbox/internal/bus"
 	"agentbox/internal/decide"
 	"agentbox/internal/ids"
+	"agentbox/internal/memory"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
 )
@@ -44,12 +45,14 @@ type ownCall struct {
 	ctx     context.Context // ends when the task is revoked
 	t       *task
 	o       ops.Op
-	args    map[string]any  // as ValidateArgs returns them
-	item    any             // what the lookup found; nil for a miss
-	view    taintView       // the one view of this run; taintReader updates it
-	cedar   policy.Decision // Run, or Ask for memory.write and memory.forget
-	opID    string          // of the INTENT: effect's, or rootd's after forward
-	n       int             // rootdReply.N, after forward
+	args    map[string]any         // as ValidateArgs returns them
+	item    any                    // what the lookup found; nil for a miss
+	view    taintView              // the one view of this run; taintReader updates it
+	bound   bool                   // Cedar's workspaceBound: the write or the forget is one of a fact bound to view.bound
+	cedar   policy.Decision        // Run, or Ask for memory.write and memory.forget
+	unbound func() policy.Decision // Cedar's on the same write by a tainted task and without a binding, which writeFact asks for
+	opID    string                 // of the INTENT: effect's, or rootd's after forward
+	n       int                    // rootdReply.N, after forward
 	receipt time.Time
 	after   func(sent bool) // what the handler leaves for when its reply has left, or couldn't
 
@@ -96,25 +99,37 @@ func (s *Server) runOwn(t *task, r rpcReq, o ops.Op, args map[string]any, line i
 			return gd(noGate(o.Name), "gate.no_policy")
 		}
 		sn := s.snapshot(t, set)
+		if isMemory(o.Name) {
+			s.endBinding(t, sn.view)
+		}
 		res, del, item, err := s.find(t, o, args, sn)
 		if err != nil {
 			log.Printf("task %s %s: its item: %v", t.id, o.Name, err)
 			return gd(noGate(o.Name), "gate.store")
 		}
-		price := func(risk bool) policy.Decision {
-			return s.authorize(t, o, args, sn, []policy.Resource{res}, del, risk)
+		bound := workspaceBound(o, args, item, t, sn.view)
+		if o.Name == "memory.write" {
+			used, _ := item.(memory.Used)
+			bound = bound && s.mayBind(used, sn.view.bound)
 		}
-		d := price(slices.Contains(s.RiskOps, o.Name))
+		risk := slices.Contains(s.RiskOps, o.Name)
+		price := func() policy.Decision { return s.authorize(t, o, sn, []policy.Resource{res}, del, bound, risk) }
+		d := price()
 		// rootd has no part in it, so no resolveOnly goes out first, and no label. A forget isn't asked about: nobody can
 		// answer the Ask that a high risk makes of its Run. Nor is a write that the task's own limits refuse
 		if o.Name == "memory.write" && s.decides(o, sn, d) && (&ownCall{t: t, o: o, args: args, item: item, view: sn.view, cedar: d}).fate(nil).cost != "deny" &&
 			s.risk(t, o, args, receipt).Risk >= decide.Escalate {
-			d = policy.Strictest(d, price(true))
+			risk = true
+			d = policy.Strictest(d, price())
 		}
 		if d.Outcome == policy.Deny {
 			return byCedar(d)
 		}
-		c := &ownCall{ctx: t.ctx, t: t, o: o, args: args, item: item, view: sn.view, cedar: d, receipt: receipt, s: s, set: set, line: line, again: again}
+		c := &ownCall{ctx: t.ctx, t: t, o: o, args: args, item: item, view: sn.view, bound: bound, cedar: d, receipt: receipt, s: s, set: set, line: line, again: again}
+		c.unbound = func() policy.Decision {
+			sn.view.tainted, bound = true, false
+			return price()
+		}
 		result, den := own[o.Name](c)
 		*after = c.after
 		switch {
@@ -122,8 +137,10 @@ func (s *Server) runOwn(t *task, r rpcReq, o ops.Op, args map[string]any, line i
 			continue
 		case c.gone:
 			return byCedar(policy.Decision{Code: ops.NotFoundOrNotOwned})
-		case den != nil && den.By == "cedar" && !o.Rootd: // the handler refuses what Cedar asks about, and the record says why Cedar asks
-			d.Code, d.Rule = ops.DeniedPolicy, den.Rule
+		case den != nil && den.By == "cedar" && !o.Rootd: // the handler refuses what Cedar asks about, or what unbound forbids, and the record says why
+			if d = c.cedar; d.Outcome != policy.Deny {
+				d.Code, d.Rule = ops.DeniedPolicy, den.Rule
+			}
 			return byCedar(d)
 		case den != nil:
 			return refuse(*den)
@@ -192,7 +209,7 @@ func taintReader(c *ownCall, source string) *ops.Denial {
 // Without a view the task counts as tainted. A tainted parent alone doesn't: the read would still taint the workspace.
 func cleanReader(c *ownCall) bool {
 	v := c.view
-	return v.epochs != nil && !v.marked[holder(c.t.id)] && !slices.ContainsFunc(v.writers, func(w writer) bool { return v.marked[w.Workspace] })
+	return v.epochs != nil && !v.marked[holder(c.t.id)] && !slices.ContainsFunc(v.writers, func(w ops.Writer) bool { return v.marked[w.Workspace] })
 }
 
 // forward has rootd run the op, one that is rootd's (bus.task.send), with c.args. A denial by the floor goes to the task as

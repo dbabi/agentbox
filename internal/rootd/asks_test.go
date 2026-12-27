@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -775,6 +776,84 @@ func TestAskStatus(t *testing.T) {
 	}
 	if v, _ = g.status(t, g.task, map[string]any{"id": bid}); v.Asks.OpenBatch != 1 || len(v.Ask.Members) != 2 || v.Ask.Members[1].Code != "BATCH_ABORTED" {
 		t.Fatalf("a batch's view: %+v %+v", v.Asks, v.Ask)
+	}
+}
+
+// B-G11, X-G1 (#961): ask.status, ask.quote and each NEEDS_SIGNATURE show a task the same taint view, byte for byte. Its
+// workspaceBound says whether the task's facts are bound to its workspace: they are while the workspace of its own agent is tainted,
+// and never for a session or by a parent's. With auditd down only ask.status answers, and no workspace is bound then.
+func TestTaintViewBound(t *testing.T) {
+	g := newGitRig(t)
+	record := func(typ string, more ...string) {
+		t.Helper()
+		rec := map[string]any{"type": typ}
+		for i := 0; i < len(more); i += 2 {
+			rec[more[i]] = more[i+1]
+		}
+		if err := g.s.audit(rec); err != nil {
+			t.Fatalf("%v: %v", rec, err)
+		}
+	}
+	// writes is a new task of claude's, with its workspace and those of its parents as rootd's task.start gives them to auditd
+	writes := func(parents ...string) string {
+		t.Helper()
+		id := g.startTaskID(t)
+		record("WRITER_ADD", "holder", "task:"+id, "workspace", undoWS)
+		for _, p := range parents {
+			record("SUBJECT_ADD", "task", "task:"+id, "subject", p)
+		}
+		return id
+	}
+	shape := regexp.MustCompile(`"taint":{[^}]*}`)
+	create, n := []any{it("repo.create", map[string]any{"name": "lib"})}, 0
+	shows := func(who, task, want string) {
+		t.Helper()
+		n++
+		comment := map[string]any{"remote": "origin", "number": n, "body": "b"}
+		batch := []any{bpush("origin", fmt.Sprint("refs/heads/agent/claude/x", n), oidA), breply("origin", 1000+n, "b")}
+		for _, a := range []struct {
+			name string
+			rep  reply
+		}{{"ask.status", g.opIn(task, "ask.status", map[string]any{})}, {"ask.quote", g.quoteIn(task, create)}, {"a new ask", g.opIn(task, "gh.pr.comment", comment)},
+			{"the ask again", g.opIn(task, "gh.pr.comment", comment)}, {"a batch", g.batchIn(task, "push+reply", batch)}} {
+			if got := shape.FindAllString(jsonOf(a.rep), -1); !slices.Equal(got, []string{`"taint":` + want}) {
+				t.Errorf("%s: %s shows %q, want %s", who, a.name, got, want)
+			}
+		}
+	}
+	const clean, bound, tainted = `{"tainted":false,"workspaceBound":false}`, `{"tainted":true,"workspaceBound":true}`, `{"tainted":true,"workspaceBound":false}`
+	const parents = "workspace:codex#2"
+	shows("a clean task", writes(), clean)
+	record("TAINT", "subject", parents, "source", "net")
+	shows("a clean task with a tainted parent", writes(parents), tainted)
+	record("TAINT", "subject", undoWS, "source", "net") // as after one CONNECT
+	one := writes()
+	shows("a task in a tainted workspace", one, bound)
+	shows("a task in a tainted workspace with a tainted parent", writes(parents), bound)
+	elsewhere := g.startTaskID(t)
+	record("WRITER_ADD", "holder", "task:"+elsewhere, "workspace", parents)
+	shows("a task that writes in another agent's tainted workspace, by auditd's answer", elsewhere, tainted)
+
+	// no session can ask, so here a task gets the answer that auditd has for a session of the same workspace
+	session, sent, query := "session:"+ids.New(ids.Session), writes(), g.s.tasks.query
+	record("WRITER_ADD", "holder", session, "workspace", undoWS)
+	g.s.tasks.query = func(m map[string]any) (*auditReply, error) {
+		if m["holder"] == "task:"+sent {
+			m["holder"] = session
+		}
+		return query(m)
+	}
+	shows("a session in the tainted workspace", sent, tainted)
+	shows("a task beside it", writes(), bound)
+
+	g.s.tasks.query = func(map[string]any) (*auditReply, error) { return nil, errors.New("auditd down") }
+	if got := jsonOf(g.opIn(one, "ask.status", map[string]any{})); !strings.Contains(got, `"taint":`+tainted) {
+		t.Errorf("with auditd down ask.status is %s", got)
+	}
+	for _, rep := range []reply{g.quoteIn(one, create), g.opIn(one, "gh.pr.comment", map[string]any{"remote": "origin", "number": 7, "body": "b"})} {
+		if got := jsonOf(rep); !strings.Contains(got, `"AUDIT_UNAVAILABLE"`) || shape.MatchString(got) {
+			t.Errorf("with auditd down: %s", got)
+		}
 	}
 }
 

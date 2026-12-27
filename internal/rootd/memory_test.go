@@ -144,7 +144,7 @@ func (x *factRig) put(t testing.TB, set ...func(*memory.Fact)) memory.Fact {
 	for _, s := range set {
 		s(&f)
 	}
-	if full, err := x.store.Put(f, memory.Limits{Rows: 1 << 20, Bytes: 1 << 30, File: 1 << 30}); full != nil || err != nil {
+	if full, err := x.store.Put(f, memory.Limits{Rows: 1 << 20, Bytes: 1 << 30, File: 1 << 30, Bound: 1 << 20}); full != nil || err != nil {
 		t.Fatal(full, err)
 	}
 	return f
@@ -746,7 +746,7 @@ func TestFactRaces(t *testing.T) {
 		swept := ""
 		x.setHand(func(req map[string]any, send func() (map[string]any, error)) (map[string]any, error) {
 			if req["call"] == call {
-				swept = fmt.Sprint(x.store.Sweep(time.Now()), " ", x.row(f.ID))
+				swept = fmt.Sprint(x.store.Sweep(time.Now(), nil), " ", x.row(f.ID))
 			}
 			return send()
 		})

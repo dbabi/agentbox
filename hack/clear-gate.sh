@@ -115,14 +115,6 @@ ready() {
   put "$D/reg-ca.pem" /run/cg/reg-ca.pem 0644
   ! failed || die "the box setup failed; see $OUT and $LOG"
 }
-# image: hack/gate-image, which has git, node and npm, built on the box with the box's own resolver, and once more after a failed try
-image() {
-  tar -cf - -C "$ROOT/image" task -C "$ROOT/hack" gate-image | hack/vm.sh ssh 'rm -rf /tmp/cg-image && mkdir /tmp/cg-image && tar -C /tmp/cg-image -xf -' || die "copy the image's files"
-  vcheck "setup: the gate's task image, with git, node and npm, builds on the box" <<'EOF'
-build() { podman build -q --network=host -t $IMG -f /tmp/cg-image/gate-image/Containerfile /tmp/cg-image/task </dev/null; }
-within 60 getent hosts registry-1.docker.io && { build || { sleep 10; build; }; } && rm -f $TAR && podman save -o $TAR $IMG && chmod 0644 $TAR
-EOF
-}
 
 for S; do case $S in
 install)

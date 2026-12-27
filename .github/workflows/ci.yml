@@ -121,6 +121,7 @@ jobs:
   # tests. The loop fails the step unless each one passed, so a skip, or a test renamed or gone, fails it too.
   darwin:
     runs-on: macos-26-intel # not macos-latest: GitHub was short of Apple silicon runners, and half the jobs got none
+    timeout-minutes: 15 # it takes 3; a machine that hung held a pull request for 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}

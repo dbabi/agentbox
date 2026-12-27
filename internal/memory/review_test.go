@@ -207,7 +207,7 @@ func TestCounts(t *testing.T) {
 	if want := map[string]Count{"claude#1": {Waiting: 2, Rows: 4, Bytes: 12}, "claude#3": {Rows: 1, Bytes: 2}, "codex#2": {Waiting: 1}}; err != nil || fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("%v, %v, want %v", got, err, want)
 	}
-	if u, err := s.Used("claude#1", "claude", ""); err != nil || u.Rows != got["claude#1"].Rows || u.Bytes != got["claude#1"].Bytes {
+	if u, err := s.Used("claude#1", "claude", "", "", 0); err != nil || u.Rows != got["claude#1"].Rows || u.Bytes != got["claude#1"].Bytes {
 		t.Errorf("the limits count %+v (%v), and a person sees %+v", u, err, got["claude#1"])
 	}
 }

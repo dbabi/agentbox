@@ -81,12 +81,7 @@ func newRigIn(t *testing.T, dir string) *rig {
 			if m["type"] == "audit.head" { // a drain's own goroutine asks this, so it reads nothing that a test sets
 				return auditAnswers(m)
 			}
-			rep := &auditReply{OK: true}
-			rep.View = &struct {
-				Subjects []taintSubject `json:"subjects"`
-			}{}
-			rep.View.Subjects = append(rep.View.Subjects, taintSubject{"workspace:claude#1", r.wsTaint, r.wsEpoch})
-			return rep, nil
+			return &auditReply{OK: true, View: &auditView{Subjects: []ops.TaintRow{{Subject: "workspace:claude#1", Tainted: r.wsTaint, Epoch: r.wsEpoch}}}}, nil
 		}}
 	return r
 }
@@ -236,6 +231,40 @@ func TestTaskStartTaint(t *testing.T) {
 	req, _ := r.t.newRequest("boxadmin", "claude", 3, time.Hour)
 	if rep := r.t.start(ids.New(ids.Task), "claude", "admin:"+req); rep["ok"] != true || rep["tainted"] != true {
 		t.Fatalf("admin task on a tainted workspace: %v", rep)
+	}
+}
+
+// Appendix E, time rules: a delegation ends at a number of milliseconds. A table that isn't STRICT would take a text there, and
+// to SQLite every text is later than every number, so that delegation would never end. One whose time is up starts no task, and
+// the end of its parent leaves it as it is.
+func TestDelegationTime(t *testing.T) {
+	r := newRig(t)
+	p, old, live := ids.New(ids.Task), ids.New(ids.Task), ids.New(ids.Task)
+	if rep := r.t.start(p, "claude", "daemon"); rep["ok"] != true {
+		t.Fatalf("parent: %v", rep)
+	}
+	give := func(id string, until any) error {
+		_, err := r.db.Exec(`INSERT INTO delegations(task, parent, executor, allowed_transitions, expires_at, version) VALUES(?,?,'claude','[]',?,1)`, id, p, until)
+		return err
+	}
+	if err := give(ids.New(ids.Task), "2027-01-15 08:01:00"); err == nil {
+		t.Error("a delegation took a text as its time")
+	}
+	past, soon := r.t.now()-time.Minute.Milliseconds(), r.t.now()+time.Minute.Milliseconds()
+	must(t, give(old, past), give(live, soon))
+	if rep := r.t.start(old, "claude", "parent:"+p); rep["reason"] != "no_delegation" {
+		t.Errorf("a delegation that ended a minute ago: %v", rep)
+	}
+	if rep := r.t.start(live, "claude", "parent:"+p); rep["ok"] != true {
+		t.Errorf("a delegation with a minute left: %v", rep)
+	}
+	if rep := r.t.stop(p, "canceled"); rep["ok"] != true {
+		t.Fatalf("the parent's stop: %v", rep)
+	}
+	var o, l int64
+	r.db.QueryRow(`SELECT (SELECT expires_at FROM delegations WHERE task=?), (SELECT expires_at FROM delegations WHERE task=?)`, old, live).Scan(&o, &l)
+	if o != past || l != r.t.now() {
+		t.Errorf("the delegations end at %d and %d, want %d and %d", o, l, past, r.t.now())
 	}
 }
 

@@ -112,24 +112,24 @@ func (btrfsCmd) Sync(p string) error {
 
 // wsTaint is the workspace's row in auditd's view of holder, which must hold it (as a writer or a subject), or its row as it is
 // if holder is "": no task may hold a workspace that a review snapshots (#165).
-func (t *tasks) wsTaint(holder, ws string) (taintSubject, error) {
+func (t *tasks) wsTaint(holder, ws string) (ops.TaintRow, error) {
 	if holder == "" {
 		rep, err := t.query(map[string]any{"type": "taint.subject", "subject": ws})
 		if err != nil || !rep.OK || rep.Subject == nil {
-			return taintSubject{}, fmt.Errorf("%w taint.subject: %v", errView, err)
+			return ops.TaintRow{}, fmt.Errorf("%w taint.subject: %v", errView, err)
 		}
 		return *rep.Subject, nil
 	}
 	rep, err := t.query(map[string]any{"type": "taint.get", "holder": holder})
 	if err != nil || !rep.OK || rep.View == nil {
-		return taintSubject{}, fmt.Errorf("auditd taint.get: %v", err)
+		return ops.TaintRow{}, fmt.Errorf("auditd taint.get: %v", err)
 	}
 	for _, s := range rep.View.Subjects {
 		if s.Subject == ws {
 			return s, nil
 		}
 	}
-	return taintSubject{}, fmt.Errorf("auditd taint.get: %s is not in %s's view: %w", ws, holder, errNotInView)
+	return ops.TaintRow{}, fmt.Errorf("auditd taint.get: %s is not in %s's view: %w", ws, holder, errNotInView)
 }
 
 // errNotInView is a view that doesn't hold the subject read: a task's once it ended, and WRITER_DEL took its writer.
@@ -215,7 +215,7 @@ func (t *tasks) take(acct Account, holder, task, kind, id string) (snapped bool,
 		err = snap()
 	}
 	snapped = err == nil
-	var after taintSubject
+	var after ops.TaintRow
 	if err == nil {
 		after, err = t.wsTaint(holder, ws)
 	}
