@@ -712,15 +712,18 @@ func (t *tasks) ancestors(id string, parent sql.NullString) error {
 }
 
 // gateStop is agentboxd's task.stop (§4.2). agentboxd sends it again until it gets ok or no_task (#950). A task that has
-// ended isn't stopped again: a service that hangs would hold up each of those stops too. While rootd.db can't keep what
-// the stop says, the task is stopped all the same, but the answer isn't ok.
+// ended isn't stopped again: a service that hangs would hold up each of those stops too. Its stop goes on with what still
+// runs below it (#1031). While rootd.db can't keep what the stop says, the task is stopped all the same, but the answer
+// isn't ok.
 func (t *tasks) gateStop(r request) reply {
 	ended, err := t.keepStop(r)
 	if err != nil {
 		log.Printf("task %.40q: what its task.stop says is not kept: %v", r.Task, err)
 	}
-	rep := reply{"ok": true, "task": r.Task, "stopped": false}
-	if !ended {
+	var rep reply
+	if ended {
+		rep = t.andBelow(reply{"ok": true, "task": r.Task, "stopped": false})
+	} else {
 		rep = t.stop(r.Task, r.Reason)
 	}
 	if err != nil && rep["ok"] == true {
@@ -821,9 +824,62 @@ func (t *tasks) due(id string) bool {
 // stopWait bounds task.stop's wait for the task's cgroup to empty after cgroup.kill (§4.2 Stop step 2); tests shorten it.
 var stopWait = 10 * time.Second
 
-// stop is task.stop{task, reason} (§4.2), each step idempotent and none waiting for auditd: its records wait in rootd.db's
-// audit_outbox until auditd ACKs them.
+// againEvery is how often rootd tries a stop of its own again; tests shorten it.
+var againEvery = 10 * time.Second
+
+// stop is task.stop{task, reason} (§4.2): the task, and then what runs below it, also when its own row didn't end. It is ok
+// only once all of them have stopped, so who asked asks again (#1031).
 func (t *tasks) stop(id, reason string) reply {
+	rep := t.stopOne(id, reason)
+	if rep["task"] == nil { // rootd has no such task, or can't read it
+		return rep
+	}
+	return t.andBelow(rep)
+}
+
+// andBelow is rep, the answer to the stop of its task, once what runs below that one is stopped too. It names what may still
+// run, and then isn't ok.
+func (t *tasks) andBelow(rep reply) reply {
+	left := t.stopBelow(rep["task"].(string))
+	if len(left) == 0 {
+		return rep
+	}
+	log.Printf("task %s: below it may still run: %s", rep["task"], strings.Join(left, ", "))
+	rep["below"] = left
+	if rep["ok"] == true {
+		rep["ok"], rep["reason"] = false, "child_runs"
+	}
+	return rep
+}
+
+// stopBelow stops what runs below task id, also below a task there that has ended before.
+func (t *tasks) stopBelow(id string) []string {
+	return t.stopEach(id, `WITH RECURSIVE gone(task) AS (SELECT ?1 UNION
+			SELECT c.task FROM task_registry c JOIN gone g ON c.parent=g.task WHERE c.ended_at IS NOT NULL)
+		SELECT c.task FROM task_registry c JOIN gone g ON c.parent=g.task WHERE c.ended_at IS NULL`, id)
+}
+
+// stopEach stops each task that query selects, which are below above, as parent_stopped, and then what runs below that one. It
+// tries all of them, and returns which may still run, each with the reason.
+func (t *tasks) stopEach(above, query string, args ...any) (left []string) {
+	kids, err := column(t.db, query, args...) // read to its end before the stops: rootd.db has one connection
+	if err != nil {
+		log.Printf("the tasks below %s: %v", above, err)
+		return []string{"all below " + above + ": registry"}
+	}
+	for _, k := range kids {
+		if rep := t.stopOne(k, "parent_stopped"); rep["ok"] != true {
+			left = append(left, fmt.Sprintf("%s: %v", k, rep["reason"]))
+		}
+		left = append(left, t.stopBelow(k)...)
+	}
+	return left
+}
+
+// stopOne stops one task, each step idempotent and none waiting for auditd: its records wait in rootd.db's audit_outbox until
+// auditd ACKs them. A task that was sent and hasn't started loses its delegation: it counts no longer (mayStart), and a start
+// that is still on its way gets no_delegation (#1031).
+func (t *tasks) stopOne(id, reason string) reply {
 	if endReasons[reason] == "" || !ids.Is(ids.Task, id) {
 		return fail("bad_request")
 	}
@@ -832,7 +888,16 @@ func (t *tasks) stop(id, reason string) reply {
 	}
 	var agent string
 	var uid uint32
-	if err := t.db.QueryRow(`SELECT agent, uid FROM task_registry WHERE task=?`, id).Scan(&agent, &uid); errors.Is(err, sql.ErrNoRows) {
+	row := func() error {
+		return t.db.QueryRow(`SELECT agent, uid FROM task_registry WHERE task=?`, id).Scan(&agent, &uid)
+	}
+	err := row()
+	if errors.Is(err, sql.ErrNoRows) {
+		if _, err = t.db.Exec(`UPDATE delegations SET expires_at=0 WHERE task=?`, id); err == nil {
+			err = row() // a start can have come before that, and none can after it (register)
+		}
+	}
+	if errors.Is(err, sql.ErrNoRows) {
 		return fail("no_task")
 	} else if err != nil {
 		log.Printf("task %s: registry: %v", id, err)
@@ -931,29 +996,7 @@ func (t *tasks) stop(id, reason string) reply {
 	if n == 1 {
 		log.Printf("task %s stopped (%s) in %d ms", id, reason, time.Since(t0).Milliseconds())
 	}
-	// 7: children
-	t.stopKids(`SELECT task FROM task_registry WHERE parent=? AND ended_at IS NULL`, id)
 	return reply{"ok": true, "task": id, "stopped": n == 1, "empty": empty}
-}
-
-// stopKids stops each task query selects as parent_stopped; stop goes on to their children.
-func (t *tasks) stopKids(query string, args ...any) {
-	rows, err := t.db.Query(query, args...)
-	if err != nil {
-		log.Printf("task registry: %v", err)
-		return
-	}
-	var kids []string
-	for rows.Next() {
-		var k string
-		if rows.Scan(&k) == nil {
-			kids = append(kids, k)
-		}
-	}
-	rows.Close() // before the stops: rootd.db has one connection
-	for _, k := range kids {
-		t.stop(k, "parent_stopped")
-	}
 }
 
 // end is stop steps 5 and 6 in one transaction: a leftover task's block, ended_at, the task's delegations expired and,
@@ -1136,10 +1179,18 @@ func (t *tasks) result(id string) reply {
 }
 
 // resume runs after a rootd restart. It sends the task.stop records auditd has not ACKed, deletes the denial ids of
-// ended tasks, and watches every live task again; a task whose cgroup is gone is stopped as failed. A rootd killed in a parent's task.stop between steps 5 and 7
-// left its children live: each live child of an ended parent is stopped as parent_stopped (#222).
+// ended tasks, and watches every live task again; a task whose cgroup is gone is stopped as failed. A rootd killed in a
+// parent's task.stop between steps 5 and 7 left its children live: each live child of an ended parent is stopped as
+// parent_stopped (#222), and rootd tries until none is left (#1031).
 func (t *tasks) resume() {
 	go t.drainAudit()
+	every := againEvery
+	go func() {
+		for len(t.stopEach("a task that has ended", `SELECT c.task FROM task_registry c JOIN task_registry p ON p.task = c.parent
+			WHERE c.ended_at IS NULL AND p.ended_at IS NOT NULL`)) > 0 {
+			time.Sleep(every)
+		}
+	}()
 	// a stop's end deletes its task's denials in the transaction that ends the row: these are left from before it did
 	if _, err := t.db.Exec(`DELETE FROM task_denials WHERE task IN (SELECT task FROM task_registry WHERE ended_at IS NOT NULL)`); err != nil {
 		log.Printf("task_denials: %v", err)
@@ -1152,8 +1203,6 @@ func (t *tasks) resume() {
 	for _, r := range l {
 		t.watchTask(r.Task, r.uid, r.Deadline)
 	}
-	go t.stopKids(`SELECT c.task FROM task_registry c JOIN task_registry p ON p.task = c.parent
-		WHERE c.ended_at IS NULL AND p.ended_at IS NOT NULL`)
 }
 
 // watchTask stops the task when its unit's cgroup empties (the task exited, or RuntimeMaxSec stopped it: stop tells the
@@ -1175,6 +1224,7 @@ func (t *tasks) watchTask(id string, uid uint32, deadline int64) {
 	}
 	t.watch[id] = dl
 	t.mu.Unlock()
+	every := againEvery
 	go func() {
 		defer func() { t.mu.Lock(); delete(t.watch, id); t.mu.Unlock() }()
 		cg := filepath.Join(t.cfg.Cgroup, task.CgroupDir(uid, id))
@@ -1182,7 +1232,10 @@ func (t *tasks) watchTask(id string, uid uint32, deadline int64) {
 		if reason == "" {
 			reason = "failed"
 		}
-		t.stop(id, reason)
+		// nobody else asks again for a stop of rootd's own (#1031)
+		for rep := t.stop(id, reason); rep["ok"] != true && rep["reason"] != "no_task"; rep = t.gateStop(request{Task: id, Reason: reason}) {
+			time.Sleep(every)
+		}
 	}()
 }
 

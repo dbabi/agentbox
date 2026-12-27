@@ -483,6 +483,46 @@ func TestSendRules(t *testing.T) {
 	b.send(t, human(1), to("codex", "asks", 1))
 }
 
+// #1031: a task that is canceled before it has started frees its place among the live tasks of its trace at its agent, and
+// can't start later: neither with a new task.start, nor with one that rootd has checked already when the stop comes.
+func TestStopBeforeStart(t *testing.T) {
+	b := newBusRig(t)
+	p := b.human(t, "claude", 0, "")
+	first := b.child(t, p, to("claude"))
+	for range 3 {
+		b.child(t, p, to("claude"))
+	}
+	b.child(t, first, to("claude"))
+	b.child(t, first, to("claude"))
+	waits, _ := b.send(t, first, to("claude"))
+	if rep := b.as(t, first, "bus.task.send", to("claude")); rep["ok"] == true {
+		t.Fatalf("a 9th live task: %v", rep)
+	}
+	cancel := func(id string) {
+		t.Helper()
+		if rep := b.line(t, request{Op: "task.stop", Task: id, Reason: "canceled"}); rep["ok"] != false || rep["reason"] != "no_task" {
+			t.Fatalf("task.stop of a task that hasn't started: %v", rep)
+		}
+	}
+	cancel(waits)
+	next, _ := b.send(t, first, to("claude"))
+	if why := b.start(t, waits, "claude", "parent:"+first); why != "no_delegation" {
+		t.Fatalf("the late start of the canceled one: %q", why)
+	}
+	acct, err := b.s.tasks.cfg.Accounts.Lookup("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	si, why := b.s.tasks.provenance(next, "claude", "parent:"+first, nil)
+	if why != "" {
+		t.Fatal(why)
+	}
+	cancel(next)
+	if why := b.s.tasks.register(next, acct, si); why != "no_delegation" {
+		t.Fatalf("the start that rootd had checked before the stop: %q", why)
+	}
+}
+
 // A send runs only past the quota fence. Cedar's word comes first, for the list of the agents too: its Deny, and BUSY for
 // one that another policy set gave.
 func TestSendOrder(t *testing.T) {
