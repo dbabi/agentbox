@@ -3,6 +3,7 @@ package git
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -990,8 +991,8 @@ func slowGit() string {
 	return "takes too long to read (agentbox stops a git after " + refTime.String() + ")"
 }
 
-// A client that hangs up ends the git of its call, and its call that waits starts none: the review that somebody ended with Ctrl-C and
-// began again would have to wait for both.
+// A client that hangs up ends the git of its call, and a call whose client is gone starts none: the review that somebody ended with
+// Ctrl-C and began again would have to wait for both.
 func TestRefHungUp(t *testing.T) {
 	s := &Server{Root: t.TempDir()}
 	if err := s.Open(); err != nil {
@@ -1006,35 +1007,44 @@ func TestRefHungUp(t *testing.T) {
 	defer func(d time.Duration) { refTime = d }(refTime)
 	refTime = 15 * time.Second
 	conn := refConns(t, s)
+	taint(t, s, "claude/app", []string{"refs/heads/main"}, nil)
 	for word, m := range map[string]map[string]any{
-		"rev-list": {"call": "ref.open", "ref": "refs/heads/main"},
-		"cat-file": {"call": "ref.blob", "oid": blob},
+		"rev-list":               {"call": "ref.open", "ref": "refs/heads/main"},
+		"cat-file":               {"call": "ref.blob", "oid": blob},
+		"for-each-ref":           {"call": "ref.open", "ref": "refs/heads/main"},
+		"for-each-ref of a list": {"call": "ref.list"},
 	} {
-		pids := slowGitAt(t, "*app.git*"+word+"*) echo $$ >>\"$0.pids\"; exec sleep 60;; *app.git*) echo 0 >>\"$0.pids\";;")
-		m["agent"], m["project"] = "claude", "app"
-		b, _ := json.Marshal(m)
-		runs, waits := conn(), conn()
-		runs.Write(append(b, '\n'))
-		var gits []int // that the first call starts: the last one hangs
-		for end := time.Now().Add(10 * time.Second); len(gits) == 0 || gits[len(gits)-1] == 0; gits = pids() {
-			if time.Now().After(end) {
-				t.Fatal(word, ": no git hangs")
+		t.Run(word, func(t *testing.T) { // PATH has the real git again after it
+			git, _, _ := strings.Cut(word, " ")
+			pids := slowGitAt(t, "*app.git*"+git+"*) echo $$ >>\"$0.pids\"; exec sleep 60;; *app.git*) echo 0 >>\"$0.pids\";;")
+			m["agent"], m["project"] = "claude", "app"
+			b, _ := json.Marshal(m)
+			runs := conn()
+			runs.Write(append(b, '\n'))
+			var gits []int // that the first call starts: the last one hangs
+			for end := time.Now().Add(10 * time.Second); len(gits) == 0 || gits[len(gits)-1] == 0; gits = pids() {
+				if time.Now().After(end) {
+					t.Fatal("no git hangs")
+				}
+				time.Sleep(time.Millisecond)
 			}
-			time.Sleep(time.Millisecond)
-		}
-		waits.Write(append(b, '\n'))
-		waits.Close()
-		start := time.Now()
-		runs.Close()
-		c := conn()
-		r := refAsk(t, c, map[string]any{"call": "ref.open", "agent": "claude", "project": "lib", "ref": "refs/heads/main"})
-		c.Close()
-		if took, l := time.Since(start), pids(); !r.OK || len(l) != len(gits) || took > 10*time.Second {
-			t.Errorf("%s: the next review: ok %v %s after %v; %d gits, and %d after the first call", word, r.OK, r.Error, took, len(l), len(l)-len(gits))
-		}
-		if syscall.Kill(gits[len(gits)-1], 0) == nil {
-			t.Errorf("%s: the git of the call whose client hung up still runs", word)
-		}
+			start := time.Now()
+			runs.Close()
+			c := conn()
+			r := refAsk(t, c, map[string]any{"call": "ref.open", "agent": "claude", "project": "lib", "ref": "refs/heads/main"})
+			c.Close()
+			if took, l := time.Since(start), pids(); !r.OK || len(l) != len(gits) || took > 10*time.Second {
+				t.Errorf("the next review: ok %v %s after %v; %d gits, and %d after the first call", r.OK, r.Error, took, len(l), len(l)-len(gits))
+			}
+			if syscall.Kill(gits[len(gits)-1], 0) == nil {
+				t.Error("the git of the call whose client hung up still runs")
+			}
+			gone, hangUp := context.WithCancel(context.Background())
+			hangUp()
+			if rep := s.control(gone, b, new(objects)); rep["ok"] != false || len(pids()) != len(gits) {
+				t.Errorf("a call whose client is gone: %v, and it started %d gits", rep, len(pids())-len(gits))
+			}
+		})
 	}
 }
 

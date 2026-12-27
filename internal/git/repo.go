@@ -121,15 +121,15 @@ func Contains(repo, oid string) (bool, error) {
 // Tip is ref's commit in repo, or "" if the ref doesn't exist. git takes the name for a pattern that x/y matches too, so the
 // name decides (#956).
 func Tip(repo, ref string) (string, error) {
-	m, err := tips(repo, ref)
+	m, err := tips(context.Background(), repo, ref)
 	return m[ref], err
 }
 
 // Tips is every branch of repo and its commit.
-func Tips(repo string) (map[string]string, error) { return tips(repo, "refs/") }
+func Tips(repo string) (map[string]string, error) { return tips(context.Background(), repo, "refs/") }
 
-func tips(repo, pattern string) (map[string]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), refTime)
+func tips(ctx context.Context, repo, pattern string) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, refTime)
 	defer cancel()
 	out, err := run(ctx, repo, nil, "for-each-ref", "--format=%(objectname) %(refname)", pattern)
 	if ctx.Err() != nil {

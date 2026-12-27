@@ -48,7 +48,7 @@ func (s *Server) refRead(ctx context.Context, r ctlReq, o *objects) map[string]a
 		return bad(errors.New("bad after"))
 	}
 	if r.Call == "ref.list" {
-		return s.refList(r.Agent, r.Project, r.Ref)
+		return s.refList(ctx, r.Agent, r.Project, r.Ref)
 	}
 	if is, err := exists(s.Root, r.Agent, r.Project); err != nil {
 		return bad(err)
@@ -211,7 +211,8 @@ func revs(ctx context.Context, repo string, each func(id string, last bool) erro
 
 // refOpen answers ref.open: the commit of the branch ref, its base, and how many commits it reaches that the base doesn't.
 func (s *Server) refOpen(ctx context.Context, repo, name, ref string) map[string]any {
-	oid, err := Tip(repo, ref)
+	m, err := tips(ctx, repo, ref)
+	oid := m[ref]
 	if err == nil && oid == "" {
 		err = errNoRef
 	}
@@ -428,7 +429,7 @@ func refBlobOf(ctx context.Context, o *objects, repo, oid string, sum bool) map[
 
 // refList answers ref.list: agent's branches that a tainted push or merge updated and that are still there, by project and name. A
 // page starts after ref of project, so a branch that is deleted meanwhile moves no other out of the list.
-func (s *Server) refList(agent, project, ref string) map[string]any {
+func (s *Server) refList(ctx context.Context, agent, project, ref string) map[string]any {
 	if !reAgent.MatchString(agent) {
 		return bad(errors.New("bad agent"))
 	}
@@ -450,7 +451,7 @@ func (s *Server) refList(agent, project, ref string) map[string]any {
 		if err != nil {
 			return bad(err)
 		}
-		tips, err := Tips(Repo(s.Root, agent, in))
+		tips, err := tips(ctx, Repo(s.Root, agent, in), "refs/")
 		if err != nil {
 			return bad(err)
 		}
