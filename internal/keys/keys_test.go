@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -639,6 +640,83 @@ func TestBudget(t *testing.T) {
 	if code, _, _ := denial(t, resp, b); code != "KEYS_BUDGET{trace}" || resp.Header.Get("retry-after") != "" {
 		t.Errorf("trace: %s %v", b, resp.Header)
 	}
+}
+
+// #1013: the first agent in a task's chain pays for its model requests, so what ga sends to gb, and gb then to gc, leaves
+// the shares of those two alone. With ga's share used up such a task gets KEYS_BUDGET{agent} as a task of ga's would, and
+// gb's own go on.
+func TestSenderPays(t *testing.T) {
+	f := newFixture(t, sseReply(stream...))
+	shares := map[string]int64{"ga": Cents(5000), "gb": Cents(5000), "gc": Cents(5000)}
+	f.s.Limits = func(a string) (Limits, error) {
+		return Limits{Agent: shares[a], Capped: true, Trace: Cents(5000)}, nil
+	}
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	f.s.Now = func() time.Time { return now }
+	chain := []string{"human:ann", "agent:ga", "agent:gb", "agent:gc"}
+	task := func(n int, trace string, chain ...string) func(want string) {
+		b := &broker.Task{ID: fmt.Sprintf("task_01JCCCCCCCCCCCCCCCCCCCCCC%d", n), Agent: strings.TrimPrefix(chain[len(chain)-1], "agent:"), Trace: trace, Chain: chain}
+		srv := httptest.NewServer(f.s.Handler(b))
+		t.Cleanup(srv.Close)
+		return func(want string) {
+			t.Helper()
+			resp, err := http.Post(srv.URL+"/anthropic/v1/messages", "application/json", strings.NewReader(ccBody))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			body, _ := io.ReadAll(resp.Body)
+			got := "ok"
+			if resp.StatusCode != 200 {
+				got, _, _ = denial(t, resp, body)
+			}
+			if got != want {
+				t.Errorf("a request of %s: %s, want %s", b.Agent, got, want)
+			}
+		}
+	}
+	sent, own := "trace_01JDDDDDDDDDDDDDDDDDDDDDDD", "trace_01JEEEEEEEEEEEEEEEEEEEEEEE"
+	child, grandchild, gbs := task(1, sent, chain[:3]...), task(2, sent, chain...), task(3, own, "human:ann", "agent:gb")
+	spent := func(want ...int64) {
+		t.Helper()
+		var got []int64
+		for _, a := range []string{"ga", "gb", "gc"} {
+			n, trace, err := f.s.Ledger.Spent(a, sent, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if trace != want[0] { // all that ga pays for is in this trace, and nothing else
+				t.Errorf("the trace spent %d, want %d", trace, want[0])
+			}
+			got = append(got, n)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("ga, gb and gc spent %d, want %d", got, want)
+		}
+	}
+	left := func(agent, trace string, want int64) {
+		t.Helper()
+		if n, err := f.s.BudgetLeft(agent, trace); err != nil || n != want {
+			t.Errorf("%s has %d cents left for %s: %v, want %d", agent, n, trace, err, want)
+		}
+	}
+	grandchild("ok")
+	one, _, _ := f.s.Ledger.Spent("ga", sent, now)
+	if one == 0 {
+		t.Fatal("the request cost ga nothing")
+	}
+	spent(one, 0, 0)
+	child("ok")
+	spent(2*one, 0, 0)
+	left("ga", sent, (Cents(5000)-2*one)/nanosPerCent)
+	left("gb", own, 5000)
+
+	shares["ga"] = 2 * one
+	child("KEYS_BUDGET{agent}")
+	grandchild("KEYS_BUDGET{agent}")
+	left("ga", sent, 0)
+	gbs("ok")
+	spent(2*one, one, 0)
 }
 
 // INTENT before forwarding (§6.3): with auditd refusing, nothing reaches the vendor and nothing is billed; a server

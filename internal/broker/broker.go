@@ -84,8 +84,8 @@ type Server struct {
 	Limits   Limits
 	// Peer is the connection's SO_PEERCRED uid; nil: peerUID (Linux). Tests replace it.
 	Peer func(c net.Conn) (uint32, error)
-	// BudgetLeft, if set, answers rootd's budget.left{agent, trace} (keys, §6.3): what the agent's day share and the
-	// trace have left, in whole cents. Unset, it is an unknown call.
+	// BudgetLeft, if set, answers rootd's budget.left{agent, trace} (keys, §6.3): what the trace and the day share of
+	// agent, the first in its chain, have left, in whole cents. Unset, it is an unknown call.
 	BudgetLeft func(agent, trace string) (int64, error)
 	// Retire, if set, answers rootd's agent.retire{agent, n} (keys, #480): removed agent n's spend is booked apart from
 	// its name, so a new agent of the name starts with none. Unset, it is an unknown call.

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd/resolve"
 )
 
 // The Cedar half of a forwarded op (§5.2, Appendix D): agentboxd runs Cedar on every request and sends its outcome in
@@ -138,16 +139,24 @@ func outcomeOf(name string, args json.RawMessage, m map[string]json.RawMessage) 
 }
 
 // budgetLeft is rootd.sock budget.left{task} (§6.3): what the task may still spend, in whole cents, Cedar's
-// budgetLeftCents. rootd takes the agent and trace from the task's live registry row and asks agentbox-keys, which
-// keeps the ledger, on svc-keys.sock: the smaller of what the agent's day share and the trace budget have left. Each
-// hop waits budgetWait at most, and agentboxd counts any refusal as 0. agentboxd asks before it forwards a task op,
-// so the row comes from the read pool: a commit in flight on db doesn't hold the op's receipt back (#26).
+// budgetLeftCents. rootd takes the chain and trace from the task's live registry row and asks agentbox-keys, which
+// keeps the ledger, on svc-keys.sock: the smaller of what the trace budget and the day share of the chain's first agent,
+// which pays (#1013), have left. Each hop waits budgetWait at most, and agentboxd counts any refusal as 0. agentboxd asks
+// before it forwards a task op, so the row comes from the read pool: a commit in flight on db doesn't hold the op's
+// receipt back (#26).
 func (s *server) budgetLeft(task string) reply {
-	var agent, trace string
-	if err := s.reader().QueryRow(`SELECT agent, trace FROM task_registry WHERE task=? AND ended_at IS NULL`, task).Scan(&agent, &trace); err != nil {
+	var b, trace string
+	if err := s.reader().QueryRow(`SELECT chain, trace FROM task_registry WHERE task=? AND ended_at IS NULL`, task).Scan(&b, &trace); err != nil {
 		return fail("task_ended")
 	}
-	line, err := svcLineFor("keys", map[string]any{"call": "budget.left", "agent": agent, "trace": trace}, budgetWait)
+	var chain []string
+	json.Unmarshal([]byte(b), &chain)
+	agents := resolve.ChainAgents(chain)
+	if len(agents) == 0 {
+		log.Printf("budget.left task %s: its chain %.200q names no agent that pays", task, b)
+		return fail("unavailable")
+	}
+	line, err := svcLineFor("keys", map[string]any{"call": "budget.left", "agent": agents[0], "trace": trace}, budgetWait)
 	var rep struct {
 		OK    bool   `json:"ok"`
 		Cents *int64 `json:"cents"` // whole: MaxInt64 with no cap, which a float64 can't hold
