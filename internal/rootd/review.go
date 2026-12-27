@@ -116,7 +116,7 @@ var (
 	errStopping    = errors.New("rootd is stopping")
 )
 
-// openReview is one taint.review, from its request to its end.
+// openReview is one taint.review, or one box.export (#117), from its request to its end.
 type openReview struct {
 	c    net.Conn
 	ctx  context.Context // done once it has to end, with the cause
@@ -150,8 +150,10 @@ func (v *openReview) within(set func(time.Time) error, d time.Duration) error {
 	return set(time.Now().Add(d))
 }
 
-func (v *openReview) send(r reply) error {
-	b := encode(r)
+func (v *openReview) send(r reply) error { return v.write(encode(r)) }
+
+// write sends b, or keeps what of it the client didn't take for last.
+func (v *openReview) write(b []byte) error {
 	if n, err := v.c.Write(b); err != nil {
 		v.cut = append(v.cut, b[n:]...)
 		return cmp.Or(context.Cause(v.ctx), errHungUp) // a client that is too slow for reviewSend is as good as gone
@@ -211,6 +213,12 @@ func (r *reviews) end(why error, which func(*openReview) bool) {
 // review is taint.review{subject} on c, from p: the head, the page and end, then the client's one answer {pend, ackControlChanges?}
 // and the pending clear that it made. rest is what the client sent after its request.
 func (s *server) review(c net.Conn, p peer, r request, rest []byte) {
+	s.keepsConn(c, p, r, func(v *openReview) (reply, func(), error) { return s.runReview(v, p, r.Subject, rest) })
+}
+
+// keepsConn answers r, a call that keeps its connection c to its end. run does the work and sends all messages but the last, which it
+// returns, or the reason why there is none. drop then cleans up. The client's hang-up and rootd's stop end v.
+func (s *server) keepsConn(c net.Conn, p peer, r request, run func(v *openReview) (rep reply, drop func(), err error)) {
 	v := &openReview{c: c, pid: p.pid, done: make(chan struct{})}
 	v.ctx, v.stop = context.WithCancelCause(context.Background())
 	defer v.stop(nil)
@@ -240,22 +248,22 @@ func (s *server) review(c net.Conn, p peer, r request, rest []byte) {
 			}
 		}()
 	}
-	rep, drop, err := s.runReview(v, p, r.Subject, rest)
+	rep, drop, err := run(v)
 	defer drop()
 	var no *reviewRefusal
 	switch {
 	case err == nil:
 		v.last(rep)
 	case errors.As(err, &no):
-		log.Printf("taint.review: refused: %s", no.word)
+		log.Printf("%s: refused: %s", r.Op, no.word)
 		v.last(no.reply())
 	case errors.Is(err, errHungUp):
-		log.Print("taint.review: the client is gone")
+		log.Printf("%s: the client is gone", r.Op)
 	case errors.Is(err, errStopping):
 		v.last(stopped(sockAdmin, r))
 	default:
 		text := escaped(masked(err.Error()))
-		log.Printf("taint.review: %s", text)
+		log.Printf("%s: %s", r.Op, text)
 		v.last(reply{"ok": false, "error": text})
 	}
 }

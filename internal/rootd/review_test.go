@@ -79,7 +79,7 @@ func (r *reviewRig) taint(t *testing.T) {
 	must(t, r.s.audit(map[string]any{"type": "TAINT", "subject": undoWS, "source": "proxy:registry.npmjs.org:443"}))
 }
 
-// reviewer is the client's end of one taint.review.
+// reviewer is the client's end of one taint.review, or of a box.export.
 type reviewer struct {
 	t     *testing.T
 	c     *net.UnixConn
@@ -94,19 +94,28 @@ type reviewer struct {
 // start sends taint.review of subject.
 func (r *reviewRig) start(t *testing.T, subject string) *reviewer {
 	t.Helper()
+	return keepsConn(t, peer{uid: r.reader, pid: r.pid}, func(c net.Conn, p peer) {
+		r.s.review(c, p, request{Op: "taint.review", Subject: subject}, nil)
+	})
+}
+
+// keepsConn has run answer p's call, one that keeps its connection, and gives the client's end.
+func keepsConn(t *testing.T, p peer, run func(net.Conn, peer)) *reviewer {
+	t.Helper()
 	cli, srv := unixPair(t)
 	v := &reviewer{t: t, c: cli, in: bufio.NewReader(cli), gone: make(chan struct{}), ended: make(chan struct{})}
+	p.gone = func(done <-chan struct{}) bool {
+		select {
+		case <-v.gone:
+			return true
+		case <-done:
+			return false
+		}
+	}
 	go func() {
 		defer close(v.ended)
 		defer srv.Close()
-		r.s.review(srv, peer{uid: r.reader, pid: r.pid, gone: func(done <-chan struct{}) bool {
-			select {
-			case <-v.gone:
-				return true
-			case <-done:
-				return false
-			}
-		}}, request{Op: "taint.review", Subject: subject}, nil)
+		run(srv, p)
 	}()
 	return v
 }

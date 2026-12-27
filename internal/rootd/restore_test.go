@@ -1,9 +1,13 @@
 package rootd
 
 import (
+	"archive/tar"
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"iter"
 	"os"
@@ -83,6 +87,41 @@ func (c *copyBtrfs) Snapshot(src, dst, q string, ro bool) error {
 		}
 		return err
 	})
+}
+
+// Send writes a tar of snap, with no times.
+func (c *copyBtrfs) Send(ctx context.Context, w io.Writer, snap string) error {
+	if err := c.log("send " + filepath.Base(snap)); err != nil {
+		return err
+	}
+	tw := tar.NewWriter(w)
+	if err := filepath.WalkDir(snap, func(p string, d fs.DirEntry, err error) error {
+		if err = cmp.Or(err, ctx.Err()); err != nil || p == snap {
+			return err
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		link, _ := os.Readlink(p)
+		h, err := tar.FileInfoHeader(fi, link)
+		if err != nil {
+			return err
+		}
+		h.Name, _ = filepath.Rel(snap, p)
+		h.ModTime = time.Time{}
+		if err := tw.WriteHeader(h); err != nil || !fi.Mode().IsRegular() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err == nil {
+			_, err = tw.Write(b)
+		}
+		return err
+	}); err != nil {
+		return err
+	}
+	return tw.Close()
 }
 
 func (c *copyBtrfs) Delete(p string) error {

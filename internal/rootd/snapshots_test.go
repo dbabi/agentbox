@@ -2,8 +2,10 @@ package rootd
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -31,6 +33,10 @@ func (f *fakeBtrfs) Snapshot(src, dst, q string, ro bool) error {
 		b = []byte(filepath.Base(src))
 	}
 	return os.WriteFile(filepath.Join(dst, "from"), b, 0o600)
+}
+
+func (f *fakeBtrfs) Send(context.Context, io.Writer, string) error {
+	return errors.New("a fakeBtrfs has nothing to send")
 }
 
 func (f *fakeBtrfs) Delete(p string) error {
