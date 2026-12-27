@@ -397,12 +397,18 @@ e() { nft list set inet agentbox "$1" | tr -s ' \t\n' ' ' | grep -o 'elements = 
   [ "$(e ssh_from6)" = "elements = { fc00::/7, fe80::/10 }" ]
 EOF
 fi
-# #878: install.sh sets it in firstboot's boot, before the next check runs it again. journald says its cap when it starts
-logcap() { vm_check "$1: the system log takes at most 2 GiB" <<'EOF'
+# #878: install.sh sets both in firstboot's boot, before the next check runs it again, and systemd-tmpfiles the disk's limits
+# at each later one. journald says its cap when it starts
+limits() {
+vm_check "$1: the system log takes at most 2 GiB" <<'EOF'
 journalctl --sync; journalctl -b -o cat -t systemd-journald | grep '^System Journal' | tail -n 1 | tee /run/logcap && grep -q 'max 2G,' /run/logcap
 EOF
+vm_check "$1: at most 64 MiB of unwritten data waits for the disk, in requests of at most 128 KiB" <<'EOF'
+set -- /proc/sys/vm/dirty_bytes /proc/sys/vm/dirty_background_bytes "/sys/block/$(lsblk -snlo NAME,TYPE "$(findmnt -n -v -o SOURCE /)" | awk '$2 == "disk" {print $1}')/queue/max_sectors_kb"
+grep . "$@"; [ "$(cat "$@" | tr '\n' ' ')" = "67108864 33554432 128 " ]
+EOF
 }
-logcap "firstboot's boot"
+limits "firstboot's boot"
 if [ -z "$RTAG" ]; then
 vm_check "install.sh switches current/previous by rename, reruns cleanly, refuses changed content" <<EOF
 systemctl stop agentbox-firstboot.service # its retries would run install.sh at the same time
@@ -479,7 +485,7 @@ for i in $(seq 120); do [ "$(systemctl show -P ExecMainStartTimestampMonotonic a
   ! journalctl -b -u agentbox-health.service -o cat | grep -e "^agentbox: health:" -e "^agentbox: ALERT:"
 EOF
 reboot_vm
-logcap "next boot"
+limits "next boot"
 vm_check "next boot finishes, reconcile started by multi-user.target, no failed units" <<EOF
 [ "\$(timeout $((600 * SLOW)) systemctl is-system-running --wait)" = running ] && [ "\$(systemctl is-active agentbox-reconcile.service)" = active ]
 EOF

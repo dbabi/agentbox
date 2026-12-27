@@ -35,10 +35,12 @@
 #           mirror unreachable it still does, and the snapshot stays; an admin's maint.run is refused.
 # fill      ARCH15-3 (auditd's half; rootd's taint.clear reruns in milestone 8): with about 1 GiB left under 2/0, a
 #           tainted agent's 200 refused asks and three 1 GiB pushes into its local repo run, each push into 2/0's
-#           limit, while a signed taint.clear INTENT every 2 s is ACKed within 1 s. A slow disk can't do that (#878). An ACK
-#           waits for the disk to flush its cache, so run this with no other load on the host's disk; the log says how much
-#           of the slowest ACK that took. The VM's writes go past this host's memory (AGENTBOX_VM_CACHE=none): a flush
-#           would wait for gigabytes there, and no real disk's cache holds that much.
+#           limit, while a signed taint.clear INTENT every 2 s is ACKed within 2.5 s, half of what rootd waits (#878). At
+#           most 64 MiB of unwritten data waits for the disk, and an ACK waits for that twice, so run this with no other
+#           load on the host's disk; the log says how much of the slowest ACK the disk took to flush its cache. The VM's
+#           writes go past this host's memory (AGENTBOX_VM_CACHE=none): a flush would wait for gigabytes there, and no
+#           real disk's cache holds that much. Small programs still finish: in a slice of 400 MiB that cached files fill,
+#           as an agent's is after a build, SQLite commits 100 times within 30 s, alone and beside another slice's writer.
 #           Once reconcile gives 2/0 its limit back, agent remove executes, and audit verify passes. The tainted agent's
 #           ask.status doesn't say since when it is tainted (#951).
 # PASS/FAIL lines go to .vm/osplan-gate.txt, command output to .vm/osplan-gate.log; exit 1 on any FAIL or ABORT.
@@ -458,7 +460,29 @@ echo "pushes that landed: $p"
 check "  ... each 1 GiB push ran into 2/0's limit: none landed, each refused for the quota" '[ $p = 0 ] && [ "$(grep -l -i -E "quota|no space" $G/push1.out $G/push2.out $G/push3.out | wc -l)" -eq 3 ]'
 touch $G/filled; wait $CP
 cat $G/clears.out
-check "ARCH15-3: every taint.clear INTENT, one every 2 s through the asks and pushes, was ACKed within 1 s" 'awk "{ok = \$2 > 100 && \$4 < 1.0 && \$6 == 0} END {exit !ok}" $G/clears.out'
+check "ARCH15-3: every taint.clear INTENT, one every 2 s through the asks and pushes, was ACKed within 2.5 s" 'awk "{ok = \$2 > 100 && \$4 < 2.5 && \$6 == 0} END {exit !ok}" $G/clears.out'
+# #878: with the limit of one filesystem (strict_limit) a small program in a full slice got no room, and a commit took minutes
+cat > $G/small.py <<'P'
+import os, sqlite3, time
+db = sqlite3.connect("/var/tmp/osplan-small.db", isolation_level=None)
+db.execute("pragma journal_mode=wal")
+db.execute("create table if not exists t(x)")
+start = last = time.monotonic()
+worst = 0
+for i in range(100):
+    db.execute("insert into t values(?)", (i,))
+    now = time.monotonic()
+    worst, last = max(worst, now - last), now
+print("100 commits in %.2f s, the slowest in %.2f" % (last - start, worst))
+P
+full() { systemd-run --quiet --collect --pipe --wait --slice=gatefull.slice -p RuntimeMaxSec=30 "$@"; }
+systemctl start gatefull.slice; systemctl set-property --runtime gatefull.slice MemoryMax=400M MemorySwapMax=0
+sync; echo 1 > /proc/sys/vm/drop_caches; full cat $W/blob3 > /dev/null # read from the disk, so the cache is this slice's
+check "  ... in a slice of 400 MiB full of cached files, SQLite commits 100 times within 30 s" 'c=$(cat /sys/fs/cgroup/gatefull.slice/memory.current); echo "the slice holds $c bytes"
+  [ $c -gt $((380 << 20)) ] && full python3 $G/small.py'
+systemd-run --quiet --collect --unit=gatewriter -p MemoryMax=700M sh -c "while :; do head -c 512M /dev/urandom > /var/tmp/osplan-writer; done"
+check "  ... and so it does beside another slice's writer" 'full python3 $G/small.py && systemctl is-active gatewriter'
+systemctl stop gatewriter gatefull.slice; rm -f /var/tmp/osplan-writer /var/tmp/osplan-small.db*
 rm -rf $W && rm -f $F
 # the work repo outside 2/0 may have made rootd lower 2/0's limit; with it and the filler gone, reconcile moves it back
 # (quota.Refresh). A full 2/0 raises no quota fence, which only inconsistent qgroups do, and no removal runs under one
