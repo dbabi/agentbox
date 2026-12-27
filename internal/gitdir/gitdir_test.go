@@ -13,10 +13,11 @@ import (
 	"agentbox/internal/wsfs"
 )
 
-// git runs git in dir with fixed names and times, so each run of a test gives the same ids.
+// git runs git in dir with fixed names and times, so each run of a test gives the same ids, and without the maintenance that
+// a commit or a fetch leaves running in the background: that one keeps objects/maintenance.lock for a moment.
 func git(t testing.TB, dir string, args ...string) string {
 	t.Helper()
-	c := exec.Command("git", args...)
+	c := exec.Command("git", append([]string{"-c", "maintenance.auto=false"}, args...)...)
 	c.Dir = dir
 	c.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=agent", "GIT_AUTHOR_EMAIL=agent@box",
 		"GIT_COMMITTER_NAME=agent", "GIT_COMMITTER_EMAIL=agent@box", "GIT_AUTHOR_DATE=1798099000 +0000", "GIT_COMMITTER_DATE=1798099000 +0000")
