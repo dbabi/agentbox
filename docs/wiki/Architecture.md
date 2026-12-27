@@ -360,11 +360,11 @@ Each service runs as its own Linux user, with only the access it needs.
   The new agent also starts with none of the old agent's model spend for the day or GitHub reads for the hour.
   The old agent's asks and quotes of the last 24 hours don't count for it either.
   The old agent's spend still counts toward the box's daily cap.
-- The removal can end with an error though the account is gone: a task of the agent didn't stop, the git service couldn't move the repos, or the agent's [facts](#shared-memory) couldn't be deleted.
+- The removal can end with an error though the account is gone: a task of the agent didn't stop, the git service couldn't move the repos, or the agent's [facts](#shared-memory) and [messages](#messages-between-agents) couldn't be deleted.
   The box then keeps trying on its own: first after a minute, then less and less often.
-  Until it works, `agentbox status` has a `cleanup` part. It names the agent and says what isn't confirmed yet: the move of its repos, the deletion of its facts, or both.
+  Until it works, `agentbox status` has a `cleanup` part. It names the agent and says what isn't confirmed yet: the move of its repos, the deletion of its facts and messages, or both.
 - `agentbox agent add` deletes an allowlist or private module paths that a removed agent of the same name left, so write an agent's own allowlist after you add it.
-  It is refused while the git service can't move a removed agent's repos aside, or that agent's work can't be ended or its facts deleted.
+  It is refused while the git service can't move a removed agent's repos aside, or that agent's work can't be ended or its facts and messages deleted.
 
 ### One container per task
 
@@ -1415,6 +1415,7 @@ While a task runs, the agent that sent it and the agent that runs it can write t
 What a task needs to know:
 
 - **All tasks of an agent share one inbox.** So each message names the task that it is about. The sender can say which one. Otherwise it is the newest task between the two agents.
+  An agent that sends work to itself finds its own messages there too. `role` tells them apart: `ROLE_AGENT` is from the task that does the work, and `ROLE_USER` from the one that sent it.
 - **Two agents can write to each other only from the send of such a task to its end.** Without one, the refusal is the same as for an agent that doesn't exist.
 - **A task that another agent sent sees only the messages of its own trace.** A trace is a first task and everything started below it.
   A task that a person started sees every message to its agent.

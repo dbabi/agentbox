@@ -567,6 +567,7 @@ func TestStartEnded(t *testing.T) {
 	b := newBusRig(t)
 	id, sent := ids.New(ids.Task), b.sent.count()
 	insert(t, b.s, id)
+	b.known[id] = reg{Task: id} // as after a send, so the rig sees that it never starts
 	exec(t, b.s, `UPDATE tasks SET state = 'canceled', ended_at = 5 WHERE id = ?`, id)
 	before := row(t, b.s, id)
 	if _, err := b.s.launch(before); !errors.Is(err, bus.ErrEnded) || b.sent.count() != sent || !reflect.DeepEqual(row(t, b.s, id), before) {

@@ -47,7 +47,8 @@ type busRig struct {
 
 	mu      sync.Mutex
 	known   map[string]reg  // rootd's registry
-	started map[string]bool // its answers to task.start
+	started map[string]bool // the tasks that it was asked to start; true: with its answer
+	over    bool            // it starts nothing more
 	uids    map[string]int  // an agent's N
 }
 
@@ -58,15 +59,17 @@ func newBusRig(t *testing.T, set ...func(*busRig)) *busRig {
 		f(b)
 	}
 	b.s, _ = newServer(t, b.rootd, b.l.serve, b.serve)
-	t.Cleanup(func() { // a send has its answer before its child starts, so the last start may still run
+	t.Cleanup(func() { // a send has its answer before its child starts, so the last start may still run. A child that has ended may get none
 		eventually(t, "the last start", func() bool {
 			b.mu.Lock()
 			defer b.mu.Unlock()
 			for id := range b.known {
-				if _, err := bus.Head(b.s.state.Read(), id); err == nil && !b.started[id] {
+				answered, asked := b.started[id]
+				if row, err := bus.Head(b.s.state.Read(), id); asked && !answered || !asked && err == nil && row.Ended == 0 {
 					return false
 				}
 			}
+			b.over = true
 			return true
 		})
 	})
@@ -109,14 +112,19 @@ func (b *busRig) rootd(r map[string]any) ([]byte, error) {
 		b.known[child] = reg{Task: child, Agent: to, Chain: append(slices.Clone(parent.Chain), "agent:"+to), Trace: parent.Trace, Deadline: deadline}
 		return answer(fmt.Sprintf(`{"ok":true,"opId":%q,"result":{"taskId":%q,"deadline":%d}}`, ids.New(ids.Op), child, deadline), nil)
 	case "task.start":
+		agent := r["agent"].(string)
+		parent, isChild := strings.CutPrefix(r["origin"].(string), "parent:")
+		b.mu.Lock()
+		if b.over {
+			b.mu.Unlock()
+			return nil, errors.New("connect: connection refused")
+		}
+		b.started[id] = false
 		defer func() {
 			b.mu.Lock()
 			b.started[id] = true
 			b.mu.Unlock()
 		}()
-		agent := r["agent"].(string)
-		parent, isChild := strings.CutPrefix(r["origin"].(string), "parent:")
-		b.mu.Lock()
 		if !isChild {
 			b.known[id] = reg{Task: id, Agent: agent, Chain: []string{"human:boxadmin", "agent:" + agent}, Trace: ids.New(ids.Trace),
 				Deadline: time.Now().Add(time.Hour).UnixMilli()}

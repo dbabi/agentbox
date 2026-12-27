@@ -19,7 +19,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -863,14 +862,20 @@ func TestInboxLinkEnds(t *testing.T) {
 	// at the next look at the limits, which come from a pipe here, so that it waits for the end
 	piped := func(limits string) func(*busRig, string) {
 		return func(b *busRig, id string) {
-			if err := errors.Join(os.Remove(b.s.Budgets), syscall.Mkfifo(b.s.Budgets, 0o600)); err != nil {
+			r, w, err := os.Pipe() // and no Mkfifo: a reader of that can miss the writer's close on macOS, and then waits for ever
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			t.Cleanup(func() { r.Close() })
+			if err := errors.Join(os.Remove(b.s.Budgets), os.Symlink(fmt.Sprint("/dev/fd/", r.Fd()), b.s.Budgets)); err != nil {
 				t.Error(err)
 			}
 			go func() {
-				f, err := os.OpenFile(b.s.Budgets, os.O_WRONLY, 0) // once somebody reads
+				_, err := io.WriteString(w, strings.Repeat("#", 2<<20)+"\n") // more than a pipe holds, so this ends once somebody reads
 				named(b, id)
-				_, werr := io.WriteString(f, limits)
-				if err = errors.Join(err, werr, f.Close()); err != nil {
+				_, werr := io.WriteString(w, limits)
+				if err = errors.Join(err, werr, w.Close()); err != nil {
 					t.Error(err)
 				}
 			}()

@@ -138,7 +138,7 @@ func (s *server) cleanupStatus() map[string]string {
 		}
 		what := "the git service has not confirmed that its repos are moved away"
 		if c.svc == "gate" {
-			what = "agentboxd has not confirmed that its facts are deleted"
+			what = "agentboxd has not confirmed that its facts and messages are deleted"
 		}
 		why[k] = append(why[k], what)
 	}
