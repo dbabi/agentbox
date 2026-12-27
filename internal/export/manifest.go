@@ -10,6 +10,8 @@ import (
 	"slices"
 
 	jsonv2 "github.com/go-json-experiment/json"
+
+	"agentbox/internal/approval"
 )
 
 const (
@@ -59,6 +61,22 @@ func ReadHead(r io.Reader) (h Head, err error) {
 		}
 	}
 	return h, nil
+}
+
+// Read reads what stands before the parts of a decrypted export, and checks that the approval there is this export's: a box.export that
+// binds the manifest. Whether an approver of the box signed it is the caller's to check.
+func Read(r io.Reader) (h Head, p *approval.P, m *Manifest, err error) {
+	if h, err = ReadHead(r); err != nil {
+		return h, nil, nil, err
+	}
+	if p, err = approval.ParseP(h.P); err != nil {
+		return h, nil, nil, fmt.Errorf("export: its approval: %w", err)
+	}
+	if p.Name != Op || p.Bound["manifest"] != h.Digest() {
+		return h, nil, nil, fmt.Errorf("export: its approval, of %s, isn't of this manifest", p.Name)
+	}
+	m, err = Parse(h.Manifest)
+	return h, p, m, err
 }
 
 // Manifest is what an export holds. The box writes it once it has all copies, before the human signs.

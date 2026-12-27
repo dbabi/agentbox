@@ -1,4 +1,4 @@
-// Package export is the file of `agentbox export` (ARCHITECTURE.md §12, #117), as the box writes it and `agentbox import` reads it.
+// Package export is the file of `agentbox export` (ARCHITECTURE.md §3.2, #117), as the box writes it and `agentbox import` reads it.
 //
 // The file is encrypted to an RSA public key as `agentbox recovery keygen` makes them (seal.go). Inside is the box.export that an
 // approver signed, with the signature, then the manifest whose SHA-256 it binds, then the parts in the manifest's order (manifest.go).

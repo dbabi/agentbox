@@ -6,6 +6,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"agentbox/internal/approval"
 )
 
 func part(name string, size int) Part {
@@ -176,3 +178,54 @@ func (e errReader) Read([]byte) (int, error) { return 0, e.err }
 type failing struct{ err error }
 
 func (f failing) Write([]byte) (int, error) { return 0, f.err }
+
+// #117: the approval in a file must be one of a box.export that binds the very manifest that stands there.
+func TestRead(t *testing.T) {
+	m := whole()
+	manifest, err := m.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := strings.Repeat("4", 64)
+	read := func(name, binds string, args map[string]any, manifest []byte) (*Manifest, error) {
+		t.Helper()
+		p := approval.P{Name: name, Args: args, Bound: map[string]any{"recoveryPub": hash, "manifest": binds, "agents": int64(2), "bytes": m.Bytes()},
+			Chain: []string{"human:boxadmin"}, TaintEpochs: map[string]int64{}, FloorVersion: "0.6.0", PolicyDigest: hash, UpdatePolicyDigest: hash,
+			AuditHead: approval.Head{Segment: 1, Seq: 7, Hash: hash}, Nonce: hash[:32], ExpiresAt: 1_800_000_900_000}
+		if name != Op {
+			p.Bound = map[string]any{}
+		}
+		b, err := p.Canonical()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var file bytes.Buffer
+		if err := WriteHead(&file, Head{P: b, Sig: []byte("sig"), Manifest: manifest}); err != nil {
+			t.Fatal(err)
+		}
+		h, got, m, err := Read(&file)
+		if err == nil && (string(h.Sig) != "sig" || got.Bound["manifest"] != h.Digest()) {
+			t.Errorf("the head %q, and the approval binds %v", h.Sig, got.Bound)
+		}
+		return m, err
+	}
+	pub := map[string]any{"recoveryPub": hash}
+	if got, err := read(Op, digest(manifest), pub, manifest); err != nil || got.Bytes() != m.Bytes() {
+		t.Errorf("a whole one: %v", err)
+	}
+	if _, err := read(Op, digest(manifest), pub, bytes.Replace(manifest, []byte("0.2.0"), []byte("0.2.1"), 1)); err == nil || !strings.Contains(err.Error(), "isn't of this manifest") {
+		t.Errorf("another manifest than the approved one: %v", err)
+	}
+	if _, err := read("approver.remove", "", map[string]any{"name": "alice"}, manifest); err == nil || !strings.Contains(err.Error(), "of approver.remove, isn't") {
+		t.Errorf("another op's approval: %v", err)
+	}
+	if _, err := read(Op, digest([]byte("{}")), pub, []byte("{}")); err == nil || !strings.Contains(err.Error(), "format 0") {
+		t.Errorf("an approved manifest that says nothing: %v", err)
+	}
+	if _, _, _, err := Read(strings.NewReader("\x00\x00\x00\x02{}\x00\x00\x00\x00\x00\x00\x00\x00")); err == nil || !strings.Contains(err.Error(), "its approval") {
+		t.Errorf("no approval: %v", err)
+	}
+	if _, _, _, err := Read(strings.NewReader("\x00\x00")); err == nil || !strings.Contains(err.Error(), "too early") {
+		t.Errorf("a cut file: %v", err)
+	}
+}
