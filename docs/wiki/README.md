@@ -11,7 +11,7 @@ In the design, each task runs in a disposable container with no network and no c
 Anything that touches the host, secrets, the network, other agents or shared memory goes through typed operations.
 Policy checks each operation, and an audit log records it.
 Risky operations wait for a human to sign them.
-Most of the agent layer is built: the firewall, the audit log, the root daemon's resolver, the checks for agent requests, agent accounts, the task containers, the brokers, policy and signed approvals. Of the agent bus, a task can send work to another agent, but no box has run that yet. Of shared memory, an agent can keep notes for its later tasks, and you decide about the ones in quarantine, but a box has run only the storing so far.
+Most of the agent layer is built: the firewall, the audit log, the root daemon's resolver, the checks for agent requests, agent accounts, the task containers, the brokers, policy and signed approvals. Of the agent bus, a task can send work to another agent, but no box has run that yet. Of shared memory, an agent can keep notes for its later tasks, and you decide about the ones in quarantine, but the box tests cover only the storing so far.
 
 Today agentbox is an installer, an OS layer, those host services, sealed task containers, three brokers, and policy with signed approvals.
 A task reaches the internet only through the egress proxy, a model only through the LLM keys broker, and GitHub only through the git service.

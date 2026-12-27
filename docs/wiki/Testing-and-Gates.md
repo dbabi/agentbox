@@ -1334,6 +1334,16 @@ So these gates prove auditd's half. Of rootd's half, the review is built (#165).
 
 agentboxd's database (#950) has checks in three older gates too: `m4-tasks`, `m5-gocache` and `w3-quota-ntfy`.
 
+A person's [decisions about facts](Approvals.md#review-the-facts-in-shared-memory) (#958) ran once by hand on a fresh install, on an amd64 VM with UEFI and Secure Boot. All 39 checks passed:
+
+- The two commands released, rejected and purged facts, and a released tainted fact tainted the task that asked for it.
+- agentboxd was killed in the middle of a purge, and ended that purge after its restart.
+- rootd was killed twice. A release that agentboxd had done already counted as done. A purge that hadn't reached agentboxd counted as failed, and the fact was still there.
+- After each purge, no file under `/var/lib/agentbox` or `/var/log` and no journal had the text.
+- With 117 MiB of facts, a purge took under 3 seconds, and agentboxd stayed under its memory limit.
+
+The suite `m8-memory` will do that, and it comes with #965.
+
 ### Rules for these gates
 
 - Three scripts come with the issues that build them: `hack/clear-gate.sh` (suite `m8-clear`, #910), `hack/bus-gate.sh` (`m8-bus`, #962) and `hack/memory-gate.sh` (`m8-memory`, #965). Each will run on a fresh install: arm64, UEFI, encryption `none`.
