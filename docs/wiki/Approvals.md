@@ -221,8 +221,9 @@ Then run the review again. If you read the last one less than 24 hours ago, the 
 
 **Disk space.** The box keeps the snapshot of your last clear, to compare the next review with. So a file that a task deletes still takes its disk space until your next clear.
 
-**Two limits:**
+**Three limits:**
 
+- A task can run between your review and your signature, and read untrusted content. If it changes no file, the clear runs and ends that taint too. None of that content is left then: the workspace is the one that you reviewed, and the Go module cache is empty.
 - A branch stays tainted. A task that pushes to a repo with a branch of a tainted task gets tainted again, and its workspace with it. So have a task delete such a branch before the review. The name stays marked too: push the next work under a new one (issue #959).
 - The review says that a repo's list of staged files changed, but not what is on it. So have the first task after a clear run `git reset` before it commits (issue #964).
 

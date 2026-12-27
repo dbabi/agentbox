@@ -2004,6 +2004,7 @@ func TestReviewCleansUp(t *testing.T) {
 // moves none of the page's numbers, and yet no page says that nothing did.
 func TestReviewReadBeforePlain(t *testing.T) {
 	r := newClearRig(t)
+	r.clocked() // a wall clock that steps back between the two reviews gives the whole page
 	id, _ := r.waits(t)
 	was := r.loaded(t, id).bound
 	moveTo(t, r.s.db, id, "refused")
@@ -2046,6 +2047,7 @@ func TestReviewReadBeforeNewest(t *testing.T) {
 // limits beside the page, the page comes without it.
 func TestReviewReadBeforeHostile(t *testing.T) {
 	r := newClearRig(t)
+	r.clocked() // a wall clock that steps back between the two reviews gives the whole page
 	id, _ := r.waits(t)
 	moveTo(t, r.s.db, id, "refused")
 	const hostile = "\x1b[2J\u009b\u202e\u200b\u2028"

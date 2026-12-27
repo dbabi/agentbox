@@ -1345,11 +1345,11 @@ caffeinate -i hack/gocache-gate.sh install clear
 
 `m7-workspace` also has a part after a clear ([Milestone 7 gates](#what-the-milestone-7-gates-prove)).
 
-These three passed on 2026-12-27, each on a fresh `none`-mode install, amd64 UEFI, Secure Boot on, under KVM on a GitHub runner. Their parts for a clear haven't run on arm64 yet. The 65 checks of the install step are not in these counts:
+These three passed on 2026-12-27 at `8ea0d9c` (`gates` run 52103625390), each on a fresh `none`-mode install, amd64 UEFI, Secure Boot on, under KVM on a GitHub runner. Their parts for a clear haven't run on arm64 yet. The 63 checks of the install step are not in these counts:
 
-- `m8-clear`: 122 PASS, 0 FAIL (`gates` run 52082107352 at `931f587`).
-- `m5-gocache` with its stage `clear`: 129 PASS, 0 FAIL (run 52075301881 at `ace9fda`).
-- `m7-workspace`: 50 PASS, 0 FAIL (run 52082107352 at `931f587`).
+- `m8-clear`: 123 PASS, 0 FAIL.
+- `m5-gocache` with its stage `clear`: 129 PASS, 0 FAIL.
+- `m7-workspace`: 50 PASS, 0 FAIL.
 
 Five gates of older milestones check other parts on a box:
 
