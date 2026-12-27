@@ -39,7 +39,7 @@ Two words mark the state of each part:
 At the time of writing (2026-12-24), milestones 1 to 4 of 9 are built, and their tests passed in VMs.
 Milestone 5, the brokers, is in progress: the egress proxy with its Go module cache, the LLM keys broker and the git service are built, and their VM tests passed against stand-ins. Its 24-hour fuzz run passed. The runs with a real API key, a real GitHub token and the real Go module proxy need the owner (issues #336 and #309). The proxy has fetched from the real npm and PyPI registries on a test box.
 Milestone 6, policy and signed approvals, is in progress: it is built, and its VM tests passed against stand-ins for Tailscale and the phone. Its parsers passed their 24-hour fuzz run. The runs with a real tailnet, phones and a hardware security key need the owner (issue #661).
-Milestone 7, apps and OS updates by agents, is in progress: its first parts are built. An agent can deploy an app, which runs in a pod with no network. It reaches the internet only through the egress proxy, and only the hosts its approved deploy lists. With your signature it is served on your tailnet, which has run against a stand-in for Tailscale only. An agent reads its app's logs, and can ask you to roll the app back or remove it. You or an agent can ask to change packages, to enable or disable a unit, or to roll back to an older generation. Once you sign that, the box tries it in one boot. With a policy that you signed, the box also updates its own packages at night. Each box also builds the image its tasks run in, with Claude Code, Codex and opencode.
+Milestone 7, apps and OS updates by agents, is in progress: it is built, and all its VM tests but one (issue #878) passed against stand-ins for Tailscale, GitHub and the LLM vendors. Its parsers passed their 24-hour fuzz run. The runs with an app on a real tailnet and with a new boot loader on a real PC need the owner (issue #1039). An agent can deploy an app, which runs in a pod with no network. It reaches the internet only through the egress proxy, and only the hosts its approved deploy lists. With your signature it is served on your tailnet, which has run against a stand-in for Tailscale only. An agent reads its app's logs, and can ask you to roll the app back or remove it. You or an agent can ask to change packages, to enable or disable a unit, or to roll back to an older generation. Once you sign that, the box tries it in one boot. With a policy that you signed, the box also updates its own packages at night. Each box also builds the image its tasks run in, with Claude Code, Codex and opencode.
 The real-hardware test has not run yet.
 
 Built:
@@ -64,6 +64,9 @@ Built:
 - The egress proxy (milestone 5). It carries a task's HTTPS to the hosts on its agent's allowlist, holds no secrets, and dials only the addresses rootd checked.
 - The LLM keys broker (milestone 5). It holds the API keys, encrypted on disk, and checks every model request against a closed list of fields and the agent's budget.
 - The git service (milestone 5). It hosts each agent's git repos on the box and holds the GitHub token. Each write to GitHub waits for your signature. [Git and GitHub](Git-and-GitHub.md) explains it.
+- Apps (milestone 7). An agent deploys an app from its workspace once you sign. The box builds it offline and runs it in a pod of its own with no network. It reaches only the hosts that its approved deploy lists. [Architecture](Architecture.md#apps) explains it.
+- OS changes by agents, and nightly updates (milestone 7). An agent asks for packages, for a unit to be enabled or disabled, or for a rollback, and you sign. With a policy that you sign once, the box updates itself at night. [Generations and Updates](Generations-and-Updates.md) explains both.
+- Local models (milestone 7). A small model on the box answers tasks through the keys broker. A second instance of it, decide, can turn a risky request into one that needs your signature.
 - Policy and signed approvals (milestone 6). Cedar policies decide each request. A request that needs you, an ask, waits for your SSH signature, which `agentbox approve` makes on your laptop, and the box runs exactly what you signed. A phone passkey can approve reversible requests. You also [review a tainted workspace](Approvals.md#review-a-tainted-workspace) and clear it with a signature (milestone 8). [Approvals](Approvals.md) explains it.
 
 Not built yet:
@@ -75,7 +78,7 @@ Not built yet:
 Where it has run: QEMU VMs on an Apple Silicon Mac, and under KVM on GitHub's amd64 Linux runners.
 Every gate ran on an amd64 UEFI VM with Secure Boot on. One check of the audit log fails there, because the runner's disk is slow ([#878](https://github.com/dbabi/agentbox/issues/878)).
 Most gates also ran on an arm64 UEFI VM with Secure Boot on, and some on an amd64 legacy BIOS VM.
-The milestone 2 to 6 gates ran in `none` mode only, except the keys broker's, which also ran in `tpm2` mode.
+The milestone 2 to 7 gates ran in `none` mode only, except the keys broker's and the rollback's, which also ran in `tpm2` mode.
 No real machine has run agentbox yet.
 
 ## Pages
@@ -94,7 +97,7 @@ No real machine has run agentbox yet.
 | [Git and GitHub](Git-and-GitHub.md) | How agents use git: their repos on the box, GitHub access, approvals, taint and the canary. | Built, not yet run against GitHub itself |
 | [Phone](Phone.md) | Alerts and approvals on your phone over Tailscale: `agentbox phone setup`, the check of the Tailscale serve config, the alert when a task ends, passkeys and the approval page. | Built, not yet run on a real tailnet or phone |
 | [Security Model](Security-Model.md) | The threat model: what agentbox defends against, trust boundaries, accepted risks, and how to report a vulnerability. | Mostly built |
-| [Roadmap](Roadmap.md) | The milestones in order, with the state of each. | Milestones 1 to 4 built; milestones 5, 6 and 7 in progress |
+| [Roadmap](Roadmap.md) | The milestones in order, with the state of each. | Milestones 1 to 4 built; milestones 5 to 8 in progress |
 | [Testing and Gates](Testing-and-Gates.md) | Unit tests, fuzz tests, the VM gates (milestones 1-7), power-cut tests, what each gate proves, and the results. | Built |
 | [Contributing](Contributing.md) | Dev setup, repo layout, code style, tests and commit style. | n/a |
 
