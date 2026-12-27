@@ -718,6 +718,26 @@ func TestCompare(t *testing.T) {
 	}
 }
 
+// #35: only a package that comes from elsewhere is odd without a hash.
+func TestNeedsHash(t *testing.T) {
+	for _, c := range []struct {
+		eco, version string
+		want         bool
+	}{
+		{"go", "v1.0.0", true}, {"go", "v1.0.0 => example.com/fork v1.0.1", true}, {"go", "=> example.com/fork v1.0.1", true},
+		{"go", "v1.0.0 => ../fork", false}, {"go", "=> ./fork", false}, {"go", "v1.0.0 => /fork", false},
+		{"npm", "1.0.0", true}, {"npm", "", true}, {"npm", "1.0.0 => https://e.example/a.tgz", true}, {"npm", "=> git+ssh://git@github.com/x/a.git#0123", true},
+		{"npm", "=> file:lib", false}, {"npm", "1.0.0 => file:lib", false}, {"npm", "=> file:a.tgz", true}, {"npm", "1.0.0 => file:a.tar.gz", true},
+		{"npm", "1.0.0 => bundled", false}, {"npm", "=> bundled", false}, {"npm", "=> bundled for node_modules/a", true}, {"npm", "1.0.0 => file:bundled.tgz", true},
+		{"npm", "=> file:lib for node_modules/a", false}, {"npm", "=> file:a.tgz for node_modules/a", true}, {"npm", "=> file:x for y.tgz", true}, {"npm", "=> * for node_modules/a", true},
+		{"python", "1.0", false}, {"python", "3.14.4 => /usr/bin", false},
+	} {
+		if got := NeedsHash(Pin{Eco: c.eco, Name: "a", Version: c.version}); got != c.want {
+			t.Errorf("%s, %q: %v", c.eco, c.version, got)
+		}
+	}
+}
+
 // TestNoFileAccess: the readers see bytes and nothing else. So the package doesn't import what opens a file or a
 // connection, or another package of agentbox, which could (#952).
 func TestNoFileAccess(t *testing.T) {

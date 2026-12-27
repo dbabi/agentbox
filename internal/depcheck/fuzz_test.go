@@ -161,7 +161,7 @@ func modfiles(t *testing.T, name string, b []byte, ps []Pin) {
 }
 
 // FuzzLockfile reads a go.mod, a go.work, a package.json or an npm lockfile twice and wants one answer. That of the first
-// two is modfile's.
+// two is modfile's. NPMRest reads every npm lockfile that has pins, but for one with a long path below a link (#35).
 func FuzzLockfile(f *testing.F) {
 	kinds := []kind{{"go.mod", "go", GoMod}, {"go.work", "go", GoWork}, {"package.json", "npm", PackageJSON}, {"package-lock.json", "npm", NPMLock}}
 	add(f, kinds, []seed{
@@ -195,6 +195,13 @@ func FuzzLockfile(f *testing.F) {
 			turns(t, ps)
 			if k.eco == "go" && len(b) < 1<<16 { // modfile can take gigabytes for a large file with comments
 				modfiles(t, k.name, b, ps)
+			}
+			if k.name == "package-lock.json" {
+				rest, err := NPMRest(b)
+				again, err2 := NPMRest(b)
+				if !reflect.DeepEqual(rest, again) || !reflect.DeepEqual(err, err2) || err != nil && !bytes.Contains(b, []byte("file:")) {
+					t.Fatalf("beside the pins: %v %v and %v %v", rest, err, again, err2)
+				}
 			}
 		}
 	})

@@ -154,6 +154,106 @@ func (l *list) npmLock(b []byte) error {
 	return t.addRequests()
 }
 
+// NPMRest is what a lockfile that NPMLock takes says beside its pins: texts by the folder of the package that says one, and by the
+// name that it is about, "" for none. npm goes by some of them. A bundleDependencies decides what it fetches, and a range that no
+// longer fits its entry makes "npm install" take another version. So a change of one that no changed pin explains is one to look at.
+// Left out is what a pin has, who needs a package, and what is only for people: an install changes those of others too.
+func NPMRest(b []byte) (map[[2]string]string, error) {
+	var in npmEntry
+	if err := unmarshal(b, &in); err != nil {
+		return nil, err
+	}
+	r := npmRest{}
+	if in["packages"] != nil {
+		var packages map[string]npmEntry
+		if err := unmarshal(in.take("packages"), &packages); err != nil {
+			return nil, err
+		}
+		for folder, e := range packages {
+			if err := r.entry(folder, e); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := r.nested("", in.take("dependencies")); err != nil {
+		return nil, err
+	}
+	return r, r.entry("", in)
+}
+
+type (
+	npmEntry map[string]jsontext.Value
+	npmRest  map[[2]string]string
+)
+
+// take removes a value from e. Each one is a copy, and those of nested entries hold one another's text: kept until the innermost is
+// read, they would take up to 1 GB.
+func (e npmEntry) take(key string) jsontext.Value {
+	v := e[key]
+	delete(e, key)
+	return v
+}
+
+func (r npmRest) put(folder, name, key string, v jsontext.Value) error {
+	if err := v.Canonicalize(); err != nil {
+		return &Error{Reason: syntax}
+	}
+	r[[2]string{folder, name}] += key + " " + string(v) + "\n"
+	return nil
+}
+
+// entry adds the entry of the package in a folder.
+func (r npmRest) entry(folder string, e npmEntry) error {
+	for _, key := range slices.Sorted(maps.Keys(e)) {
+		names := npmEntry{}
+		switch key {
+		case "name", "version", "resolved", "integrity", "link", "dev", "optional", "devOptional", "peer", "extraneous",
+			"license", "funding", "deprecated", "engines":
+			continue
+		case "dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta", "requires":
+			if e[key].Kind() == '{' {
+				if err := unmarshal(e[key], &names); err != nil {
+					return err
+				}
+				break
+			}
+			fallthrough
+		default:
+			names[""] = e[key]
+		}
+		for name, v := range names {
+			if err := r.put(folder, name, key, v); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// nested adds the entries of a dependencies of version 1 or 2, and those nested in them.
+func (r npmRest) nested(folder string, deps jsontext.Value) error {
+	if deps == nil {
+		return nil
+	}
+	var entries map[string]npmEntry
+	if err := unmarshal(deps, &entries); err != nil {
+		return err
+	}
+	for name, e := range entries {
+		at := path.Join(folder, "node_modules", name)
+		if len(at) > maxText {
+			return &Error{Reason: syntax} // NPMLock takes such a one only below a link
+		}
+		if err := r.nested(at, e.take("dependencies")); err != nil {
+			return err
+		}
+		if err := r.entry(at, e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // npmTree is a lockfile's packages, and the pins so far by the hash of their folder, in lower case from its first
 // node_modules on. The paths themselves could take 200 MB.
 type npmTree struct {
