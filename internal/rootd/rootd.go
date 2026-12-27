@@ -169,7 +169,7 @@ func OpenDB(path string) (*sql.DB, error) {
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, attach.LoginSchema, alertSchema,
 		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema, cas.Schema,
-		onfailureSchema, fileSchema, appServeSchema, imageSchema, cliSchema, benchSchema, updatePolicySchema, nightlySchema, kernelSchema, importSchema} {
+		onfailureSchema, fileSchema, appServeSchema, imageSchema, cliSchema, benchSchema, updatePolicySchema, nightlySchema, kernelSchema, importSchema, cleanupSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -351,10 +351,10 @@ func Run(cfg Config) error {
 		go ob.run(ctx, alertRetry)
 		cfg.Alert, cfg.AlertClick = ob.queue, ob.queueClick
 	}
-	da := newDenyAudit(func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) })
+	da := newDenyAudit(func(r map[string]any) error { return auditSend(cfg.AuditSocket, r, nil) })
 	go da.Run(ctx)
 	// the floor's DENY records of live tasks (§9, #349): one group per task, with no period, which task.stop flushes
-	dt := &audit.Coalescer{Send: func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) }}
+	dt := &audit.Coalescer{Send: func(r map[string]any) error { return auditSend(cfg.AuditSocket, r, nil) }}
 	go dt.Run(ctx)
 	svc := &resolve.Service{
 		DB: db, Dir: cfg.EgressDir, Resolver: resolve.Varlink{Path: resolve.ResolvedSocket},
@@ -386,8 +386,7 @@ func Run(cfg Config) error {
 	}
 	s := &server{cfg: cfg, db: db, svc: svc, seal: &audit.Files{Dir: cfg.AuditDir, UID: int(auid), GID: int(agid), Crash: cfg.SealCrash},
 		rdb:      rdb,
-		audit:    func(r map[string]any) error { return auditSend(cfg.AuditSocket, r) },
-		denyHour: da, denyTask: dt,
+		denyHour: da, denyTask: dt, removed: make(chan struct{}, 1),
 		store: accounts.EnsureStore, storeApp: accounts.EnsureAppStore, nested: nestedIn,
 		applyOS:      func() error { _, err := quota.Run("systemctl", "start", accounts.Unit); return err },
 		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh, qcounting: quota.Counting, qparent: quota.ParentUse, qowned: quota.CheckOwned,
@@ -395,6 +394,7 @@ func Run(cfg Config) error {
 		limitCache:  quota.LimitSubvol, limitCAS: quota.LimitCAS,
 		bench: benchState{dir: filepath.Join(gens.StateDir, "workbench"), build: build.RunUnit, room: quota.AgentRoom,
 			parse: devcontainerUnit(task.ControlDir)}}
+	s.audit = func(r map[string]any) error { return auditSend(cfg.AuditSocket, r, s.slowDisk) }
 	s.recreateCache = s.recreateCacheStore
 	s.cas = &cas.Store{DB: db, Dir: gens.CASDir, Budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) },
 		Space: quota.Space, Fenced: s.fenced.Load, Full: s.casFull}
@@ -475,6 +475,7 @@ func Run(cfg Config) error {
 	go s.imageLoops(ctx)           // the listed bases with no archive, at once and hourly (#173), and the task image (#757)
 	go s.modelLoop(ctx)            // the pinned local LLM model, and decide's socket and speed: ALERT model_missing, decide_off, decide_slow (#287, #31, #983)
 	go s.sweepAside()              // the trees whose removal an earlier rootd did not finish, however large
+	go s.cleanupLoop(ctx)          // what agentbox-git and agentboxd still have of a removed agent (#1014)
 	go s.watchKernel()             // the kernel floor's alerts: a boot no agent may run on, a kernel or lists too old (#116)
 	s.refresh(ctx)                 // ntfy_dst at start, then on the timer
 	s.agentMu.Lock()
@@ -566,7 +567,8 @@ type server struct {
 	seal     audit.Sealer
 	super    []byte // the page that holdSuper keeps in memory
 	// audit sends one record to auditd's rootd producer socket and returns nil only on its ACK (auditSend)
-	audit func(map[string]any) error
+	audit    func(map[string]any) error
+	slowTold atomic.Bool // slowDisk's alert is queued, or on its way there
 	// the DENY records (§9): denyHour, the resolver's and those of denials that name no live task, ends its groups
 	// hourly; denyTask holds one group per live task until task.stop flushes it (#349). nil: no records (tests).
 	denyHour, denyTask *audit.Coalescer
@@ -586,6 +588,7 @@ type server struct {
 	agentMu sync.Mutex // one agent.add, agent.remove, budget.set or cache.purge at a time, and the day shares each writes
 	// agentOpMu is taken before agentMu: one agent.add or agent.remove at a time also while stopRemoved lets go of agentMu
 	agentOpMu sync.Mutex
+	removed   chan struct{} // cap 1: agent.remove tells cleanupLoop; nil: no loop (tests)
 
 	store func(accounts.Agent, uint64) error
 	// storeApp makes an app's stores in its owner's 1/N (accounts.EnsureAppStore, #746); nil: none (tests)
@@ -759,8 +762,10 @@ func auditQuery(sock string, rec map[string]any) (*auditReply, error) {
 	return &rep, json.Unmarshal(line, &rep)
 }
 
-// auditSend writes one record on auditd's rootd producer socket and waits for the reply: nil only on an ACK.
-func auditSend(sock string, rec map[string]any) error {
+// auditSend writes one record on auditd's rootd producer socket and waits for the reply: nil only on an ACK. slow, unless
+// it is nil, gets the time the disk took for the record if auditd says that was long: on a goroutine of its own, since
+// the alert it raises is a record too.
+func auditSend(sock string, rec map[string]any, slow func(ms int64)) error {
 	c, err := net.DialTimeout("unix", sock, 2*time.Second)
 	if err != nil {
 		return err
@@ -778,6 +783,9 @@ func auditSend(sock string, rec map[string]any) error {
 	}
 	if !rep.OK {
 		return &auditNACK{code: rep.Code, detail: rep.Detail, moved: rep.Moved}
+	}
+	if rep.SlowMs > 0 && slow != nil {
+		go slow(rep.SlowMs)
 	}
 	return nil
 }
@@ -1075,11 +1083,15 @@ func (s *server) admin(r request, p peer) reply {
 	case "status":
 		// agentbox status's sections (#736): the release this rootd runs and its registry digest, the laptop CLI's check,
 		// the triage agent (#755), the OS lock (#29), the kernel (#116), the task image (#757), the agent CLIs' floors (#122),
-		// the local LLM's model and instances (#287), decide's socket (#31), and each agent's taint (#951)
+		// the local LLM's model and instances (#287), decide's socket (#31), each agent's taint (#951), and the removed agents
+		// that aren't cleaned up after yet (#1014)
 		rep := reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}, "onfailure": s.onfailureStatus(),
 			"os": s.osStatus(), "kernel": s.kernelStatus(), "image": s.imageStatus(), "clis": s.cliStatus(), "model": s.modelStatus(), "decide": s.decideStatus()}
 		if t := s.taintStatus(); t != nil {
 			rep["taint"] = t
+		}
+		if c := s.cleanupStatus(); c != nil {
+			rep["cleanup"] = c
 		}
 		return rep
 	case "unit.failed":

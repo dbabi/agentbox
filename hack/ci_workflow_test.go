@@ -411,7 +411,7 @@ func TestReviewWorkflow(t *testing.T) {
 	}
 	for _, want := range []string{
 		"          sudo mount -o loop \"$RUNNER_TEMP/review.img\" /mnt/review\n",
-		` go test -exec 'sudo env TMPDIR=/mnt/review' -count=1 -v -run '^(TestReviewTable|TestReviewBounds)$' ./internal/rootd/ > review-root.log 2>&1 || { cat review-root.log; exit 1; }` + "\n",
+		` go test -exec 'sudo env TMPDIR=/mnt/review' -count=1 -timeout 30m -v -run '^(TestReviewTable|TestReviewBounds)$' ./internal/rootd/ > review-root.log 2>&1 || { cat review-root.log; exit 1; }` + "\n",
 		"          for t in TestReviewTable TestReviewBounds; do\n            grep -q -- \"--- PASS: $t \" review-root.log || {",
 	} {
 		if !strings.Contains(string(ci), want) {

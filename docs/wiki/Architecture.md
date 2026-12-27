@@ -360,8 +360,11 @@ Each service runs as its own Linux user, with only the access it needs.
   The new agent also starts with none of the old agent's model spend for the day or GitHub reads for the hour.
   The old agent's asks and quotes of the last 24 hours don't count for it either.
   The old agent's spend still counts toward the box's daily cap.
+- The removal can end with an error though the account is gone: a task of the agent didn't stop, the git service couldn't move the repos, or the agent's [facts](#shared-memory) couldn't be deleted.
+  The box then keeps trying on its own: first after a minute, then less and less often.
+  Until it works, `agentbox status` has a `cleanup` part. It names the agent and says what isn't confirmed yet: the move of its repos, the deletion of its facts, or both.
 - `agentbox agent add` deletes an allowlist or private module paths that a removed agent of the same name left, so write an agent's own allowlist after you add it.
-  It is refused while the git service can't move a removed agent's repos aside, or that agent's work can't be ended.
+  It is refused while the git service can't move a removed agent's repos aside, or that agent's work can't be ended or its facts deleted.
 
 ### One container per task
 
@@ -1503,7 +1506,7 @@ Procedural memory is one text, which only a human sets. Each task and each sessi
   It deletes nothing in its first day. It also waits a day if its clock went back, or if more than two days passed since the last cleanup.
 - When you remove an agent, the facts in its scope go too. What it wrote to a project stays.
   A new agent with the same name starts with an empty scope.
-  If agentboxd can't delete them at that moment, they stay until you add an agent with that name (issue #1014).
+  If agentboxd can't delete them at that moment, the box keeps trying on its own.
 
 ### Where the facts are
 
@@ -1532,6 +1535,7 @@ Procedural memory is one text, which only a human sets. Each task and each sessi
   Order comes from the sequence, never from the clock.
 - Every effect follows one order: INTENT, acknowledgement, effect, RESULT, acknowledgement.
   auditd acknowledges a record only after it is on disk.
+  A disk that is busy with other data holds the record up, so the box limits how much data can wait for it ([A slow disk](#a-slow-disk)).
 - If auditd is down, no effect runs and no tainted data is delivered.
   The exceptions only remove capability: `task.stop`, and the stop of a session that outlived a rootd restart, which rootd's start and `agentbox attach rescan` run.
 - Each field has an audit class.
@@ -1581,6 +1585,33 @@ On a full disk, ntfy can send an alert to a connected phone, but not store it fo
 The queue lives in `rootd.db`, so an alert survives a restart of ntfy or rootd. It holds at most 256 alerts. In a full queue, a new alert takes the place of one that was already sent, but never of a canary or firewall alert.
 When a task ends, rootd sends one alert too, at most 6 an hour by default, once you have set up a phone ([Phone](Phone.md#an-alert-when-a-task-ends)).
 
+### A slow disk
+
+**Status:** Built (milestone 7).
+
+No action runs before its audit record is on the disk, and a record waits behind the data that is on its way there.
+By default Linux lets one program put hundreds of megabytes there, and a record then takes seconds.
+
+- On the box, about 32 MiB of unwritten data can wait for the disk, for all programs together.
+  It is less while programs fill the memory.
+  systemd sets that limit at each boot, from `/usr/lib/tmpfiles.d/agentbox-disk.conf`.
+- An agent that writes alone on the box keeps the disk's speed.
+  But no large write ends before the disk has most of it, since memory no longer hides the disk's speed.
+- A line can reach the system log up to about 2.5 seconds late while a program writes as fast as it can.
+  `sudo journalctl --sync` waits until every line is there. No audit record goes through the system log.
+- When a record takes 2 seconds or more, the box sends an alert called `agentbox: slow disk`, once after each boot, and the audit log gets an `ALERT` with the reason `slow_disk`.
+  An action whose record takes 5 seconds is refused.
+
+Some disks stay slow while an agent writes a lot:
+
+- A disk that writes less than about 40 MB a second, such as an SD card or a USB stick. Use an SSD.
+- A disk with a large write cache of its own, as many hard disks have.
+- A virtual machine's disk that goes through the memory of its host. Set the disk's cache mode to `none`, as in `cache=none` for QEMU.
+
+An agent can also slow any disk down on purpose, with more reads and writes at once than the disk can take.
+Its actions and those of the other agents then wait or are refused, and none runs without its record.
+Stopping a task never waits for the log.
+
 ## When things fail
 
 | Failure | What happens | Status |
@@ -1597,9 +1628,10 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 | Tang is down (`tpm2+tang`) | The disk can't unlock. The box reboots about every 8 minutes until Tang is back, or someone types the recovery key. | Built |
 | agentboxd is down | Running tasks keep running. A task's result still arrives once agentboxd is back: the task sends it again until a minute before its deadline. A task that ends with no result meanwhile is marked failed. | Built (milestones 4 and 8) |
 | agentboxd's database is damaged | agentboxd does not start, and until it does, no new task starts. `journalctl -u agentboxd` names the file. You [move it away by hand](#a-damaged-database-of-agentboxd). | Built (milestone 8) |
-| The file with the facts of [shared memory](#shared-memory) is damaged | No memory operation works. The removal of an agent ends with an error, though its account is gone, and no new agent can take its name. Everything else runs. `journalctl -u agentboxd` names the file. You [move it away by hand](#a-damaged-database-of-agentboxd). | Built (milestone 8) |
+| The file with the facts of [shared memory](#shared-memory) is damaged | No memory operation works. The removal of an agent ends with an error, though its account is gone, and no new agent can take its name. The box deletes the agent's facts on its own once the file works again. Everything else runs. `journalctl -u agentboxd` names the file. You [move it away by hand](#a-damaged-database-of-agentboxd). | Built (milestone 8) |
 | rootd is down | Operations fail closed. On restart, rootd reconciles every open operation with auditd before it listens again. | Built in part (milestones 5 and 6): rootd reconciles every operation that waited for a human, and those that need the git service after it listens. Admin operations that run at once, such as `egress remove`, are not reconciled yet. |
 | auditd is down | No effect runs, and no tainted read is delivered. A write to shared memory goes into quarantine. | Built for rootd, agentboxd and the brokers |
+| The disk is too slow for the audit log | Every action waits for its record, and rootd refuses one that waits 5 seconds. The box sends one alert after each boot ([A slow disk](#a-slow-disk)). | Built (milestone 7) |
 | `taint.db` is missing or empty beside the audit log | auditd does not start, because a new `taint.db` would clear every taint. So no effect runs until `taint.db` is restored together with its log. | Built |
 | The firewall check fails | No agent or app can start. | Built, with a stand-in agent unit |
 | The task image can't be built: no network, or an input whose bytes don't match its pin | Tasks run the image built before. With none, `task new` and `attach` are refused. rootd tries again, first after 5 minutes, and sends one alert for the release. `agentbox status` shows the error. | Built (milestone 7) |
@@ -1718,6 +1750,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/image`, `internal/image/{build,pull}`, `internal/secrets`, `internal/wsfs` | The image check before every `podman load`, the offline builds of the task image and of an agent's own, the pull of app bases by digest, the workspace credential scan, and the walker that every root-side reader of a workspace uses | Built (milestones 4 and 7) |
 | `internal/linediff` | The line diff that a file write's approval and a workspace review show | Built (milestones 7 and 8) |
 | `internal/gitdir` | The branches, `HEAD` and stash of a repo in a workspace, read without running git, for a workspace review | Built (milestone 8) |
+| `internal/depreport` | Which installed package each changed file belongs to, and the report of the changed packages that a workspace review makes | Built (milestone 8) |
 | `internal/devcontainer` | The reader of a repo's `devcontainer.json`: the keys it takes, and the report that rootd checks again | Built (milestone 7) |
 | `internal/applog` | What `app.logs` returns: an app's two logs as lines, with credentials, names and addresses replaced by fixed tokens | Built (milestone 7) |
 | `internal/proxy`, `internal/dial` | The egress proxy (CONNECT checks, taint or an app's record, and tunnels), and the pinned dialer the brokers share | Built (milestone 5; apps, milestone 7) |
@@ -1726,7 +1759,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/policy` | The Cedar policies: the default set, the box's custom forbids, the strict check, the digest and the evaluator | Built (milestone 6) |
 | `internal/procedural` | The [standing instructions](#standing-instructions): where the text is stored, and which texts are refused | Built (milestone 8) |
 | `internal/proxy/gocache`, `internal/taskrun/gomodfilter` | The Go module cache and its in-task filter | Built (milestone 5) |
-| `sysusers.d/`, `tmpfiles.d/` | The service users and the runtime directories | Built (milestones 2 and 3) |
+| `sysusers.d/`, `tmpfiles.d/` | The service users, the runtime directories and the limit on data that waits for the disk | Built (milestones 2, 3 and 7) |
 | `install/`, `systemd/` | The release's `install.sh` and its systemd units | Built |
 | `hack/` | The release builder, the ISO remaster script, the QEMU harness and the test gates | Built |
 | `internal/approvald` | The phone approval page, and the relay of its three calls to rootd | Built (milestone 6) |

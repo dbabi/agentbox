@@ -545,6 +545,43 @@ func TestAgentRetire(t *testing.T) {
 	}
 }
 
+// #1014: rootd sends agent.retire again when a call failed or gave no answer. The next call syncs what the one before it
+// moved. One that waits for the store holds off a later one, or it could run after that one's answer, when a new agent may
+// have the name.
+func TestAgentRetireAgain(t *testing.T) {
+	b := newHTTPBox(t)
+	orig := syncDir
+	t.Cleanup(func() { syncDir = orig })
+	var synced []string
+	fail := errors.New("too many open files")
+	syncDir = func(dir string) error { synced = append(synced, dir); return fail }
+	_, err := b.s.retire("claude", 1)
+	if _, serr := os.Stat(filepath.Join(b.s.Root, ".retired", "claude#1", "app.git", "HEAD")); !errors.Is(err, fail) || serr != nil {
+		t.Fatalf("a move that isn't synced: %v, %v", err, serr)
+	}
+	synced, fail = nil, nil
+	if moved, err := b.s.retire("claude", 1); err != nil || moved || !slices.Equal(synced, []string{b.s.Root, filepath.Join(b.s.Root, ".retired")}) {
+		t.Errorf("the call after it: moved %v, %v, synced %q", moved, err, synced)
+	}
+
+	tx, err := b.s.store.Begin() // on the store's one connection
+	if err != nil {
+		t.Fatal(err)
+	}
+	waits, done := b.s.store.Stats().WaitCount, make(chan error)
+	go func() { _, err := b.s.retire("claude", 1); done <- err }()
+	for b.s.store.Stats().WaitCount == waits {
+		time.Sleep(time.Millisecond)
+	}
+	if b.s.retireMu.TryLock() {
+		b.s.retireMu.Unlock()
+		t.Error("a later call can run before one that waits for the store")
+	}
+	if err := errors.Join(tx.Rollback(), <-done); err != nil {
+		t.Error(err)
+	}
+}
+
 // A ref listing carries ref names and tips, and a tainted task wrote those names (§6.3, §5.3's read rule): a clean task
 // of the same agent whose listing names a live tainted ref gets read taint for it before the first byte, as a fetch of
 // its objects does. Listings are a v0 info/refs, a v2 ls-refs under a prefix that covers the ref, and a push's
