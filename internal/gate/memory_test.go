@@ -298,12 +298,6 @@ func sum(s string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// noAudit has the gate reach auditd neither for a view nor for a record.
-func noAudit(s *Server) {
-	s.TaintGet = func(string) ([]byte, error) { return nil, errors.New("connect: connection refused") }
-	s.Audit = func(map[string]any) error { return fmt.Errorf("%w: connection refused", audit.ErrNotSent) }
-}
-
 // #34: a write is active only if its task is clean, the scope is the writer's own, Cedar says Run after the risk step, and
 // auditd took the INTENT at the epochs of the view. All else that is stored waits in quarantine. That costs no ask, and the
 // reply is the same bytes for every reason: also for an agent that doesn't exist. ROW13-5 and C-G8.1: the one new row has the
@@ -366,7 +360,7 @@ func TestMemoryWrite(t *testing.T) {
 				return send()
 			})
 			if c.intent == "auditd down" {
-				noAudit(r.s)
+				r.l.away.Store(true)
 			}
 			t0 := time.Now().UnixMilli()
 			reply := r.line(tk, "memory.write", map[string]any{"scope": c.scope, "title": title, "body": body})
@@ -1015,7 +1009,7 @@ func TestMemoryNoAudit(t *testing.T) {
 		}
 	}
 	works("before")
-	noAudit(r.s)
+	r.l.away.Store(true)
 	all("AUDIT_UNAVAILABLE gate")
 	kept, err := policy.Load([]byte(`@id("kept") forbid(principal, action == Agentbox::Action::"memory.forget", resource == Agentbox::MemoryScope::"agent/claude");`))
 	if err != nil {
@@ -1027,11 +1021,16 @@ func TestMemoryNoAudit(t *testing.T) {
 	if rep := r.do(t, tk, "memory.read", map[string]any{"scope": "agent/codex"}); said(rep) != "NOT_FOUND_OR_NOT_OWNED cedar" {
 		t.Errorf("another agent's scope: %s", said(rep))
 	}
-	r.l.serve(r.s)
+	r.l.away.Store(false)
 	works("after")
 
-	avail := r.l.Avail
-	r.l.Avail = func() (uint64, error) { return 0, nil }
+	disk := func(avail func() (uint64, error)) (was func() (uint64, error)) { // a record that nothing waits for may be on its way
+		r.l.down.Lock()
+		defer r.l.down.Unlock()
+		was, r.l.Avail = r.l.Avail, avail
+		return was
+	}
+	avail := disk(func() (uint64, error) { return 0, nil })
 	works("with a full disk")
 	if rep := r.do(t, tk, "memory.read", map[string]any{"scope": "project/site", "raise": true}); said(rep) != "AUDIT_UNAVAILABLE gate" {
 		t.Errorf("a read that taints, with a full disk: %s", said(rep))
@@ -1042,7 +1041,7 @@ func TestMemoryNoAudit(t *testing.T) {
 	if rep := r.write(t, tk, "agent/claude", "full", "b"); said(rep) != "MEMORY_QUARANTINED gate" {
 		t.Errorf("a write with a full disk: %s", said(rep))
 	}
-	r.l.Avail = avail
+	disk(avail)
 	if got := titles(t, r.do(t, tk, "memory.read", map[string]any{"scope": "project/site", "raise": true})); !slices.Equal(got, []string{"tainted"}) {
 		t.Errorf("a read that taints gives %v", got)
 	}
@@ -1500,13 +1499,13 @@ func TestMemoryLeaks(t *testing.T) {
 		}
 	}
 	mine = r.newest(t).ID
-	noAudit(r.s)
+	r.l.away.Store(true)
 	do(tk, "memory.write", text)
 	do(tk, "memory.read", map[string]any{"scope": "agent/claude", "query": "pelican"})
 	do(tk, "memory.forget", map[string]any{"factId": mine})
 	r.sql(t, `DROP TABLE facts`)
+	r.l.away.Store(false)
 	for op, args := range map[string]map[string]any{"memory.write": text, "memory.read": {"scope": "agent/claude", "query": "pelican"}, "memory.forget": {"factId": mine}} {
-		r.l.serve(r.s)
 		do(tk, op, args)
 	}
 	segs, err := filepath.Glob(filepath.Join(r.l.dir, "*"))
