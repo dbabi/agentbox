@@ -102,6 +102,7 @@ The tarball holds these entries:
 | `systemd/` | Every file that git tracks in the repo's `systemd/`: the services, sockets and timers |
 | `sysusers.d/agentbox.conf` | The users and groups that the services run as |
 | `tmpfiles.d/agentbox.conf` | The runtime and state directories that systemd creates at boot |
+| `tmpfiles.d/agentbox-disk.conf` | The limit on data that waits for the disk, which systemd sets at each boot |
 | `gen/` | The files generated from the [operation registry](Architecture.md#the-operation-registry), which rootd checks at start |
 | `seccomp/seccomp-task.json` | The seccomp profile for tasks |
 | `image/task/` | The build context of the task image, which each box builds after the install: the `Containerfile`, the pins of every input, and the policy files that the image holds |

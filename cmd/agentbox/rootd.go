@@ -66,7 +66,12 @@ func cmdRootd(args []string) error {
 	// os.plan's change protected packages, root's with now (#740) and one that an approver signs (#742), and nothing else;
 	// test VMs only
 	cfg.OSProtected = os.Getenv("AGENTBOX_TEST_OS_PROTECTED") == "1"
-	cfg.PadLog = os.Getenv("AGENTBOX_TEST_PAD_LOG") // hack/v53-gate.sh times every padded reply (C-G7); test VMs only
+	cfg.PadLog = os.Getenv("AGENTBOX_TEST_PAD_LOG")            // hack/v53-gate.sh times every padded reply (C-G7); test VMs only
+	if v := os.Getenv("AGENTBOX_TEST_COMMIT_DELAY"); v != "" { // hack/v53-gate.sh slowwriter: rootd.db as on a slow disk (#623); test VMs only
+		if cfg.CommitDelay, err = time.ParseDuration(v); err != nil || cfg.CommitDelay <= 0 || cfg.CommitDelay > time.Second {
+			return fmt.Errorf("rootd: AGENTBOX_TEST_COMMIT_DELAY %q is no time up to 1s, %w", v, rootd.ErrRefused)
+		}
+	}
 	cfg.Tasks = rootd.DefaultTaskConfig()
 	cfg.Tasks.NoLaunch = os.Getenv("AGENTBOX_TEST_NO_LAUNCH") == "1"  // a gate drives a task's sockets with no task behind them; test VMs only
 	cfg.Tasks.SnapshotHold = os.Getenv("AGENTBOX_TEST_SNAPSHOT_HOLD") // hack/workspace-gate.sh holds a snapshot in its lock (#30); test VMs only

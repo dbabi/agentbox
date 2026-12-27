@@ -43,7 +43,7 @@
 
 **Weeks 11–12 open, with the reason:**
 - The owner runs (#1039): an app on a real tailnet, an app as a Tailscale Service, and a new shim or GRUB on the old PC. Agents have no Tailscale account and no PC.
-- `m7-osplan-fill` didn't pass at `m7-rc1`: while an agent fills its disk, an audit record could take over a second (ARCH15-3, #878). The first fix also held up agents' own programs, so it came out again (#1030). #878 is open.
+- `m7-osplan-fill` didn't pass at `m7-rc1`: while an agent fills its disk, an audit record could take over a second (ARCH15-3, #878). The first fix also held up agents' own programs, so it came out again (#1030). It passes with the second fix, a limit on the unwritten data of all programs together. #878 stays open for a measurement on a real SATA disk.
 - Suites that need `pkgs.tailscale.com` have no arm64 run at this commit.
 - Claude Code, Codex and opencode ran in the box's own task image against stand-ins only. A real model needs your key or login (#336).
 - The nightly run's own 03:00 start never came by itself in a gate: the gates set the clock and start the maintenance.

@@ -634,6 +634,26 @@ func TestTaskDenials(t *testing.T) {
 	}
 }
 
+// #623: the gate's slow disk. Each commit takes that much longer, a task op's own and a denial's, and a read doesn't.
+func TestSlowCommits(t *testing.T) {
+	g := newGitRig(t)
+	const d = 300 * time.Millisecond
+	must(t, slowCommits(g.s.db, d))
+	took := func(f func()) time.Duration { at := time.Now(); f(); return time.Since(at) }
+	if n := took(func() {
+		_, err := g.s.db.Exec(`CREATE TABLE slow(x)`)
+		must(t, err)
+	}); n < d {
+		t.Errorf("a commit took %v, want %v or more", n, d)
+	}
+	if n := took(func() { g.op("app.status", map[string]any{"app": "nosuch"}) }); n < d {
+		t.Errorf("a miss took %v, want %v or more: its row's commit comes first", n, d)
+	}
+	if n := took(func() { g.s.db.QueryRow(`SELECT count(*) FROM task_denials`).Scan(new(int)) }); n >= d {
+		t.Errorf("a read took %v, want less than a commit's %v", n, d)
+	}
+}
+
 // #623: the task_denials rows of the denials that wait for the one writer are committed together, since with a commit for
 // each a slow disk falls behind the misses of 50 tasks. Each reply still leaves after its own row's commit, a denial that
 // comes during one waits for the next, and a row that fails drops no other's.
