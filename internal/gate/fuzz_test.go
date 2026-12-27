@@ -520,13 +520,29 @@ func FuzzSmallGrammars(f *testing.F) {
 	f.Fuzz(func(t *testing.T, text string) { check(t, text) })
 }
 
-// FuzzControl is rootd's line on svc-gate.sock: nothing but a well-formed register, revoke, list, agent.retire or
-// task.result succeeds.
+// FuzzControl is rootd's line on svc-gate.sock: nothing but a well-formed register, revoke, list, agent.retire,
+// task.result or call about facts succeeds, and only one that names a fact by its id, and a decision also by its body (#958).
 func FuzzControl(f *testing.F) {
 	quietLog(f)
 	s := &Server{Dir: f.TempDir(), AgentIDs: func(string) (uint32, uint32, error) { return 0, 0, os.ErrNotExist }}
+	s.Policy.Store(appendixD())
 	useState(f, s)
+	useMemory(f)(s)
 	insert(f, s, "T1")
+	facts := []string{"fact_01JF0000000000000000000001", "fact_01JF0000000000000000000002", "fact_01JF0000000000000000000003", "fact_01JF0000000000000000000004"}
+	// stock puts back the fact id as it was
+	stock := func(t testing.TB, id string) {
+		if err := s.memory.Purge(context.Background(), id, sum("b"), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if full, err := s.memory.Put(memory.Fact{ID: id, Scope: "project/site", State: memory.Quarantined, Author: "claude#1", First: "claude", Title: "t", Body: "b",
+			Meta: memory.Meta{Task: id, Trace: trace, Chain: []string{"agent:claude"}}}, memory.Limits{Rows: 9, Bytes: 100, File: fileMax}); full != nil || err != nil {
+			t.Fatal(full, err)
+		}
+	}
+	for _, id := range facts {
+		stock(f, id)
+	}
 	for _, l := range []string{`{"call":"register","task":"T1","agent":"claude","chain":["T0"]}`, `{"call":"revoke","task":"T1"}`,
 		`{"call":"setup","request":"req_1","human":"boxadmin","agent":"claude","prompt":"make"}`, // #132
 		`{"call":"list"}`, `{"call":"register","task":"../x","agent":"a"}`, `{"call":"list","x":1}`,
@@ -540,22 +556,41 @@ func FuzzControl(f *testing.F) {
 		`{"call":"task.result","task":"T1"}`, `{"call":"task.result","task":"T9"}`} {
 		f.Add([]byte(l))
 	}
-	f.Fuzz(func(t *testing.T, line []byte) {
+	check := func(t testing.TB, line []byte) (ok bool) {
 		rep := s.Control(line)
 		var r struct {
-			Call, Task, Agent string
-			N                 int
+			Call, Task, Agent            string
+			N                            int
+			FactID, BodyHash, ApprovedBy string
 		}
 		json.NewDecoder(bytes.NewReader(line)).Decode(&r)
-		_, list := rep["tasks"]
-		switch {
-		case rep["ok"] != true, r.Call == "list" && list, r.Call == "agent.retire" && agentRe.MatchString(r.Agent) && r.N >= 0,
-			r.Call == "task.result" && r.Task == "T1" && rep["state"] != "":
+		has := func(key string) bool { _, ok := rep[key]; return ok }
+		fact, _ := rep["fact"].(factPage)
+		there := slices.Contains(facts, r.FactID)
+		right := there && r.BodyHash == sum("b")
+		switch ok = rep["ok"] == true; {
+		case !ok, r.Call == "list" && has("tasks"), r.Call == "agent.retire" && agentRe.MatchString(r.Agent) && r.N >= 0,
+			r.Call == "task.result" && r.Task == "T1" && rep["state"] != "",
+			r.Call == "memory.list" && has("facts") && (r.Agent == "" || agentRe.MatchString(r.Agent)), r.Call == "memory.counts" && has("authors"),
+			r.Call == "memory.get" && there && fact.ID == r.FactID,
+			r.Call == "memory.purge" && !there && ops.KindFact.Valid(r.FactID) && ops.KindDigest.Valid(r.BodyHash): // as one that the sweep took
+		case r.Call == "memory.release" && right && strings.HasSuffix(r.ApprovedBy, ":ssh"), r.Call == "memory.reject" && right, r.Call == "memory.purge" && right:
+			stock(t, r.FactID)
 		default:
 			t.Fatalf("%q: %v", line, rep)
 		}
 		if _, err := json.Marshal(rep); err != nil {
 			t.Fatal(err)
 		}
-	})
+		return ok
+	}
+	of, hash := func(i int) string { return `"factId":"` + facts[i] + `"` }, `"bodyHash":"`+sum("b")+`"`
+	for _, l := range []string{`{"call":"memory.list","agent":"claude","all":true,"after":"` + facts[0] + `"}`, `{"call":"memory.counts"}`, `{"call":"memory.get",` + of(0) + `}`,
+		`{"call":"memory.release",` + of(1) + `,` + hash + `,"approvedBy":"boxadmin:ssh"}`, `{"call":"memory.reject",` + of(2) + `,` + hash + `}`, `{"call":"memory.purge",` + of(3) + `,` + hash + `}`} {
+		if !check(f, []byte(l)) { // a seed that is refused covers nothing
+			f.Fatalf("%s is refused", l)
+		}
+		f.Add([]byte(l))
+	}
+	f.Fuzz(func(t *testing.T, line []byte) { check(t, line) })
 }

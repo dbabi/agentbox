@@ -68,6 +68,13 @@ func (r *memRig) start(t testing.TB) {
 	if r.s != nil {
 		s.tasks = r.s.tasks
 	}
+	s.AgentIDs = func(agent string) (uint32, uint32, error) {
+		n, ok := agentNo[agent]
+		if !ok {
+			return 0, 0, fmt.Errorf("user: unknown user ag-%s", agent)
+		}
+		return accounts.UIDBase + n, accounts.UIDBase + n, nil
+	}
 	s.Forward = func(req map[string]any) ([]byte, error) {
 		items, ok := req["itemsCedar"].([]map[string]any)
 		if !ok {
@@ -231,13 +238,33 @@ func (r *memRig) sql(t testing.TB, q string, args ...any) {
 	}
 }
 
-// release does what a human's release of f will do (#958): the TAINT of a tainted fact goes to auditd first.
+// release releases f as rootd does once a human has signed it (#958): the TAINT of a tainted fact goes to auditd first.
 func (r *memRig) release(t testing.TB, f memory.Fact) {
 	t.Helper()
 	if f.Tainted {
 		r.taint(t, "fact:"+f.ID)
 	}
-	r.sql(t, `UPDATE facts SET state = 'active', approved_by = 'boxadmin:ssh', changed_at = ? WHERE id = ?`, time.Now().UnixMilli(), f.ID)
+	if rep := r.human(t, "memory.release", map[string]any{"factId": f.ID, "bodyHash": f.BodyHash(), "approvedBy": "boxadmin:ssh"}); rep["state"] != "active" {
+		t.Fatalf("a release of %s in %s: %v", f.ID, f.Scope, rep)
+	}
+}
+
+// human has agentboxd answer call as rootd asks it for a person, on svc-gate.sock.
+func (r *memRig) human(t testing.TB, call string, args map[string]any) (rep map[string]any) {
+	t.Helper()
+	req := map[string]any{"call": call}
+	maps.Copy(req, args)
+	line, err := json.Marshal(req)
+	if err == nil {
+		line, err = json.Marshal(r.s.Control(line))
+	}
+	if err == nil {
+		err = json.Unmarshal(line, &rep)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rep
 }
 
 // shared is a fact that author wrote into scope and a human released.
@@ -433,7 +460,6 @@ func TestMemoryOfAnother(t *testing.T) {
 		t.Errorf("claude reads %v in its own scope", got)
 	}
 	r.release(t, waits)
-	r.sql(t, `UPDATE facts SET scope = 'agent/codex#2' WHERE id = ?`, waits.ID) // as the release of #958 adds the number
 	for tk, id := range map[*task]string{claude: mine.ID, codex: waits.ID} {
 		if rep := r.do(t, tk, "memory.forget", map[string]any{"factId": id}); said(rep) != "ok" || r.fact(t, id).State != memory.Forgotten {
 			t.Errorf("%s forgets its own fact by that id: %s", tk.agent, said(rep))
@@ -735,8 +761,8 @@ func TestMemoryStates(t *testing.T) {
 				if rep := r.do(t, tk, "memory.forget", map[string]any{"factId": f.ID}); said(rep) != "ok" {
 					t.Fatal(said(rep))
 				}
-			} else { // no op does this yet
-				r.sql(t, `UPDATE facts SET state = 'forgotten' WHERE id = ?`, f.ID)
+			} else if rep := r.human(t, "memory.reject", map[string]any{"factId": f.ID, "bodyHash": f.BodyHash()}); rep["state"] != "forgotten" {
+				t.Fatal(rep)
 			}
 			check("forgotten", f, false)
 
@@ -1215,7 +1241,20 @@ func TestMemoryNoStore(t *testing.T) {
 				}
 			}
 		}
+		person := func() (got []string) { // each call of rootd's for a person
+			for _, call := range []string{"list", "counts", "get", "release", "reject", "purge"} {
+				args := decision(memory.Fact{ID: fact})
+				if call == "list" || call == "counts" {
+					args = nil
+				}
+				got = append(got, strings.SplitN(refused(r.human(t, "memory."+call, args)), ":", 2)[0])
+			}
+			return slices.Compact(got)
+		}
 		check("BROKER_UNAVAILABLE{gate} forwarder", "deny BROKER_UNAVAILABLE")
+		if got := person(); !slices.Equal(got, []string{"gate_unavailable"}) {
+			t.Errorf("%s: a person gets %v", path, got)
+		}
 		retire := []byte(`{"call":"agent.retire","agent":"gemini","n":3}`)
 		if rep := r.s.Control(retire); rep["ok"] != false {
 			t.Errorf("%s: agent.retire: %v", path, rep)
@@ -1231,6 +1270,9 @@ func TestMemoryNoStore(t *testing.T) {
 			t.Fatal(err)
 		}
 		check("ok", "run ")
+		if got := person(); !slices.Equal(got, []string{"ok", "no_fact", "ok"}) { // the purge of a fact that is gone
+			t.Errorf("with a new file a person gets %v", got)
+		}
 		if rep := r.s.Control(retire); rep["ok"] != true {
 			t.Errorf("agent.retire with a new file: %v", rep)
 		}
@@ -1403,7 +1445,7 @@ func TestMemoryKeeps(t *testing.T) {
 // nowhere else: no denial, no record and no line of the log has it. The audit log has its SHA-256.
 func TestMemoryLeaks(t *testing.T) {
 	r := newMemRig(t)
-	var out bytes.Buffer // what others than the reader see
+	var out journal // what others than the reader see
 	log.SetOutput(&out)
 	defer log.SetOutput(os.Stderr)
 	note := func(v any) { b, _ := json.Marshal(v); out.Write(append(b, '\n')) }
@@ -1415,7 +1457,7 @@ func TestMemoryLeaks(t *testing.T) {
 	do := func(tk *task, op string, args map[string]any) {
 		line := r.line(tk, op, args)
 		if shown.WriteString(line + "\n"); strings.Contains(line, `"error"`) || op == "ask.quote" {
-			out.WriteString(line + "\n")
+			out.Write([]byte(line + "\n"))
 		}
 	}
 	text := map[string]any{"scope": "agent/claude", "title": "pelican", "body": "a pelican in the harbour"}
@@ -1440,6 +1482,18 @@ func TestMemoryLeaks(t *testing.T) {
 	do(tk, "memory.forget", map[string]any{"factId": fact})
 	do(tk, "memory.forget", map[string]any{"factId": mine})
 	do(tk, "memory.read", map[string]any{"scope": "project/site", "query": "pelican", "raise": true})
+	for i, f := range []memory.Fact{r.newest(t), r.fact(t, mine)} { // what a person does, and a refusal of each
+		for _, call := range []string{"memory.release", "memory.reject", "memory.purge", "memory.get"} {
+			args := decision(f)
+			if call == "memory.get" {
+				args = map[string]any{"factId": f.ID}
+			}
+			if note(r.human(t, call, args)); i == 0 && call == "memory.reject" {
+				break
+			}
+		}
+	}
+	mine = r.newest(t).ID
 	r.l.setGone(true)
 	do(tk, "memory.write", text)
 	do(tk, "memory.read", map[string]any{"scope": "agent/claude", "query": "pelican"})
@@ -1520,6 +1574,11 @@ func TestMemoryRestart(t *testing.T) {
 			r.s.sweep(now)
 			r.s.sweep(now.Add(25 * time.Hour))
 		},
+		"a purge": func() {
+			if got := refused(r.human(t, "memory.purge", decision(r.newest(t)))); got != "ok" {
+				t.Errorf("the purge: %s", got)
+			}
+		},
 	} {
 		cut()
 		r.write(t, r.task(t, "claude"), "agent/claude", "t", "b")
@@ -1543,8 +1602,8 @@ func TestMemoryRestart(t *testing.T) {
 	}
 }
 
-// #34, #292: what a fact says of the op that wrote it is gone with the fact. So neither the sweep nor agent.retire deletes one
-// between the op's write and the row in state.db that says so.
+// #34, #292, #958: what a fact says of the op that wrote it is gone with the fact. So neither the sweep nor agent.retire nor a
+// purge deletes one between the op's write and the row in state.db that says so.
 func TestMemoryDeletesWait(t *testing.T) {
 	r := newMemRig(t)
 	tk, now := r.task(t, "claude"), time.Now()
@@ -1555,6 +1614,12 @@ func TestMemoryDeletesWait(t *testing.T) {
 	for what, clean := range map[string]func() error{
 		"agent.retire": func() error { return part.retire("claude", 1) },
 		"the sweep":    func() error { return part.sweep(now.Add(25 * time.Hour)) },
+		"a purge": func() error {
+			if got := refused(r.human(t, "memory.purge", decision(r.newest(t)))); got != "ok" {
+				return errors.New(got)
+			}
+			return nil
+		},
 	} {
 		hold := make(chan struct{})
 		free := sync.OnceFunc(func() { close(hold) })

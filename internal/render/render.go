@@ -155,10 +155,7 @@ func member(op ops.Op, p *approval.P, plaintext map[string]string, related bool)
 		fixed["mismatch"] = []string{mismatchLine}
 	}
 	if v, _ := p.Bound["scope"].(string); op.Name == "memory.review" {
-		fixed["scope"] = []string{allReadLine}
-		if agent, own := strings.CutPrefix(v, "agent/"); own {
-			fixed["scope"] = []string{fmt.Sprintf(oneReadsLine, agent)}
-		}
+		fixed["scope"] = []string{Readers(v)}
 	}
 	if v, _ := p.Bound["taintsMain"].(bool); op.Name == "repo.merge" && v {
 		fixed["taintsMain"] = []string{fmt.Sprintf(taintsMainLine, p.Agent)}
@@ -355,9 +352,8 @@ type texts struct {
 	used      map[string]bool
 }
 
-// add adds one entry: its label with its size, FLAGGED when anything is escaped, then each LF-separated piece
-// indented and quoted. v, at P's pointer at+name, is a free-text string, or the {sha256, len} plaintext[name] must
-// match.
+// add adds one entry, as Untrusted has it. v, at P's pointer at+name, is a free-text string, or the {sha256, len} that
+// plaintext[name] must match.
 func (t texts) add(d *Doc, label, at, name string, v any) error {
 	s, ok := v.(string)
 	if !ok {
@@ -374,18 +370,32 @@ func (t texts) add(d *Doc, label, at, name string, v any) error {
 		}
 		t.used[name] = true
 	}
+	d.Text = append(d.Text, Untrusted(label, s)...)
+	return nil
+}
+
+// Untrusted is one text of an agent's as each page shows it (§5.4 step 3): its label with its size, FLAGGED when anything is
+// escaped, then each LF-separated piece indented and quoted.
+func Untrusted(label, s string) []string {
 	head := fmt.Sprintf("  %s (%d bytes, %d code points)", label, len(s), utf8.RuneCountInString(s))
-	var rows []string
-	flagged := false
+	lines, flagged := []string{""}, false
 	for _, piece := range strings.Split(s, "\n") {
 		e, f := escape.String(piece)
-		rows, flagged = append(rows, `    "`+e+`"`), flagged || f
+		lines, flagged = append(lines, `    "`+e+`"`), flagged || f
 	}
 	if flagged {
 		head += " FLAGGED"
 	}
-	d.Text = append(append(d.Text, head), rows...)
-	return nil
+	lines[0] = head
+	return lines
+}
+
+// Readers says who can read a fact in scope after its release (#949). The approval has the line, and the fact's page on the box too.
+func Readers(scope string) string {
+	if agent, own := strings.CutPrefix(scope, "agent/"); own {
+		return fmt.Sprintf(oneReadsLine, agent)
+	}
+	return allReadLine
 }
 
 // The prompt labels (§5.4 step 4): fixed text, so no P value reaches one.

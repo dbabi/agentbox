@@ -93,15 +93,20 @@ func (h *ReviewHead) bound(treeDigest, report, diff string) map[string]any {
 		"report": report, "highRisk": h.HighRisk, "mismatch": h.Mismatch, "diff": diff}
 }
 
-// reviewRefusal ends a review with one of ops.ReviewRefusals.
+// reviewRefusal ends a review with one of ops.ReviewRefusals, or a decision about a fact (memory.go) with one of ops.MemoryRefusals too.
+// A decision can end with a code as well: that has no sentence, so detail is all that the person reads.
 type reviewRefusal struct{ word, detail string }
 
 func (r *reviewRefusal) Error() string {
-	if s := ops.ReviewRefusals[r.word]; r.detail == "" {
-		return s
-	} else {
-		return s + ": " + r.detail
+	s := cmp.Or(ops.ReviewRefusals[r.word], ops.MemoryRefusals[r.word])
+	if s != "" && r.detail != "" {
+		s += ": "
 	}
+	return s + r.detail
+}
+
+func (r *reviewRefusal) reply() reply {
+	return reply{"ok": false, "reason": r.word, "error": r.Error()}
 }
 
 // Why a review ends without an answer of its own.
@@ -227,7 +232,7 @@ func (s *server) review(c net.Conn, p peer, r request, rest []byte) {
 		v.last(rep)
 	case errors.As(err, &no):
 		log.Printf("taint.review: refused: %s", no.word)
-		v.last(reply{"ok": false, "reason": no.word, "error": no.Error()})
+		v.last(no.reply())
 	case errors.Is(err, errHungUp):
 		log.Print("taint.review: the client is gone")
 	case errors.Is(err, errStopping):

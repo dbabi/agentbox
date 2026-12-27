@@ -24,6 +24,7 @@ var alertKeys = map[string][]string{
 	"model_missing":      nil,                                            // #287
 	"decide_off":         nil,                                            // #31
 	"decide_slow":        nil,                                            // #983
+	"slow_disk":          {"ms"},                                         // #878
 	"cas_full":           nil,                                            // #738
 	"grubenv_reset":      nil,                                            // #742
 	"bootchain_retired":  {"gen"},                                        // #742

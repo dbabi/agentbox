@@ -11,7 +11,7 @@ In the design, each task runs in a disposable container with no network and no c
 Anything that touches the host, secrets, the network, other agents or shared memory goes through typed operations.
 Policy checks each operation, and an audit log records it.
 Risky operations wait for a human to sign them.
-Most of the agent layer is built: the firewall, the audit log, the root daemon's resolver, the checks for agent requests, agent accounts, the task containers, the brokers, policy and signed approvals. Of the agent bus, a task can send work to another agent, but no box has run that yet. Of shared memory, an agent can keep notes for its later tasks, but a box has run only the storing so far.
+Most of the agent layer is built: the firewall, the audit log, the root daemon's resolver, the checks for agent requests, agent accounts, the task containers, the brokers, policy and signed approvals. Of the agent bus, a task can send work to another agent, but no box has run that yet. Of shared memory, an agent can keep notes for its later tasks, and you decide about the ones in quarantine, but the box tests cover only the storing so far.
 
 Today agentbox is an installer, an OS layer, those host services, sealed task containers, three brokers, and policy with signed approvals.
 A task reaches the internet only through the egress proxy, a model only through the LLM keys broker, and GitHub only through the git service.
@@ -68,12 +68,12 @@ Built:
 
 Not built yet:
 
-- Messages between running tasks, and the release of a note from quarantine. A task can send work to another agent, but only Go tests have run that.
+- Messages between running tasks. A task can send work to another agent, but only Go tests have run that.
 - A run with a real API key, a real GitHub token, the real Go module proxy, a real tailnet with a phone, or a hardware security key. The tests use stand-ins for them.
 - Updating agentbox itself on an installed box. This is out of scope for the first release. A new release means a reinstall.
 
 Where it has run: QEMU VMs on an Apple Silicon Mac, and under KVM on GitHub's amd64 Linux runners.
-Every gate ran on an amd64 UEFI VM with Secure Boot on. One check of the audit log fails there, because the runner's disk is slow ([#878](https://github.com/dbabi/agentbox/issues/878)).
+Every gate ran on an amd64 UEFI VM with Secure Boot on.
 Most gates also ran on an arm64 UEFI VM with Secure Boot on, and some on an amd64 legacy BIOS VM.
 The milestone 2 to 6 gates ran in `none` mode only, except the keys broker's, which also ran in `tpm2` mode.
 No real machine has run agentbox yet.

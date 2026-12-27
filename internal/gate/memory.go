@@ -2,6 +2,7 @@ package gate
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,8 +38,13 @@ func (s *Server) UseMemory(m *memory.Store) {
 	s.memory, s.FactHolds = m, m.Holds
 	// a fact says whether the last op on it wrote, so none goes before that op's row in state.db says the same
 	whenSettled := func(remove func() error) error {
-		s.factMu.Lock()
-		defer s.factMu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), factWait)
+		defer cancel()
+		unlock, err := s.lockFacts(ctx)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 		if err := s.settleFacts(); err != nil {
 			return err
 		}
@@ -48,7 +54,9 @@ func (s *Server) UseMemory(m *memory.Store) {
 		retire: func(agent string, n int) error {
 			return whenSettled(func() error { return m.Retire(agent, executor(agent, uint32(accounts.UIDBase+n))) })
 		},
-		sweep: func(now time.Time) error { return whenSettled(func() error { return m.Sweep(now) }) },
+		sweep: func(now time.Time) error {
+			return errors.Join(whenSettled(func() error { return m.Sweep(now) }), s.endPurges())
+		},
 	})
 }
 
