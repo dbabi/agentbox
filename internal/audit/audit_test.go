@@ -933,7 +933,7 @@ func TestSlowAck(t *testing.T) {
 	b := newBox(t)
 	var took int64
 	fault(t, nil, func(*os.File) (error, bool) { b.wall, b.boot = b.wall+took, b.boot+took; return nil, false })
-	for i, x := range []struct{ took, s int64 }{{0, 0}, {1900, 0}, {3000, 3}, {0, 3}} {
+	for i, x := range []struct{ took, s int64 }{{0, 0}, {1900, 0}, {3000, 3}, {0, 3}, {4000, 4}} {
 		took = x.took
 		if r := b.ok("proxy", fmt.Sprintf(`{"type":"TAINT","subject":"task:T%d","source":"s"}`, i)); r.SlowMs/1000 != x.s {
 			t.Errorf("record %d, which took %d ms: the ACK says %d", i+1, x.took, r.SlowMs)

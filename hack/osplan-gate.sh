@@ -35,8 +35,8 @@
 #           mirror unreachable it still does, and the snapshot stays; an admin's maint.run is refused.
 # fill      ARCH15-3 (auditd's half; rootd's taint.clear reruns in milestone 8): with about 1 GiB left under 2/0, a
 #           tainted agent's 200 refused asks and three 1 GiB pushes into its local repo run, each push into 2/0's
-#           limit, while a signed taint.clear INTENT every 2 s is ACKed within 1 s (#878). The box's filesystem takes at
-#           most 32 MiB of unwritten data. An ACK waits for the disk to flush its cache, so run this with no other load on
+#           limit, while a signed taint.clear INTENT every 2 s is ACKed within 1 s (#878). The box's filesystem takes
+#           about 32 MiB of unwritten data. An ACK waits for the disk to flush its cache, so run this with no other load on
 #           the host's disk; the log says how much of the slowest ACK that took. The VM's writes go past this host's memory
 #           (AGENTBOX_VM_CACHE=none): a flush would wait for gigabytes there, and no real disk's cache holds that much.
 #           Once reconcile gives 2/0 its limit back, agent remove executes, and audit verify passes. The tainted agent's
@@ -382,7 +382,7 @@ N=$(( $(id -u ag-of) - 70000 ))
 T=$(tnew of)
 # a tainted agent: its workspace tainted on rootd's audit socket, as a CONNECT or a read would
 cat > $G/aud.py <<'P'
-import json, socket, subprocess, sys, time
+import json, os, socket, subprocess, sys, time
 def send(rec):
     c = socket.socket(socket.AF_UNIX)
     c.settimeout(30)
@@ -398,15 +398,15 @@ def send(rec):
     return time.monotonic() - t, json.loads(b or b"{}")
 if sys.argv[1] == "taint":
     print(send({"type": "TAINT", "subject": sys.argv[2], "source": "gate"}))
-else: # clears SECONDS: a signed taint.clear INTENT every 2 s, each answered by a failed RESULT, so nothing is cleared
+else: # clears FILE: a signed taint.clear INTENT every 2 s, at least 101 and until FILE exists, each answered by a failed RESULT, so nothing is cleared
     def flushing():  # the ms the disk has spent flushing its cache since boot: the last field of /proc/diskstats
         return max(int(l.split()[19]) for l in open("/proc/diskstats") if len(l.split()) > 19)
     sub = "workspace:gatefill"
     send({"type": "TAINT", "subject": sub, "source": "gate"})
     epoch = send({"type": "taint.subject", "subject": sub})[1]["subject"]["epoch"]
-    end, n, worst, nacks, disk = time.monotonic() + float(sys.argv[2]), 0, 0.0, 0, 0
-    while (start := time.monotonic()) < end:
-        n += 1
+    n, worst, nacks, disk = 0, 0.0, 0, 0
+    while n <= 100 or not os.path.exists(sys.argv[2]):
+        start, n = time.monotonic(), n + 1
         intent = json.loads(subprocess.run(["sh", "-c", '. /tmp/clearrec.sh; clearrec "$@"', "sh", sub, str(epoch)], stdout=subprocess.PIPE, check=True).stdout.splitlines()[0])
         was = flushing()
         dt, r = send(intent)
@@ -437,7 +437,7 @@ L0=$(qg 2/0 max_referenced) n=$(( $(room) - (1 << 30) ))
 [ $n -le 0 ] || asgit fallocate -l $n $F
 echo "2/0: limit $L0, filler $n bytes, $(room) bytes left"
 check "2/0 has about 1 GiB left" 'h=$(room); [ $h -gt $((768 << 20)) ] && [ $h -le $(((1 << 30) + (128 << 20))) ]'
-python3 $G/aud.py clears 600 > $G/clears.out &
+rm -f $G/filled; python3 $G/aud.py clears $G/filled > $G/clears.out &
 CP=$!
 # its one pending ask, then 200 more, each refused
 rpc of $T os.pkg.install "{\"packages\":[\"hello\"]}" > $G/f0.out
@@ -456,7 +456,7 @@ for k in 1 2 3; do
 done
 echo "pushes that landed: $p"
 check "  ... each 1 GiB push ran into 2/0's limit: none landed, each refused for the quota" '[ $p = 0 ] && [ "$(grep -l -i -E "quota|no space" $G/push1.out $G/push2.out $G/push3.out | wc -l)" -eq 3 ]'
-wait $CP
+touch $G/filled; wait $CP
 cat $G/clears.out
 check "ARCH15-3: every taint.clear INTENT, one every 2 s through the asks and pushes, was ACKed within 1 s" 'awk "{ok = \$2 > 100 && \$4 < 1.0 && \$6 == 0} END {exit !ok}" $G/clears.out'
 rm -rf $W && rm -f $F

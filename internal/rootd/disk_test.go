@@ -7,11 +7,11 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 )
 
-// #878: a record that auditd says the disk was slow for alerts once a boot, as a record and on ntfy, and no other does.
+// #878: a record that auditd says the disk was slow for alerts once a boot, as a record and on ntfy, and no other does. Its
+// sender doesn't wait for the alert. An alert that rootd couldn't queue comes with the next such record.
 func TestSlowDisk(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "rd") // short: a socket path holds 104 bytes on macOS
 	must(t, err)
@@ -28,14 +28,24 @@ func TestSlowDisk(t *testing.T) {
 				c.Close()
 			}
 		}()
-		must(t, auditSend(l.Addr().String(), map[string]any{"type": "TAINT"}, func(ms int64) { slow <- ms }))
+		sent := make(chan struct{})
+		must(t, auditSend(l.Addr().String(), map[string]any{"type": "TAINT"}, func(ms int64) { <-sent; slow <- ms }))
+		close(sent)
 	}
 	if ms := <-slow; ms != 3100 || len(slow) > 0 {
 		t.Fatalf("a slow record of 3100 ms came as %d, and %d more", ms, len(slow))
 	}
 	r := newKernelRig(t)
+	ddl := func(q string) {
+		_, err := r.s.db.Exec(q)
+		must(t, err)
+	}
 	for i, boot := range []string{"boot-1", "boot-1", "boot-2"} {
-		r.s.tasks.boot, r.s.slowOnce = boot, sync.Once{} // a new rootd
+		r.s.tasks.boot = boot
+		r.s.slowTold.Store(false) // a new rootd
+		ddl(`CREATE TRIGGER full BEFORE INSERT ON audit_outbox BEGIN SELECT RAISE(ABORT, 'full'); END`)
+		r.s.slowDisk(3100)
+		ddl(`DROP TRIGGER full`)
 		r.s.slowDisk(3100)
 		r.s.slowDisk(3100)
 		n, want := 0, 1+i/2

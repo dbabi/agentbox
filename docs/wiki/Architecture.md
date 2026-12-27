@@ -1583,7 +1583,8 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 No action runs before its audit record is on the disk, and a record waits behind the data that is on its way there.
 By default Linux lets one program put hundreds of megabytes there, and a record then takes seconds.
 
-- On the box, at most 32 MiB of unwritten data wait for the disk, for all programs together.
+- On the box, about 32 MiB of unwritten data can wait for the disk, for all programs together.
+  It is less while programs fill the memory.
   systemd sets that limit at each boot, from `/usr/lib/tmpfiles.d/agentbox-disk.conf`.
 - An agent that writes alone on the box keeps the disk's speed.
   But no large write ends before the disk has most of it, since memory no longer hides the disk's speed.
