@@ -1,0 +1,425 @@
+#!/bin/sh
+# The clear of a workspace (PLAN.md rows 3, 11-12 and 13-14; ARCHITECTURE.md §7 Clearing taint, §11 Disk full; issue #910) on
+# the local QEMU VM, none mode, through the real rootd, auditd, agentboxd, agentbox-git and proxy: a human reviews what
+# changed in a tainted workspace (#165), signs its clear with the laptop's own agentbox approve, and the next task is clean.
+#   hack/clear-gate.sh [install|release|review|ack|stale|holders|crash|restore|disk-full|npm|big|ids ...]   default: all but release
+# install    hack/gate.sh none: the unattended install and the release pipeline.
+# release    installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box that
+#            install made.
+# The other stages share one boot that forwards two stand-ins on the host's loopback: the git gate's GitHub (hack/git-gate/stub,
+# port 7900+ID) and the proxy gate's npm registry (hack/proxy-gate/registry, 7950+ID). One gate-dns answers for the names of
+# both. Each stage has an agent of its own. Its tasks start with no launch (AGENTBOX_TEST_NO_LAUNCH), as the workspace gate's,
+# but for those of npm, which run in containers.
+# review     A task taints a workspace and a review with no clear before it lists all of it, against the empty tree. Signed, the
+#            next task is clean, and its own taint.clear is UNKNOWN_OP. It taints itself, plants a file and takes a snapshot of
+#            its own. The next review names the first one's snapshot as its base, lists the planted file and not one that
+#            didn't change. After its clear one baseline is left, its own.
+# ack        A changed .vscode/tasks.json: an attach is refused naming it, a review makes no clear without the digest of the
+#            changed control paths, and with it the clear runs and the next attach asks for nothing. Its deletion needs the
+#            digest too, and a control path changed after that a new one.
+# stale      A file written after the review: the signed clear is refused STALE:cas_changed, with the file there and the epoch
+#            the same. The second review starts with what changed since the first, that file alone, and a third one says
+#            that nothing did. Then the clear runs: every file in the workspace has the type, size, inode, owner, mode and change
+#            time of the one in the reviewed snapshot, in a new subvolume made of that snapshot.
+# holders    A clear signed while a task runs that writes nothing, and one while an attach session is open, are refused BUSY,
+#            and the task and the session go on. The lock (B-G3.4): while a snapshot is held in the workspace's lock, after the
+#            end of its task, a signed clear has the agent's task block and no INTENT, and task new is refused attach_blocked;
+#            the snapshot's RESULT comes before the clear's INTENT, and the clear runs.
+# crash      rootd killed after the INTENT, and in a second round after the new tree is in place: each time the clear ends
+#            failed, the workspace is as tainted as it was, with no copy and no task block left, a task starts, and a new
+#            review and clear runs. rootd restarted while the approval waits: the reviewed snapshot stays and the clear runs,
+#            while a review that was open then has lost its own.
+# restore    A tainted task's snapshot holds the file that it injected and deleted. After a clear, and a push with no
+#            signature, a clean task asks for that snapshot back: only the laptop can approve it, and once it ran the file is
+#            back and the workspace is tainted at a new epoch.
+# disk-full  The disk is full: auditd refuses the proxy's TAINT DISK_FULL, and btrfs lets the data of all agents hold 1 byte. A
+#            review and its clear run, the limit is still 1 byte then, and no quota override is on.
+# npm        Under a push policy a push runs with no signature. A task installs gate-app and its 24 dependencies, and its push
+#            asks. A later task deletes that branch. The review lists as many packages as node_modules has names, 26, npm's own
+#            file among them; the laptop signs nothing for 25, and 26 clears. The next task loads gate-app, stays clean and
+#            pushes a new branch with no signature, and nothing was fetched again. Then gate-script, whose install script
+#            calls the task's gate, taints the workspace again.
+# big        300,000 files in 300 packages. After a review and a clear the next task starts: the clear keeps the mark that the
+#            workspace was scanned for credentials. With that mark gone, task new ends secret_scan_failed. The stage prints how
+#            long the review and the clear's own digest took.
+# ids        A task's call is denied. Then each task, pending, snapshot and denial id of this and the stages before it has its
+#            form (C-G1).
+# Not covered: a clear from the phone, which can't make one; the clear's purge of the Go module cache (hack/gocache-gate.sh
+# clear); a phone approval of a restore after a clear (hack/workspace-gate.sh phone); the clear of a git branch (#959).
+# PASS/FAIL lines go to .vm/clear-gate.txt, command output to .vm/clear-gate.log; exit 1 on any FAIL.
+# AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+VM="$ROOT/.vm"
+[ $# -gt 0 ] || set -- install review ack stale holders crash restore disk-full npm big ids
+STAGES=" $* "
+OUT="$VM/clear-gate.txt" LOG="$VM/clear-gate.log"
+RP=$((7950 + ${AGENTBOX_VM_ID:-0}))
+mkdir -p "$VM"
+: > "$OUT"
+! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
+log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$OUT"; }
+die() { log "ABORT $*"; exit 1; }
+root() { { echo x; cat; } | hack/vm.sh ssh 'sudo -S -p "" sh -s'; } # stdin: a script run as root on the VM
+bootid() { hack/vm.sh ssh cat /proc/sys/kernel/random/boot_id 2>/dev/null || :; }
+running() { [ -f "$VM/qemu.pid" ] && kill -0 "$(cat "$VM/qemu.pid")" 2>/dev/null; }
+wait_boot() {
+  end=$(( $(date +%s) + $2 ))
+  while :; do b=$(bootid); [ -n "$b" ] && [ "$b" != "$1" ] && return 0; [ "$(date +%s)" -lt $end ] || return 1; sleep 5; done
+}
+settle() { echo '[ "$(timeout 600 systemctl is-system-running --wait)" = running ] || systemctl --failed --no-pager' | root >>"$LOG" 2>&1 || :; }
+vm_off() { echo 'systemctl poweroff' | root >/dev/null 2>&1 || :; i=0
+  while running; do i=$((i+1)); [ $i -lt 60 ] || kill "$(cat "$VM/qemu.pid")"; sleep 2; done; }
+# up PORT...: a boot that forwards PORT too
+up() { { AGENTBOX_VM_FWD="$*" hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"; settle; }
+# shellcheck disable=SC2034 # the host half reads LIB, and RPID below
+LIB=/run/cg/lib.sh D="$VM/clear-gate"
+. hack/clear-gate/host.sh
+# begin AGENT...: the stage's new agents, on a box that is ready; W is the workspace of the first
+begin() {
+  ready
+  for a; do vcheck "$S: a new agent $a" <<EOF
+renew $a
+EOF
+  done
+  W=$(box "wsub $1") && [ -n "$W" ] || die "no workspace of $1; see $LOG"
+}
+# ready: once per run, both stand-ins and the laptop on the host, and a new boot that reaches them
+ready() {
+  [ -z "${CHECKED:-}" ] || return 0
+  stands
+  RT=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  go build -o "$D/registry" ./hack/proxy-gate/registry || die "build the registry stand-in"
+  "$D/registry" -listen "127.0.0.1:$RP" -token "$RT" -ca "$D/reg-ca.pem" -log "$D/registry.log" >"$D/registry.err" 2>&1 &
+  # shellcheck disable=SC2034
+  RPID=$!
+  begun "$D/reg-ca.pem"
+  ! running || vm_off
+  up "$GH_PORT" "$RP"
+  CHECKED=1
+  halves "RP=$RP RT=$RT" pending:pg workspace:wg clear:cg
+  case $STAGES in *" npm "*) image ;; esac # before gate-dns answers for github.com, which the image's build downloads from
+  github
+  put "$D/reg-ca.pem" /run/cg/reg-ca.pem 0644
+  ! failed || die "the box setup failed; see $OUT and $LOG"
+}
+# image: hack/gate-image, which has git, node and npm, built on the box with the box's own resolver, and once more after a failed try
+image() {
+  tar -cf - -C "$ROOT/image" task -C "$ROOT/hack" gate-image | hack/vm.sh ssh 'rm -rf /tmp/cg-image && mkdir /tmp/cg-image && tar -C /tmp/cg-image -xf -' || die "copy the image's files"
+  vcheck "setup: the gate's task image, with git, node and npm, builds on the box" <<'EOF'
+build() { podman build -q --network=host -t $IMG -f /tmp/cg-image/gate-image/Containerfile /tmp/cg-image/task </dev/null; }
+within 60 getent hosts registry-1.docker.io && { build || { sleep 10; build; }; } && rm -f $TAR && podman save -o $TAR $IMG && chmod 0644 $TAR
+EOF
+}
+
+for S; do case $S in
+install)
+  hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
+  log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
+release)
+  running || up
+  V=0.0.2-dev$(date +%s)
+  R=$(mktemp -d "$VM/rel.XXXXXX")
+  make -s release VERSION="$V" MINISIGN_KEY="$VM/keys/minisign.key" DIST="$R" >/dev/null
+  hack/vm.sh ssh 'rm -rf /tmp/rel && mkdir /tmp/rel && tar -xz -C /tmp/rel' < "$R/agentbox-$V.tgz"
+  rm -rf "$R"
+  echo "sh /tmp/rel/install.sh --from-firstboot && systemctl restart agentbox-rootd.service agentboxd.service && systemctl try-restart agentbox-git.service agentbox-proxy.service" |
+    root >>"$LOG" 2>&1 || die "install.sh $V failed; see $LOG"
+  log "installed release $V" ;;
+review)
+  begin cr
+  vcheck "review: a task taints itself, which taints $W, writes the file same and ends" <<'EOF'
+dirty cr same one
+EOF
+  review cr
+  S1=$(box reviewed) || :
+  vcheck "review: with no clear before it, the review has the empty tree as its base, and lists same" <<EOF
+grep -qx 'reviewed snapshot $S1, base: the empty tree' \$RV && grep -q '^add .*: same\$' \$RV
+EOF
+  hcheck "review: agentbox approve on the laptop signs the clear, and prints that $W is clean" cleans "$W"
+  vcheck "review: the next task is clean, and its own taint.clear is UNKNOWN_OP, with no row; it taints itself, plants a file, takes a snapshot of its own and ends" <<EOF
+t=\$(tnew cr) && [ "\$(taint $W)" = 0 ] && grep -qF '"tainted":false' \$G/new.\$\$.out && rpc cr \$t taint.clear '{"subject":"$W","contentId":"$S1"}' > \$G/own && cat \$G/own &&
+  [ "\$(code \$G/own)" = UNKNOWN_OP ] && [ "\$(rowsof \$t)" = 0 ] && [ "\$(clears cr)" = 1 ] &&
+  taintself cr \$t && put cr planted two && [ -n "\$(snap cr \$t)" ] && tdone cr \$t && [ "\$(taint $W)" = 1 ]
+EOF
+  review cr
+  S2=$(box reviewed) || :
+  vcheck "review: the second review's base is the snapshot of the first clear; it lists planted, and not same, which didn't change since" <<EOF
+grep -q '^reviewed snapshot $S2, base $S1 (cleared 20' \$RV && grep -q '^add .*: planted\$' \$RV && ! grep -q ': same\$' \$RV
+EOF
+  hcheck "review: the laptop signs the second clear, and prints that $W is clean" cleans "$W"
+  vcheck "review: one baseline is left, the second clear's" <<EOF
+within 30 baseline $W $S2 && [ -d \$AG/cr/snapshots/$S2 ] && [ ! -e \$AG/cr/snapshots/$S1 ]
+EOF
+  stop cr ;;
+ack)
+  begin ck
+  vcheck "ack: a task taints itself, writes .vscode/tasks.json and ends" <<'EOF'
+runuser -u ag-ck -- mkdir $WS/ck/.vscode && dirty ck .vscode/tasks.json '{"version":"2.0.0"}'
+EOF
+  vcheck "ack: an attach before the review is refused, naming .vscode/tasks.json" <<'EOF'
+barred ck .vscode/tasks.json
+EOF
+  review ck
+  D1=$(box digest) || :
+  vcheck "ack: a review without the digest makes no clear, and its last line names .vscode/tasks.json" <<EOF
+[ -z "$P" ] && [ "\$(clears ck)" = 0 ] && tail -n 1 \$RV | grep '^nothing is pending: .*control path' | grep -F .vscode/tasks.json | grep -qF -- --ack-control-changes=$D1
+EOF
+  review ck "--ack-control-changes=$D1"
+  hcheck "ack: with the digest $W is cleared" cleans "$W"
+  vcheck "ack: the next attach asks for nothing: a session starts, exits and leaves no block" <<'EOF'
+visit ck
+EOF
+  vcheck "ack: a task taints itself, deletes .vscode/tasks.json and ends" <<'EOF'
+dirty ck other one && runuser -u ag-ck -- rm $WS/ck/.vscode/tasks.json
+EOF
+  review ck "--ack-control-changes=$D1"
+  D2=$(box digest) || :
+  vcheck "ack: the deleted control path needs a digest too, which the first clear's is not" <<EOF
+[ -z "$P" ] && [ "\$(clears ck)" = 1 ] && [ -n "$D2" ] && [ "$D2" != "$D1" ] && grep -q '^delete.*: \.vscode/tasks\.json\$' \$RV && tail -n 1 \$RV | grep '^nothing is pending: ' | grep -qF .vscode/tasks.json
+EOF
+  vcheck "ack: after that review a task writes .vscode/launch.json" <<'EOF'
+dirty ck .vscode/launch.json '{}'
+EOF
+  review ck "--ack-control-changes=$D2"
+  D3=$(box digest) || :
+  vcheck "ack: the digest of the review before is refused, naming .vscode/launch.json" <<EOF
+[ -z "$P" ] && [ "\$(clears ck)" = 1 ] && [ -n "$D3" ] && [ "$D3" != "$D2" ] && tail -n 1 \$RV | grep '^nothing is pending: ' | grep -qF .vscode/launch.json
+EOF
+  review ck "--ack-control-changes=$D3"
+  hcheck "ack: with the new digest $W is cleared" cleans "$W"
+  stop ck ;;
+stale)
+  begin cs
+  vcheck "stale: a task taints itself, writes old and a directory with a file in it, and ends" <<'EOF'
+dirty cs old one && runuser -u ag-cs -- mkdir $WS/cs/dir && put cs dir/inside one
+EOF
+  review cs
+  E=$(box "epoch $W") || :
+  vcheck "stale: after the review a task writes late and ends" <<EOF
+t=\$(tnew cs) && put cs late two && tdone cs \$t && [ "\$(epoch $W)" = "$E" ]
+EOF
+  hcheck "stale: the signed clear is refused STALE:cas_changed" refuses "refused: STALE:cas_changed: "
+  vcheck "  ... so says its row, which has no INTENT; late is there, and $W is tainted at the same epoch" <<EOF
+[ "\$(ended $P)" = "refused STALE:cas_changed 0" ] && [ "\$(cat \$WS/cs/late)" = two ] && [ "\$(taint $W) \$(epoch $W)" = "1 $E" ]
+EOF
+  review cs
+  vcheck "stale, read before: the second review starts with what changed since the first one was read, and that part names late alone" <<'EOF'
+part; part | head -n 1 | grep -qE '^== changed since the review that you read at [0-9TZ:-]+ ==$' && [ "$(part | sed 1d | grep -c '^[^ ]')" = 1 ] && part | grep -q '^add .*: late$' && grep -q '^add .*: old$' $RV
+EOF
+  review cs
+  vcheck "stale, read before: a third review with no change in between says that no file changed, and lists none" <<'EOF'
+part; part | grep -qE '^== no file changed since the review that you read at [0-9TZ:-]+ ==$' && [ "$(grep -c '^== ' $RV)" = 1 ] && ! grep -qE ': (old|late|dir/|dir/inside)$' $RV
+EOF
+  S3=$(box reviewed) I=$(box 'sub $WS/cs "Subvolume ID"') || :
+  hcheck "stale: with no write after the review the clear runs" cleans "$W"
+  vcheck "stale: each file in the workspace has the type, size, inode, owner, mode and change time of the one in the reviewed snapshot" <<EOF
+tree \$AG/cs/snapshots/$S3 > \$G/t1 && tree \$WS/cs > \$G/t2 && cat \$G/t2 && [ "\$(cut -d' ' -f 7 \$G/t1 | tr '\n' ' ')" = "dir dir/inside late old " ] && cmp \$G/t1 \$G/t2
+EOF
+  vcheck "  ... and the workspace is another subvolume than before, made of that snapshot" <<EOF
+echo "before $I, now \$(sub \$WS/cs 'Subvolume ID')" && [ -n "$I" ] && [ "\$(sub \$WS/cs 'Subvolume ID')" != "$I" ] && [ "\$(sub \$WS/cs 'Parent UUID')" = "\$(sub \$AG/cs/snapshots/$S3 UUID)" ]
+EOF
+  stop cs ;;
+holders)
+  begin ch
+  vcheck "holders: a task taints itself, writes a file and ends" <<'EOF'
+dirty ch a one
+EOF
+  E=$(box "epoch $W") || :
+  review ch
+  T=$(box "tnew ch") || :
+  hcheck "holders: a clear signed while a task runs, which writes nothing, is refused BUSY" refuses "refused: BUSY: "
+  vcheck "  ... so says its row, which has no INTENT; the task goes on, and $W is tainted at the same epoch" <<EOF
+[ "\$(ended $P)" = "refused BUSY 0" ] && live ch $T && [ "\$(taint $W) \$(epoch $W)" = "1 $E" ] && tdone ch $T
+EOF
+  review ch
+  vcheck "holders: an attach session opens, and answers" <<'EOF'
+enter ch && answers 40
+EOF
+  hcheck "holders: a clear signed while an attach session is open is refused BUSY" refuses "refused: BUSY: "
+  vcheck "  ... so says its row, which has no INTENT; the session still answers, and exits when it is told to; $W is tainted at the same epoch" <<EOF
+[ "\$(ended $P)" = "refused BUSY 0" ] && answers 50 && leave && [ "\$(taint $W) \$(epoch $W)" = "1 $E" ]
+EOF
+  review ch
+  hcheck "holders: once both ended, a new review and clear runs" cleans "$W"
+
+  # --- B-G3.4: the clear waits for the workspace's lock ---
+  vcheck "holders, the lock: a task taints the workspace again and ends" <<'EOF'
+dirty ch b two
+EOF
+  review ch
+  T=$(box "tnew ch") || :
+  vcheck "holders, the lock: another task's snapshot is held in the workspace's lock, and the task ends meanwhile" <<EOF
+n=\$(holds $W) && touch \$HOLD && bg h1 "snap ch $T \$G/h1.out" && holding $W \$n && \$B task stop --task $T && within 60 over $T
+EOF
+  O=$(box "runof $T") || :
+  sign "$P"
+  hcheck "holders, the lock: the clear is signed and approved" approved "$(submit "$P")"
+  vcheck "  ... and waits: it runs with the agent's task block and has no INTENT, task new is refused attach_blocked, and the snapshot has no RESULT" <<EOF
+blocked() { [ "\$(block ch)" = undo:$P ]; }; within 20 blocked && [ "\$(rowst $P)" = executing ] || exit 1
+{ echo x | \$B task new --agent ch --cli sh; } > \$G/tb 2>&1; cat \$G/tb
+grep -qF '"reason":"attach_blocked"' \$G/tb && sleep 3 && [ "\$(rowst $P) \$(intents $P)" = "executing 0" ] && [ "\$(at INTENT $O)" -gt 0 ] && [ "\$(at RESULT $O)" = 0 ]
+EOF
+  vcheck "  ... let go, the snapshot's RESULT comes before the clear's INTENT, and the clear runs" <<EOF
+rm -f \$HOLD && waits $P executed && r=\$(at RESULT $O) i=\$(at INTENT $P) && echo "RESULT of the snapshot: \$r, INTENT of the clear: \$i" && [ "\$r" -gt 0 ] && [ "\$i" -gt "\$r" ] && [ "\$(taint $W)" = 0 ] && within 30 tidy ch && bgdone h1 60
+EOF
+  stop ch ;;
+crash)
+  begin cx cy
+  for p in pending.intent pending.effect; do
+    vcheck "crash: a task taints the workspace, writes $p and ends; rootd starts again, to be killed at $p" <<EOF
+dirty cx $p one && crash $p
+EOF
+    E=$(box "epoch $W") || :
+    review cx
+    sign "$P"; submit "$P" >>"$LOG"
+    vcheck "crash: rootd is killed at $p, after the clear's INTENT; the clear ends failed, and $W is tainted at the same epoch, with $p in it, no task block and no copy beside it" <<EOF
+crashed $p && waits $P failed 90 && [ "\$(ended $P)" = "failed EFFECT_FAILED 1" ] && [ "\$(taint $W) \$(epoch $W)" = "1 $E" ] && [ "\$(cat \$WS/cx/$p)" = one ] && within 30 tidy cx
+EOF
+    vcheck "  ... and a task starts and ends" <<'EOF'
+crash && t=$(tnew cx) && [ -n "$t" ] && tdone cx $t
+EOF
+    review cx
+    hcheck "  ... and a new review and clear runs" cleans "$W"
+  done
+  vcheck "crash, restarted: a task of each agent taints its workspace" <<'EOF'
+dirty cx c one && dirty cy a one
+EOF
+  review cx
+  S4=$(box reviewed) || :
+  S5=$(box "opens cy") || :
+  vcheck "crash, restarted: rootd restarts while the clear of cx waits for its signature, and a review of cy for its answer: the clear's snapshot stays, the open review's is gone" <<EOF
+[ -n "$S5" ] && [ -d \$AG/cy/snapshots/$S5 ] && systemctl restart agentbox-rootd.service && within 30 test ! -e \$AG/cy/snapshots/$S5 && bgdone open 30 && [ -d \$AG/cx/snapshots/$S4 ] && [ "\$(rowst $P)" = pending ]
+EOF
+  hcheck "  ... and the signed clear runs" cleans "$W"
+  stop cx cy ;;
+restore)
+  begin ct
+  policy ct
+  T=$(box "tnew ct") || :
+  SP=$(box "taintself ct $T && put ct injected bad && put ct own good && snap ct $T") || :
+  vcheck "restore: a task taints itself, writes injected, takes a snapshot, deletes injected and ends" <<EOF
+[ -n "$SP" ] && [ "\$(taint snap:$SP)" = 1 ] && runuser -u ag-ct -- rm \$WS/ct/injected && tdone ct $T
+EOF
+  review ct
+  hcheck "restore: a review and a clear" cleans "$W"
+  E=$(box "epoch $W") || :
+  T=$(box "tnew ct") || :
+  vcheck "restore: right before the restore a push runs with no signature: the workspace is clean" <<EOF
+[ "\$(taint $W)" = 0 ] && pushes ct $T before
+EOF
+  P=$(box "restore ct $T $SP") || :
+  vcheck "restore: that clean task's restore of the snapshot asks, on the channel cli" <<EOF
+cat \$G/restore.out; [ -n "$P" ] && [ "\$(chan \$G/restore.out)" = cli ] && [ "\$(taint task:$T) \$(taint $W)" = "0 0" ]
+EOF
+  sign "$P"
+  hcheck "restore: signed on the laptop, it is approved" approved "$(submit "$P")"
+  vcheck "  ... and runs once the task ends: injected is back, and $W is tainted at a new epoch" <<EOF
+tdone ct $T && waits $P executed 90 && [ "\$(cat \$WS/ct/injected)" = bad ] && [ "\$(taint $W) \$(epoch $W)" = "1 $((${E:-0} + 1))" ]
+EOF
+  stop ct ;;
+disk-full)
+  begin cd
+  vcheck "disk-full: while the disk has room, a task taints itself, writes a file and ends" <<'EOF'
+dirty cd a one
+EOF
+  vcheck "disk-full: 300 MiB are left on the disk: auditd refuses the proxy's TAINT DISK_FULL, btrfs lets the data of all agents hold 1 byte, and no quota override is on" <<'EOF'
+sync; av=$(df --output=avail -B1 $M/audit | tail -n 1) && fallocate -l $((av - 300 * 1024 * 1024)) /var/tmp/gate-fill; sync
+proxytaint; $B quota check | tee $G/qc && grep -qF '"fenced":false' $G/qc && full
+EOF
+  review cd
+  hcheck "disk-full: a review and a signed clear run" cleans "$W"
+  vcheck "  ... auditd cleared $W, still takes no TAINT, the limit is still 1 byte, and no quota override is on" <<EOF
+[ "\$(taint $W)" = 0 ] && full
+EOF
+  vcheck "disk-full: with the space back auditd takes the proxy's TAINT again, and a task starts and ends" <<'EOF'
+rm -f /var/tmp/gate-fill; sync; btrfs filesystem sync $M; within 60 roomy && $B quota check && t=$(tnew cd) && [ -n "$t" ] && tdone cd $t
+EOF
+  stop cd ;;
+npm)
+  begin cn
+  policy cn
+  vcheck "npm: rootd launches tasks in the gate's image, reg.gate.test is the registry stand-in, which any agent may reach, and cn's repo has a commit on main" <<'EOF'
+loads cn && launches && registry && g=$GIT/cn/app.git && o=$(gcommit cn base) && git --git-dir=$g update-ref refs/heads/main $o && git --git-dir=$g update-ref -d refs/heads/agent/cn/base &&
+  chown -R agentbox-git:agentbox-git $g && runuser -u ag-cn -- sh -c 'cat > "$1"' sh $WS/cn/ca.pem < /run/cg/reg-ca.pem
+EOF
+  vcheck "npm 1: a task's push runs with no signature" <<'EOF'
+run cn one <<'S' && grep -qF '"result":{"oid":"' $G/one.out && stub state | grep -qF '"acme/pp refs/heads/agent/cn/one"'
+push one
+S
+EOF
+  vcheck "npm 2: a task runs npm install of gate-app, with its 24 dependencies, and its push asks: the task is tainted" <<EOF
+run cn two <<'S' && last two && [ "\$(code \$G/two.last)" = NEEDS_SIGNATURE ] && [ "\$(den \$G/two.last reason)" = tainted ] && [ "\$(taint $W)" = 1 ]
+mkdir /workspace/app && cd /workspace/app && printf '{"name":"fx","version":"1.0.0"}\n' > package.json &&
+  npm install --registry https://reg.gate.test/npm/ --cafile /workspace/ca.pem gate-app && push two
+S
+EOF
+  vcheck "npm 3: a task deletes the branch of that push, and leaves node_modules" <<'EOF'
+run cn three <<'S' && ! git --git-dir=$GIT/cn/app.git rev-parse -q --verify refs/heads/agent/cn/two && [ -d $WS/cn/app/node_modules/gate-app ]
+cd /tmp && git init -q w && cd w && git push -q http://127.0.0.1:8082/app :refs/heads/agent/cn/two
+S
+EOF
+  review cn
+  vcheck "npm 4: the review lists as many packages as node_modules has names: 26, npm's own file among them" <<EOF
+n=\$(ls -A \$WS/cn/app/node_modules | wc -l) && echo "\$n names, $N high-risk items" && [ "\$n $N" = "26 26" ] && grep -qx '== dependency packages: 26, all high-risk ==' \$RV && grep -qx '1 added: node_modules, app/node_modules' \$RV && ls \$WS/cn/app/node_modules/.package-lock.json
+EOF
+  hcheck "npm 4: the laptop signs nothing for 25" wrong 25
+  vcheck "  ... and the clear still waits, with no signature" <<EOF
+[ "\$(rowst $P) \$(signer $P) \$(intents $P)" = "pending - 0" ]
+EOF
+  hcheck "npm 4: for 26 it signs, and $W is clean" cleans "$W"
+  E=$(box "epoch $W") || :
+  vcheck "npm 5: the next task loads gate-app and pushes a new branch from main with no signature, and is still clean after its push" <<EOF
+rlog > \$G/reg1 && run cn five <<'S' && grep -qx 'loaded gate-app' \$G/five.out && grep -qF '"result":{"oid":"' \$G/five.out && stub state | grep -qF '"acme/pp refs/heads/agent/cn/five"' &&
+cd /workspace/app && node -p '"loaded " + require("gate-app")' && push five
+S
+  [ "\$(taint task:\$(cat \$G/five.task)) \$(taint $W) \$(epoch $W)" = "0 0 $E" ]
+EOF
+  vcheck "npm 5: the registry was asked for nothing since the clear" <<'EOF'
+grep -c . $G/reg1 && rlog | cmp - $G/reg1
+EOF
+  vcheck "npm 6: a task installs gate-script, whose install script gets the gate's answers, and $W is tainted again, one epoch up" <<EOF
+run cn six <<'S' && [ "\$(grep -c '^{"id":[12],"jsonrpc":"2.0","result":' \$G/six.out)" = 2 ] && [ "\$(taint $W) \$(epoch $W)" = "1 $((${E:-0} + 1))" ]
+cd /workspace/app && for i in 1 2; do printf '{"jsonrpc":"2.0","id":%s,"method":"ask.status","params":{}}\n' \$i; done > gate-calls.jsonl &&
+  npm install --registry https://reg.gate.test/npm/ --cafile /workspace/ca.pem gate-script && cat gate-replies.jsonl
+S
+EOF
+  vcheck "npm: rootd starts tasks with no launch again" <<'EOF'
+setup
+EOF
+  stop cn ;;
+big)
+  begin cg
+  vcheck "big: a task taints itself, makes 300,000 files in 300 packages below node_modules, and ends" <<EOF
+t=\$(tnew cg) && taintself cg \$t && s=\$(date +%s) && fill cg && echo "made in \$((\$(date +%s) - s)) s" && tdone cg \$t && [ "\$(taint $W)" = 1 ]
+EOF
+  review cg
+  vcheck "big: the review lists the 300 packages" <<EOF
+[ "$N" = 300 ] && grep -qx '== dependency packages: 300, all high-risk ==' \$RV
+EOF
+  hcheck "big: the laptop signs the clear, and it runs" cleans "$W"
+  log "big: the review took $(box 'cat $RV.seconds') s, and $(box "took $P 'holds the task block of ' ' is as reviewed: '") s passed from the lock to the end of the clear's own tree digest"
+  vcheck "big: the next task starts and ends" <<'EOF'
+t=$(tnew cg) && [ -n "$t" ] && tdone cg $t
+EOF
+  vcheck "big: with the scan's mark gone, task new ends secret_scan_failed: a scan of this workspace takes too long" <<EOF
+python3 -c 'import sqlite3, sys; c = sqlite3.connect(sys.argv[1], timeout=30); n = c.execute("update secret_scan set checked=0 where workspace=? and checked=1", (sys.argv[2],)).rowcount; c.commit(); sys.exit(n != 1)' \$DB '$W' &&
+  { echo x | \$B task new --agent cg --cli sh; } > \$G/ss 2>&1; cat \$G/ss; grep -qF '"reason":"secret_scan_failed"' \$G/ss && grep -qF 'takes the credential scan longer than 45s' \$G/ss
+EOF
+  stop cg ;;
+ids)
+  begin ci
+  vcheck "ids: a task asks for a snapshot that isn't there, and its denial is in the audit log" <<'EOF'
+t=$(tnew ci) && ! restore ci $t snap_01M00000000000000000000000 $G/no && cat $G/no && [ "$(code $G/no)" = NOT_FOUND_OR_NOT_OWNED ] && within 90 recorded "$(den $G/no id)" && tdone ci $t
+EOF
+  vcheck "ids (C-G1): each task, pending, snapshot and denial id so far is <kind>_<ULID>, and there is one of each" <<'EOF'
+idforms task pnd snap dn
+EOF
+  stop ci ;;
+*) die "unknown stage $S (install, release, review, ack, stale, holders, crash, restore, disk-full, npm, big, ids)" ;;
+esac; done
+[ -n "${CHECKED:-}" ] || exit 0
+echo 'journalctl -b -u agentbox-rootd -u agentboxd -u agentbox-git -u agentbox-auditd -o short-precise --no-pager | tail -n 3000' | root > "$VM/clear-gate-journal.txt" 2>&1 || :
+! failed || die "clear gate failed; see $OUT and $LOG"
+log "clear gate: all checks passed"

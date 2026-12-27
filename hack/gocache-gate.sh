@@ -2,11 +2,11 @@
 # Weeks 7-8 gate for the v5.3 additions (#21; PLAN.md row 7-8; PROPOSALS-v5.3 A-G3 to A-G13, A-G14's short run is go
 # test; C-G3; C-G4's budget.set; ARCHITECTURE.md §2, §4.1, §5.6, §6.2, §6.3) on the local QEMU VM, none mode,
 # against the release's own agentbox-proxy.
-#   hack/gocache-gate.sh [install|release|checks ...]   default: install checks
+#   hack/gocache-gate.sh [install|release|checks|clear ...]   default: install checks clear
 # install  hack/gate.sh none: the unattended install and the release pipeline, so rootd, agentboxd, taskrun, the proxy
 #          and their units arrive the real way.
 # release  installs this checkout as a new release on the box install made, with its own install.sh, for iterating;
-#          checks boots into it.
+#          checks and clear boot into it.
 # checks   a fake proxy.golang.org on the host (hack/gocache-gate/upstream: synthetic modules, TLS from a test CA) on
 #          127.0.0.1:7800+ID, and a fake sum.golang.org (their checksum database, signed with a test key) on
 #          127.0.0.1:7850+ID, which vm.sh forwards to the guest as 10.0.2.2 for this boot only (AGENTBOX_VM_FWD). As the
@@ -58,6 +58,18 @@
 #          rootd never resolves an off-list name; with 50 entries no refusal names another; the four rejected answers
 #          give the same bytes apart from the id; net.allow_domain for a vendor host is FLOOR_NEVER{vendor_host}. C-G4:
 #          budget.set refuses day shares above the box cap and writes the day shares rootd recomputes at agent.add.
+# clear    A-G16 (#910): the signed clear of a workspace empties its agent's store before the clear's INTENT. The same fakes, and the
+#          git gate's GitHub stand-in on 127.0.0.1:7900+ID for a push. Tasks start with no launch (AGENTBOX_TEST_NO_LAUNCH)
+#          and ask the cache on their proxy socket, as the agent. The laptop's own agentbox approve signs each clear.
+#          A-G16.1: a task gets 30 modules, which taints it and its workspace; for the next task none is fetched again. After the
+#          clear the store has no row, no blob and no checksum state, the purge's RESULT comes before the clear's INTENT, and
+#          the next task's requests are all fetched again. A-G16.2: with agentbox-proxy inactive, rootd makes the store again, a new
+#          subvolume with the same limit, and the proxy stays inactive. A-G16.3: with the proxy stopped by SIGSTOP the clear is
+#          refused CACHE_PURGE_FAILED, after 30 s and before 60 s, with no INTENT and the taint as it was, and the next
+#          task's push asks for a signature; once the proxy goes on, a new review and clear runs, and a push asks for none.
+#          A-G16.4: rootd killed between the purge and the INTENT leaves an empty store and a tainted workspace, and a new
+#          review and clear runs. Full quota (ARCHITECTURE.md §11): an agent over its own 64 MiB can write nothing, and the
+#          proxy says that it can't empty the store; the clear runs all the same, with a new store and the same proxy.
 # Test builds: A-G6's proxy that writes no taint record and A-G8's hostile proxy are hack/gocache-gate/standin (the
 # real cache behind each task's proxy.sock, its own CONNECT to the fake upstream through the allow_private4 tuple),
 # run under a unit of its own while the release's proxy and its socket unit are stopped.
@@ -70,7 +82,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-[ $# -gt 0 ] || set -- install checks
+[ $# -gt 0 ] || set -- install checks clear
 OUT="$VM/gocache-gate.txt" LOG="$VM/gocache-gate.log"
 UP_PORT=$((7800 + ${AGENTBOX_VM_ID:-0})) SUM_PORT=$((7850 + ${AGENTBOX_VM_ID:-0}))
 mkdir -p "$VM"
@@ -87,13 +99,25 @@ wait_boot() {
 }
 vm_off() { echo 'systemctl poweroff' | root >/dev/null 2>&1 || :; i=0
   while running; do i=$((i+1)); [ $i -lt 60 ] || kill "$(cat "$VM/qemu.pid")"; sleep 2; done; }
-# up: a fresh boot with the upstreams' ports forwarded, whatever ran before
-up() { ! running || vm_off; { AGENTBOX_VM_FWD="$UP_PORT $SUM_PORT" hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"
+# up: a fresh boot with the upstreams' ports forwarded, and clear's GitHub stand-in's, whatever ran before
+up() { ! running || vm_off; { AGENTBOX_VM_FWD="$UP_PORT $SUM_PORT ${GH_PORT:-}" hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"
   echo '[ "$(timeout 600 systemctl is-system-running --wait)" = running ] || systemctl --failed --no-pager' | root >>"$LOG" 2>&1 || :; }
 guest() {
   root >"$VM/guest.out" 2>>"$LOG" || :
   while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
+}
+# upstreams: once per run, the fake upstreams on the host, with their files in $K
+upstreams() {
+  [ -z "${UPID:-}" ] || return 0
+  K="$VM/gocache"
+  mkdir -p "$K" && rm -f "$K/vkey"
+  TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  go build -o "$K/upstream" ./hack/gocache-gate/upstream || die "build the fake upstream"
+  "$K/upstream" -listen "127.0.0.1:$UP_PORT" -sum "127.0.0.1:$SUM_PORT" -token "$TOKEN" -out "$K" >>"$LOG" 2>&1 &
+  UPID=$!
+  trap 'kill $UPID 2>/dev/null' EXIT
+  i=0; until [ -s "$K/vkey" ]; do i=$((i+1)); [ $i -lt 50 ] || die "the fake upstream did not start"; sleep 0.2; done
 }
 
 for s; do case $s in
@@ -109,16 +133,9 @@ release)
   echo 'sh /tmp/rel/install.sh --from-firstboot' | root >>"$LOG" 2>&1 || die "install.sh $V failed; see $LOG"
   log "installed release $V" ;;
 checks)
-  K="$VM/gocache"
-  mkdir -p "$K"
-  TOKEN=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-  go build -o "$K/upstream" ./hack/gocache-gate/upstream || die "build the fake upstream"
+  upstreams
   GOOS=linux GOARCH="$(cat "$VM/arch")" CGO_ENABLED=0 go build -o "$K/standin" ./hack/gocache-gate/standin || die "build the proxy test builds"
   GOOS=linux GOARCH="$(cat "$VM/arch")" CGO_ENABLED=0 go build -o "$K/gate-dns" ./hack/gate-dns || die "build gate-dns"
-  "$K/upstream" -listen "127.0.0.1:$UP_PORT" -sum "127.0.0.1:$SUM_PORT" -token "$TOKEN" -out "$K" >>"$LOG" 2>&1 &
-  UPID=$!
-  trap 'kill $UPID 2>/dev/null' EXIT
-  i=0; until [ -s "$K/vkey" ]; do i=$((i+1)); [ $i -lt 50 ] || die "the fake upstream did not start"; sleep 0.2; done
   up
   printf 'TOKEN=%s\nUP_PORT=%s\nSUM_PORT=%s\n' "$TOKEN" "$UP_PORT" "$SUM_PORT" > "$K/env"
   tar -C "$K" -cf - env ca.pem vkey gosum fixture standin gate-dns | hack/vm.sh ssh 'rm -rf /tmp/gate-cache && mkdir /tmp/gate-cache && tar -C /tmp/gate-cache -xf -'
@@ -891,6 +908,93 @@ journalctl -b -u agentbox-proxy.service -o short-precise --no-pager | grep -v '"
 echo "fails=$fails"
 EOF
   ;;
-*) die "unknown step $s (install, release or checks)" ;;
+clear)
+  # shellcheck disable=SC2034 # the host half reads these
+  LIB=/run/gc/lib.sh D="$VM/gocache-clear" S=A-G16
+  . hack/clear-gate/host.sh
+  upstreams
+  stands # after upstreams: its exit trap ends both
+  up
+  halves "GOP=$UP_PORT GOS=$SUM_PORT GOT=$TOKEN" pending:pg workspace:wg clear:cg gocache:gc
+  github
+  put "$K/ca.pem" /run/gc/ca.pem 0644
+  put "$K/vkey" /run/gc/vkey 0644
+  vcheck "setup: proxy.golang.org and sum.golang.org go to the fakes for agentbox-proxy, which takes their CA and checksum key; an agent ka with both on its list" <<'EOF'
+golang && gopher ka
+EOF
+  policy ka
+  W=$(box "wsub ka") && [ -n "$W" ] || die "the box setup failed; see $OUT and $LOG"
+
+  vcheck "A-G16.1 purge: a task gets 30 modules, each fetched from the fake proxy.golang.org; it is tainted, and so is $W, and the store has 30 rows, 30 blobs and checksum state" <<'EOF'
+fills ka
+EOF
+  vcheck "  ... and the next task gets them with none fetched again" <<'EOF'
+t=$(tnew ka) && [ "$(gets ka $t)" = 0 ] && tdone ka $t
+EOF
+  review ka
+  hcheck "A-G16.1 purge: a review and a clear run" cleans "$W"
+  vcheck "  ... then the store has no row, no blob and no checksum state, and in the audit chain the purge's RESULT comes before the clear's INTENT" <<EOF
+[ "\$(store ka)" = "0 0 0" ] && set -- \$(purges ka) && i=\$(at INTENT $P) && echo "the purge: \$*; the clear's INTENT: \$i" && [ "\$3" = executed ] && [ "\$1" -gt 0 ] && [ "\$2" -gt "\$1" ] && [ "\$i" -gt "\$2" ]
+EOF
+  vcheck "A-G16.1 purge: the next task starts clean, and each of its requests is a miss: all 30 modules are fetched again" <<'EOF'
+fills ka
+EOF
+
+  U=$(box 'systemctl stop agentbox-proxy.service; proxied') I=$(box 'subvol ka') || :
+  review ka
+  hcheck "A-G16.2 proxy stopped: with agentbox-proxy inactive a review and a clear run" cleans "$W"
+  vcheck "  ... the store is a new subvolume with the same limit and nothing in it, and the proxy was inactive all the time" <<EOF
+n=\$(subvol ka) && echo "before: $I, $U; now: \$n, \$(proxied)" && case "$U" in *ActiveState=inactive\ *) ;; *) exit 1 ;; esac && [ "\$(proxied)" = "$U" ] &&
+  [ -n "$I" ] && [ "\${n%% *}" != "${I%% *}" ] && [ "\${n#* }" = "${I#* }" ] && [ "\$(store ka)" = "0 0 0" ]
+EOF
+
+  vcheck "A-G16.3 proxy hung: the next task fills the new store and ends; then a SIGSTOP stops agentbox-proxy" <<'EOF'
+fills ka && kill -STOP "$(proxypid)"
+EOF
+  E=$(box "epoch $W") || :
+  review ka
+  hcheck "A-G16.3 proxy hung: the signed clear is refused CACHE_PURGE_FAILED" refuses "refused: CACHE_PURGE_FAILED: "
+  vcheck "  ... so says its row, which has no INTENT, after 30 s and before 60 s; $W is tainted at the same epoch" <<EOF
+s=\$(took $P ' is as reviewed: ' 'refused CACHE_PURGE_FAILED: ') && echo "the proxy had \$s s" && [ "\${s%.*}" -ge 30 ] && [ "\${s%.*}" -lt 60 ] &&
+  [ "\$(ended $P)" = "refused CACHE_PURGE_FAILED 0" ] && [ "\$(taint $W) \$(epoch $W)" = "1 $E" ]
+EOF
+  vcheck "  ... and once the proxy goes on, the next task's push asks: it is tainted" <<'EOF'
+kill -CONT "$(proxypid)" && t=$(tnew ka) && o=$(gcommit ka hung) && { push ka $t refs/heads/agent/ka/hung $o || :; } && cat $G/push.out && [ "$(code $G/push.out)" = NEEDS_SIGNATURE ] && [ "$(den $G/push.out reason)" = tainted ] && tdone ka $t
+EOF
+  review ka
+  hcheck "A-G16.3 proxy hung: a new review and clear runs" cleans "$W"
+  vcheck "  ... and the next task's push runs with no signature" <<'EOF'
+t=$(tnew ka) && pushes ka $t clean && tdone ka $t
+EOF
+
+  vcheck "A-G16.4 killed after the purge: the next task fills the store and ends; rootd starts again, to be killed at taint.clear.purged" <<'EOF'
+fills ka && crash taint.clear.purged && stored ka
+EOF
+  E=$(box "epoch $W") || :
+  review ka
+  sign "$P"; submit "$P" >>"$LOG"
+  vcheck "A-G16.4 killed after the purge: rootd was killed at taint.clear.purged; the store is empty, the clear is refused with no INTENT, and $W is tainted at the same epoch" <<EOF
+crashed taint.clear.purged && waits $P refused 90 && [ "\$(ended $P)" = "refused BUSY 0" ] && [ "\$(store ka)" = "0 0 0" ] && [ "\$(taint $W) \$(epoch $W)" = "1 $E" ] && crash
+EOF
+  review ka
+  hcheck "  ... and a new review and clear runs" cleans "$W"
+
+  vcheck "full quota: a task of an agent kq, which may hold 64 MiB, fills its store and ends; then kq goes over its quota with a snapshot and deletes" <<'EOF'
+gopher kq --disk-bytes $((64 << 20)) && fills kq && crowd kq
+EOF
+  W=$(box "wsub kq") I=$(box "subvol kq") U=$(box proxied) || :
+  vcheck "full quota: right before the review a write of kq fails: Disk quota exceeded" <<'EOF'
+stuck kq
+EOF
+  review kq
+  hcheck "full quota: a review and a clear run" cleans "$W"
+  vcheck "  ... the proxy said that it can't empty the store, and is still the same process; rootd made the store again, a new subvolume with nothing in it" <<EOF
+n=\$(subvol kq) && echo "before: $I, $U; now: \$n, \$(proxied)" && logged 'cache.purge kq: the proxy could not empty the store: ' && case "$U" in *ActiveState=active\ *) ;; *) exit 1 ;; esac && [ "\$(proxied)" = "$U" ] &&
+  [ -n "$I" ] && [ "\${n%% *}" != "${I%% *}" ] && [ "\${n#* }" = "${I#* }" ] && [ "\$(store kq)" = "0 0 0" ]
+EOF
+  box 'btrfs subvolume delete "$AG/kq/gate-snap" >&2' || :
+  stop ka kq
+  echo 'journalctl -b -u agentbox-rootd -u agentbox-proxy -u agentbox-auditd -o short-precise --no-pager | tail -n 3000' | root > "$VM/gocache-gate-clear.txt" 2>&1 || : ;;
+*) die "unknown step $s (install, release, checks or clear)" ;;
 esac; done
 ! grep -q '^[0-9:]* FAIL' "$OUT"
