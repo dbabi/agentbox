@@ -483,6 +483,16 @@ logcap "next boot"
 vm_check "next boot finishes, reconcile started by multi-user.target, no failed units" <<EOF
 [ "\$(timeout $((600 * SLOW)) systemctl is-system-running --wait)" = running ] && [ "\$(systemctl is-active agentbox-reconcile.service)" = active ]
 EOF
+# #936: a process at its memory limit whose fsync needs a new page for the super block can leave the disk read-only
+vm_check "next boot: rootd keeps the page of the disk's super block in memory, however often root drops it" <<'EOF'
+python3 - "$(findmnt -n -v -o SOURCE /)" <<'PY'
+import ctypes, os, struct, sys
+f, r, s = os.open(sys.argv[1], os.O_RDONLY), struct.pack("2Q", 65536, 4096), ctypes.create_string_buffer(40)
+for i in range(100):
+  os.posix_fadvise(f, 65536, 4096, os.POSIX_FADV_DONTNEED)
+  if ctypes.CDLL(None).syscall(451, f, r, s, 0) or not struct.unpack("5Q", s.raw)[0]: sys.exit("dropped")  # cachestat(2)
+PY
+EOF
 vm_check "next boot: no ordering cycle, and the firewall was up before network-pre.target (#218)" <<'EOF'
 f=$(systemctl show -P ActiveEnterTimestampMonotonic agentbox-firewall.service) n=$(systemctl show -P ActiveEnterTimestampMonotonic network-pre.target)
 ! journalctl -b -o cat | grep -qi "ordering cycle" && [ "$f" -gt 0 ] && [ "$f" -le "$n" ]

@@ -395,7 +395,8 @@ While rootd has ntfy and Tailscale stopped for a reboot into a trial, health doe
 If the commit deadline does not run in a trial, nothing else would bring the box back.
 Health then sends one alert and reboots into the committed generation at once.
 
-Apart from that reboot, health changes nothing itself. The first run that passes every check tells rootd, and rootd starts `osbuild-apply@gen-M.service` to commit the trial.
+Health also restarts the box when [its disk turned read-only](Architecture.md#a-disk-that-turned-read-only).
+Apart from these two, health changes nothing itself. The first run that passes every check tells rootd, and rootd starts `osbuild-apply@gen-M.service` to commit the trial.
 In the test gates, that came about a minute after boot. If rootd does not run, nothing commits the trial, and the box falls back.
 The commit does this, in order:
 

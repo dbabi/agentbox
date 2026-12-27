@@ -304,6 +304,49 @@ func TestPublish(t *testing.T) {
 	}
 }
 
+// #936: ntfy sends a message on before it stores it, and answers 500 when it can't store it. Publish then asks it to store
+// nothing and to tell ntfy.sh nothing, and says that only a connected phone got it. Any other error is ntfy's own, and so is any refusal, after one try.
+func TestPublishNotStored(t *testing.T) {
+	dir := t.TempDir()
+	sock, tok := filepath.Join(dir, "ntfy.sock"), filepath.Join(dir, "token")
+	os.WriteFile(tok, []byte("tk_test\n"), 0o600)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	got := make(chan string, 9)
+	go http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got <- fmt.Sprintf("%s %s %q %q", r.Header.Get("Title"), b, r.Header["Cache"], r.Header["Unifiedpush"])
+		switch {
+		case r.URL.Path == "/full" && r.Header.Get("Cache") == "no":
+		case r.URL.Path == "/denied":
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	for _, c := range []struct {
+		topic string
+		lost  bool
+		want  []string
+	}{
+		{"full", true, []string{"t m [] []", `t m ["no"] ["1"]`}},
+		{"broken", false, []string{"t m [] []", `t m ["no"] ["1"]`}},
+		{"denied", false, []string{"t m [] []"}},
+	} {
+		err := Publish(sock, tok, c.topic, "t", "m", "")
+		var sent []string
+		for len(got) > 0 {
+			sent = append(sent, <-got)
+		}
+		if err == nil || errors.Is(err, ErrNotStored) != c.lost || !slices.Equal(sent, c.want) {
+			t.Errorf("%s: %v, sent %q; want %q, ErrNotStored: %v", c.topic, err, sent, c.want, c.lost)
+		}
+	}
+}
+
 // #473: the alert topic is the secret half of the hash ntfy.sh publishes for each alert (#220), so a failed send's
 // error, which rootd's outbox and fwcheck write to the journal, names the socket and never the topic.
 func TestPublishErrorHidesTopic(t *testing.T) {

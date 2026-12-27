@@ -44,8 +44,7 @@ CoredumpFilter=elf-headers
 # rootd bounds what it holds of the trees that agents fill (internal/wsfs, #914). This backs those bounds up: a bound that
 # misses something costs one rootd, which systemd starts again, and not the memory of the whole box. Past the limit Go gets
 # no more memory and ends rootd. Each attach session ends with it, and the ops in flight go to recovery; a task runs on.
-# Not MemoryMax=: it counts the inodes that the kernel caches for a walk too, and btrfs goes read-only when the kernel ends
-# a process at that limit while it writes the super block (§4.1)
+# Not MemoryMax=: it counts the inodes that the kernel caches for a walk too, and an agent decides how many (§4.1)
 LimitDATA=2G
 # the Go runtime collects harder near it, so garbage never pushes rootd past LimitDATA=
 Environment=GOMEMLIMIT=1536MiB

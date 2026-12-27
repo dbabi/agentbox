@@ -144,6 +144,7 @@ func healthStandIn(t *testing.T) *fakeSystemctl {
 	healthReads.space = func() (uint64, uint64, error) { return 100 << 30, 50 << 30, nil }
 	healthReads.budgets = filepath.Join(t.TempDir(), "budgets.toml")
 	healthReads.net = func() gens.Net { t.Error("the network was read"); return gens.Net{} }
+	healthReads.root = func() (bool, string, time.Duration, error) { return false, "boot", time.Hour, nil }
 	return f
 }
 
@@ -383,6 +384,129 @@ func TestOSHealthDisk(t *testing.T) {
 		healthReads.space = func() (uint64, uint64, error) { return 1000 * gib, tc.free, tc.err }
 		if bad := spaceHealth(); (len(bad) == 0) != tc.ok {
 			t.Errorf("%s: %q", tc.name, bad)
+		}
+	}
+}
+
+// #936: a disk that turned read-only restarts the box, on each run until it goes down, and leaves the boot's ID and the
+// kernel's words on /bootpart. The next boots report it once, as an alert and an audit record, and forget it after an hour.
+// Within that hour the box doesn't restart itself again. Nor does it when /bootpart takes no write.
+func TestOSHealthReadOnly(t *testing.T) {
+	healthStandIn(t)
+	saved, marks, sock, tok, db, psi, mark := healthBox, alertDir, alertSock, alertToken, alertDB, memPressure, roMark
+	defer func() {
+		healthBox, alertDir, alertSock, alertToken, alertDB, memPressure, roMark = saved, marks, sock, tok, db, psi, mark
+	}()
+	dir := t.TempDir()
+	// ntfy is not there, so rootd.db's outbox takes each alert
+	alertSock, alertToken = filepath.Join(dir, "ntfy.sock"), filepath.Join(dir, "token")
+	memPressure = filepath.Join(dir, "memory")
+	os.WriteFile(memPressure, []byte("full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"), 0o600)
+	healthBox.lock = func(bool) (func(), error) { return nil, gens.ErrLocked }
+	reboots := 0
+	healthBox.fallBack = func() error { reboots++; return nil }
+	kernel := "[    1.0] usb 1-1: new device\n" + strings.Repeat("[    2.0] BTRFS warning (device vda2): old\n", 40) + "[    3.0] oom-kill:task=hog\n" +
+		"[    3.0] BTRFS error (dev invoked oom-killer: order=0\n[    3.0] Tasks state: I/O error, dev\n[    3.0] BTRFS: device fsid 9 scanned by mount (423)\n" +
+		"[    3.0] Memory cgroup out of memory: Killed process 7 (hog, UID:0 ) total-vm:9kB, UID:70001 pgtables:9kB\n" +
+		"[    3.1] BTRFS warning (device vda2): checksum error at logical 9 on dev /dev/vda2 (path: secret)\n" +
+		"[    3.1] BTRFS critical (device vda2): failed to delete reference to secret, root 5 inode 9 parent 9\n" +
+		"[    3.1] BTRFS warning (device vda2): btrfs_lookup_dentry gets something invalid in DIR_ITEM (name secret, directory ino 9\n" +
+		"[    3.1] BTRFS error (device vda2): error adding delayed dir index item, name: secret, index: 9, root: 5\n" +
+		"[    3.1] BTRFS info (device vda2): device stats zeroed by secret (9)\n" +
+		"[    3.2] I/O error, dev vda, sector 9 op 0x1:(WRITE)\n[    3.2] critical medium error, dev vda, sector 9\n[    3.2] Buffer I/O error on dev vda2, logical block 9\n" +
+		"[    3.3] BTRFS: error (device vda2 state A) in btrfs_sync_log:9: errno=-5 IO failure\n[12345.3] BTRFS info (device vda2 state EA): forced readonly\n[    3.4] hog[7]: BTRFS info (device vda2): fake\n"
+	const words = "[    3.0] Memory cgroup out of memory: Killed process 7 UID:70001\n" +
+		"[    3.2] I/O error, dev vda, sector 9 op 0x1:(WRITE)\n[    3.2] critical medium error, dev vda, sector 9\n[    3.2] Buffer I/O error on dev vda2, logical block 9\n" +
+		"[    3.3] BTRFS: error (device vda2 state A) in btrfs_sync_log:9: errno=-5 IO failure\n[12345.3] BTRFS info (device vda2 state EA): forced readonly\n"
+	healthReads.kernelLog = func() ([]byte, error) { return []byte(kernel), nil }
+	bootpart, rootdDB := filepath.Join(dir, "bootpart"), filepath.Join(dir, "rootd.db")
+	os.Mkdir(bootpart, 0o755)
+	const min = time.Minute
+	ok, gone, junk := filepath.Join(bootpart, "readonly-boot"), filepath.Join(dir, "gone", "readonly-boot"), filepath.Join(bootpart, "junk")
+	os.Mkdir(junk, 0o755) // can't be read, and nothing can take its place
+	for i, s := range []struct {
+		boot   string
+		up     time.Duration
+		ro     bool
+		err    error
+		at     string // roMark
+		noDB   bool   // rootd.db can't be opened
+		mark   string // the boot that roMark names then
+		boots  int    // restarts so far
+		alerts int    // alerts so far
+		audits int    // ALERT disk_readonly records so far
+	}{
+		{"A", 5 * min, false, nil, ok, false, "", 0, 0, 0},
+		{"A", 6 * min, true, errors.New("mountinfo"), ok, false, "", 0, 0, 0},
+		{"A", 7 * min, true, nil, ok, false, "A", 1, 0, 0},
+		{"A", 8 * min, true, nil, ok, false, "A", 2, 0, 0},
+		{"B", 1 * min, false, nil, ok, true, "A", 2, 0, 0}, // the next run tries again
+		{"B", 61 * min, false, nil, ok, true, "A", 2, 0, 0},
+		{"C", 1 * min, false, nil, ok, false, "A", 2, 1, 1},
+		{"C", 2 * min, false, nil, ok, false, "A", 2, 1, 1},
+		{"D", 1 * min, false, nil, ok, false, "A", 2, 1, 1}, // a person restarted it once more
+		{"D", 58 * min, true, nil, ok, false, "A", 2, 2, 1},
+		{"D", 59 * min, true, nil, ok, false, "A", 2, 2, 1},
+		{"D", 60 * min, true, nil, ok, false, "D", 3, 2, 1}, // the hour is over
+		{"E", 1 * min, false, nil, ok, false, "D", 3, 3, 2},
+		{"E", 60 * min, false, nil, ok, false, "", 3, 3, 2},
+		{"E", 61 * min, true, nil, gone, false, "", 3, 4, 2},
+		{"F", 1 * min, false, nil, gone, false, "", 3, 4, 2},
+		{"F", 2 * min, true, nil, junk, false, "", 3, 5, 2}, // no one knows if the box restarted within the hour
+		{"F", 60 * min, true, nil, junk, false, "", 3, 6, 2},
+		{"G", 2 * min, true, nil, ok, false, "G", 4, 6, 2},
+	} {
+		alertDir, alertDB, roMark = filepath.Join(dir, "alerts"+s.boot), rootdDB, s.at // alertDir is on tmpfs
+		if s.noDB {
+			alertDB = filepath.Join(memPressure, "rootd.db") // under a file
+		}
+		healthReads.root = func() (bool, string, time.Duration, error) { return s.ro, s.boot, s.up, s.err }
+		if err := osHealth(); err != nil {
+			t.Fatalf("run %d: %v", i, err)
+		}
+		b, _ := os.ReadFile(roMark)
+		boot, said, _ := strings.Cut(string(b), "\n")
+		if want := strings.Repeat("[    2.0] BTRFS warning (device vda2): old\n", 34) + words; boot != s.mark || boot != "" && said != want {
+			t.Errorf("run %d: roMark is %q, want boot %q and %q", i, b, s.mark, want)
+		}
+		d, err := rootd.OpenDB(rootdDB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var alerts, audits int
+		err = errors.Join(d.QueryRow(`SELECT count(*) FROM alert_outbox WHERE title = 'agentbox: disk'`).Scan(&alerts),
+			d.QueryRow(`SELECT count(*) FROM audit_outbox WHERE rec = '{"reason":"disk_readonly","type":"ALERT"}'`).Scan(&audits))
+		d.Close()
+		if err != nil || reboots != s.boots || alerts != s.alerts || audits != s.audits {
+			t.Errorf("run %d: %d restarts, %d alerts, %d records (%v); want %d, %d, %d", i, reboots, alerts, audits, err, s.boots, s.alerts, s.audits)
+		}
+	}
+}
+
+// #936: only the kernel leaves / writable as a mount on a filesystem that is not.
+func TestTurnedReadOnly(t *testing.T) {
+	line := func(mount, fs string) string {
+		return "29 1 0:26 /@gen-1 / " + mount + " shared:1 - btrfs /dev/mapper/luks " + fs + ",compress=zstd:1,subvolid=259\n"
+	}
+	const other = "36 29 0:26 /@data /var/lib/agentbox rw,noatime shared:5 - btrfs /dev/mapper/luks ro,subvolid=260\n24 29 0:22 / /proc rw - proc proc rw\n"
+	for _, c := range []struct {
+		name, in string
+		want     bool
+	}{
+		{"as booted", line("rw,noatime", "rw") + other, false},
+		{"the kernel's doing", other + line("rw,noatime", "ro") + other, true},
+		{"remounted by a person", line("ro,noatime", "ro") + other, false},
+		{"in a unit's own namespace", line("ro,noatime", "rw") + other, false},
+		{"one on top of another", line("rw", "ro") + line("rw", "rw"), false},
+		{"no optional fields", "29 1 0:26 /@gen-1 / rw - btrfs /dev/vda2 ro\n", true},
+	} {
+		if got, err := turnedReadOnly(c.in); got != c.want || err != nil {
+			t.Errorf("%s: %v, %v; want %v", c.name, got, err, c.want)
+		}
+	}
+	for _, in := range []string{"", other, "29 1 0:26 /@gen-1 / rw,noatime\n"} {
+		if got, err := turnedReadOnly(in); got || err == nil {
+			t.Errorf("%q: %v, %v; want an error", in, got, err)
 		}
 	}
 }
