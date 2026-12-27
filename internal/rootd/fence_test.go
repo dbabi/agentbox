@@ -730,7 +730,7 @@ func TestFenceRefusesFrozenWork(t *testing.T) {
 	var once sync.Once
 	t.Cleanup(func() { once.Do(func() { close(thaw) }) })
 	var proxyCalls atomic.Int32
-	s.proxyActive = func() bool { return true }
+	s.proxyActive = func() (bool, error) { return true, nil }
 	s.tasks.cfg.Svc = func(svc string, req map[string]any) (map[string]any, error) {
 		if svc == "proxy" {
 			proxyCalls.Add(1)

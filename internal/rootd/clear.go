@@ -257,9 +257,13 @@ func (s *server) clearSettled(id string, c clearP, clean bool, why string) reply
 
 // clearEnded settles row id, an executing taint.clear whose RESULT status auditd holds, after a crash or a lost answer. That
 // status says what rootd found, not whether auditd applied it, so the row is executed only if auditd names S as what the
-// workspace was cleared with. Then its task block goes. An auditd that doesn't answer leaves both for the sweep.
+// workspace was cleared with. Then its task block goes. An auditd that doesn't answer leaves both for the sweep, and so does a row
+// that can't be read.
 func (s *server) clearEnded(id, status string) reply {
-	_, p, err := s.loadRow(id)
+	row, p, err := s.loadRow(id)
+	if row.ID == "" {
+		return reply{"ok": false, "id": id, "state": "executing", "retry": true, "error": "the pending table: " + err.Error()}
+	}
 	c, ok := clearOf(p)
 	clean, why := false, "auditd's RESULT says "+status
 	switch {

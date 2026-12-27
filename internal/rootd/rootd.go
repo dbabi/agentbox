@@ -394,8 +394,11 @@ func Run(cfg Config) error {
 		store: accounts.EnsureStore, storeApp: accounts.EnsureAppStore, nested: nestedIn,
 		applyOS:      func() error { _, err := quota.Run("systemctl", "start", accounts.Unit); return err },
 		inconsistent: quota.Inconsistent, qrescan: quota.Rescan, qlimit: quota.Refresh, qcounting: quota.Counting, qparent: quota.ParentUse, qowned: quota.CheckOwned,
-		proxyActive: func() bool { _, err := quota.Run("systemctl", "is-active", "-q", ProxyUnit); return err == nil },
-		limitCache:  quota.LimitSubvol, limitCAS: quota.LimitCAS, past: quota.Past,
+		proxyActive: func() (bool, error) { // whether it has a process: one that starts or stops has one, and is-active says no to both
+			pid, err := quota.Run("systemctl", "show", "-p", "MainPID", "--value", ProxyUnit)
+			return strings.TrimSpace(string(pid)) != "0", err
+		},
+		limitCache: quota.LimitSubvol, limitCAS: quota.LimitCAS, past: quota.Past,
 		bench: benchState{dir: filepath.Join(gens.StateDir, "workbench"), build: build.RunUnit, room: quota.AgentRoom,
 			parse: devcontainerUnit(task.ControlDir)}}
 	s.audit = func(r map[string]any) error { return auditSend(cfg.AuditSocket, r, s.slowDisk) }
@@ -635,7 +638,7 @@ type server struct {
 
 	// the Go module cache (cache.go): whether the proxy unit runs, how rootd re-makes an empty store without it, and the
 	// store's own limit (quota.LimitSubvol)
-	proxyActive   func() bool
+	proxyActive   func() (bool, error)
 	recreateCache func(accounts.Agent) error
 	limitCache    func(path string, max uint64) error
 	// overMu has one step of overQuota at a time, and past runs it past the quota limits (quota.Past); nil: as it is (tests)

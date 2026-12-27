@@ -41,7 +41,7 @@ type clearRig struct {
 func newClearRig(t *testing.T) *clearRig {
 	t.Helper()
 	r := &clearRig{reviewRig: newReviewRig(t)}
-	r.s.proxyActive = func() bool { return r.proxy != nil }
+	r.s.proxyActive = func() (bool, error) { return r.proxy != nil, nil }
 	svc := r.s.tasks.cfg.Svc
 	r.s.tasks.cfg.Svc = func(name string, req map[string]any) (map[string]any, error) {
 		if name != "proxy" || r.proxy == nil {
@@ -438,6 +438,9 @@ func TestClearRechecks(t *testing.T) {
 			lower(t, &purgeWait, 20*time.Millisecond)
 			r.proxy = func() (map[string]any, error) { <-t.Context().Done(); return nil, nil }
 		}},
+		{"a systemd that doesn't say whether the proxy runs", "CACHE_PURGE_FAILED", 10, func(t *testing.T, r *clearRig, _ string) {
+			r.s.proxyActive = func() (bool, error) { return false, errors.New("Failed to connect to bus") }
+		}},
 		{"a store that can't be made", "CACHE_PURGE_FAILED", 10, func(t *testing.T, r *clearRig, _ string) {
 			r.s.store = func(accounts.Agent, uint64) error { return errors.New("btrfs: no space left") }
 		}},
@@ -542,7 +545,7 @@ func TestClearPurgeWaits(t *testing.T) {
 			took = purgeWait + moment
 		}
 		synctest.Test(t, func(t *testing.T) {
-			s := &server{proxyActive: func() bool { return true }}
+			s := &server{proxyActive: func() (bool, error) { return true, nil }}
 			s.tasks = &tasks{cfg: TaskConfig{Svc: func(string, map[string]any) (map[string]any, error) {
 				time.Sleep(took)
 				return map[string]any{"ok": true}, nil

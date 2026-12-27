@@ -47,7 +47,7 @@ func newCacheFix(t *testing.T) *cacheFix {
 	x.s = &server{db: db, cfg: Config{Budgets: filepath.Join(dir, "budgets.toml"), Shares: filepath.Join(dir, "day-shares.json"),
 		Alert: func(title, msg string) error { x.alerts = append(x.alerts, title+": "+msg); return nil }},
 		audit:       func(r map[string]any) error { x.recs = append(x.recs, r); return nil },
-		proxyActive: func() bool { return x.svcRep != nil || x.svcErr != nil },
+		proxyActive: func() (bool, error) { return x.svcRep != nil || x.svcErr != nil, nil },
 		recreateCache: func(a accounts.Agent) error {
 			x.remade = append(x.remade, a.Name)
 			return nil

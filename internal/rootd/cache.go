@@ -98,9 +98,15 @@ func (s *server) purgeCache(a accounts.Agent, wait time.Duration) error {
 }
 
 // proxyPurge sends cache.purge{agent} on svc-proxy.sock when the proxy runs, and reports whether it emptied the store. A
-// running proxy that gives no answer within wait is errPurgeFailed: it may still fill the store.
+// running proxy that gives no answer within wait is errPurgeFailed: it may still fill the store. So is a systemd that doesn't
+// say whether one runs.
 func (s *server) proxyPurge(agent string, wait time.Duration) (bool, error) {
-	if s.proxyActive == nil || !s.proxyActive() || s.tasks == nil {
+	if s.proxyActive == nil || s.tasks == nil {
+		return false, nil
+	}
+	if active, err := s.proxyActive(); err != nil {
+		return false, fmt.Errorf("%w: systemd doesn't say whether the proxy runs: %v", errPurgeFailed, err)
+	} else if !active {
 		return false, nil
 	}
 	rep, err := s.tasks.svcWithin("proxy", map[string]any{"call": "cache.purge", "agent": agent}, wait)
