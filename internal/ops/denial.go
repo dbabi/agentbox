@@ -116,7 +116,7 @@ var cedarRules = []string{"cedar.hop-limit", "cedar.memory-procedural-never", "c
 
 // INVALID_ARGS expect values, and the fixed expect strings of other codes: a closed list, so expect carries no text.
 var expects = []string{"string", "integer", "boolean", "array", "object", "present", "absent", "valid", "refs/heads/agent/<name>/*",
-	"an OID pushed through :8082", "use :8081", "use CONNECT"}
+	"an OID pushed through :8082", "use :8081", "use CONNECT", "a commit that holds all that the push brings"}
 
 var (
 	reLabel   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)

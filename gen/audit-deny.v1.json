@@ -22,7 +22,8 @@
             "by": {
               "enum": [
                 "gate",
-                "floor"
+                "floor",
+                "git"
               ],
               "type": "string"
             }
