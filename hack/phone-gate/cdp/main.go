@@ -33,6 +33,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"agentbox/internal/approval"
@@ -190,6 +191,7 @@ func launch(chrome, profile, name, to, spki string) (*browser, error) {
 		"about:blank")
 	b.cmd.ExtraFiles = []*os.File{inR, fromChrome}
 	b.cmd.Stdout, b.cmd.Stderr = os.Stderr, os.Stderr
+	b.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // end ends its children with it
 	if err := b.cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -466,9 +468,24 @@ func (b *browser) do(r request) (string, error) {
 		return out, nil
 	case "stop":
 		b.call("", "Browser.close", nil, nil)
-		return "ok\n", nil
+		return "ok\n", b.end()
 	}
 	return "", fmt.Errorf("no command %q", r.Cmd)
+}
+
+// end ends Chrome with its children and waits until none is left: one that still writes makes the gate's rm of the
+// profile fail.
+func (b *browser) end() error {
+	group := -b.cmd.Process.Pid
+	syscall.Kill(group, syscall.SIGKILL)
+	b.cmd.Wait()
+	for range 100 {
+		if syscall.Kill(group, 0) != nil {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return errors.New("Chrome's processes did not end")
 }
 
 // renderReply prints render.Single's lines for the P of a pending.get reply.
