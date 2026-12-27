@@ -579,10 +579,11 @@ func TestRefReviewManyHidden(t *testing.T) {
 	}
 	main := gitIn(t, repo, "commit-tree", "-m", "main", treeIn(t, repo))
 	tip := gitIn(t, repo, "commit-tree", "-m", "tip", "-p", main, treeIn(t, repo, slices.Concat([][3]string{{"100644", ".gitattributes", hashObject(t, repo, "blob", word)}},
-		files("100644", "%02d.png", image), [][3]string{{"40000", long, treeIn(t, repo, files("100644", "1%02d", text)...)}}, files("200100644", "odd%02d", text))...))
+		files("100644", "%02d.png", image), [][3]string{{"200100644", "AKIAQWERTYUIOPASDFGH", text}, {"40000", long, treeIn(t, repo, files("100644", "1%02d", text)...)}}, files("200100644", "odd%02d", text))...))
 	v := r.reviewOfRef(t, r.push(t, "app", claudeRef+"x", tip, tip), nil)
 	v.hangUp()
-	want := fmt.Sprintf("== content not shown: %d high-risk items ==\nadd mode 0644, can recode files at checkout, %d bytes: .gitattributes\n%d files of one directory: ./\n", 3*n+1, len(word), n) +
+	want := fmt.Sprintf("== content not shown: %d high-risk items ==\nadd mode 0644, can recode files at checkout, %d bytes: .gitattributes\n%d files of one directory: ./\n", 3*n+2, len(word), n) +
+		"add mode 0644, in a form git never writes, a name that isn't shown in full, 2 bytes: (a name holding a aws-access-token)\n" +
 		strings.Repeat("add the start of a path of 4099 bytes: "+long+"/\n", n) + fmt.Sprintf("%d files of one directory, in a form git never writes: ./\n== files ==\n", n)
 	if !strings.HasPrefix(v.page, want) {
 		t.Errorf("%s\nwant at its start\n%s", strings.ReplaceAll(v.page, long, "<long>"), strings.ReplaceAll(want, long, "<long>"))
@@ -598,13 +599,14 @@ func TestRefReviewAttributes(t *testing.T) {
 	recodes, long, size := "a.txt text\n"+word, strings.Repeat("#", large-len(word)), many(int64(len(word)), "byte")
 	ids := commitsIn(t, repo,
 		made{name: "old", files: map[string]string{"100644 .gitattributes": "* text\n", "100644 same/.gitattributes": recodes, "100644 copy/.GitAttributes": recodes, "100644 large/.gitattributes": long + word, "100644 large/again/.gitattributes": long + word,
-			"100644 plain/.gitattributes": "* text\n", "120000 link/.gitattributes": word, "100644 same/gitattributes": word, "160000 sub/.gitattributes": strings.Repeat("5", 40), "100644 gone/.gitattributes": recodes, "100644 gone/attributes": recodes}},
+			"100644 plain/.gitattributes": "* text\n", "120000 link/.gitattributes": word, "100644 same/gitattributes": word, "160000 sub/.gitattributes": strings.Repeat("5", 40), "100644 gone/.gitattributes": recodes, "100644 gone/attributes": recodes, "100644 mode.txt": "mode\n"}},
 		made{name: "main", parents: []string{"old"}, files: map[string]string{"D gone/.gitattributes": "", "D gone/attributes": ""}},
 		made{name: "adds", parents: []string{"main"}, files: map[string]string{"100644 .gitattributes": recodes, "120000 b/.gitattributes": word, "100644 c/.GITATTRIBUTES": word, "100644 d/x.gitattributes": word,
 			"100644 e/.gitattributes": "* text\n", "100644 a.txt": "楨"}},
 		made{name: "removes", parents: []string{"adds"}, files: map[string]string{"100644 .gitattributes": "* text\n", "D b/.gitattributes": "", "D c/.GITATTRIBUTES": "", "D d/x.gitattributes": "", "D e/.gitattributes": ""}},
 		made{name: "text", parents: []string{"main"}, files: map[string]string{"100644 a.txt": "楨"}}, // a checkout of it has the encoding of main
-		made{name: "changes", parents: []string{"text"}, files: map[string]string{"100755 same/.gitattributes": recodes, "D copy/.GitAttributes": "", "D plain/.gitattributes": "", "100644 link/.gitattributes": "* text\n"}},
+		made{name: "changes", parents: []string{"text"}, files: map[string]string{"100755 same/.gitattributes": recodes, "D copy/.GitAttributes": "", "D plain/.gitattributes": "", "100644 link/.gitattributes": "* text\n",
+			"D same/gitattributes": "", "100755 mode.txt": "mode\n"}},
 		made{name: "once", parents: []string{"main"}, files: map[string]string{"D copy/.GitAttributes": ""}},
 		made{name: "side", parents: []string{"old"}, files: map[string]string{"100644 a.txt": "楨"}}, // and one of it that of old
 		made{name: "side2", parents: []string{"old"}, files: map[string]string{"100644 b.txt": "楨"}},
@@ -665,6 +667,9 @@ unchanged, can recode files at checkout: large/again/.gitattributes
 		mu.Lock()
 		if id := gitIn(t, repo, "rev-parse", ids["main"]+":large/.gitattributes"); reads[id] != 1 {
 			t.Errorf("%s: it reads the large text, which two of them have, %d times", c.tip, reads[id])
+		}
+		if id := gitIn(t, repo, "rev-parse", ids["main"]+":mode.txt"); reads[id] != 0 {
+			t.Errorf("%s: it reads a file whose bytes nobody changed", c.tip)
 		}
 		mu.Unlock()
 	}

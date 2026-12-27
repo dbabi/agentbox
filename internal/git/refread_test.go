@@ -1010,15 +1010,17 @@ func TestRefHungUp(t *testing.T) {
 		"rev-list": {"call": "ref.open", "ref": "refs/heads/main"},
 		"cat-file": {"call": "ref.blob", "oid": blob},
 	} {
-		pids := slowGitAt(t, "*app.git*"+word+"*) echo $$ >>\"$0.pids\"; exec sleep 60;;")
+		pids := slowGitAt(t, "*app.git*"+word+"*) echo $$ >>\"$0.pids\"; exec sleep 60;; *app.git*) echo 0 >>\"$0.pids\";;")
 		m["agent"], m["project"] = "claude", "app"
 		b, _ := json.Marshal(m)
 		runs, waits := conn(), conn()
 		runs.Write(append(b, '\n'))
-		for end := time.Now().Add(10 * time.Second); len(pids()) == 0; time.Sleep(time.Millisecond) {
+		var gits []int // that the first call starts: the last one hangs
+		for end := time.Now().Add(10 * time.Second); len(gits) == 0 || gits[len(gits)-1] == 0; gits = pids() {
 			if time.Now().After(end) {
-				t.Fatal(word, ": no git started")
+				t.Fatal(word, ": no git hangs")
 			}
+			time.Sleep(time.Millisecond)
 		}
 		waits.Write(append(b, '\n'))
 		waits.Close()
@@ -1027,10 +1029,10 @@ func TestRefHungUp(t *testing.T) {
 		c := conn()
 		r := refAsk(t, c, map[string]any{"call": "ref.open", "agent": "claude", "project": "lib", "ref": "refs/heads/main"})
 		c.Close()
-		if took, l := time.Since(start), pids(); !r.OK || len(l) != 1 || took > 10*time.Second {
-			t.Errorf("%s: the next review: ok %v %s after %v, and %d gits had started", word, r.OK, r.Error, took, len(l))
+		if took, l := time.Since(start), pids(); !r.OK || len(l) != len(gits) || took > 10*time.Second {
+			t.Errorf("%s: the next review: ok %v %s after %v; %d gits, and %d after the first call", word, r.OK, r.Error, took, len(l), len(l)-len(gits))
 		}
-		if syscall.Kill(pids()[0], 0) == nil {
+		if syscall.Kill(gits[len(gits)-1], 0) == nil {
 			t.Errorf("%s: the git of the call whose client hung up still runs", word)
 		}
 	}
