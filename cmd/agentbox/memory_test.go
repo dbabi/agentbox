@@ -275,7 +275,7 @@ func TestMemoryRequests(t *testing.T) {
 }
 
 // #958: whatever a task wrote into a title or a body, each line at the left edge is the one that a harmless fact has there, also
-// where the terminal's edge would break a line, and nothing drives the terminal.
+// where the terminal's edge would break a line, and nothing drives the terminal. The list marks a title that it can't show as it is.
 func TestMemoryHostileTexts(t *testing.T) {
 	page := func(set ...func(*memory.Fact)) (list, one string) {
 		factBox(t, none, noteOf(1, append(set, claudes)...))
@@ -320,6 +320,10 @@ func TestMemoryHostileTexts(t *testing.T) {
 		}
 		if g, w := left(whole), left(one); g != w {
 			t.Errorf("%s: the page has at the left edge\n%s\nwant\n%s", name, g, w)
+		}
+		_, bad := escape.Exact(short)
+		if marked := strings.Contains(strings.ReplaceAll(hostile, "\n  | ", ""), " bytes !"); marked != bad {
+			t.Errorf("%s: the list marks the title as changed: %v, want %v\n%s", name, marked, bad, hostile)
 		}
 		for l := range strings.Lines(hostile + whole) {
 			cols := 0
