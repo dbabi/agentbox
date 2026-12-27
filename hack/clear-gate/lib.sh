@@ -16,18 +16,20 @@ dirty() { t=$(tnew "$1") && [ -n "$t" ] && taintself "$1" "$t" && put "$1" "$2" 
 live() { [ "$(sq 'select ended_at is null from task_registry where task=?' "$2")" = 1 ] && rpc "$1" "$2" ask.status '{}' | grep -qF '"result":'; }
 over() { [ "$(sq 'select ended_at is null from task_registry where task=?' "$1")" = 0 ]; }
 
-# review AGENT [OPTION]: the admin's agentbox taint review of AGENT. Its page goes to $RV, with the rows of a long line
-# joined again. Prints the pending id of the clear, and then what the laptop asks for: yes, or the number of high-risk items
+# review AGENT|SUBJECT [OPTION]: the admin's agentbox taint review. Its pages go to $RV, with the rows of a long line joined
+# again. Prints a line for each clear that is pending then, in the order of the pages: its id, and what the laptop asks for,
+# yes or the number of high-risk items
 review() {
   s=$(date +%s); runuser -u boxadmin -- $B taint review "$@" </dev/null > $RV.raw 2> $RV.err; r=$?
   echo $(( $(date +%s) - s )) > $RV.seconds
   awk '/^  \| / {printf "%s", substr($0, 5); next} {if (NR > 1) print ""; printf "%s", $0} END {print ""}' $RV.raw > $RV; rm $RV.raw
   { cat $RV.err; head -c 4000 $RV; echo; echo "... taint review: exit $r after $(cat $RV.seconds) s, a page of $(stat -c %s $RV) bytes that ends with"; tail -n 6 $RV; } >&2
-  p=$(sed -n 's/^pending \(pnd_[0-9A-Z]*\), expires .*/\1/p' $RV | tail -n 1)
-  [ -z "$p" ] || echo "$p $(sed -n 's/^changed control paths: [0-9]*; high-risk items: \([0-9]*\); .*/\1/p' $RV | tail -n 1 | sed 's/^0$/yes/')"
+  sed -n 's/^pending \(pnd_[0-9A-Z]*\), expires .*/\1/p' $RV > $RV.ids
+  [ ! -s $RV.ids ] || sed -n 's/^changed control paths: [0-9]*; high-risk items: \([0-9]*\); .*/\1/p' $RV | sed 's/^0$/yes/' | paste -d ' ' $RV.ids -
 }
-# reviewed: the snapshot that the page is about; digest: the one that accepts its changed control paths; part: its first
-# part, with the heading
+# shown: the subjects of the pages, in their order; reviewed: the snapshot that the page is about; digest: the one that accepts
+# its changed control paths; part: its first part, with the heading
+shown() { sed -n 's/^\([^ ]*\) is tainted since .*/\1/p' $RV | tr '\n' ' '; }
 reviewed() { sed -n 's/^reviewed snapshot \(snap_[0-9A-Z]*\), .*/\1/p' $RV; }
 digest() { sed -n 's/^digest: \([0-9a-f]\{64\}\)$/\1/p' $RV; }
 part() { awk '/^== / {n++} /^-+$/ {exit} n == 1' $RV; }
@@ -37,6 +39,21 @@ clears() { sq "select count(*) from pending where agent=? and json_extract(op, '
 ended() { echo "$(rowst "$1") $(reason "$1") $(intents "$1")"; }
 # baseline WS SNAP: SNAP is the one clean baseline of workspace subject WS
 baseline() { [ "$(sq "select group_concat(id) from workspace_snapshots where workspace=? and kind='clean-baseline'" "$1")" = "$2" ]; }
+# chain TYPE KEY=TEXT...: the audit chain's records of TYPE whose KEYs have these texts, one line each
+chain() { python3 - "$AU" "$@" <<'PY'
+import glob, json, sys
+want = [a.split("=", 1) for a in sys.argv[3:]]
+for f in sorted(glob.glob(sys.argv[1] + "/seg-*.jsonl")):
+    for l in open(f, encoding="utf-8", errors="replace"):
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue
+        b = r.get("body") or {}
+        if r.get("type") == sys.argv[2] and all(b.get(k) == v for k, v in want):
+            print(r["seq"], json.dumps(b, sort_keys=True))
+PY
+}
 # recorded ID: the audit chain has the record of denial ID
 recorded() { grep -h '"type":"DENY"' $AU/seg-*.jsonl | grep -qF "\"id\":\"$1\""; }
 # tidy AGENT: AGENT's workspace has no task block, and no copy of a clear beside it
@@ -105,6 +122,46 @@ pushes() {
     grep -qF "\"result\":{\"oid\":\"$o\"" $G/push.out && stub state | grep -qE "\"acme/pp refs/heads/agent/$1/$3\": *\"$o\""
 }
 
+# unasked AGENT NAME N BRANCH OID POLICY: the Nth answer of the gate in the output of run NAME is a push of OID that ran with no
+# signature. Its INTENT names POLICY, the pending id of the push policy, and the stand-in has OID as agent/AGENT/BRANCH.
+# asked FILE: why the ask in FILE needs a signature, as a human sees it
+unasked() {
+  nth "$2" "$3"; cat "$G/$2.$3"
+  grep -qF "\"result\":{\"oid\":\"$5\"" "$G/$2.$3" && [ "$(intent "$(opof "$G/$2.$3")" policyId)" = "\"$6\"" ] && stub state | grep -qE "\"acme/pp refs/heads/agent/$1/$4\": *\"$5\""
+}
+asked() { sq 'select ask_reason from pending where id=?' "$(pnd "$1")"; }
+
+# --- the agents' repos ---
+# seed AGENT PROJECT...: a first commit on main of each local repo PROJECT of AGENT, made by root and so with no taint. A repo that
+# isn't there comes with its remote AGENT-PROJECT
+seed() {
+  a=$1; shift
+  for p; do
+    g=$GIT/$a/$p.git
+    [ -d "$g" ] || $B remote set --id "$a-$p" --agent "$a" --project "$p" --url https://github.com/acme/app >&2 || return 1
+    o=$(git -c user.name=gate -c user.email=gate@example.invalid --git-dir="$g" commit-tree "$(git --git-dir="$g" mktree </dev/null)" -m base) &&
+      git --git-dir="$g" update-ref refs/heads/main "$o" && chown -R agentbox-git:agentbox-git "$g" || return 1
+  done
+}
+# tip AGENT/PROJECT BRANCH: the commit of that branch
+tip() { git --git-dir="$GIT/$1.git" rev-parse -q --verify "refs/heads/$2"; }
+# grip AGENT PROJECT BRANCH OID: from its end on, agentbox-git holds that branch at OID for root, as it does for rootd while a clear
+# of it runs. ungrip: root hangs up. The unit wg-grip
+grip() {
+  cat > $G/grip.py <<'PY'
+import json, os, socket, sys, time
+c = socket.socket(socket.AF_UNIX)
+c.connect("/run/agentbox-rootd/svc-git.sock")
+c.sendall(json.dumps({"call": "ref.hold", "agent": sys.argv[1], "project": sys.argv[2], "ref": "refs/heads/" + sys.argv[3], "oid": sys.argv[4]}).encode() + b"\n")
+sys.stdout.write(c.makefile("rb").readline().decode())
+sys.stdout.flush()
+while not os.path.exists(sys.argv[5]):
+    time.sleep(0.05)
+PY
+  rm -f $G/grip.out $G/grip.end; bg grip "python3 \$G/grip.py $1 $2 $3 $4 \$G/grip.end > \$G/grip.out" && within 60 test -s $G/grip.out && cat $G/grip.out && grep -qF '"ok":true' $G/grip.out
+}
+ungrip() { touch $G/grip.end && bgdone grip 10; }
+
 # --- a full disk ---
 # qg GROUP FIELD: FIELD of the quota group GROUP
 qg() { btrfs --format=json qgroup show -p -r -e $M | python3 -c 'import json,sys; r=[q for q in json.load(sys.stdin)["qgroup-show"] if q["qgroupid"]==sys.argv[1]]; print(r[0][sys.argv[2]] if r else "absent")' "$1" "$2"; }
@@ -117,7 +174,7 @@ full() {
 }
 roomy() { proxytaint | grep -qF '"ok":true'; }
 
-# --- tasks that rootd launches, for npm ---
+# --- tasks that rootd launches, for npm, npm-push and branches ---
 # launches: rootd starts each task in a container of the gate's image, until the next setup
 launches() {
   printf '[Service]\nEnvironment=AGENTBOX_TEST_TASK_IMAGE=%s\n' $IMG > $RS/agentbox-rootd.service.d/50-workspace.conf &&
@@ -154,21 +211,29 @@ named() { resolvectl flush-caches; resolvectl query -4 "$1" 2>/dev/null | grep -
 # in it
 rlog() { curl -sSf --cacert /run/cg/reg-ca.pem --resolve "ctl.$REG:$RP:10.0.2.2" "https://ctl.$REG:$RP/_log/$RT" | grep -E '^[^ ]+ (conn|req) '; }
 # run AGENT NAME < SCRIPT: a new task of AGENT runs SCRIPT in its container, up to its end. Its output goes to $G/NAME.out, its
-# id to $G/NAME.task, and run's exit code is SCRIPT's. SCRIPT has push BRANCH, which commits a file on main, pushes it to the
-# local repo's branch agent/AGENT/BRANCH and asks the gate to push that to GitHub; and call METHOD PARAMS, one call on the gate.
-# last NAME: the gate's last answer in that output, in $G/NAME.last
+# id to $G/NAME.task, and run's exit code is SCRIPT's. SCRIPT has these:
+#   call METHOD PARAMS       one call on the gate; own: the task taints itself
+#   work PROJECT             a clone of the local repo PROJECT, and it goes there; made NAME: a commit of a new file NAME
+#   ours BRANCH              pushes HEAD to agent/AGENT/BRANCH of the local repo
+#   theirs BRANCH OID        asks the gate to push OID to that branch on GitHub; merge SRC DST: asks it for a merge into app's main
+#   push BRANCH              work app, made, ours and theirs, for a new commit on main
+# last NAME: the gate's last answer in that output, in $G/NAME.last; nth NAME N: its Nth one, in $G/NAME.N
 last() { grep '"jsonrpc":"2.0"' "$G/$1.out" | tail -n 1 > "$G/$1.last"; }
+nth() { grep '"jsonrpc":"2.0"' "$G/$1.out" | sed -n "$2p" > "$G/$1.$2"; }
 run() {
   rm -f "$WS/$1/.gate-out" "$WS/$1/.gate-rc"
   {
     printf 'AGENT=%s\n' "$1"
     cat <<'S'
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t.example GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t.example
 call() { agentbox gate call --socket /run/agentbox/gate/gate.sock "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$2}"; }
-push() {
-  git clone -q http://127.0.0.1:8082/app /tmp/w && cd /tmp/w && echo "$1" > "$1" && git add "$1" &&
-    git -c user.name=t -c user.email=t@t.example commit -qm "$1" && git push -q origin "HEAD:refs/heads/agent/$AGENT/$1" &&
-    call repo.push "{\"remote\":\"$AGENT-origin\",\"ref\":\"refs/heads/agent/$AGENT/$1\",\"oid\":\"$(git rev-parse HEAD)\"}"
-}
+own() { call task.taint_self '{"source":"cache:go"}' | grep -qF '"result":{}'; }
+work() { git clone -q "http://127.0.0.1:8082/$1" "/tmp/$1" && cd "/tmp/$1"; }
+made() { echo "$1" > "$1" && git add "$1" && git commit -qm "$1"; }
+ours() { git push -q origin "HEAD:refs/heads/agent/$AGENT/$1"; }
+theirs() { call repo.push "{\"remote\":\"$AGENT-origin\",\"ref\":\"refs/heads/agent/$AGENT/$1\",\"oid\":\"$2\"}"; }
+merge() { call repo.merge "{\"p\":\"app\",\"srcOid\":\"$1\",\"dstOid\":\"$2\"}"; }
+push() { work app && made "$1" && ours "$1" && theirs "$1" "$(git rev-parse HEAD)"; }
 (
 S
     cat

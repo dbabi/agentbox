@@ -305,6 +305,24 @@ func (d *Dir) refs() (refs map[string]string, entries []entry, told bool) {
 	return refs, entries, refs[stashRef] == last
 }
 
+// Commit is the id that HEAD stands at, on a branch or not, and "" if the files don't tell. A task wrote them, so it says nothing of the
+// work tree.
+func (d *Dir) Commit() string {
+	refs, _, _ := d.refs()
+	at := refs["HEAD"]
+	for range 5 { // git follows no more of them
+		n, sym := strings.CutPrefix(at, "ref: ")
+		if !sym {
+			break
+		}
+		at = refs[n]
+	}
+	if !isID(at) {
+		return ""
+	}
+	return at
+}
+
 // value is what a loose ref or HEAD with b in it holds: an object's id, or "ref: " and the name of another ref. ok is false for
 // a file that git doesn't write so.
 func value(b string) (v string, ok bool) {

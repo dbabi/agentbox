@@ -71,7 +71,7 @@ func peerCred(c *net.UnixConn) (peer, error) {
 		if uc, serr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED); serr != nil {
 			return
 		}
-		p.uid = uc.Uid
+		p.uid, p.pid = uc.Uid, uc.Pid
 		p.groups = append(p.groups, uc.Gid)
 		buf := make([]uint32, 1024)
 		l := uint32(len(buf) * 4)

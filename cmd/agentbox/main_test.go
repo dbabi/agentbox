@@ -539,8 +539,10 @@ func fakeAdminTalk(t *testing.T, talk func(line string, next func() string, w io
 				}
 				return line
 			}
-			talk(next(), next, c)
-			c.Close()
+			go func() {
+				defer c.Close()
+				talk(next(), next, c)
+			}()
 		}
 	}()
 	return func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(lines) }

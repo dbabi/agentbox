@@ -68,6 +68,7 @@ func branchOf(subject string) (branch, bool) {
 type TaintedBranch struct {
 	Subject string `json:"subject"`
 	OID     string `json:"oid"`
+	Read    bool   `json:"read,omitempty"` // the same command has just shown it
 }
 
 // taintedBranches are the branches of agent that a tainted push or merge updated and that auditd still has as tainted. unknown is
@@ -90,7 +91,7 @@ func (s *server) taintedBranches(ctx context.Context, agent string) (tainted []T
 			case len(found) == maxBranches:
 				return fmt.Errorf("there are more than %d", maxBranches)
 			default:
-				found = append(found, TaintedBranch{b.subject, oid})
+				found = append(found, TaintedBranch{Subject: b.subject, OID: oid})
 			}
 			return nil
 		})
@@ -119,15 +120,28 @@ func (s *server) taintedBranches(ctx context.Context, agent string) (tainted []T
 	return tainted, unknown
 }
 
-// branchLines name each of bs with the command that reviews it.
+// branchLines name each of bs with the command that reviews it, unless the person has just read it.
 func branchLines(bs []TaintedBranch, unknown bool) iter.Seq[string] {
 	return func(yield func(string) bool) {
+		read := 0
 		for _, b := range bs {
-			if !yield(b.Subject + " at " + b.OID + ": agentbox taint review " + b.Subject + "\n") {
+			how := "agentbox taint review " + b.Subject
+			if b.Read {
+				read++
+				how = "you just reviewed it"
+			}
+			if !yield(b.Subject + " at " + b.OID + ": " + how + "\n") {
 				return
 			}
 		}
-		if len(bs) > 0 && !yield("review these first: the next fetch of one taints the workspace again\n") {
+		first := "review these first"
+		switch {
+		case read > 0 && read == len(bs):
+			first = "sign their clears too"
+		case read > 0:
+			first = "review the others first, and sign all the clears"
+		}
+		if len(bs) > 0 && !yield(first+": the next fetch of one taints the workspace again\n") {
 			return
 		}
 		if unknown {
@@ -503,7 +517,22 @@ func (s *server) showBranch(v *openReview, b branch, human string) (*answered, e
 	head := ReviewHead{Subject: b.subject, OID: r.oid, Base: r.base, Epoch: taint.Epoch, Since: taint.Since, Source: taintSource(taint.Source),
 		Added: r.added, Changed: r.changed, Deleted: r.deleted, NotShown: r.items, ControlPaths: int64(len(r.control)), Commits: &r.commits,
 		HighRisk: r.items, Branches: []TaintedBranch{}}
-	return &answered{head: head, bound: head.bound("", "", r.diff.text())}, v.show(head, r.page)
+	if err := v.show(head, r.page); err != nil {
+		return nil, err
+	}
+	page := readPage{oid: r.oid, out: map[string]bool{}}
+	for _, c := range r.files {
+		if c.hidden && len(page.out) <= outMax {
+			page.out[c.rel] = true
+		}
+	}
+	if len(page.out) > outMax {
+		page.out = nil
+	}
+	s.reviews.mu.Lock()
+	v.page = page
+	s.reviews.mu.Unlock()
+	return &answered{head: head, bound: head.bound("", "", r.diff.text())}, nil
 }
 
 // tooMuch is the refusal of a branch that is too large to review.
