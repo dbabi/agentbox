@@ -3,6 +3,7 @@ package rootd
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -502,8 +503,10 @@ func (t *tasks) overQuota(step func() error) error {
 }
 
 // column is the first column of what q gives.
-func (s *server) column(q string, args ...any) (out []string, err error) {
-	rows, err := s.db.Query(q, args...)
+func (s *server) column(q string, args ...any) ([]string, error) { return column(s.db, q, args...) }
+
+func column(db *sql.DB, q string, args ...any) (out []string, err error) {
+	rows, err := db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}

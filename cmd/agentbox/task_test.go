@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -165,6 +166,24 @@ func TestTaskResult(t *testing.T) {
 		}
 		if l := sent(); len(l) != 1 || l[0] != `{"id":"`+id+`","op":"task.result"}` {
 			t.Errorf("%s: sent %q", tc.name, l)
+		}
+	}
+}
+
+// agentbox task stop says it when rootd couldn't stop a task below the one that it names (#1031).
+func TestTaskStopBelow(t *testing.T) {
+	for _, c := range []struct{ rep, want string }{
+		{`{"ok":true,"stopped":true,"task":"T1"}`, "<nil>"},
+		{`{"below":["T2: registry"],"ok":false,"reason":"child_runs","stopped":true,"task":"T1"}`, "task stop: a task below it may still run. Run the command again"},
+		{`{"ok":false,"reason":"no_task"}`, "task stop: refused"},
+	} {
+		got := fakeAdmin(t, c.rep)
+		out, err := stdout(t, func() error { return cmdTask([]string{"stop", "--task", "T1"}) })
+		if fmt.Sprint(err) != c.want || string(out) != c.rep+"\n" {
+			t.Errorf("rootd says %s: %v, want %s, and it prints %s", c.rep, err, c.want, out)
+		}
+		if l := got(); len(l) != 1 || l[0] != `{"op":"task.stop","task":"T1"}` {
+			t.Errorf("it asks %q", l)
 		}
 	}
 }

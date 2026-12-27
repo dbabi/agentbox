@@ -577,7 +577,7 @@ sudo /var/lib/agentbox/current/bin/agentbox procedural show
 
 - `agentbox task stop` kills the task's whole cgroup, removes the container and revokes the task's sockets.
   The task's processes are gone within 20 s, and its container and sockets within 5 s.
-- It also stops every child task.
+- It also stops every task below it. If one of them may still run, the command says so and fails. Run it again.
 - It never waits for the audit service, because it only removes capability.
 - However a task ends, your phone can get an alert that says how ([Phone](Phone.md#an-alert-when-a-task-ends)).
 - If processes survive the stop, or rootd can't read whether any did, rootd blocks new tasks for that agent and sends an alert.
