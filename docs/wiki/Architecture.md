@@ -1535,7 +1535,7 @@ Procedural memory is one text, which only a human sets. Each task and each sessi
   Order comes from the sequence, never from the clock.
 - Every effect follows one order: INTENT, acknowledgement, effect, RESULT, acknowledgement.
   auditd acknowledges a record only after it is on disk.
-  A disk that is busy with other data holds the record up, so the box limits how much data can wait for it ([A slow disk](#a-slow-disk)).
+  A disk that is busy with other data holds the record up ([A slow disk](#a-slow-disk)).
 - If auditd is down, no effect runs and no tainted data is delivered.
   The exceptions only remove capability: `task.stop`, and the stop of a session that outlived a rootd restart, which rootd's start and `agentbox attach rescan` run.
 - Each field has an audit class.
@@ -1586,30 +1586,26 @@ When a task ends, rootd sends one alert too, at most 6 an hour by default, once 
 
 ### A slow disk
 
-**Status:** Built (milestone 7).
+**Status:** The alert is built (milestone 7). A way to keep the records quick is open ([#878](https://github.com/dbabi/agentbox/issues/878)).
 
 No action runs before its audit record is on the disk, and a record waits behind the data that is on its way there.
-By default Linux lets one program put hundreds of megabytes there, and a record then takes seconds.
+Linux lets one program put hundreds of megabytes there, and a record then takes seconds.
 
-- On the box, about 32 MiB of unwritten data can wait for the disk, for all programs together.
-  It is less while programs fill the memory.
-  systemd sets that limit at each boot, from `/usr/lib/tmpfiles.d/agentbox-disk.conf`.
-- An agent that writes alone on the box keeps the disk's speed.
-  But no large write ends before the disk has most of it, since memory no longer hides the disk's speed.
-- A line can reach the system log up to about 2.5 seconds late while a program writes as fast as it can.
-  `sudo journalctl --sync` waits until every line is there. No audit record goes through the system log.
 - When a record takes 2 seconds or more, the box sends an alert called `agentbox: slow disk`, once after each boot, and the audit log gets an `ALERT` with the reason `slow_disk`.
-  An action whose record takes 5 seconds is refused.
+- An action whose record takes 5 seconds is refused, and none runs without its record. The agent can ask again.
+- Stopping a task never waits for the log.
+- A line can reach the system log a few seconds late while a program writes as fast as it can.
+  `sudo journalctl --sync` waits until every line is there. No audit record goes through the system log.
 
-Some disks stay slow while an agent writes a lot:
+Use a fast SSD. These disks make a record wait longest while an agent writes a lot:
 
-- A disk that writes less than about 40 MB a second, such as an SD card or a USB stick. Use an SSD.
+- A disk that writes less than about 100 MB a second, such as an SD card, a USB stick or a hard disk.
+- An encrypted disk, unless it is fast. The data then also waits to be encrypted.
 - A disk with a large write cache of its own, as many hard disks have.
 - A virtual machine's disk that goes through the memory of its host. Set the disk's cache mode to `none`, as in `cache=none` for QEMU.
 
 An agent can also slow any disk down on purpose, with more reads and writes at once than the disk can take.
-Its actions and those of the other agents then wait or are refused, and none runs without its record.
-Stopping a task never waits for the log.
+Its actions and those of the other agents then wait or are refused.
 
 ## When things fail
 
@@ -1734,7 +1730,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/policy` | The Cedar policies: the default set, the box's custom forbids, the strict check, the digest and the evaluator | Built (milestone 6) |
 | `internal/procedural` | The [standing instructions](#standing-instructions): where the text is stored, and which texts are refused | Built (milestone 8) |
 | `internal/proxy/gocache`, `internal/taskrun/gomodfilter` | The Go module cache and its in-task filter | Built (milestone 5) |
-| `sysusers.d/`, `tmpfiles.d/` | The service users, the runtime directories and the limit on data that waits for the disk | Built (milestones 2, 3 and 7) |
+| `sysusers.d/`, `tmpfiles.d/` | The service users and the runtime directories | Built (milestones 2 and 3) |
 | `install/`, `systemd/` | The release's `install.sh` and its systemd units | Built |
 | `hack/` | The release builder, the ISO remaster script, the QEMU harness and the test gates | Built |
 | `internal/approvald` | The phone approval page, and the relay of its three calls to rootd | Built (milestone 6) |
