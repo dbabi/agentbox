@@ -58,7 +58,7 @@ Time: the project estimates about one hour of hands-on work, plus the install it
 |---|---|
 | CPU | amd64 (x86-64) or arm64. [decide](Architecture.md#decide), the small local model that can ask you about a risky operation, needs four fast cores, on amd64 with AVX2. On a slower processor decide is off, and your policies alone decide what asks. |
 | Firmware | UEFI, with Secure Boot on or off, or legacy BIOS. arm64 machines use UEFI. |
-| Disk | One disk you are ready to erase. The install uses all of it. The test VMs have 40 GB. A smaller disk is untested, and may have no room for [the task image](Architecture.md#the-task-image), whose build needs about 12 GB free. |
+| Disk | One disk you are ready to erase. The install uses all of it. The test VMs have 40 GB. A smaller disk is untested, and may have no room for [the task image](Architecture.md#the-task-image), whose build needs about 12 GB free. Use an SSD: on [a slow disk](Architecture.md#a-slow-disk), one agent's big writes can hold up every action on the box. |
 | TPM | A TPM 2.0 for the `tpm2` and `tpm2+tang` modes. The `none` mode needs no TPM. |
 | Network | Wired Ethernet with DHCP. The seed has no Wi-Fi settings and no proxy settings. |
 | Internet | HTTP access to the Ubuntu archive for the whole install. HTTPS access to your release host at first boot. |
