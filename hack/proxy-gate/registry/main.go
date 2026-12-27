@@ -1,7 +1,8 @@
 // Command registry is hack/proxy-gate.sh's fake package registry. It runs on the host, on 127.0.0.1 only; the test VM
 // reaches it as 10.0.2.2:PORT through hack/vmnet, as release-serve and Tang. It serves HTTPS with a throwaway CA it
-// makes at start, and synthetic packages only: npm (gate-app and its 24 dependencies, under /npm/), a PyPI simple index
-// (gatepkg, under /simple/ and /files/), /hello, and /slow, which sends a byte every 500 ms for a minute. It logs every
+// makes at start, and synthetic packages only: npm (gate-app and its 24 dependencies, gate-app-50 and its 50, and
+// gate-script, whose postinstall script calls the task's gate, under /npm/), a PyPI simple index (gatepkg, under
+// /simple/ and /files/), /hello, and /slow, which sends a byte every 500 ms for a minute. It logs every
 // connection with its TLS server name, every request, and every close. The gate reads the log as root on the box at
 // https://ctl.NAME/_log/TOKEN; that name's connections are not logged. With -delay, each npm request waits that long
 // before its answer, so npm's parallel fetches hold their tunnels at once (#285). Test fixture: never shipped.
@@ -32,6 +33,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -45,6 +47,21 @@ import (
 // Deps is how many dependencies gate-app has: more than the gate socket's 8 connections (§2.1), so npm's parallel
 // fetches, each held open by -delay, need more tunnels than that at once.
 const Deps = 24
+
+// postinstall is gate-script's script, a package's code that calls the task's gate by itself (#910): it sends each line
+// of gate-calls.jsonl, in the directory where npm started, and writes each answer to gate-replies.jsonl there. It sends a
+// line once the one before it has its answer, and it fails npm install if the gate hangs up before the last answer.
+const postinstall = `const fs = require('fs'), net = require('net'), readline = require('readline');
+process.chdir(process.env.INIT_CWD);
+const calls = fs.readFileSync('gate-calls.jsonl', 'utf8').split('\n').filter((l) => l);
+fs.writeFileSync('gate-replies.jsonl', '');
+let answers = 0;
+const gate = net.connect('/run/agentbox/gate/gate.sock');
+const next = () => { if (answers < calls.length) gate.write(calls[answers] + '\n'); else gate.end(); };
+gate.on('connect', next);
+readline.createInterface({input: gate}).on('line', (l) => { fs.appendFileSync('gate-replies.jsonl', l + '\n'); answers++; next(); });
+gate.on('close', () => { process.exitCode = answers === calls.length ? 0 : 1; });
+`
 
 func main() {
 	listen := flag.String("listen", "", "127.0.0.1:PORT")
@@ -147,16 +164,21 @@ func (r *Registry) makeCert() ([]byte, error) {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), nil
 }
 
-// tgz is an npm tarball: package/package.json and package/index.js.
+// tgz is an npm tarball: package/package.json, package/index.js and, for a package with scripts, package/postinstall.js.
 func tgz(pkg map[string]any) ([]byte, error) {
 	var b bytes.Buffer
 	gz := gzip.NewWriter(&b)
 	tw := tar.NewWriter(gz)
 	pj, _ := json.Marshal(pkg)
-	for _, f := range []struct {
+	type file struct {
 		name string
 		body []byte
-	}{{"package/package.json", pj}, {"package/index.js", fmt.Appendf(nil, "module.exports = %q;\n", pkg["name"])}} {
+	}
+	files := []file{{"package/package.json", pj}, {"package/index.js", fmt.Appendf(nil, "module.exports = %q;\n", pkg["name"])}}
+	if pkg["scripts"] != nil {
+		files = append(files, file{"package/postinstall.js", []byte(postinstall)})
+	}
+	for _, f := range files {
 		if err := tw.WriteHeader(&tar.Header{Name: f.name, Mode: 0o644, Size: int64(len(f.body)), ModTime: time.Unix(1700000000, 0)}); err != nil {
 			return nil, err
 		}
@@ -171,14 +193,20 @@ func tgz(pkg map[string]any) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// makeNPM serves gate-app, which depends on gate-dep-01 to gate-dep-NN, each at 1.0.0, as packuments and tarballs.
+// makeNPM serves gate-app, gate-app-50 and what they depend on, and gate-script, each at 1.0.0, as packuments and tarballs.
 func (r *Registry) makeNPM() error {
-	app := map[string]any{"name": "gate-app", "version": "1.0.0", "dependencies": map[string]string{}}
-	pkgs := []map[string]any{app}
-	for i := 1; i <= Deps; i++ {
-		n := fmt.Sprintf("gate-dep-%02d", i)
-		app["dependencies"].(map[string]string)[n] = "1.0.0"
-		pkgs = append(pkgs, map[string]any{"name": n, "version": "1.0.0"})
+	pkgs := []map[string]any{{"name": "gate-script", "version": "1.0.0", "scripts": map[string]string{"postinstall": "node postinstall.js"}}}
+	for _, a := range []struct {
+		name, dep string
+		deps      int
+	}{{"gate-app", "gate-dep", Deps}, {"gate-app-50", "gate-lib", 50}} {
+		deps := map[string]string{}
+		for i := 1; i <= a.deps; i++ {
+			n := fmt.Sprintf("%s-%02d", a.dep, i)
+			deps[n] = "1.0.0"
+			pkgs = append(pkgs, map[string]any{"name": n, "version": "1.0.0"})
+		}
+		pkgs = append(pkgs, map[string]any{"name": a.name, "version": "1.0.0", "dependencies": deps})
 	}
 	for _, p := range pkgs {
 		n := p["name"].(string)
@@ -187,12 +215,10 @@ func (r *Registry) makeNPM() error {
 			return err
 		}
 		s512, s1 := sha512.Sum512(t), sha1.Sum(t)
-		v := map[string]any{"name": n, "version": "1.0.0", "dist": map[string]any{
+		v := maps.Clone(p) // a packument's version is the package.json, with dist
+		v["dist"] = map[string]any{
 			"tarball":   "https://" + r.name + "/npm/" + n + "/-/" + n + "-1.0.0.tgz",
-			"integrity": "sha512-" + base64.StdEncoding.EncodeToString(s512[:]), "shasum": hex.EncodeToString(s1[:])}}
-		if d, ok := p["dependencies"]; ok {
-			v["dependencies"] = d
-		}
+			"integrity": "sha512-" + base64.StdEncoding.EncodeToString(s512[:]), "shasum": hex.EncodeToString(s1[:])}
 		doc, _ := json.Marshal(map[string]any{"name": n, "dist-tags": map[string]string{"latest": "1.0.0"},
 			"versions": map[string]any{"1.0.0": v}})
 		r.add("/npm/"+n, "application/json", doc)

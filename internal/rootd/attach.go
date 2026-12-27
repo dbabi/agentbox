@@ -73,8 +73,19 @@ func (s *server) rescan(agent string, ack bool) reply {
 	if err != nil || !ok {
 		return reply{"ok": err == nil, "blocked": false}
 	}
-	if h := s.undoing(agent); h != "" && h == b.Session { // read after the block: the mark outlives the hold
-		return reply{"ok": false, "blocked": true, "error": "a task undo of this agent is running: rescan after it ends"}
+	if id, held := strings.CutPrefix(b.Session, "undo:"); held {
+		// the mark, read after the block, outlives the hold; after a restart only the row says that its op isn't over (#910)
+		open, err := s.pendingRows(`id=? AND state='executing'`, id)
+		if err != nil {
+			return reply{"ok": false, "blocked": true, "error": "the pending table: " + err.Error()}
+		}
+		if len(open) > 0 || s.undoing(agent) == b.Session {
+			what := "a task undo"
+			if isClear, _ := s.isClear(id); isClear {
+				what = "a taint clear"
+			}
+			return reply{"ok": false, "blocked": true, "error": what + " of this agent is running: rescan after it ends"}
+		}
 	}
 	if b.Reason == attach.TaskNotEmpty {
 		return s.rescanTask(b, ack)
@@ -266,10 +277,15 @@ func (t *tasks) openSession(id, agent, login string) (missing []string, err erro
 // agentbox attach's own wait for rootd's first reply (#531). A var for tests.
 var sessionSvcWait = 5 * time.Second
 
-// sessionSvc is t.cfg.Svc, bounded by sessionSvcWait. A call that outlasts it goes on in the background, so its
-// answer still lands with the broker: a register then gives the session that socket late, and the revoke at its end,
-// sent after it, takes it away.
+// sessionSvc is svcWithin sessionSvcWait: a register that outlasts it gives the session that socket late, and the revoke at its
+// end, sent after it, takes it away.
 func (t *tasks) sessionSvc(svc string, req map[string]any) (map[string]any, error) {
+	return t.svcWithin(svc, req, sessionSvcWait)
+}
+
+// svcWithin is t.cfg.Svc, bounded by d. A call that outlasts it goes on in the background, so its answer still lands with the
+// broker.
+func (t *tasks) svcWithin(svc string, req map[string]any, d time.Duration) (map[string]any, error) {
 	type answer struct {
 		rep map[string]any
 		err error
@@ -279,8 +295,8 @@ func (t *tasks) sessionSvc(svc string, req map[string]any) (map[string]any, erro
 	select {
 	case a := <-ch:
 		return a.rep, a.err
-	case <-time.After(sessionSvcWait):
-		return nil, fmt.Errorf("no answer in %v", sessionSvcWait)
+	case <-time.After(d):
+		return nil, fmt.Errorf("no answer in %v", d)
 	}
 }
 

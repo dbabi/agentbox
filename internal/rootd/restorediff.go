@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -116,9 +117,24 @@ func feed(h hash.Hash, n node) {
 
 // treeDigest is the digest of the tree at root, as diffTrees takes each side's: the execution's re-check and
 // recovery read the live tree's.
-func treeDigest(root string) (string, error) {
+func treeDigest(root string) (string, error) { return treeDigestIn(nil, root) }
+
+// reviewedDigest is treeDigest of root, the workspace of acct or a snapshot of it, within what a review reads of a tree: its entries,
+// and the time that ctx has left. The error of a tree past that has the way out, and names the workspace: nobody can delete anything
+// from a snapshot.
+func reviewedDigest(ctx context.Context, acct Account, root string) (string, error) {
+	d, err := treeDigestIn(&wsfs.Limit{Ctx: ctx, Entries: reviewEntries}, root)
+	var te *wsfs.TreeError
+	if errors.As(err, &te) {
+		err = errors.New(wayOut(&wsfs.TreeError{Root: acct.Workspace, Path: te.Path, Why: te.Why}, acct.Name, "run agentbox taint review "+acct.Name+" again"))
+	}
+	return d, err
+}
+
+// treeDigestIn is treeDigest within the limit l.
+func treeDigestIn(l *wsfs.Limit, root string) (string, error) {
 	h := sha256.New()
-	for n, err := range nodes(root) {
+	for n, err := range nodesIn(l, root, nil) {
 		if err != nil {
 			return "", err
 		}

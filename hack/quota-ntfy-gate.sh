@@ -165,7 +165,7 @@ ntfy)
   up
   { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 check "ntfy 2.11 from the archive; _ntfy from its sysusers entry" 'dpkg -s ntfy | grep -q "^Version: 2\.11\." && getent passwd _ntfy && grep -Eq "^u\s+_ntfy\s" /usr/lib/sysusers.d/ntfy.conf'
-check "ntfy enabled and up behind agentbox-firewall.service" '[ "$(systemctl is-enabled ntfy)" = enabled ] && systemctl is-active agentbox-firewall.service ntfy'
+check "ntfy enabled and up behind agentbox-firewall.service" '[ "$(systemctl is-enabled ntfy)" = enabled ] && systemctl is-active agentbox-firewall.service && systemctl is-active ntfy'
 check "reconcile is ordered before ntfy" 'systemctl show -P Before agentbox-reconcile.service | grep -qw ntfy.service'
 check "drop-in: Requires= and After= agentbox-firewall.service and agentbox-rootd.service, ExecStartPre=+fwcheck" 'for u in agentbox-firewall.service agentbox-rootd.service; do
   systemctl show -P Requires ntfy | grep -qw $u && systemctl show -P After ntfy | grep -qw $u || exit 1; done && systemctl show -P ExecStartPre ntfy | grep -q "agentbox fwcheck"'
@@ -193,7 +193,7 @@ EOF
   echo 'ln -sf ../agentbox-agent-stub.service /etc/systemd/system/multi-user.target.wants/agentbox-agent-stub.service && systemctl daemon-reload' | root >>"$LOG" 2>&1
   reboot_vm
   { printf '%s\n' "$PRELUDE"; cat hack/preflight.sh; cat <<'EOF'; } | guest
-check "boot finishes with ntfy and the stub agent unit up" '[ "$(timeout 600 systemctl is-system-running --wait)" = running ] && systemctl is-active ntfy agentbox-agent-stub'
+check "boot finishes with ntfy and the stub agent unit up" '[ "$(timeout 600 systemctl is-system-running --wait)" = running ] && systemctl is-active ntfy && systemctl is-active agentbox-agent-stub'
 # the ntfy.sh checks below need it from the box too: without it they print ENV (ncheck), not FAIL (#529)
 net=; if preflight ntfy.sh 443 https://ntfy.sh/v1/health; then net=1; fi
 ncheck() { if [ -n "$net" ]; then check "$@"; else echo "ENV $1 (needs ntfy.sh, which the box did not reach)"; fi; }

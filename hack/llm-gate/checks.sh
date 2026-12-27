@@ -47,7 +47,7 @@ check "no model at install: models/ root 0711, the stage dir agentbox-model 0700
 agentbox-model:agentbox-model 700" ] && [ -z "$(ls -A $ST)" ] && [ ! -e $M ]'
 check "no model: both proxy sockets and decide's instance are skipped for their missing path, and no socket exists" '
   for u in $TP.socket $DP.socket $D; do [ "$(systemctl show -P ConditionResult $u)" = no ] && ! systemctl is-active -q $u || { echo "$u"; exit 1; }; done &&
-  [ ! -e $TS ] && [ ! -e $DS ] && systemctl is-enabled -q $TP.socket $DP.socket $D'
+  [ ! -e $TS ] && [ ! -e $DS ] && systemctl is-enabled -q $TP.socket && systemctl is-enabled -q $DP.socket && systemctl is-enabled -q $D'
 check "no model: a task's /local request gets 403 KEYS_REQUEST_REJECTED{endpoint}, and agentbox status says the model is missing" '
   task la "$(ask)" > $G/nm; cat $G/nm; head -1 $G/nm | grep -qx 403 && grep -qi "^agentbox-denial: v1 code=KEYS_REQUEST_REJECTED .*what=endpoint" $G/nm &&
   { $B status > $G/st; cat $G/st; grep -q "^  state: missing" $G/st; }'
@@ -101,10 +101,10 @@ check "the real fetch: agentbox-model fetches the pin over HTTPS and stages it; 
 i=0; until systemctl is-active -q $D || [ $i -ge 120 ]; do i=$((i+1)); sleep 1; done
 check "with no reboot: both proxy sockets listen with their owners and modes, and decide's instance runs, ready" '
   [ "$(stat -c "%U:%G %a %F" $TS)" = "agentbox-llm:agentbox-keys 660 socket" ] && [ "$(stat -c "%U:%G %a %F" $DS)" = "agentbox-llm-decide:agentbox 660 socket" ] &&
-  systemctl is-active -q $TP.socket $DP.socket $D && $B sockets check'
+  systemctl is-active -q $TP.socket && systemctl is-active -q $DP.socket && systemctl is-active -q $D && $B sockets check'
 check "with no reboot, both routes work: a clean task's /local request is answered by agentbox-llm@task, and agentbox (decide's client) reaches agentbox-llm@decide" '
   task lb "$(ask)" > $G/r1; cat $G/r1; head -1 $G/r1 | grep -qx 200 && grep -q "\"choices\"" $G/r1 && grep -qi "^agentbox-dropped-fields: grammar,n_probs" $G/r1 &&
-  systemctl is-active -q $T $TP.service &&
+  systemctl is-active -q $T && systemctl is-active -q $TP.service &&
   journalctl -b -u $T -o cat | grep -q "POST /v1/chat/completions" &&
   { printf "%s" "{\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}],\"max_tokens\":8}" |
     runuser -u agentbox -- curl -s -m 120 --unix-socket $DS -H "content-type: application/json" -d @- http://llama/v1/chat/completions > $G/d1; cat $G/d1; grep -q "\"choices\"" $G/d1; }'

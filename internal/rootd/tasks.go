@@ -188,6 +188,8 @@ type tasks struct {
 	podmanReset func(Account) error
 	// images is the task image this box built (#757); nil: cfg.Image, on a test box and in tests
 	images *taskImages
+	// over runs a step of rootd's own past the quota limits (server.overQuota, #910); nil: as it is (tests)
+	over func(step func() error) error
 	// sessions is ses_<ULID> -> liveRow: the attach sessions whose proxy and keys sockets this process holds (#90)
 	sessions sync.Map
 	// budgets reads budgets.toml: a daemon task's ask budget (§4.2), and a file that doesn't parse refuses task.start

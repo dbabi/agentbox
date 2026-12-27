@@ -23,7 +23,8 @@ import (
 )
 
 // #956: the clear that waits for a signature binds the commit of the page, and what the head says. A push meanwhile changes neither
-// of them, and a live task doesn't stop the review. The signed clear ends refused until #910 runs it: auditd's ledger stays as it was.
+// of them, and a live task doesn't stop the review. The signed clear ends refused until #959 runs it, whatever has the agent, with no
+// INTENT and no task block: auditd's ledger stays as it was.
 func TestRefReviewClear(t *testing.T) {
 	r := newReviewRig(t)
 	repo := r.repo(t, "app")
@@ -78,7 +79,7 @@ func TestRefReviewClear(t *testing.T) {
 	}
 	var tk, human, agent string
 	must(t, r.s.db.QueryRow(`SELECT task, human, agent FROM pending WHERE id=?`, id).Scan(&tk, &human, &agent))
-	me, _ := user.Current()
+	me, _ := user.LookupId(fmt.Sprint(r.reader))
 	if tk != "" || human != me.Username || agent != "claude" || p.Task != "" || !slices.Equal(p.Chain, []string{"human:" + me.Username}) || !maps.Equal(p.TaintEpochs, map[string]int64{sub: 11}) {
 		t.Errorf("the row: task %q, human %q, agent %q, %+v", tk, human, agent, p.P)
 	}
@@ -110,13 +111,12 @@ delete old4.txt`; diff != want {
 		t.Errorf("the approval asks for %+v", d.Prompts)
 	}
 
-	if rep := r.approve(t, id); rep["ok"] == true {
-		t.Errorf("a signed clear: %v", rep)
-	}
+	var rep map[string]any
+	calls, records := r.did(func() { rep = r.approve(t, id) })
 	var state, reason string
 	must(t, r.s.db.QueryRow(`SELECT state, reason FROM pending WHERE id=?`, id).Scan(&state, &reason))
-	if state != "refused" || reason != "EFFECT_FAILED" || r.taints(t) != before {
-		t.Errorf("a signed clear ended %s, %s; the ledger\n%s\nwas\n%s", state, reason, r.taints(t), before)
+	if rep["ok"] == true || state != "refused" || reason != "FLOOR_NEVER:never_available" || calls != nil || records != nil || r.block() != "" || r.taints(t) != before {
+		t.Errorf("a signed clear: %v\nended %s, %s; btrfs %q, records %q, block %q; the ledger\n%s\nwas\n%s", rep, state, reason, calls, records, r.block(), r.taints(t), before)
 	}
 }
 

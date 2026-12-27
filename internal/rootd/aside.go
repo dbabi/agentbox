@@ -9,7 +9,6 @@ import (
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/rootd/gens"
-	"agentbox/internal/rootd/quota"
 	"agentbox/internal/rootd/rmtree"
 	"agentbox/internal/task"
 )
@@ -23,9 +22,7 @@ func (s *server) sweepAside() {
 		return
 	}
 	defer s.asideMu.Unlock()
-	if err := quota.Past(func() error { return nil }); err != nil { // an earlier rootd that ended in its own left it on
-		log.Printf("quota override: %v", err)
-	}
+	s.endOverride()
 	dirs := []string{s.appRun(), gens.StateDir, s.bench.dir}
 	for _, v := range task.Svcs {
 		dirs = append(dirs, filepath.Dir(task.SockDir(v.Name, "")))

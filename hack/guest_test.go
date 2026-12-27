@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -58,6 +59,40 @@ func TestGuestLogVerbatim(t *testing.T) {
 	}
 	if n == 0 {
 		t.Fatal("no read loop over guest.out found in hack/*.sh")
+	}
+}
+
+// systemctl is-active A B ends with 0 when one of the two is active, and is-enabled does the same, so a check that wants both asks
+// for each by itself (#1022). A ! before the call holds only if none of them is, and what reads the words sees one for each unit.
+func TestGatesAskForEachUnit(t *testing.T) {
+	var files []string
+	for _, p := range []string{"*.sh", "*/*.sh"} {
+		fs, err := filepath.Glob(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, fs...)
+	}
+	inner := regexp.MustCompile(`\$\(\([^()]*\)\)|\$\([^()]*\)`) // one word, and what it runs is read
+	call := regexp.MustCompile(`(! *)?systemctl(?: +-\S+)* +is-(?:active|enabled)((?: +[^\s;|&()"']+)*)( *\|)?`)
+	n := 0
+	for _, f := range files {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, l := range strings.Split(string(src), "\n") {
+			for _, m := range call.FindAllStringSubmatch(inner.ReplaceAllString(l, "x"), -1) {
+				n++
+				units := slices.DeleteFunc(strings.Fields(m[2]), func(w string) bool { return strings.HasPrefix(w, "-") || strings.Contains(w, ">") })
+				if m[1] == "" && m[3] == "" && len(units) > 1 {
+					t.Errorf("%s:%d: %q passes with only one of them up", f, i+1, m[0])
+				}
+			}
+		}
+	}
+	if n < 200 {
+		t.Errorf("only %d calls found in hack/", n)
 	}
 }
 

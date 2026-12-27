@@ -264,7 +264,7 @@ printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d
 printf '[Service]\nEnvironment=AGENTBOX_TEST_TASK_IMAGE=%s\n' $IMG > $RS/agentbox-rootd.service.d/50-proxy-gate.conf
 systemctl daemon-reload
 check "agentboxd with AGENTBOX_TEST_CLI=sh, and rootd with the gate's image" 'systemctl restart agentbox-rootd.service agentboxd.service &&
-  systemctl is-active -q agentbox-rootd.service agentboxd.service'
+  systemctl is-active -q agentbox-rootd.service && systemctl is-active -q agentboxd.service'
 d0=$(pdrops)
 
 # --- a real fetch through the proxy, from a task: curl, npm (24 dependencies) and pip ---

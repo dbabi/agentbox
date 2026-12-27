@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -36,9 +37,10 @@ var laptopArgv = []string{"approve", "--box", "box", "--ssh-config", "test.conf"
 
 // rig is the laptop CLI against a fake box. PATH holds only bin: ssh, a stand-in that logs its argv to box/log,
 // answers from box/get, box/approve, box/confirm and box/export, writes box/stderr to its standard error, exits with
-// box/rc and keeps pending approve's standard input in box/sig; ssh-keygen, which logs its argv and runs the real one;
+// box/rc and keeps pending approve's standard input in box/sig. After the approval pending get answers from box/after1,
+// box/after2 and so on, if there are any (after); ssh-keygen, which logs its argv and runs the real one;
 // and git, less, more and vi, which log their names and fail. HOME and the working dir are dir, which holds the
-// approver key.
+// approver key. A clear is asked for at once.
 type rig struct {
 	t        *testing.T
 	dir, box string
@@ -78,7 +80,16 @@ printf 'ssh %s\n' "$*" >> "$F/log"
 rc=0; [ ! -f "$F/rc" ] || read -r rc < "$F/rc"
 [ ! -f "$F/stderr" ] || /bin/cat "$F/stderr" >&2
 case "$*" in
-*" pending get --json --id "*) [ ! -f "$F/get" ] || /bin/cat "$F/get" ;;
+*" pending get --json --id "*)
+	if [ ! -f "$F/sig" ] || [ ! -f "$F/after1" ]; then
+		[ ! -f "$F/get" ] || /bin/cat "$F/get"
+	else
+		n=0; [ ! -f "$F/n" ] || read -r n < "$F/n"
+		[ ! -f "$F/after$((n+1))" ] || n=$((n+1))
+		echo "$n" > "$F/n"
+		[ -s "$F/after$n" ] || exit 255
+		/bin/cat "$F/after$n"
+	fi ;;
 *" pending approve --id "*) /bin/cat > "$F/sig"; [ ! -f "$F/approve" ] || /bin/cat "$F/approve" ;;
 *" passkey confirm --json --reg-id "*) [ ! -f "$F/confirm" ] || /bin/cat "$F/confirm" ;;
 *" audit export") [ ! -f "$F/export" ] || /bin/cat "$F/export" ;;
@@ -103,8 +114,24 @@ exec ` + keygen + ` "$@"`,
 	saved := boxDir
 	boxDir = filepath.Join(dir, "no-rootd")
 	t.Cleanup(func() { boxDir = saved })
+	polls := clearPolls
+	clearPolls = []time.Duration{0}
+	t.Cleanup(func() { clearPolls = polls })
 	r.set("approve", `{"ok":true,"state":"approved"}`+"\n")
 	return r
+}
+
+// after makes answers what pending get says once the box took an approval, in this order, and the last of them from then on. For an
+// empty one ssh fails.
+func (r *rig) after(answers ...string) {
+	r.t.Helper()
+	old, _ := filepath.Glob(filepath.Join(r.box, "after*"))
+	for _, f := range old {
+		os.Remove(f)
+	}
+	for i, a := range answers {
+		r.set(fmt.Sprint("after", i+1), a)
+	}
 }
 
 // set writes the fake box's file name.
@@ -125,8 +152,9 @@ func (r *rig) read(name string) string {
 // standard error, the error main would print and exit on, and each program it ran, with its argv.
 func (r *rig) run(typed string, args ...string) (stdout, stderr string, calls []string, err error) {
 	r.t.Helper()
-	os.Remove(filepath.Join(r.box, "log"))
-	os.Remove(filepath.Join(r.box, "sig"))
+	for _, n := range []string{"log", "sig", "n"} {
+		os.Remove(filepath.Join(r.box, n))
+	}
 	tmp := r.t.TempDir()
 	var f [3]*os.File
 	for i, n := range []string{"in", "out", "err"} {
@@ -500,6 +528,9 @@ func TestLaptopPrompts(t *testing.T) {
 			c.plain = map[string]string{}
 		}
 		r.set("get", getLine(t, c.p, c.plain, nil))
+		if r.after(); c.p.Name == "taint.clear" {
+			r.after(endedRow(t, c.p, "executed", ""))
+		}
 		heads := r.heads()
 		out, _, calls, err := r.run(c.typed, laptopArgv...)
 		if c.ok != (err == nil) {
@@ -526,10 +557,108 @@ func TestLaptopPrompts(t *testing.T) {
 			}
 		}
 		// no typed value is sent: pending approve's fixed words, and on its stdin only the signature over H
-		if i, err := sshsig.Verify(r.read("sig"), approval.Namespace, []byte(hOf(t, c.p)), []ssh.PublicKey{r.pub}); len(calls) != 3 ||
+		if i, err := sshsig.Verify(r.read("sig"), approval.Namespace, []byte(hOf(t, c.p)), []ssh.PublicKey{r.pub}); len(calls) != 3+map[bool]int{true: 1}[c.p.Name == "taint.clear"] ||
 			calls[2] != "ssh "+strings.Join(sshPinned, " ")+" -F test.conf box "+boxCLI+" pending approve --id "+pendingID || i != 0 || err != nil {
 			t.Errorf("%s: calls %q, %v", c.name, calls, err)
 		}
+	}
+}
+
+// endedRow is what pending get says of the row of p that ended in state for reason: its texts are gone.
+func endedRow(t testing.TB, p approval.P, state, reason string) string {
+	return getLine(t, p, map[string]string{}, func(m map[string]any) { m["state"], m["reason"] = state, reason })
+}
+
+// #910: agentbox approve waits for the end of a clear and says it in one line, with the exit status: that the workspace is clean, or why
+// not and what to do. It asks until the row ended. An answer about another row, or about another P, says nothing about this one,
+// and neither does a box that can't be reached. Then it stops, and names the command that shows the end.
+func TestLaptopCleared(t *testing.T) {
+	r := newRig(t)
+	p, plain := clearP("0", "0")
+	r.set("get", getLine(t, p, plain, nil))
+	other, _ := clearP("3", "0")
+	done := "done: workspace:claude#2 is clean\n"
+	runs := []string{endedRow(t, p, "approved", ""), endedRow(t, p, "executing", "")}
+	ask := "ssh " + strings.Join(sshPinned, " ") + " -F test.conf box " + boxCLI + " pending get --json --id " + pendingID
+	for _, c := range []struct {
+		name    string
+		answers []string
+		line    string
+		asked   int
+	}{
+		{"at once", []string{endedRow(t, p, "executed", "")}, done, 1},
+		{"after a while", append(slices.Clone(runs), endedRow(t, p, "executed", "")), done, 3},
+		{"once the box answers again", []string{"", "nonsense\n", runs[1] + runs[1], `{"ok":false,"reason":"not_found"}` + "\n", endedRow(t, p, "executed", "")}, done, 5},
+		{"another row, and another clear under the same id", []string{strings.Replace(endedRow(t, p, "executed", ""), pendingID, "pnd_01M90Q8680Y1Y2C05BDH67YDC9", 1), endedRow(t, other, "executed", ""),
+			endedRow(t, p, "failed", "EFFECT_FAILED")}, "failed: EFFECT_FAILED: the workspace is still tainted: read rootd's journal, then review again\n", 3},
+		{"an answer that isn't ok, and one that says less than the one before", []string{strings.Replace(endedRow(t, p, "executed", ""), `"ok":true`, `"ok":false`, 1), runs[1],
+			`{"state":"executed"}` + "\n", endedRow(t, p, "refused", "STALE:cas_changed")}, "refused: STALE:cas_changed: a file changed after the review: review again\n", 4},
+		{"BUSY", append(slices.Clone(runs), endedRow(t, p, "refused", "BUSY")),
+			"refused: BUSY: a task, a session, a restore, a snapshot or another clear has the agent, the box runs an account step or a quota rescan, or rootd started again: end the task or session, or wait, then review again\n", 3},
+		{"an approver that was removed", []string{endedRow(t, p, "denied", "STALE:signer_revoked")}, "denied: STALE:signer_revoked: review again\n", 1},
+		{"an approval that expired", []string{endedRow(t, p, "expired", "ASK_EXPIRED")}, "expired: ASK_EXPIRED: review again\n", 1},
+		{"an end with no reason", []string{endedRow(t, p, "refused", "")}, "refused: review again\n", 1},
+		{"a reason that is no word", []string{endedRow(t, p, "refused", "\x1b[2Jdone: \u202e")}, "refused: \\u{001B}[2Jdone: \\u{202E}: review again\n", 1},
+	} {
+		r.after(c.answers...)
+		out, stderr, calls, err := r.run("yes\n", laptopArgv...)
+		if status := exitStatusOf(err); !strings.HasSuffix(out, ": "+c.line) || strings.Count(out, "\n"+strings.SplitAfter(c.line, ":")[0]) > 0 || status != map[bool]int{false: 1}[c.line == done] {
+			t.Errorf("%s: exit %d, it says\n%s\nwant\n%s", c.name, status, out, c.line)
+		}
+		if len(calls) != 3+c.asked || slices.ContainsFunc(calls[3:], func(s string) bool { return s != ask }) {
+			t.Errorf("%s: the calls:\n%s", c.name, strings.Join(calls, "\n"))
+		}
+		if !strings.Contains(stderr, "agentbox: approved; the box is clearing workspace:claude#2\n") {
+			t.Errorf("%s: nobody knows what it waits for: %q", c.name, stderr)
+		}
+	}
+
+	was := clearWait
+	t.Cleanup(func() { clearWait = was })
+	clearWait = 300 * time.Millisecond
+	r.after(runs[1])
+	out, _, _, err := r.run("yes\n", laptopArgv...)
+	if want := ": no answer in time; ssh box " + boxCLI + " pending get --id " + pendingID + " shows how it ends\n"; !strings.HasSuffix(out, want) || exitStatusOf(err) != 1 {
+		t.Errorf("a clear that doesn't end: %v, it says\n%s\nwant\n%s", err, out, want)
+	}
+}
+
+// exitStatusOf is the status that main exits with after err.
+func exitStatusOf(err error) int {
+	var code exitCode
+	switch {
+	case errors.As(err, &code):
+		return int(code)
+	case err != nil:
+		return exitStatus(err)
+	}
+	return 0
+}
+
+// #910: agentbox approve asks for the end of a clear after 1, 2, 4 and 8 s, then every 15 s, for at most 3 minutes, and each reason
+// that rootd ends one with has its sentence.
+func TestLaptopClearedWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var at []time.Duration
+		over := clearPoll(func(d time.Duration) bool {
+			at = append(at, time.Since(start))
+			if left := clearWait - time.Since(start); d != min(deadline, left) || d <= 0 {
+				t.Errorf("after %v an answer may take %v", time.Since(start), d)
+			}
+			return false
+		})
+		want := []time.Duration{time.Second, 3 * time.Second, 7 * time.Second, 15 * time.Second}
+		for d := 30 * time.Second; d < 3*time.Minute; d += 15 * time.Second {
+			want = append(want, d)
+		}
+		if over || !slices.Equal(at, want) || time.Since(start) > 3*time.Minute {
+			t.Errorf("%v, asked after %v, want %v; %v in all", over, at, want, time.Since(start))
+		}
+	})
+	reasons := []string{"AUDIT_UNAVAILABLE", "BUSY", "CACHE_PURGE_FAILED", "EFFECT_FAILED", "FLOOR_NEVER:never_available", "NESTED_SUBVOLUME", "NOT_FOUND_OR_NOT_OWNED", "STALE:cas_changed", "STALE:taint_moved"}
+	if got := slices.Sorted(maps.Keys(clearReasons)); !slices.Equal(got, reasons) {
+		t.Errorf("the reasons %q, want %q", got, reasons)
 	}
 }
 

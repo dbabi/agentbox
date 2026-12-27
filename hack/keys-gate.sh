@@ -271,7 +271,7 @@ rm -rf /tmp/cx
 check "the pinned Claude Code, Codex and opencode CLIs in /usr/bin" 'claude --version | grep -q "^$CLAUDE " && codex --version | grep -qx "codex-cli $CODEX" &&
   opencode --version | grep -qx "opencode v$OPENCODE"'
 check "agentbox-keys runs as agentbox-keys from its socket unit, enabled, Type=notify, and loads exactly the two vendor credentials" '
-  systemctl is-active -q agentbox-keys.service agentbox-keys-svc.socket && systemctl is-enabled -q agentbox-keys.service agentbox-keys-svc.socket &&
+  systemctl is-active -q agentbox-keys.service && systemctl is-active -q agentbox-keys-svc.socket && systemctl is-enabled -q agentbox-keys.service && systemctl is-enabled -q agentbox-keys-svc.socket &&
   [ "$(stat -c %U /proc/$(systemctl show -P MainPID agentbox-keys.service))" = agentbox-keys ] && [ "$(systemctl show -P Type agentbox-keys.service)" = notify ] &&
   [ "$(stat -c "%U:%G %a" /run/agentbox-rootd/svc-keys.sock)" = "agentbox-keys:root 600" ] &&
   [ "$(systemctl cat agentbox-keys.service | grep -c "^LoadCredentialEncrypted=")" = 2 ] && systemd-analyze verify agentbox-keys.service agentbox-keys-svc.socket'
@@ -310,7 +310,7 @@ systemctl daemon-reload
 check "the vendors' names resolve through rootd's resolver only to the gate's addresses, and keys reaches the stand-in through its allow_private4 tuple" '
   resolvectl query -4 api.anthropic.com | grep -q 192.88.96.10 && $B egress refill >/dev/null && nft list set inet agentbox allow_private4 | grep -q "10.0.2.2 . $UP_PORT" &&
   for e in api.anthropic.com:443 api.openai.com:443; do $B egress allow --svc keys --entry $e >/dev/null || $B egress list | grep -q "$e" || exit 1; done &&
-  systemctl restart agentboxd.service agentbox-keys.service && systemctl is-active -q agentboxd agentbox-keys'
+  systemctl restart agentboxd.service agentbox-keys.service && systemctl is-active -q agentboxd && systemctl is-active -q agentbox-keys'
 D0=$(kdrops)
 P0=$(systemctl show -P MainPID agentbox-keys.service)
 check "#108 secret set (value on stdin) for both vendors; each restarts agentbox-keys" '
@@ -635,7 +635,7 @@ inv() { systemctl show -P InvocationID agentbox-llm@task.service; }
 check "#18 local LLM: a clean task's request, rebuilt from the field list, with the dropped fields named on the 200 and in a DENY record by keys (#428), answered by agentbox-llm@task" '
   task kb "$LQ" > $G/lo1; cat $G/lo1
   head -1 $G/lo1 | grep -qx 200 && grep -qi "^agentbox-dropped-fields: grammar,n_probs" $G/lo1 && grep -qi "^agentbox-denial: v1 code=KEYS_REQUEST_REJECTED" $G/lo1 &&
-  grep -q "\"choices\"" $G/lo1 && systemctl is-active -q agentbox-llm@task.service agentbox-llm-proxy@task.service && [ -n "$(inv)" ] &&
+  grep -q "\"choices\"" $G/lo1 && systemctl is-active -q agentbox-llm@task.service && systemctl is-active -q agentbox-llm-proxy@task.service && [ -n "$(inv)" ] &&
   denyrec "$(dnid $G/lo1)" dropped_field kb'
 I1=$(inv)
 TS='agentbox gate call --socket /run/agentbox/gate/gate.sock '"'"'{"jsonrpc":"2.0","id":1,"method":"task.taint_self","params":{"source":"cache:go"}}'"'"' >/dev/null'
@@ -879,7 +879,7 @@ check "  ... A-G9: /_cache/ on its proxy socket gets the bare 404 (405 for a POS
 check "  ... keys keeps its closed endpoint list: /v1/files gets 403, and nothing reached the vendor" 'cat $AT/files $AT/files.b; [ "$(cat $AT/files)" = 403 ] && [ -z "$(uplog)" ]'
 P1=$(systemctl show -P MainPID agentbox-proxy.service) K1=$(systemctl show -P MainPID agentbox-keys.service)
 systemctl restart agentbox-keys.service agentbox-proxy.service
-for i in $(seq 100); do systemctl is-active -q agentbox-keys agentbox-proxy && svcl keys | grep -q "$S4" && svcl proxy | grep -q "$S4" && break; sleep 0.2; done
+for i in $(seq 100); do systemctl is-active -q agentbox-keys && systemctl is-active -q agentbox-proxy && svcl keys | grep -q "$S4" && svcl proxy | grep -q "$S4" && break; sleep 0.2; done
 touch $AT/go
 for i in $(seq 300); do [ -e $AT/done ] && grep -qF "[agentbox] session ended" $G/at4 && break; sleep 0.2; done
 wait $AP

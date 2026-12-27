@@ -27,7 +27,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Brokers: proxy and its Go module cache, keys, git | Built (not yet run with a real API key or GitHub token) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
 | Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, apps on the tailnet, an app's logs, rollback and removal, file writes, workspace snapshots and restores, signed OS changes and rollbacks, nightly updates, the local models and decide's risk check; the rest is designed | 7 |
-| Agent bus and shared memory | Built in part: one agent sends work to another, the two send each other messages about it, an agent keeps notes, and you decide about the ones in quarantine; the rest is designed | 8 |
+| Agent bus and shared memory, and clearing taint | Built in part: one agent sends work to another, the two send each other messages about it, an agent keeps notes, you decide about the ones in quarantine, and you review and clear a tainted workspace; the rest is designed | 8 |
 | Benchmark, external threat-model review, the first signed release | Designed | 9 |
 
 ## The big picture
@@ -1150,7 +1150,7 @@ rootd turns an app's egress on before the app starts, and off before it stops. T
   The proxy taints the task too, before the first cache byte.
 - The proxy stores a file only if it matches Go's signed checksum database, and `go` checks it again.
   The proxy reads that database at `sum.golang.org` itself, because `proxy.golang.org` doesn't serve it.
-- Nothing is shared between agents. `agentbox cache purge --agent <name>` empties one agent's store, and removing an agent deletes it.
+- Nothing is shared between agents. `agentbox cache purge --agent <name>` empties one agent's store, and so does the [clear of its workspace](Approvals.md#what-the-clear-does). Removing an agent deletes it.
   `agentbox goprivate set --agent <name> --patterns '<globs>'` keeps an agent's private module paths out of it, and `--patterns ''` clears them.
 - Fills stop at per-task, per-day and disk-reserve limits, which `agentbox budget set` changes. `go` then downloads through the tunnel.
 - Each agentbox service that does not run as root refuses the btrfs call that creates a subvolume, so none can make one in the cache.
@@ -1314,7 +1314,7 @@ In the design, no credential of any kind exists inside a task.
 
 ## Taint
 
-**Status:** Built in part. auditd's taint ledger is built (milestone 2): per-subject epochs, the write rules, and `taint.clear` only from rootd's admin path, after which the row stays with its epoch moved on. Built too: the spread from a task to its workspace and the next task (milestone 4), the taint that the proxy, the keys broker and the git service set (milestone 5), approvals that a taint change voids (milestone 6), two commands that show whose workspace is tainted, and the [review of a tainted workspace](Approvals.md#review-a-tainted-workspace) (milestone 8). The rest is designed (milestones 7 and 8): no command clears a taint yet.
+**Status:** Built in part. auditd's taint ledger is built (milestone 2): per-subject epochs, the write rules, and `taint.clear` only from rootd's admin path, after which the row stays with its epoch moved on. Built too: the spread from a task to its workspace and the next task (milestone 4), the taint that the proxy, the keys broker and the git service set (milestone 5), approvals that a taint change voids (milestone 6), two commands that show whose workspace is tainted, and the [review and the clear of a tainted workspace](Approvals.md#review-a-tainted-workspace) (milestone 8). The rest is designed (milestones 7 and 8), such as the clear of a tainted branch.
 
 Taint is how agentbox tracks untrusted content.
 It decides when a task's actions need a human signature.
@@ -1341,6 +1341,7 @@ It decides when a task's actions need a human signature.
 - **How to clear it:** only a human can, with a signed `taint.clear`.
   It takes an SSH key on your laptop, never your phone.
   The review before it shows what changed since your last clear ([Approvals](Approvals.md#review-a-tainted-workspace)).
+  The clear puts exactly the reviewed snapshot in the place of the workspace, and empties the agent's Go module cache.
   Control files come first, such as `.claude/`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md` and `.git/config`.
   A branch in an agent's repo on the box has a taint of its own, and a review of its own ([Git and GitHub](Git-and-GitHub.md#review-a-tainted-branch)).
 - A task's own taint can never be cleared, because the model's context still holds the injected text.
@@ -1658,6 +1659,8 @@ Its actions and those of the other agents then wait or are refused.
 | agentboxd's database is damaged | agentboxd does not start, and until it does, no new task starts. `journalctl -u agentboxd` names the file. You [move it away by hand](#a-damaged-database-of-agentboxd). | Built (milestone 8) |
 | The file with the facts of [shared memory](#shared-memory) is damaged | No memory operation works. The removal of an agent ends with an error, though its account is gone, and no new agent can take its name. The box deletes the agent's facts on its own once the file works again. Everything else runs. `journalctl -u agentboxd` names the file. You [move it away by hand](#a-damaged-database-of-agentboxd). | Built (milestone 8) |
 | rootd is down | Operations fail closed. On restart, rootd reconciles every open operation with auditd before it listens again. | Built in part (milestones 5 and 6): rootd reconciles every operation that waited for a human, and those that need the git service after it listens. Admin operations that run at once, such as `egress remove`, are not reconciled yet. |
+| rootd stops, or the power is cut, while it clears a tainted workspace | The workspace stays tainted unless the audit log has the finished clear. No file in it is lost or changed. Run the review again: it says that the workspace is clean, or you read the page and sign once more. | Built (milestone 8) |
+| The proxy hangs while rootd clears a tainted workspace | The clear is refused after 30 seconds, and the workspace stays tainted. If the proxy isn't running, rootd empties the agent's Go module cache itself, and the clear goes on. | Built (milestone 8) |
 | auditd is down | No effect runs, and no tainted read is delivered. A write to shared memory goes into quarantine. | Built for rootd, agentboxd and the brokers |
 | The disk is too slow for the audit log | Every action waits for its record, and rootd refuses one that waits 5 seconds. The box sends one alert after each boot ([A slow disk](#a-slow-disk)). | Built (milestone 7) |
 | `taint.db` is missing or empty beside the audit log | auditd does not start, because a new `taint.db` would clear every taint. So no effect runs until `taint.db` is restored together with its log. | Built |
@@ -1671,7 +1674,7 @@ Its actions and those of the other agents then wait or are refused.
 | The processor is too slow for decide's local model | decide is off, and the policies alone decide what asks. The box sends one alert each time rootd starts, and `agentbox status` shows why and how long a question takes. | Built (milestone 7) |
 | An agentbox unit fails or restarts | The health check, every 50 seconds, sends rootd agentbox's own record of it, with no log text. rootd writes an audit alert and sends at most one ntfy alert per unit an hour. With a triage agent named (`agentbox onfailure set`), one task of that agent starts, tainted, with only that record in its prompt: at most one per unit at a time and five a day by default. | Built (milestone 7) |
 | The disk turns read-only. Linux does this once a write to its file system fails. | The box restarts itself, most often within a minute. The disk then takes writes again, unless it is broken. What ran is lost, as after a power cut. The box sends one alert. If it happens again within an hour, nothing runs until the hour is over, and the box then restarts again ([what to do](#a-disk-that-turned-read-only)). | Built |
-| The disk is nearly full | The box sends one alert at 85% used. From 92% on, no new task starts: rootd refuses it with `disk_full`. Audit, control state and agentboxd's databases keep a reserve, so admin operations still run, and running tasks can still end. | Built (milestone 7) |
+| The disk is nearly full | The box sends one alert at 85% used. From 92% on, no new task starts: rootd refuses it with `disk_full`. Audit, control state and agentboxd's databases keep a reserve, so admin operations still run, and running tasks can still end. You can still review and clear a tainted workspace, also when its agent has used up its own disk limit. | Built (milestones 7 and 8) |
 | The kernel falls behind Ubuntu's newest signed one | The box sends one alert after 7 days. Past 14 days, `task new` and `attach` are refused. Tasks that run go on. | Built (milestone 7) |
 | The box boots a kernel older than the release allows, for example after a fallback | It comes up with its agents stopped, and sends one alert. Everything else runs, so an admin can change the OS. | Built (milestone 7) |
 | Ubuntu's package lists can't be fetched for over 7 days | The box sends one alert, since it can't tell how old its kernel is. Tasks still start. | Built (milestone 7) |

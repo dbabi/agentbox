@@ -96,7 +96,7 @@ func (s *server) agentOp(r request) reply {
 		s.reviews.end(&reviewRefusal{word: "no_agent"}, func(v *openReview) bool { return v.ws == accounts.WorkspaceSubject(a.Name, a.UID()) })
 		s.stopBenches(name) // a build holds files in the store that the OS half deletes (#758)
 		// §4.1 Removal: the proxy purges the cache (cancelling its fills) before the OS half deletes data/cache/<name>
-		if _, perr := s.proxyPurge(name); perr != nil {
+		if _, perr := s.proxyPurge(name, svcWait(nil)); perr != nil {
 			log.Printf("agent.remove %s: %v; its cache is deleted anyway", name, perr)
 		}
 		lerr := s.archiveLists(a)
