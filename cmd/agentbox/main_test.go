@@ -922,8 +922,8 @@ func TestFWCheckRepair(t *testing.T) {
 }
 
 // #936: on a disk that turned read-only, fwcheck --repair restarts the box and neither checks nor repairs the firewall. While
-// the box stays up it repairs an altered firewall, but none that it only couldn't check: a repair stops rootd and ntfy, which
-// can't start again there. As a unit's ExecStartPre=, without --repair, it only checks.
+// the box stays up it repairs an altered firewall, but none that it only couldn't check, as it does on a sound disk: a repair
+// stops rootd and ntfy, which can't start again there. As a unit's ExecStartPre=, without --repair, it only checks.
 func TestFWCheckReadOnly(t *testing.T) {
 	healthStandIn(t)
 	check, ctl, mark, hooks, marks, db, repaired := fwCheck, systemctl, roMark, resolveHookDir, alertDir, alertDB, fwRepaired
@@ -956,16 +956,19 @@ func TestFWCheckReadOnly(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name   string
+		ro     bool
 		bad    []string
 		err    error
 		repair bool
 	}{
-		{"as it should be", nil, nil, false},
-		{"not checked", nil, errors.New("attempt to write a readonly database"), false},
-		{"altered", []string{"a rule is gone"}, nil, true},
-		{"altered, the rest not checked", []string{"a rule is gone"}, errors.New("attempt to write a readonly database"), true},
+		{"as it should be", true, nil, nil, false},
+		{"not checked", true, nil, errors.New("attempt to write a readonly database"), false},
+		{"not checked on a sound disk", false, nil, errors.New("no such table: agents"), true},
+		{"altered", true, []string{"a rule is gone"}, nil, true},
+		{"altered, the rest not checked", true, []string{"a rule is gone"}, errors.New("attempt to write a readonly database"), true},
 	} {
 		calls, checks = nil, 0
+		healthReads.root = func() (bool, string, time.Duration, error) { return c.ro, "B", time.Minute, nil }
 		fwCheck = func(bool) ([]string, error) {
 			if checks++; checks > 1 { // after the repair
 				return nil, nil
