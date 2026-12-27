@@ -1421,7 +1421,7 @@ What a task needs to know:
   A task that a person started sees every message to its agent.
 - **A full page hides newer messages.** One read shows at most 512 messages, and at most 64 KiB of them unless the first one alone is bigger.
   To see the next ones, the task acknowledges the ones it has read.
-- **Messages don't stay for good.** They are deleted with the task that they are about. When an agent is removed, everything that it sent and got is deleted at once.
+- **Messages don't stay for good.** They are deleted with the task that they are about. When an agent is removed, its tasks end first. Then everything that it sent and got is deleted.
 
 ### Canceling a task
 
