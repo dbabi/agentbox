@@ -298,10 +298,10 @@ func (s *server) leftovers(name string) error {
 	return errors.Join(s.gitRetire(old), s.gateRetire(old))
 }
 
-// stopRemoved ends what still runs of removed agent a: its own tasks, whose units the OS half has ended, then the work that
-// they sent to other agents, which would go on under its name, with the day share and the allowlist of the next agent that
-// takes it (#1013). The caller holds agentOpMu, so no agent takes the name meanwhile, and agentMu, which is free during each
-// stop: the start that a stop waits for may wait for it (podmanReset).
+// stopRemoved ends what still runs of removed agent a: its own tasks, whose units the OS half has ended, each with its
+// children, then the rest of the work that they sent to other agents. That would go on under the name, with the day share
+// and the allowlist of the next agent that takes it (#1013). The caller holds agentOpMu, so no agent takes the name
+// meanwhile, and agentMu, which is free during each stop: the start that a stop waits for may wait for it (podmanReset).
 func (s *server) stopRemoved(a accounts.Agent) error {
 	if s.tasks == nil {
 		return nil
@@ -314,9 +314,11 @@ func (s *server) stopRemoved(a accounts.Agent) error {
 			return nil
 		}
 		if err == nil {
-			s.agentMu.Unlock()
-			rep := s.tasks.stop(task, reason) // and its children
-			s.agentMu.Lock()
+			rep := func() reply {
+				s.agentMu.Unlock()
+				defer s.agentMu.Lock()
+				return s.tasks.stop(task, reason)
+			}()
 			if rep["ok"] == true {
 				continue
 			}

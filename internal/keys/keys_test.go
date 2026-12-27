@@ -681,9 +681,12 @@ func TestSenderPays(t *testing.T) {
 		t.Helper()
 		var got []int64
 		for _, a := range []string{"ga", "gb", "gc"} {
-			n, _, err := f.s.Ledger.Spent(a, sent, now)
+			n, trace, err := f.s.Ledger.Spent(a, sent, now)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if trace != want[0] { // all that ga pays for is in this trace, and nothing else
+				t.Errorf("the trace spent %d, want %d", trace, want[0])
 			}
 			got = append(got, n)
 		}

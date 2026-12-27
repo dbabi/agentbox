@@ -1201,8 +1201,8 @@ rootd turns an app's egress on before the app starts, and off before it stops. T
 - Before it forwards a request, it reserves the worst-case cost against a daily share and the task's trace budget.
   The daily cap is split among the agents, so each agent has a share of its own.
   A task uses the share of the first agent in its chain.
-  So an agent pays for all the work that it sends, also when another agent sends it on.
-  It can't use up another agent's share.
+  So that agent pays for all the work in the chain, also for what another agent sends on.
+  The agents that do this work keep their own shares.
   Adding or removing an agent, or changing the day cap or a share, splits the cap again.
   A split during the day keeps what each agent already spent and shares out only the rest of the cap.
   Over either limit, it answers `429` with `x-should-retry: false`.

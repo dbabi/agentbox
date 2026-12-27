@@ -3,6 +3,7 @@ package rootd
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,7 +37,7 @@ func TestAgentRetireSpend(t *testing.T) {
 	if rep := agentCall(s, "agent.remove", "claude"); rep["ok"] != true || !slices.Equal(calls, []string{"os", revoke, retire}) {
 		t.Fatalf("remove with agentbox-keys down: %v, calls %q", rep, calls)
 	}
-	keysErr, calls = nil, nil
+	calls = nil // and keys is still down
 	if rep := agentCall(s, "agent.add", "claude"); rep["ok"] != true || rep["agent"].(map[string]any)["n"] != 2 ||
 		!slices.Equal(calls, []string{retire, "os"}) {
 		t.Fatalf("add claude again: %v, calls %q", rep, calls)
@@ -46,11 +47,12 @@ func TestAgentRetireSpend(t *testing.T) {
 // #1013: what a removed agent sent to other agents ends with it, before agentbox-keys books its spend: it would go on with
 // the day share and the allowlist of the next agent of the name. agent.add ends what the removal couldn't, and makes no agent
 // while it can't. During each stop agentMu is free, as the start that the stop waits for may wait for it, and no other agent.add
-// or agent.remove runs. A removal that fails there still leaves the day shares to the agents that are left.
+// or agent.remove runs or holds it. A removal that fails there still leaves the day shares to the agents that are left.
 func TestAgentRemoveEndsSentWork(t *testing.T) {
 	g, dir := agentRig(t)
 	s := g.s
 	var calls []string
+	during := func() {} // in each stop
 	g.budgets(t, "keys.day_cap_cents = 1000\n")
 	s.cfg.Shares = filepath.Join(dir, "day-shares.json")
 	s.applyOS = func() error { calls = append(calls, "os"); return nil }
@@ -72,8 +74,13 @@ func TestAgentRemoveEndsSentWork(t *testing.T) {
 			s.agentOpMu.Unlock()
 			t.Errorf("%s while another agent.add could run", calls[len(calls)-1])
 		}
+		during()
 		return map[string]any{"ok": true}, nil
 	}
+	if rep := agentCall(s, "agent.add", "codex"); rep["ok"] != true || rep["agent"].(map[string]any)["n"] != 2 {
+		t.Fatalf("add codex: %v", rep)
+	}
+	calls = nil
 	row := func(agent, parent string, chain ...string) string {
 		t.Helper()
 		id := ids.New(ids.Task)
@@ -110,7 +117,7 @@ func TestAgentRemoveEndsSentWork(t *testing.T) {
 		!slices.Equal(calls, []string{"os", "revoke " + g.task}) {
 		t.Fatalf("a removal whose stop fails: %v, calls %q", rep, calls)
 	}
-	if sh, err := budgets.ReadShares(s.cfg.Shares); err != nil || sh.CapCents != 1000 || len(sh.Agents) != 0 {
+	if sh, err := budgets.ReadShares(s.cfg.Shares); err != nil || !maps.Equal(sh.Agents, map[string]int64{"codex": 1000}) {
 		t.Errorf("the day shares after it: %+v %v", sh, err)
 	}
 	calls = nil
@@ -126,17 +133,41 @@ func TestAgentRemoveEndsSentWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls = nil
-	if rep := agentCall(s, "agent.add", "claude"); rep["ok"] != true || rep["agent"].(map[string]any)["n"] != 2 ||
+	if rep := agentCall(s, "agent.add", "claude"); rep["ok"] != true || rep["agent"].(map[string]any)["n"] != 3 ||
 		!slices.Equal(calls, []string{"revoke " + g.task, "revoke " + child, "revoke " + grandchild, "revoke " + left, "retire claude#1", "os"}) {
 		t.Fatalf("an add once the stop works: %v, calls %q", rep, calls)
 	}
 	ends("failed", "parent_stopped", "parent_stopped", "parent_stopped", "live", "live")
 
-	// a removal that stops the work itself
+	// a removal that stops the work itself, and an agent.add that waits for it without agentMu, which the removal takes back
 	sent := row("codex", "", "agent:claude", "agent:codex")
 	calls = nil
-	if rep := agentCall(s, "agent.remove", "claude"); rep["ok"] != true || !slices.Equal(calls, []string{"os", "revoke " + sent, "retire claude#2"}) {
-		t.Fatalf("remove: %v, calls %q", rep, calls)
+	reps := map[string]chan reply{"agent.remove claude": make(chan reply, 1), "agent.add helper": make(chan reply, 1)}
+	call := func(op, name string) { reps[op+" "+name] <- agentCall(s, op, name) }
+	during = func() {
+		go call("agent.add", "helper")
+		for range 50 { // 50 ms
+			time.Sleep(time.Millisecond)
+			if !s.agentMu.TryLock() {
+				t.Error("the agent.add holds agentMu while it waits")
+				return
+			}
+			s.agentMu.Unlock()
+		}
+	}
+	go call("agent.remove", "claude")
+	for op, c := range reps {
+		select {
+		case rep := <-c:
+			if rep["ok"] != true {
+				t.Errorf("%s: %v", op, rep)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s hangs", op)
+		}
+	}
+	if want := []string{"os", "revoke " + sent, "retire claude#3", "os"}; !slices.Equal(calls, want) {
+		t.Errorf("calls %q, want %q", calls, want)
 	}
 }
 
