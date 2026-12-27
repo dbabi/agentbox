@@ -396,7 +396,10 @@ func TestCancelBesideEnd(t *testing.T) {
 						return err
 					})
 					got := make(chan string, 1)
-					go func() { got <- said((&busRig{T: t, s: b.s}).cancel(by, busItem)) }()
+					go func() {
+						defer close(got) // also if the reply is none
+						got <- said((&busRig{T: t, s: b.s}).cancel(by, busItem))
+					}()
 					synctest.Wait()
 					if len(got) != 0 {
 						t.Error("the cancel didn't wait for its turn")
@@ -425,30 +428,35 @@ func TestCancelBesideEnd(t *testing.T) {
 
 // #957: a revoke of the task that asked comes first too if it comes while the cancel writes its rows. That task is below the one
 // that it cancels here: else its own row would have the end that the revoke names, and the row above it a cancel that it asked
-// for after that end.
+// for after that end. With no revoke the same cancel works.
 func TestCancelRevokedMeanwhile(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		b := newBare(t)
-		a := b.task(ids.New(ids.Task), "claude", "", bus.Working, "human:boxadmin")
-		x := b.task(busItem, "codex", a.id, bus.Working, a.chain...)
-		by := b.task(reader, "claude", x.id, bus.Working, x.chain...)
-		b.s.parts = append(b.s.parts, storePart{ended: func(*sql.Tx, string) error {
-			b.s.named(by.id, bus.Ending{State: bus.Failed, Reason: "deadline"})
-			return nil
-		}})
-		if r := said((&busRig{T: t, s: b.s}).cancel(by, x.id)); r != "TASK_ENDED gate" {
-			t.Errorf("the cancel: %s", r)
-		}
-		synctest.Wait()
-		for _, id := range []string{a.id, x.id, by.id} {
-			if r := end(row(t, b.s, id)); r != "working " {
-				t.Errorf("the row of %s is %q", id, r)
-			}
-		}
-		if b.sent.count() != 0 || len(opRows(t, b.s)) != 0 {
-			t.Errorf("rootd got %v, and the records of %v wait", b.sent.reqs, opRows(t, b.s))
-		}
-	})
+	for revoked, want := range map[bool][]string{
+		true:  {"TASK_ENDED gate", "working ", "working "},
+		false: {"ok", "canceled ", "canceled parent_stopped"},
+	} {
+		t.Run(fmt.Sprint(revoked), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBare(t)
+				a := b.task(ids.New(ids.Task), "claude", "", bus.Working, "human:boxadmin")
+				x := b.task(busItem, "codex", a.id, bus.Working, a.chain...)
+				by := b.task(reader, "claude", x.id, bus.Working, x.chain...)
+				b.s.parts = append(b.s.parts, storePart{ended: func(*sql.Tx, string) error {
+					if revoked {
+						b.s.named(by.id, bus.Ending{State: bus.Failed, Reason: "deadline"})
+					}
+					return nil
+				}})
+				r := said((&busRig{T: t, s: b.s}).cancel(by, x.id))
+				synctest.Wait()
+				if got := []string{r, end(row(t, b.s, x.id)), end(row(t, b.s, by.id))}; !slices.Equal(got, want) || end(row(t, b.s, a.id)) != "working " {
+					t.Errorf("the answer and the rows are %q, want %q, and the one above is %q", got, want, end(row(t, b.s, a.id)))
+				}
+				if stops := b.sent.count(); (stops != 0) == revoked || len(opRows(t, b.s)) != 0 {
+					t.Errorf("rootd got %v, and the records of %v wait", b.sent.reqs, opRows(t, b.s))
+				}
+			})
+		})
+	}
 }
 
 // #957: a send beside the cancel of its sender, and rootd says yes both times. If the cancel comes first, there is no child. If
@@ -663,26 +671,33 @@ func TestCancelStopRestart(t *testing.T) {
 // #957: a cancel sends its own two records at once, and no other op's. The row of an op goes once auditd has said in two rounds
 // that it has no INTENT of it, and these must stay 10 s apart: the INTENT may still wait on auditd's socket.
 func TestCancelOwnRecords(t *testing.T) {
-	b := newBusRig(t)
-	a := b.human("claude")
-	x := b.child(a, "codex", "")
-	late := bus.OwnOp{ID: ids.New(ids.Op), Name: "bus.task.update", Task: a.id, Done: true} // a round sends the oldest first
-	if err := b.s.write(func(tx *sql.Tx) error { return bus.PutOp(tx, late) }); err != nil {
-		t.Fatal(err)
-	}
-	exec(t, b.s, `UPDATE own_ops SET at = 1`) // the cancel's row can be of the same millisecond
-	var tries atomic.Int32
-	b.l.set(func(rec map[string]any, send func() error) error {
-		if rec["opId"] == late.ID {
-			tries.Add(1)
+	synctest.Test(t, func(t *testing.T) {
+		b, l := newBare(t), newLedger(t)
+		l.serve(b.s)
+		l.rootd(t, `{"type":"WRITER_ADD","holder":"task:`+reader+`","workspace":"workspace:claude#1"}`)
+		a := b.task(reader, "claude", "", bus.Working, "human:boxadmin")
+		x := b.task(busItem, "codex", a.id, bus.Working, a.chain...)
+		late := bus.OwnOp{ID: ids.New(ids.Op), Name: "bus.task.update", Task: a.id, Done: true}
+		if err := b.s.write(func(tx *sql.Tx) error { return bus.PutOp(tx, late) }); err != nil {
+			t.Fatal(err)
 		}
-		return send()
+		time.Sleep(time.Second) // a round sends the oldest first
+		var tries atomic.Int32
+		l.set(func(rec map[string]any, send func() error) error {
+			if rec["opId"] == late.ID {
+				tries.Add(1)
+			}
+			return send()
+		})
+		op, _ := (&busRig{T: t, s: b.s}).cancel(a, x.id).Result["opId"].(string)
+		synctest.Wait() // all that the cancel began is done
+		if got := l.record(t, op); got != "1 [executed]" || !slices.Equal(opRows(t, b.s), []string{late.ID}) {
+			t.Errorf("auditd has %s of the cancel, and the records of %v wait", got, opRows(t, b.s))
+		}
+		if n := tries.Load(); n != 0 {
+			t.Errorf("the cancel sent the RESULT of another op %d times", n)
+		}
 	})
-	op, _ := b.cancel(a, x.id).Result["opId"].(string)
-	eventually(t, "both records of the cancel, and its row goes", func() bool { return b.l.record(t, op) == "1 [executed]" && len(opRows(t, b.s)) == 1 })
-	if n := tries.Load(); n != 0 {
-		t.Errorf("the cancel sent the RESULT of another op %d times", n)
-	}
 }
 
 // #957: a cancel waits for no auditd. Its INTENT and its RESULT wait in the row instead, also over a restart, and go out
