@@ -1448,7 +1448,7 @@ Human CLI replies (`approval_stale`, `CACHE_PURGE_FAILED`) are not agent codes; 
     4. If a step after that transaction fails, the purge ends `purge_incomplete`. The same command then does the rest with no new signature. So do agentboxd's next start, once it is ready, and the daily clean-up.
     - `VACUUM` needs about twice the memory of the pages in use, and agentboxd has 512 MiB. With over 128 MiB in use it doesn't start, and the purge ends `purge_incomplete`.
     - This is best-effort, not forensic, and only the disk's encryption covers what is left in free blocks. Audit records hold only hashes of the title and body (§9), so purge needs no audit rewrite. Whoever has the log can test a guess of the text.
-  - **One decision at a time (#958).** rootd holds one lock for all facts, from its read of a fact to the stored approval, and from an approved row's re-check to its RESULT. So no review stores a text that a purge has just removed. If agentboxd gives no answer, rootd asks `memory.get` how the decision ended, and never sends it twice.
+  - **One decision at a time (#958).** rootd holds one lock for all facts, from its read of a fact to the stored approval, and from an approved row's re-check to its RESULT. So no review stores a text that a purge has just removed. If agentboxd gives no answer, rootd asks `memory.get` how the decision ended, and never sends it twice. A purge counts as done once the fact is gone and not in `purges`.
 - **Episodic layer.** Summaries reference bound facts by id only, never by body. auditd's query call never returns the records listed in §9 Access.
 - **Embeddings:** v2 (llama `--embedding` plus Go brute-force search).
 
