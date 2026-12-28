@@ -1,6 +1,7 @@
 [
-  {"name": "try-a", "run": "hack/memory-gate.sh install write quarantine read-taint bound session"},
-  {"name": "try-b", "run": "hack/memory-gate.sh install epoch cap forget review purge"},
-  {"name": "try-c", "run": "hack/memory-gate.sh install digest exports canary retire"},
-  {"name": "try-d", "run": "hack/memory-gate.sh install postinstall note audit-down ids"}
+  {"name": "try-e", "run": "hack/accounts-gate.sh install fence"},
+  {"name": "try-f", "run": "hack/phone-gate.sh install serve memory"},
+  {"name": "try-g", "run": "hack/cli-gate.sh install checks mcp"},
+  {"name": "try-h", "run": "hack/clear-gate.sh install ids"},
+  {"name": "try-i", "run": "hack/bus-gate.sh install ids"}
 ]

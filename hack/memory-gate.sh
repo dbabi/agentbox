@@ -14,7 +14,7 @@
 # scopes of its own, and removes the agents at its end. Its tasks start with no launch (AGENTBOX_TEST_NO_LAUNCH), and the script makes
 # their calls on their gate sockets, as the agent's user; in write, exports, postinstall, note and the second half of epoch they run in
 # containers of the gates' small image. While a stage runs its alerts wait in rootd's queue, and there is no digest of new facts but in
-# digest. The VM's key signs, and the laptop's own agentbox approve signs each clear and one release.
+# digest. The VM's key signs, and with it the laptop's own agentbox approve each clear but the one that rootd's death ends, and one release.
 # In a check's title the words before the colon are the items of the plan that it proves; a stage fails without a PASS for each of its own.
 # Below, W is an agent's workspace, and an epoch is the time from its taint to its clear or restore.
 # write      A task's memory.write through agentbox mcp. To a project it is MEMORY_QUARANTINED, for a clean task and a tainted one: one
