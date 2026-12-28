@@ -18,14 +18,15 @@ over() { [ "$(sq 'select ended_at is null from task_registry where task=?' "$1")
 
 # review AGENT|SUBJECT [OPTION]: the admin's agentbox taint review. Its pages go to $RV, with the rows of a long line joined
 # again. Prints a line for each clear that is pending then, in the order of the pages: its id, and what the laptop asks for,
-# yes or the number of high-risk items
+# yes or the number of high-risk items, with a comma and the number of those that don't match, if there are any
 review() {
   s=$(date +%s); runuser -u boxadmin -- $B taint review "$@" </dev/null > $RV.raw 2> $RV.err; r=$?
   echo $(( $(date +%s) - s )) > $RV.seconds
   awk '/^  \| / {printf "%s", substr($0, 5); next} {if (NR > 1) print ""; printf "%s", $0} END {print ""}' $RV.raw > $RV; rm $RV.raw
   { cat $RV.err; head -c 4000 $RV; echo; echo "... taint review: exit $r after $(cat $RV.seconds) s, a page of $(stat -c %s $RV) bytes that ends with"; tail -n 6 $RV; } >&2
   sed -n 's/^pending \(pnd_[0-9A-Z]*\), expires .*/\1/p' $RV > $RV.ids
-  [ ! -s $RV.ids ] || sed -n 's/^changed control paths: [0-9]*; high-risk items: \([0-9]*\); .*/\1/p' $RV | sed 's/^0$/yes/' | paste -d ' ' $RV.ids -
+  [ ! -s $RV.ids ] || sed -nE "s/^changed control paths: [0-9]+; high-risk items: ([0-9]+)(, ([0-9]+) of them do(es)?n't match what (they|it) should be)?; .*/\\1,\\3/p" $RV |
+    sed 's/,$//; s/^0$/yes/' | paste -d ' ' $RV.ids -
 }
 # shown: the subjects of the pages, in their order; reviewed: the snapshot that the page is about; digest: the one that accepts
 # its changed control paths; part: its first part, with the heading
@@ -174,7 +175,100 @@ full() {
 }
 roomy() { proxytaint | grep -qF '"ok":true'; }
 
-# --- tasks that rootd launches, for npm, npm-push and branches ---
+# --- depcheck, for deps (#35) ---
+# packages: the page's part about them, up to the project's own files
+packages() { sed -n '/^== dependency packages: /,/^== files ==$/p' $RV | head -n 80; }
+# trusts: the gate's image trusts the CA of the fake proxy.golang.org, which taskrun asks from inside a task before the proxy's cache
+# may serve a module
+trusts() {
+  mkdir -p $G/trusts && cp /run/gc/ca.pem $G/trusts/gate-ca.crt &&
+    printf 'FROM %s\nCOPY gate-ca.crt /usr/local/share/ca-certificates/\nRUN update-ca-certificates >/dev/null\n' $IMG > $G/trusts/Containerfile &&
+    podman build -q -t $IMG -f $G/trusts/Containerfile $G/trusts </dev/null
+}
+# flips AGENT MODULE@VERSION: another bit in the middle of the first file of that module's zip in AGENT's cache. A second call puts it back
+flips() { python3 - "$M/data/cache/$1/blobs" "$2" <<'PY'
+import os, struct, sys, zipfile
+for n in os.listdir(sys.argv[1]):
+    p = os.path.join(sys.argv[1], n)
+    if not zipfile.is_zipfile(p):
+        continue
+    e = zipfile.ZipFile(p).infolist()[0]
+    if e.filename.startswith(sys.argv[2] + "/"):
+        with open(p, "r+b") as f:
+            f.seek(e.header_offset + 26)
+            at = e.header_offset + 30 + sum(struct.unpack("<HH", f.read(4))) + e.compress_size // 2
+            f.seek(at)
+            b = f.read(1)[0]
+            f.seek(at)
+            f.write(bytes([b ^ 1]))
+        print(n, "has", b ^ 1, "in place of", b, "at", at)
+        sys.exit(0)
+sys.exit("no zip of " + sys.argv[2])
+PY
+}
+# catches AGENT: a review of AGENT in the unit wg-deps, which writes what review prints to $G/deps.rev, and a SIGSTOP for its depcheck as soon
+# as that runs. The pid is in $G/deps.pid then. depunit: the unit of the depcheck that runs
+catches() {
+  rm -f $G/deps.rev
+  python3 - > $G/deps.pid <<'PY' &
+import os, signal, sys, time
+end = time.monotonic() + 600 # what a review gets for its own walk of the trees, which comes before
+while time.monotonic() < end:
+    for d in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            c = open("/proc/%s/cmdline" % d, "rb").read()
+        except OSError:
+            continue
+        if c.startswith(b"/agentbox\0depcheck\0"):
+            os.kill(int(d), signal.SIGSTOP)
+            print(d)
+            sys.exit(0)
+    time.sleep(0.01)  # it takes over a second
+sys.exit("no depcheck ran")
+PY
+  w=$!
+  systemctl reset-failed wg-deps 2>/dev/null
+  systemd-run -q --unit=wg-deps --collect sh -c ". /run/cg/lib.sh; review $1 > \$G/deps.rev" && wait $w && echo "depcheck is process $(cat $G/deps.pid), in $(depunit)"
+}
+depunit() { systemctl list-units 'agentbox-depcheck@*.service' --no-legend --plain | cut -d ' ' -f 1 | grep .; }
+# probe PID: what process PID may do and what it sees, a line for each. Of its mounts, disks are those of a block device, the closed
+# ones have systemd's own directory for that on them, which CAP_DAC_READ_SEARCH can list, and the writable ones take a write
+probe() { python3 - "/proc/$1" <<'PY'
+import os, sys
+p, root = sys.argv[1], sys.argv[1] + "/root"
+shut = os.stat("/run/systemd/inaccessible/dir")
+closed = lambda at: os.path.samestat(os.lstat(root + at), shut)
+st = dict(l.split(":", 1) for l in open(p + "/status"))
+print("CapEff %x" % int(st["CapEff"], 16))
+print("NoNewPrivs", st["NoNewPrivs"].strip(), "Seccomp", st["Seccomp"].strip())
+print("interfaces", *sorted(l.split(":")[0].strip() for l in open(p + "/net/dev").readlines()[2:]))
+print("processes", *sorted(filter(str.isdigit, os.listdir(root + "/proc")), key=int))
+print("shared memory", "of the host" if os.readlink(p + "/ns/ipc") == os.readlink("/proc/1/ns/ipc") else "of its own")
+top = {n for n in os.listdir(root) if not closed("/" + n)}
+empty = {n for n in top if os.path.isdir(root + "/" + n) and not os.listdir(root + "/" + n)}
+print("root", *sorted(top - empty))
+print("empty", *sorted(empty))
+mounts = {"disks": set(), "closed": set(), "writable": set()}
+for l in open(p + "/mountinfo", newline="\n"):
+    f = l.split(" ")
+    at = os.fsdecode(f[4].encode().decode("unicode_escape").encode("latin-1"))  # a space in it is \040
+    if f[f.index("-") + 2].startswith("/dev/"):
+        mounts["disks"].add(at)
+    try:
+        if closed(at):
+            mounts["closed"].add(at)
+        elif not os.statvfs(root + at).f_flag & os.ST_RDONLY:
+            mounts["writable"].add(at)
+    except FileNotFoundError:  # it was mounted below one that is closed now
+        pass
+for k, v in mounts.items():
+    print(k, *sorted(v))
+PY
+}
+# same FILE FILE: both are one file, or one directory
+same() { [ "$(stat -Lc %d:%i "$1")" = "$(stat -Lc %d:%i "$2")" ]; }
+
+# --- tasks that rootd launches, for deps, npm, npm-push and branches ---
 # launches: rootd starts each task in a container of the gate's image, until the next setup
 launches() {
   printf '[Service]\nEnvironment=AGENTBOX_TEST_TASK_IMAGE=%s\n' $IMG > $RS/agentbox-rootd.service.d/50-workspace.conf &&
@@ -201,9 +295,10 @@ reaches() {
   done
   $B egress refill >/dev/null && install -d -m 0755 $M/control/egress
 }
-# registry: $REG is the registry stand-in, which every agent may reach
-registry() {
-  reaches "$REG=$REG4=$RP" && { cat $M/control/egress/common.list 2>/dev/null; echo $REG:443; } > $M/control/egress/.gate && chmod 0644 $M/control/egress/.gate &&
+# registry: $REG is the registry stand-in, which every agent may reach. common: that list alone
+registry() { reaches "$REG=$REG4=$RP" && common; }
+common() {
+  { cat $M/control/egress/common.list 2>/dev/null; echo $REG:443; } > $M/control/egress/.gate && chmod 0644 $M/control/egress/.gate &&
     mv $M/control/egress/.gate $M/control/egress/common.list
 }
 named() { resolvectl flush-caches; resolvectl query -4 "$1" 2>/dev/null | grep -qF "$2"; }

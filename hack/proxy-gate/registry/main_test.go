@@ -26,9 +26,30 @@ import (
 	"time"
 )
 
-// The packages npm and pip check: gate-app names its 24 dependencies and gate-app-50 its 50 (#910), every tarball matches
-// its sha512 integrity line, the wheel matches the sha256 in its index link, and the log, read on the ctl name with the
-// token only, names the package requests and the server name but none of its own connections or requests.
+// untar is what an npm tarball holds.
+func untar(t *testing.T, tgz []byte) map[string]string {
+	t.Helper()
+	gz, err := gzip.NewReader(bytes.NewReader(tgz))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for tr := tar.NewReader(gz); ; {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return files
+		}
+		b, rerr := io.ReadAll(tr)
+		if err != nil || rerr != nil {
+			t.Fatal(err, rerr)
+		}
+		files[h.Name] = string(b)
+	}
+}
+
+// The packages npm and pip check: gate-app names its 24 dependencies and gate-app-50 its 50 (#910), each of these 51 with 100
+// files (#35), every tarball matches its sha512 integrity line, the wheel matches the sha256 in its index link, and the log, read
+// on the ctl name with the token only, names the package requests and the server name but none of its own connections or requests.
 func TestRegistry(t *testing.T) {
 	const tok = "0123456789abcdef0123"
 	r, caPEM, err := New("reg.gate.test", tok, io.Discard)
@@ -83,13 +104,15 @@ func TestRegistry(t *testing.T) {
 		}
 		return v.Dependencies, tb
 	}
-	for n, want := range map[string]int{"gate-app": Deps, "gate-app-50": 50, "gate-script": 0} {
-		deps, _ := version(n)
-		if len(deps) != want {
-			t.Fatalf("%s has %d dependencies, want %d", n, len(deps), want)
+	for n, want := range map[string]struct{ deps, files int }{"gate-app": {Deps, 2}, "gate-app-50": {50, 100}, "gate-script": {0, 3}} {
+		deps, tb := version(n)
+		if got := len(untar(t, tb)); len(deps) != want.deps || got != want.files {
+			t.Fatalf("%s has %d dependencies and %d files, want %+v", n, len(deps), got, want)
 		}
 		for d := range deps {
-			version(d)
+			if _, tb := version(d); len(untar(t, tb)) != want.files {
+				t.Fatalf("%s has %d files, want %d", d, len(untar(t, tb)), want.files)
+			}
 		}
 	}
 	idx, _ := get(c, "/simple/gatepkg/")
@@ -163,22 +186,7 @@ func TestPostinstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gz, err := gzip.NewReader(bytes.NewReader(r.files["/npm/gate-script/-/gate-script-1.0.0.tgz"]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	files := map[string]string{}
-	for tr := tar.NewReader(gz); ; {
-		h, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		b, rerr := io.ReadAll(tr)
-		if err != nil || rerr != nil {
-			t.Fatal(err, rerr)
-		}
-		files[h.Name] = string(b)
-	}
+	files := untar(t, r.files["/npm/gate-script/-/gate-script-1.0.0.tgz"])
 	var pkg struct{ Scripts map[string]string }
 	if err := json.Unmarshal([]byte(files["package/package.json"]), &pkg); err != nil {
 		t.Fatal(err)

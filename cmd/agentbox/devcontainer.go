@@ -18,20 +18,28 @@ import (
 // netInterfaces is net.Interfaces. A var for tests, whose host has a network.
 var netInterfaces = net.Interfaces
 
-// cmdDevcontainer is an import's entry in its transient unit (#132): it reads a devcontainer.json on stdin and writes the
-// report, which rootd checks again, or says why the file has none. It reads nothing where it sees a network.
-func cmdDevcontainer(args []string) error {
-	if len(args) != 1 || args[0] != "parse" {
-		return errors.New("devcontainer: expected parse")
-	}
+// noNetwork is an error if it sees a network. cmd reads what, which an attacker can have written, only in its unit.
+func noNetwork(cmd, what string) error {
 	ifs, err := netInterfaces()
 	if err != nil {
 		return err
 	}
 	for _, i := range ifs {
 		if i.Flags&net.FlagLoopback == 0 {
-			return fmt.Errorf("devcontainer parse: it sees network interface %s, and reads a repo's file only in a unit with no network", i.Name)
+			return fmt.Errorf("%s: it sees network interface %s, and reads %s only in a unit with no network", cmd, i.Name, what)
 		}
+	}
+	return nil
+}
+
+// cmdDevcontainer is an import's entry in its transient unit (#132): it reads a devcontainer.json on stdin and writes the
+// report, which rootd checks again, or says why the file has none. It reads nothing where it sees a network.
+func cmdDevcontainer(args []string) error {
+	if len(args) != 1 || args[0] != "parse" {
+		return errors.New("devcontainer: expected parse")
+	}
+	if err := noNetwork("devcontainer parse", "a repo's file"); err != nil {
+		return err
 	}
 	b, err := io.ReadAll(io.LimitReader(os.Stdin, devcontainer.MaxBytes+1)) // Parse refuses one over MaxBytes
 	if err != nil {
