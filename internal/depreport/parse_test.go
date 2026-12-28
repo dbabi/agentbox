@@ -187,7 +187,6 @@ func TestParse(t *testing.T) {
 	}
 }
 
-// #35: a report may have 16 MiB and not a byte more.
 // Two items that differ in one field have an order, so the same items always give the same report. Two folders can print alike, for one.
 func TestOrder(t *testing.T) {
 	a := item(Anomaly, OtherHash, "go", "m", "v1", "v0", "a", 1, 1, 1, false, "x", "y", "z")
@@ -207,6 +206,7 @@ func TestOrder(t *testing.T) {
 	}
 }
 
+// #35: a report may have 16 MiB and not a byte more.
 func TestParseSize(t *testing.T) {
 	r := &Report{V: version, By: "depcheck", High: []Item{{Class: Drift, Eco: "npm", Name: "a", Dir: "node_modules/a", Files: 1, Added: 1, Why: SameVersion}}, Routine: Routine{Direct: []Item{}}}
 	r.High[0].Paths = []string{"x"}
