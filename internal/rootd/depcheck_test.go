@@ -1,7 +1,6 @@
 package rootd
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,8 +32,8 @@ type depRig struct {
 }
 
 // rootdLog is what the code logs while the test runs, without the times.
-func rootdLog(t *testing.T) *bytes.Buffer {
-	says, flags := &bytes.Buffer{}, log.Flags()
+func rootdLog(t *testing.T) *logBuf {
+	says, flags := &logBuf{}, log.Flags()
 	log.SetOutput(says)
 	log.SetFlags(0)
 	t.Cleanup(func() {
@@ -116,7 +115,7 @@ func TestHistoryArgv(t *testing.T) {
 
 // #964: it runs as the report's unit does, with a name and an output of its own.
 func TestHistoryUnit(t *testing.T) {
-	says := journal(t)
+	says := rootdLog(t)
 	r := newDepRig(t, `printf '%s\n' "$@"`)
 	exe, err := os.Executable()
 	must(t, err)
@@ -403,7 +402,7 @@ printf '{}'`)
 	for _, err := range []error{nil, errors.New("busy")} {
 		r.asked, r.stopped = nil, func(string) error { return err }
 		r.sweepDepchecks()
-		if want := []string{"stop agentbox-depcheck@*.service"}; !slices.Equal(r.asked, want) || err == nil && says.Len() > 0 {
+		if want := []string{"stop agentbox-depcheck@*.service"}; !slices.Equal(r.asked, want) || err == nil && says.String() != "" {
 			t.Errorf("systemctl got %q at the start, want %q, and the journal has %q", r.asked, want, says)
 		}
 	}

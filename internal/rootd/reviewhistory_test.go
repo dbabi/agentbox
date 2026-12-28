@@ -291,7 +291,7 @@ func TestReviewHistoryFails(t *testing.T) {
 		good = string(b)
 		return b, failed
 	}
-	says := journal(t)
+	says := rootdLog(t)
 	v := r.review(t)
 	pendingID(t, v.pend(""))
 	if *v.head.Commits != 1 || v.head.HighRisk != 0 || !strings.Contains(v.page, "\ngit dir, 1 commit: a/.git/\n    commit "+id+"\n") || !strings.Contains(says.String(), "\ndepcheck of "+v.head.Snapshot+"-history: 2 git dirs, 0 unread; 1 commit listed, 0 left out, 0 cleared; in ") {
