@@ -1,8 +1,8 @@
 // Command registry is hack/proxy-gate.sh's fake package registry. It runs on the host, on 127.0.0.1 only; the test VM
 // reaches it as 10.0.2.2:PORT through hack/vmnet, as release-serve and Tang. It serves HTTPS with a throwaway CA it
-// makes at start, and synthetic packages only: npm (gate-app and its 24 dependencies, gate-app-50 and its 50, and
-// gate-script, whose postinstall script calls the task's gate, under /npm/), a PyPI simple index (gatepkg, under
-// /simple/ and /files/), /hello, and /slow, which sends a byte every 500 ms for a minute. It logs every
+// makes at start, and synthetic packages only: npm (gate-app and its 24 dependencies, gate-app-50 and its 50, each of these 51
+// with 100 files, and gate-script, whose postinstall script calls the task's gate, under /npm/), a PyPI simple index (gatepkg,
+// under /simple/ and /files/), /hello, and /slow, which sends a byte every 500 ms for a minute. It logs every
 // connection with its TLS server name, every request, and every close. The gate reads the log as root on the box at
 // https://ctl.NAME/_log/TOKEN; that name's connections are not logged. With -delay, each npm request waits that long
 // before its answer, so npm's parallel fetches hold their tunnels at once (#285). Test fixture: never shipped.
@@ -164,8 +164,9 @@ func (r *Registry) makeCert() ([]byte, error) {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), nil
 }
 
-// tgz is an npm tarball: package/package.json, package/index.js and, for a package with scripts, package/postinstall.js.
-func tgz(pkg map[string]any) ([]byte, error) {
+// tgz is an npm tarball: package/package.json, package/index.js and, for a package with scripts, package/postinstall.js. One that
+// would have fewer than files gets the rest of them as package/lib/NN.js.
+func tgz(pkg map[string]any, files int) ([]byte, error) {
 	var b bytes.Buffer
 	gz := gzip.NewWriter(&b)
 	tw := tar.NewWriter(gz)
@@ -174,11 +175,14 @@ func tgz(pkg map[string]any) ([]byte, error) {
 		name string
 		body []byte
 	}
-	files := []file{{"package/package.json", pj}, {"package/index.js", fmt.Appendf(nil, "module.exports = %q;\n", pkg["name"])}}
+	all := []file{{"package/package.json", pj}, {"package/index.js", fmt.Appendf(nil, "module.exports = %q;\n", pkg["name"])}}
 	if pkg["scripts"] != nil {
-		files = append(files, file{"package/postinstall.js", []byte(postinstall)})
+		all = append(all, file{"package/postinstall.js", []byte(postinstall)})
 	}
-	for _, f := range files {
+	for i := len(all); i < files; i++ {
+		all = append(all, file{fmt.Sprintf("package/lib/%02d.js", i), fmt.Appendf(nil, "module.exports = %d;\n", i)})
+	}
+	for _, f := range all {
 		if err := tw.WriteHeader(&tar.Header{Name: f.name, Mode: 0o644, Size: int64(len(f.body)), ModTime: time.Unix(1700000000, 0)}); err != nil {
 			return nil, err
 		}
@@ -209,8 +213,11 @@ func (r *Registry) makeNPM() error {
 		pkgs = append(pkgs, map[string]any{"name": a.name, "version": "1.0.0", "dependencies": deps})
 	}
 	for _, p := range pkgs {
-		n := p["name"].(string)
-		t, err := tgz(p)
+		n, files := p["name"].(string), 0
+		if n == "gate-app-50" || strings.HasPrefix(n, "gate-lib-") {
+			files = 100
+		}
+		t, err := tgz(p, files)
 		if err != nil {
 			return err
 		}

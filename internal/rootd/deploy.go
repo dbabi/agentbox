@@ -21,6 +21,7 @@ import (
 	"agentbox/internal/rootd/cas"
 	"agentbox/internal/rootd/resolve"
 	"agentbox/internal/secrets"
+	"agentbox/internal/treediff"
 	"agentbox/internal/wsfs"
 )
 
@@ -333,7 +334,7 @@ func (s *server) deployDiff(deployed string, copied []wsfs.Copied) (string, erro
 		switch {
 		case a == b:
 			return 0
-		case before(a, b):
+		case treediff.Before(a, b):
 			return -1
 		}
 		return 1

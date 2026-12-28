@@ -1,6 +1,7 @@
 // Package taskenv is the environment rootd gives every task container and taskrun cleans before the CLI starts
 // (ARCHITECTURE.md §4.2 "No DNS, fast failure", "One cache: Go modules", "Quiet package managers"; Appendix C):
-// the proxy env, the Go env from the agent's allowlist and go.private patterns, and quiet npm and pip.
+// the proxy env, the Go env from the agent's allowlist and go.private patterns, quiet npm and pip, and a Python that writes no
+// bytecode into the workspace.
 //
 // No --dns=none: podman 5.7 (and 6.2) refuse it with --network=none ("conflicting options: dns and the network mode:
 // none"), and with --network=none they already leave the image's /etc/resolv.conf in place, which is what --dns=none
@@ -68,7 +69,9 @@ func Env(goProxy bool, goPrivate string) []string {
 		env = append(env, "GOPRIVATE="+goPrivate)
 	}
 	return append(env, "npm_config_audit=false", "npm_config_fund=false", "npm_config_update_notifier=false",
-		"NO_UPDATE_NOTIFIER=1", "PIP_DISABLE_PIP_VERSION_CHECK=1")
+		"NO_UPDATE_NOTIFIER=1", "PIP_DISABLE_PIP_VERSION_CHECK=1",
+		// an import would write .pyc files into a venv, and the package a review of the workspace accepted would look changed (#35)
+		"PYTHONPYCACHEPREFIX=/tmp/pycache")
 }
 
 // PodmanArgs is the part of the podman run argv this package owns: one -e per Env entry.

@@ -137,7 +137,8 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/decide/` | agentboxd's client of decide, the local model that rates how risky an operation looks: the request it sends, its agent turns and the verdict code makes from the model's answer. It also measures whether the box is fast enough for the model. `decidetest/` stands in for the model in the tests, the decide gate and the ask isolation gate. |
 | `internal/mcp/` | `agentbox mcp`, the MCP server that a task's agent CLI runs. Every gate reply passes a check inside the task before a tool or the model sees it. |
 | `internal/rootd/accounts/`, `internal/task/`, `internal/seccomp/`, `internal/rootd/attach/` | Agent and app accounts, the task container and its seccomp profile, and interactive sessions. |
-| `internal/controlpaths/`, `internal/wsfs/`, `internal/gitdir/`, `internal/depreport/`, `internal/secrets/`, `internal/image/` | The workspace control-file list, and the walker every root-side reader of a workspace uses. It also opens and writes the file of a `file.write` in an app's data. `gitdir/` reads a repo's branches, `HEAD` and stash without running git. `depreport/` says which installed package a changed file belongs to, and makes the report of them for a workspace review. The workspace credential scan, and the image check before every `podman load`. |
+| `internal/controlpaths/`, `internal/wsfs/`, `internal/gitdir/`, `internal/treediff/`, `internal/secrets/`, `internal/image/` | The workspace control-file list, and the walker every root-side reader of a workspace uses. It also opens and writes the file of a `file.write` in an app's data. `gitdir/` reads a repo's branches, `HEAD` and stash without running git. `treediff/` finds what changed between two trees. The workspace credential scan, and the image check before every `podman load`. |
+| `internal/depcheck/`, `internal/depdiff/`, `internal/depreport/` | The installed packages in a workspace review. `depcheck/` reads lockfiles. `depdiff/` compares the packages of two snapshots, and runs in a unit of its own, because a task wrote what it reads. `depreport/` says which package a changed file belongs to. It also has the form of the report, and the strict reader that rootd uses for it. |
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe. `taskrun/clifloor.go` holds each agent CLI's floor, the lowest version a release runs. |
 | `image/task/`, `internal/image/build/` | [The task image](Architecture.md#the-task-image) that each box builds. `image/task/` is the build context: the `Containerfile`, the pins of every input and the policy files. `build/` fetches and checks the inputs, and builds the image offline in the `osbuild-image@` unit. It also [adds packages to an agent's image](Architecture.md#adding-packages-to-an-agents-image) there. |
 | `internal/proxy/`, `internal/dial/` | The egress proxy (CONNECT checks, taint and tunnels), and the pinned dialer the brokers share, which asks the root daemon and dials only its addresses. |
@@ -195,6 +196,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `osbuild.go` | `osbuild fetch` and `osbuild apply`, the commands of the `osbuild-fetch@` and `osbuild-apply@` units, and `maint` |
 | `apprun.go` | `app-exec` and `app-shim`, the two programs that run in an app's pod |
 | `file.go` | `file revert` |
+| `depcheck.go` | `depcheck`, the command of the `agentbox-depcheck@` unit, which compares the installed packages of two snapshots |
 | `workbench.go`, `devcontainer.go` | `workbench`, and `devcontainer`, the command of the unit that reads a `devcontainer.json` |
 | `model.go` | `model` |
 | `proxy.go` | `proxy` |
@@ -227,7 +229,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `docker-mirror.conf` | Makes podman in CI pull from a mirror of Docker Hub first. |
 | `image-fixtures/` | Writes the task image archives that `image-gate.sh` swaps in for the release's. |
 | `taskimage/`, `taskimage-tools.sh` | `taskimage/` builds the task image as a box does, for the `task-image` workflow. `taskimage-tools.sh` runs in the image and tries each tool. |
-| `gate-image/` | A small task image with Go, npm and pip, for the gates that need those tools but not the whole task image. |
+| `gate-image/` | A small task image with Go, npm, pip and uv, for the gates that need those tools but not the whole task image. |
 | `task-secret-scan.sh` | Checks from inside a task that the task can read no credential and has only its expected mounts. |
 | `verify-seed.py` | Checks a rendered seed. |
 | `docs-lint.sh` | Checks the reader-facing docs against `docs/STYLE.md`. CI runs it. |
@@ -414,7 +416,7 @@ Then run the gate that covers what you changed:
 | `internal/bus/`, `internal/task/`, `internal/seccomp/`, `cmd/agentbox/stores.go`, task start and stop in `internal/rootd/` | `hack/tasks-gate.sh`, and `hack/bus-gate.sh` for `internal/bus/` and `internal/rootd/delegate.go` |
 | `internal/apprun/`, `internal/applog/`, the app operations in `internal/rootd/` | `hack/app-gate.sh` |
 | `internal/rootd/attach/`, `internal/controlpaths/` | `hack/attach-gate.sh` |
-| `clear.go`, `cache.go`, `ref*.go` or `review*.go` in `internal/rootd/`, `internal/git/hold.go`, `internal/gitdir/`, `internal/depreport/`, `cmd/agentbox/taint.go` | `hack/clear-gate.sh`, then `hack/gocache-gate.sh install clear` and `hack/workspace-gate.sh` |
+| `clear.go`, `cache.go`, `depcheck.go`, `ref*.go` or `review*.go` in `internal/rootd/`, `internal/git/hold.go`, `internal/gitdir/`, `internal/treediff/`, `internal/depcheck/`, `internal/depdiff/`, `internal/depreport/`, `depcheck.go` or `taint.go` in `cmd/agentbox/` | `hack/clear-gate.sh`, then `hack/gocache-gate.sh install clear` and `hack/workspace-gate.sh` |
 | `internal/export/`, and `export.go` or `import.go` in `internal/rootd/` and `cmd/agentbox/` | `hack/export-gate.sh` |
 | `import.go` in `internal/git/`, `internal/bus/`, `internal/memory/` and `internal/gate/`, and `internal/audit/prior.go` | `AGENTBOX_EXPORT_MODE=tpm2 hack/export-gate.sh install import` |
 | `internal/rootd/rmtree/` | `hack/attach-gate.sh`, then `hack/app-gate.sh`, `hack/osplan-gate.sh`, `hack/image-gate.sh`, `hack/taskimage-gate.sh` and `hack/workbench-gate.sh`: each deletes trees with it |

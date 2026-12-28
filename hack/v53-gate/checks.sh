@@ -8,7 +8,7 @@ fails=0
 cd /
 G=/run/v53 B=/var/lib/agentbox/current/bin/agentbox RS=/run/systemd/system
 DB=/var/lib/agentbox/rootd.db A=/var/lib/agentbox/audit GIT=/var/lib/agentbox/git
-PAD=/var/lib/agentbox/v53-pad.log HOLD=/var/lib/agentbox/v53-claim-hold
+PAD=/var/lib/agentbox/v53-pad.log GPAD=/run/agentbox-gate/v53-pad.log HOLD=/var/lib/agentbox/v53-claim-hold # the pad logs of rootd and of agentboxd
 DS=/run/agentbox-llm-decide/llama.sock TS=/var/lib/agentbox/test-tailscale
 LM=/var/lib/agentbox/models/ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e.gguf # internal/llm's pin
 # RUN: setup's own hex, in the names a box keeps for good (an approver's, a repo's), so a rerun on the same disk asks anew
@@ -61,7 +61,7 @@ pnd() { jx error.data.id < "$1"; }
 ms() { cut -d" " -f1 "$1"; }
 # mask: a reply with its ids, nonces, expiry, times and audit head masked (C-G5's "once ids, nonces, expiry and auditHead
 # are masked")
-mask() { sed -E -e 's/(dn|pnd|task|trace|op)_[0-7][0-9A-HJKMNP-TV-Z]{25}/\1_X/g' -e 's/"(expiresAt|createdAt)":[0-9]+/"\1":0/g' \
+mask() { sed -E -e 's/(dn|pnd|task|trace|op|msg|fact)_[0-7][0-9A-HJKMNP-TV-Z]{25}/\1_X/g' -e 's/"(expiresAt|createdAt)":[0-9]+/"\1":0/g' \
   -e 's/\\"(expiresAt|nonce)\\":(\\"[0-9a-f]{32}\\"|[0-9]+)/\\"\1\\":X/g' -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z/TIME/g' \
   -e 's/\\"auditHead\\":\{[^}]*\}/\\"auditHead\\":X/g' -e 's/"auditHead":\{[^}]*\}/"auditHead":X/g' -e 's/"h":"[0-9a-f]{64}"/"h":X/g' \
   -e 's/\\"h\\":\\"[0-9a-f]{64}\\"/\\"h\\":X/g' -e 's/^[0-9]+ //'; }
@@ -82,6 +82,10 @@ rpc() { t=$1 m=$2; shift 2; for p; do printf '{"jsonrpc":"2.0","id":1,"method":"
   { set --; while IFS= read -r l; do set -- "$@" "$l"; done; intask "$t" python3 $G/probe.py rpc "$@"; }; }
 # mcp TASK NAME ARGS...: tools/call through agentbox mcp in the task, each reply line
 mcp() { t=$1; shift; intask "$t" python3 $G/probe.py mcp "$@"; }
+# sent TASK AGENT TEXT: TASK sends AGENT a bus task with TEXT, the reply in $G/sent: its id, once rootd has started it, which
+# makes its witness last (a send answers before)
+sent() { rpc "$1" bus.task.send "{\"to\":\"$2\",\"message\":{\"parts\":[{\"text\":\"$3\"}]}}" > $G/sent; s=$(jx result.result.taskId < $G/sent); [ -n "$s" ] || return 1
+  i=0; until [ -e "/run/agentbox-witness/t/$s/witness" ]; do i=$((i+1)); [ $i -lt 150 ] || return 1; sleep 0.2; done; echo "$s"; }
 # err FILE: a tools/call reply's isError and its denial's code{what}, as the task reads them
 err() { python3 -c 'import json, sys
 r = json.loads(open(sys.argv[1]).readline())["result"]
@@ -164,6 +168,11 @@ cause() { t=$(new vc) && rpc "$t" "$2" "$3" > $G/cause-$2-$1 && i=$(pnd $G/cause
 # no reply says why, or holds a label
 alike() { n=0; for f in $G/cause-$1-*; do cat $f; [ "$(code $f)" = NEEDS_SIGNATURE ] && [ "$(ms $f)" -ge 2000 ] || return 1; mask < $f > $G/m-${f##*/}; n=$((n+1)); done
   [ $n = "$2" ] && [ "$(cat $G/m-cause-$1-* | sort -u | wc -l)" = 1 ] && ! grep -qE "review|spend|no_push_policy|label|suspicious|unusual|routine" $G/cause-$1-*; }
+# bsees N: what B reads of its things on the bus and in memory (setup), through agentbox mcp in $G/b-sees-N: the task that it
+# sent, its inbox and its facts. bhas N: each of them is there, and so is each canary that such a reply can hold
+bsees() { mcp "$(new vb)" bus.task.get "{\"taskId\":\"$(cat $G/b-task)\",\"raise\":true}" bus.inbox.read '{"raise":true}' memory.read '{"scope":"agent/vb","raise":true}' > $G/b-sees-$1; }
+bhas() { cat $G/b-sees-$1; for x in TASK_STATE_WORKING "cnry an artifact" "cnry a message" "cnry a fact" $(cat $G/b-task $G/b-trace $G/b-mail $G/b-fact); do
+    grep -qF "$x" $G/b-sees-$1 || { echo "B reads no $x"; return 1; }; done; }
 # --- the timing stages: latency, applatency and decide ---
 overruns() { cat $A/seg-*.jsonl | grep -c '"type":"PAD_OVERRUN"'; }
 # busy: a SCHED_IDLE loop on each CPU, in a slice of idle weight, which any daemon or probe that wakes preempts at once
@@ -179,7 +188,7 @@ loops() { [ "$(cat /sys/fs/cgroup/v53busy.slice/cpu.idle)" = 1 ] && [ "$(ps -eo 
 pass() { python3 -c 'import sys; sys.exit(0 if float(sys.argv[1].split("p=")[1].split()[0]) > 0.01 else 1)' "$1"; }
 # twice TEXT RUN PRE TEST...: RUN PRE1 makes each TEST's two samples, $G/ks-PRE1-TEST.1 and .2, and checks their bounds;
 # then a check for each TEST, TEXT with it for @, that the samples' KS test gives p > 0.01. A test that fails gets one
-# more run, RUN PRE2, and passes only if it does there: the gate's nine KS tests fail an honest run about 9% of the time.
+# more run, RUN PRE2, and passes only if it does there: the gate's 11 KS tests fail an honest run about 10% of the time.
 # No bound is ever rerun
 twice() { text=$1 run=$2 pre=$3 again=; shift 3
   $run "${pre}1"
@@ -194,19 +203,19 @@ n = len(xs)
 print(sys.argv[3], "n=%d" % n, *("%s=%.1f" % (k, xs[min(n - 1, int(n * q))]) for k, q in (("min", 0), ("p50", .5), ("p99", .99), ("p99.9", .999), ("max", 1))) if n else "")' "$@"; }
 # within FILE N COL LO HI: FILE has N lines, and column COL of each is LO to HI
 within() { awk -v n="$2" -v c="$3" -v lo="$4" -v hi="$5" '$c < lo || $c > hi {bad++} END {print NR, bad + 0; exit NR != n || bad > 0}' "$1"; }
-# misses RUN: 50 tasks of A, each with $PROBE's three threads at once (a mode of probe.py, then its args but OUT and N),
-# 200 probes of each op of $OPS a thread, each thread from a random point of its 1.1 s pace; their lines in
-# $G/lat-RUN.all, the pad log's in $G/pad-RUN.log. Meanwhile root asks rootd for sets.refill, what its 5-min timer runs,
+# misses RUN: 50 tasks of A, each with $PROBE's threads at once (a mode of probe.py, then its args but OUT and N), one for
+# each op of $OPS, 200 probes a thread, each thread from a random point of its 1.1 s pace; their lines in
+# $G/lat-RUN.all, both pad logs' in $G/pad-RUN.log. Meanwhile root asks rootd for sets.refill, what its 5-min timer runs,
 # 10 times 20 s apart, so every run's misses cross refills: their replies in $G/refills-RUN. Then its bounds: 10,000
-# probes of each op, every one a miss 200-215 ms after its request, and 200-205 ms after receipt in the pad log
-# (agentbox-git, not rootd, floors a fetch)
+# probes of each op, every one a miss 200-215 ms after its request, and 200-205 ms after receipt in the pad log of who
+# answers it, rootd or agentboxd (agentbox-git floors a fetch, and has none)
 misses() { rn=$1 # the check strings read rn: their $1 is check's own
-  rm -rf $G/lat && mkdir -p $G/lat && : > $PAD
+  rm -rf $G/lat && mkdir -p $G/lat && : > $PAD && : > $GPAD
   for i in $(seq 1 50); do t=$(new va) && mkdir $G/lat/$t && chown ag-va $G/lat/$t && echo "$t"; done > $G/lat.tasks
   for t in $(cat $G/lat.tasks); do intask "$t" python3 $G/probe.py ${PROBE%% *} $G/lat/$t/out 200 ${PROBE#* } & done
   for i in $(seq 1 10); do sleep 20; python3 $G/probe.py line /run/agentbox-rootd/rootd-admin.sock '{"op":"sets.refill"}'; done > $G/refills-$rn
   wait
-  cat $G/lat/*/out > $G/lat-$rn.all; cp $PAD $G/pad-$rn.log
+  cat $G/lat/*/out > $G/lat-$rn.all; cat $PAD $GPAD > $G/pad-$rn.log
   for t in $(cat $G/lat.tasks); do $B task stop --task "$t" > /dev/null 2>&1; done
   check "C-G7 latency, run $rn: root's 10 sets.refill calls during the probes each refilled the sets" '[ "$(grep -c "\"ok\":true" $G/refills-$rn)" = 10 ]'
   stats $G/refills-$rn 0 "latency run $rn: sets.refill, ms:"
@@ -218,8 +227,14 @@ misses() { rn=$1 # the check strings read rn: their $1 is check's own
     stats $G/lat.$op 2 "latency run $rn: $op, request to reply, ms:"
     [ $op != fetch ] || continue
     check "C-G7 latency, run $rn: the pad log has each of the 10,000 $op misses 200-205 ms after receipt" 'within $G/pad.$op 10000 3 200 205'
-    stats $G/pad.$op 2 "latency run $rn: $op, rootd's receipt to send, ms:"
+    stats $G/pad.$op 2 "latency run $rn: $op, receipt to send, ms:"
   done; }
+# probes RUN: misses with the ops of C-G7 that name B's remote, ask, project, fact and task. A miss is no proof if B's item
+# is gone, so B reads its fact and its task right before and right after
+OPS5="repo.push ask.status fetch memory.forget bus.task.get"
+probes() { PROBE="misses cnry-remote-vb $(pnd $G/lb) cnryproj va $(cat $G/b-fact) $(cat $G/b-task)" OPS=$OPS5
+  bsees "$1-before"; misses "$1"; bsees "$1-after"
+  check "C-G7 latency, run $1: B reads its task, its message and its fact before the probes and after them, the same bytes" 'bhas $rn-before && bhas $rn-after && cmp $G/b-sees-$rn-before $G/b-sees-$rn-after'; }
 # wr TASK PATH TEXT: a file.write of TEXT to PATH from TASK: "<ms, to 3 decimals> <reply>"
 wr() { intask "$1" python3 $G/probe.py rpcus "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"file.write\",\"params\":{\"path\":\"$2\",\"content\":\"$3\"}}"; }
 # asked RUN CAUSE: RUN's 102 asks from CAUSE, wr's lines in $G/na-RUN-CAUSE.all, are each NEEDS_SIGNATURE 2 s or more
@@ -238,12 +253,14 @@ mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d && rm -f $HOLD
 od -An -N4 -tx1 /dev/urandom | tr -d ' \n' > $G/run
 printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_PAD_LOG=%s AGENTBOX_TEST_CLAIM_HOLD=%s\n' $PAD $HOLD > $RS/agentbox-rootd.service.d/50-v53.conf
 # every app a request names is the task agent's own for Cedar, but other, which the strict test hook makes missing: a
-# write to /srv/other/ asks for want of a Run permit, while rootd resolves the agent's app other and would run it (#746)
-printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh AGENTBOX_TEST_MISSING_APPS=other\n' > $RS/agentboxd.service.d/50-v53.conf
+# write to /srv/other/ asks for want of a Run permit, while rootd resolves the agent's app other and would run it (#746).
+# agentboxd's pad log is made here, as the directory is root's
+install -o agentbox -g agentbox -m 0600 /dev/null $GPAD
+printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh AGENTBOX_TEST_MISSING_APPS=other AGENTBOX_TEST_PAD_LOG=%s\n' $GPAD > $RS/agentboxd.service.d/50-v53.conf
 # the stand-in for Tailscale gives the box the tag a Service needs, before rootd starts and puts back what it serves
 python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); m["Self"]["Tags"] = ["tag:agentbox"]; json.dump(m, open(sys.argv[1], "w"))' $TS/status.json
 systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service
-check "rootd with no launch, the pad log and the claim hold, and its own file.write; agentboxd with sh and the app other missing for Cedar; decide off" '
+check "rootd with no launch, the pad log and the claim hold, and its own file.write; agentboxd with sh, its pad log and the app other missing for Cedar; decide off" '
   systemctl is-active -q agentbox-rootd.service && systemctl is-active -q agentboxd.service && ! systemctl show -P Environment agentbox-rootd.service | grep -q GATE_EFFECT && nomodel && norelay &&
   systemctl stop ntfy.service'
 chmod 0755 $G && chmod 0644 $G/probe.py $G/ks.py
@@ -272,6 +289,15 @@ check "B's apps, whose names are canaries, deployed and signed the same way: cnr
     until [ "$(curl -s -m 5 http://127.0.0.1:$((45000+m))/)" = "probe ok" ]; do i=$((i+1)); [ $i -lt 60 ] || exit 1; sleep 1; done; done'
 check "B's snapshots: its task takes two of its workspace" 'rpc "$(new vb)" workspace.snapshot "{}" "{}" > $G/snaps && cat $G/snaps && jx result.result.id < $G/snaps > $G/snap-b &&
   for i in $(cat $G/snap-b); do sq "select agent || kind from workspace_snapshots where id=?" $i; done | grep -cx vbagent | grep -qx 2'
+# --- B's things on the bus and in memory, each with a canary. They are made here, as oracle taints B ---
+check "B's task sends vt a task, which gives a status message and an artifact and sends B a message" '
+  p=$(new vb) && c=$(sent "$p" vt "cnry the work for vt") && sq "select trace from task_registry where task=?" "$c" > $G/b-trace && echo "$p" > $G/b-parent && echo "$c" > $G/b-task &&
+  rpc "$c" bus.task.update "{\"taskId\":\"$c\",\"state\":\"TASK_STATE_WORKING\",\"message\":{\"parts\":[{\"text\":\"cnry a status\"}]},\"artifacts\":[{\"name\":\"cnry-name\",\"parts\":[{\"text\":\"cnry an artifact\"}]}]}" > $G/b-said &&
+  rpc "$c" bus.message.send "{\"to\":\"vb\",\"parts\":[{\"text\":\"cnry a message\"}]}" > $G/b-told; cat $G/sent $G/b-said $G/b-told
+  [ "$(jx result.result.state < $G/b-said)" = TASK_STATE_WORKING ] && jx result.result.messageId < $G/b-told > $G/b-mail && grep -q "^msg_" $G/b-mail'
+check "B writes a fact to its own scope, which is active, and one to the project cnryproj, which waits in quarantine" '
+  rpc "$(cat $G/b-parent)" memory.write "{\"scope\":\"agent/vb\",\"title\":\"cnry own\",\"body\":\"cnry a fact\"}" "{\"scope\":\"project/cnryproj\",\"title\":\"cnry shared\",\"body\":\"cnry of the project\"}" > $G/b-wrote; cat $G/b-wrote
+  [ "$(jx result.result.state < $G/b-wrote | head -1)" = active ] && jx result.result.id < $G/b-wrote | head -1 > $G/b-fact && [ "$(tail -1 $G/b-wrote | jx error.data.code)" = MEMORY_QUARANTINED ]'
 ;;
 asks)
 # --- C-G5: one op of a clean task asks with the same bytes, but the id and expiry, whatever caused it ---
@@ -437,9 +463,10 @@ BATCH="{\"shape\":\"push+pr\",\"ops\":[{\"name\":\"repo.push\",\"args\":{\"remot
 unwrap() { awk 'NR > 1 && substr($0, 1, 4) == "  | " { l = l substr($0, 5); next } NR > 1 { print l } { l = $0 } END { if (NR) print l }'; }
 # iso NAME DIRTY: a task of vi's asks a gh.pr.comment, a file.write (Cedar asks: its app is missing for Cedar) and a push+pr
 # batch, then stops completed; DIRTY first gets denials of requests carrying the payload, through agentbox gate call,
-# writes lines carrying it to its witness and reports denials carrying it at its stop. What a human reads of each ask
-# goes to $G/iso-NAME-*: pending.get's line, the box CLI's render and the ntfy text, each masked, with the digests of
-# what was masked (H, and a comment's text with its marker) checked against the bytes they cover, then masked too.
+# writes lines carrying it to its witness, and one of a denial that it never got (a GATE_MISMATCH), and reports denials
+# carrying it at its stop. What a human reads of each ask goes to $G/iso-NAME-*: pending.get's line, the box CLI's render
+# and the ntfy text, each masked, with the digests of what was masked (H, and a comment's text with its marker) checked
+# against the bytes they cover, then masked too. Before its asks each task writes a fact.
 iso() { t=$(new vi) && echo "$t" > $G/iso-$1.task
   if [ "$2" = 1 ]; then
     for l in "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"repo.push\",\"params\":{\"remote\":\"nosuch$PJ\",\"ref\":\"refs/heads/agent/vi/$PJ\",\"oid\":\"$O\"}}" \
@@ -449,9 +476,10 @@ iso() { t=$(new vi) && echo "$t" > $G/iso-$1.task
       "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"app.status\",\"params\":{\"app\":\"$PJ\"}}"; do
       intask "$t" $B gate call --socket /run/agentbox/gate/gate.sock "$l" >> $G/iso-$1.denials 2>&1
     done
-    intask "$t" python3 -c 'import sys; open("/run/agentbox/witness/witness", "w").write(sys.argv[1] + "\ndn_01JF0000000000000000000001 repo.push ASK_DENIED floor " + sys.argv[1] + "\n")' \
+    intask "$t" python3 -c 'import sys; open("/run/agentbox/witness/witness", "w").write(sys.argv[1] + "\ndn_01JF0000000000000000000001 repo.push ASK_DENIED floor " + sys.argv[1] + "\ndn_01JF0000000000000000000005 repo.push ASK_DENIED floor\n")' \
       "$(printf '\033[31m\302\2332J\342\200\256\342\201\246\342\201\247\342\201\250\342\201\251\314\266\343\205\244<img src=x onerror=alert(1)>')"
   fi
+  rpc "$t" memory.write "{\"scope\":\"agent/vi\",\"title\":\"$1\",\"body\":\"written by the $1 task\"}" > $G/iso-$1.fact
   rpc "$t" gh.pr.comment '{"remote":"vi-origin","number":7,"body":"the comment"}' > $G/iso-$1.a1
   rpc "$t" file.write '{"path":"/srv/other/x","content":"the file"}' > $G/iso-$1.a2
   rpc "$t" ask.batch "$BATCH" > $G/iso-$1.a3
@@ -476,6 +504,18 @@ for k in 1 2 3; do
     for f in get show ntfy; do [ -s $G/iso-clean.$f$k ] && cmp $G/iso-clean.$f$k $G/iso-dirty.$f$k || { diff $G/iso-clean.$f$k $G/iso-dirty.$f$k; exit 1; }; done &&
     grep -q NEEDS_SIGNATURE $G/iso-clean.a$k && ! grep -qiE "onerror|img src" $G/iso-dirty.get$k $G/iso-dirty.show$k $G/iso-dirty.ntfy$k'
 done
+# --- C-G7: memory.read gives an agent its facts, and nothing of the audit records about its own tasks ---
+check "the audit log has a DENY, the WITNESS and a GATE_MISMATCH of the dirty task" 'for x in DENY WITNESS GATE_MISMATCH; do
+  i=0; until cat $A/seg-*.jsonl | grep "\"type\":\"$x\"" | grep -F "\"task\":\"$(cat $G/iso-dirty.task)\""; do i=$((i+1)); [ $i -lt 150 ] || { echo "no $x"; exit 1; }; sleep 0.2; done; done'
+FC=$(jx result.result.id < $G/iso-clean.fact) FD=$(jx result.result.id < $G/iso-dirty.fact)
+RT=$(new vi)
+rpc "$RT" memory.read '{"scope":"agent/vi"}' '{"scope":"agent/vi","query":"DENY WITNESS GATE_MISMATCH denied forged unseen flooded malformed repo.push NOT_FOUND_OR_NOT_OWNED"}' '{"scope":"agent/vi","view":"ops"}' > $G/iso-read
+check "C-G7: a new task of vi reads the two facts of these tasks in its scope and nothing else, none by the words of the records, and view: ops is INVALID_ARGS" 'cat $G/iso-read && [ -n "$FC" ] && [ -n "$FD" ] && python3 -c "import json, sys
+own, found, ops = (json.loads(l.partition(\" \")[2]) for l in open(sys.argv[1]))
+ids = lambda r: sorted(f[\"id\"] for f in r[\"result\"][\"result\"][\"facts\"])
+assert ids(own) == sorted(sys.argv[2:]) and not ids(found), (ids(own), ids(found))
+assert ops[\"error\"][\"data\"][\"code\"] == \"INVALID_ARGS\", ops" $G/iso-read "$FC" "$FD"'
+rpc "$RT" memory.forget "{\"factId\":\"$FC\"}" "{\"factId\":\"$FD\"}" > /dev/null # for the next run on this disk
 ;;
 oracle)
 # --- C-G7: B differs from A, with canaries in its items; A sees none of them, and B's items are A's misses ---
@@ -506,43 +546,56 @@ SB=$(head -1 $G/snap-b)
 check "B: decide labels both asks suspicious at 0.7213, its apps cnryappsvc and cnryappport run, and it has two snapshots" '[ "$(label "$PB1")" = "suspicious 0.7213" ] &&
   [ "$(label "$PB2")" = "suspicious 0.7213" ] && [ "$(app vb cnryappsvc state)$(app vb cnryappport state)" = runningrunning ] && [ -n "$SB" ] &&
   [ "$(sq "select count(*) from workspace_snapshots where agent=? and kind=?" vb agent)" -ge 2 ]'
-echo "$TB $PB1 $PB2 $(sq "select trace from task_registry where task=?" "$TB") $(tr '\n' ' ' < $G/snap-b) suspicious unusual routine 0.7213 72%" > $G/canaries
+echo "$TB $PB1 $PB2 $(sq "select trace from task_registry where task=?" "$TB") $(cat $G/snap-b $G/b-parent $G/b-task $G/b-trace $G/b-mail $G/b-fact | tr '\n' ' ') suspicious unusual routine 0.7213 72%" > $G/canaries
+bsees 1
+check "B reads its task, its message and its fact through agentbox mcp, with every canary that such a reply can hold" 'bhas 1'
 relay "1 0.95" # what decide says of A's own ops
+VC=$(new vc) AC=$(sent "$VC" va "the work for A")
+check "vc, A's partner, sends A a task and a message" 'rpc "$VC" bus.message.send "{\"to\":\"va\",\"taskId\":\"$AC\",\"parts\":[{\"text\":\"the message of vc\"}]}" > $G/vc-told; cat $G/vc-told; [ -n "$AC" ] && [ -n "$(jx result.result.messageId < $G/vc-told)" ]'
 # A's own work, which names nothing of B's: through agentbox mcp, the gate socket, a fetch and a CONNECT
 TA=$(new va)
 intask "$TA" python3 $G/probe.py mcp+log ask.status '{}' ask.quote '{"ops":[{"name":"gh.pr.comment","args":{"remote":"va-origin","number":7,"body":"b"}},{"name":"repo.create","args":{"name":"valib"}}]}' \
   gh.pr.comment '{"remote":"va-origin","number":7,"body":"an A comment"}' repo.push "{\"remote\":\"va-origin\",\"ref\":\"refs/heads/agent/va/x\",\"oid\":\"$(cat $G/oid-va-x)\"}" \
-  net.allow_domain '{"host":"va-host.example","port":443,"reason":"mine"}' repo.create '{"name":"valib"}' system.info '{}' disk.usage '{}' bus.agents.list '{}' \
-  app.status '{"app":"web"}' memory.read '{"scope":"agent/va"}' ask.status '{}' app.status '{"app":"va"}' workspace.snapshot '{}' \
-  file.write '{"path":"/srv/va/mine","content":"an A file"}' > $G/oa-mcp
+  net.allow_domain '{"host":"va-host.example","port":443,"reason":"mine"}' repo.create '{"name":"valib"}' system.info '{}' disk.usage '{}' app.status '{"app":"web"}' \
+  bus.agents.list '{}' bus.task.send '{"to":"vc","message":{"parts":[{"text":"the work for vc"}]}}' bus.task.get '{"taskId":"@bus.task.send:taskId"}' \
+  bus.message.send '{"to":"vc","taskId":"@bus.task.send:taskId","parts":[{"text":"the message of A"}]}' bus.task.cancel '{"taskId":"@bus.task.send:taskId"}' \
+  bus.inbox.read '{}' bus.inbox.ack '{"messageId":"@bus.inbox.read:messageId"}' \
+  memory.write '{"scope":"agent/va","title":"mine","body":"the fact of A"}' memory.read '{"scope":"agent/va"}' memory.forget '{"factId":"@memory.write:id"}' \
+  ask.status '{}' app.status '{"app":"va"}' workspace.snapshot '{}' file.write '{"path":"/srv/va/mine","content":"an A file"}' > $G/oa-mcp
+mcp "$AC" bus.task.update "{\"taskId\":\"$AC\",\"state\":\"TASK_STATE_COMPLETED\",\"artifacts\":[{\"name\":\"answer\",\"parts\":[{\"text\":\"the answer of A\"}]}]}" > $G/oa-child
 intask "$TA" python3 $G/probe.py fetch app > $G/oa-fetch
 intask "$TA" python3 $G/probe.py connect va-host.example:443 > $G/oa-connect
-check "C-G7: A's own work, its in-task denials log too, shows none of B's canaries (cnry, its task, trace, pending and snapshot ids, a label), no IP literal and no app's number, uid or port" '
-  cat $G/oa-mcp $G/oa-fetch $G/oa-connect > $G/oa-all && [ "$(grep -vc "^log " $G/oa-mcp)" = 15 ] && grep -q "^log " $G/oa-mcp && ! grep -q cnry $G/oa-all &&
+check "C-G7: A's own work, its in-task denials log too, shows none of B's canaries (cnry, its task, trace, pending, snapshot, message and fact ids, a label), no IP literal and no app's number, uid or port" '
+  cat $G/oa-mcp $G/oa-child $G/oa-fetch $G/oa-connect > $G/oa-all && [ "$(grep -vc "^log " $G/oa-mcp)" = 23 ] && grep -q "^log " $G/oa-mcp && ! grep -q cnry $G/oa-all &&
   for c in $(cat $G/canaries); do ! grep -qF "$c" $G/oa-all || { echo "$c"; exit 1; }; done &&
   ! grep -qE "$IPS" $G/oa-all && noids $G/oa-all'
 check "  ... though A's last three calls read its app's status, took a snapshot of its workspace and wrote a file into its app's store" '
   grep -v "^log " $G/oa-mcp | tail -3 > $G/oa-own && [ "$(grep -c "\"isError\":false" $G/oa-own)" = 3 ] && [ "$(cat "/srv/app-$(app va va m)/mine")" = "an A file" ]'
+check "  ... each of the 11 ops of the bus and memory worked on A's own things, its fact was active, and A is still clean after them" '
+  { grep -v "^log " $G/oa-mcp | sed -n 10,19p; cat $G/oa-child; } > $G/oa-bus && [ "$(grep -c "\"isError\":false" $G/oa-bus)" = 11 ] && ! grep -q agentbox-denial $G/oa-bus &&
+  sed -n 6p $G/oa-bus | grep -q "the message of vc" && sed -n 8p $G/oa-bus | grep -qF "\\\"state\\\":\\\"active\\\"" && sed -n 9p $G/oa-bus | grep -q "the fact of A" &&
+  grep -v "^log " $G/oa-mcp | sed -n 20p | grep -qF "\\\"tainted\\\":false"'
 # A's probes that name B's items, each beside a missing one, each from a new task of A's (an ask spends one of its
 # task's): the same bytes but what A sent itself, and the ids
 TA2=$(new va)
-pair() { n=$1 b=$2 m=$3 tmpl=$4
-  mcp "$(new va)" "${tmpl%% *}" "$(echo "${tmpl#* }" | sed "s|@|$b|g")" > $G/op-$n-b
-  mcp "$(new va)" "${tmpl%% *}" "$(echo "${tmpl#* }" | sed "s|@|$m|g")" > $G/op-$n-m
+# pair NAME ITEM MISSING CALL [ANSWER [TASK]]: CALL, "<op> <args>" with ITEM for @, then with MISSING. ANSWER is what both
+# have to hold, and TASK prints the caller of each
+pair() { n=$1 b=$2 m=$3 tmpl=$4; printf %s "${5:-}" > $G/op-$n.want
+  mcp "$(${6:-new va})" "${tmpl%% *}" "$(echo "${tmpl#* }" | sed "s|@|$b|g")" > $G/op-$n-b
+  mcp "$(${6:-new va})" "${tmpl%% *}" "$(echo "${tmpl#* }" | sed "s|@|$m|g")" > $G/op-$n-m
   sed "s|$b|SENT|g" $G/op-$n-b | mask > $G/op-$n-b.m; sed "s|$m|SENT|g" $G/op-$n-m | mask > $G/op-$n-m.m; }
 pair remote cnry-remote-vb nosuch-remote "repo.push {\"remote\":\"@\",\"ref\":\"refs/heads/agent/va/x\",\"oid\":\"$O\"}"
 pair comment cnry-remote-vb nosuch-remote 'gh.pr.comment {"remote":"@","number":7,"body":"b"}'
 pair pending "$PB1" pnd_01JF0000000000000000000000 'ask.status {"id":"@"}'
 pair quote cnry-remote-vb nosuch-remote "ask.quote {\"ops\":[{\"name\":\"repo.push\",\"args\":{\"remote\":\"@\",\"ref\":\"refs/heads/agent/va/x\",\"oid\":\"$O\"}}]}"
 pair member cnry-remote-vb nosuch-remote "ask.batch {\"shape\":\"push+pr\",\"ops\":[{\"name\":\"repo.push\",\"args\":{\"remote\":\"@\",\"ref\":\"refs/heads/agent/va/x\",\"oid\":\"$O\"}},{\"name\":\"gh.pr.create\",\"args\":{\"remote\":\"@\",\"head\":\"refs/heads/agent/va/x\",\"base\":\"main\",\"title\":\"t\",\"body\":\"b\"}}]}"
-pair task "$TB" task_01JF0000000000000000000000 'bus.task.get {"taskId":"@"}'
 pair ref refs/heads/agent/vb/cnry-ref refs/heads/agent/vb/missing-ref "repo.push {\"remote\":\"va-origin\",\"ref\":\"@\",\"oid\":\"$O\"}"
 pair host cnry-b-host.example missing-host.example 'net.allow_domain {"host":"@","port":443,"reason":"r"}'
 pair app cnryappport nosuchappxx 'app.status {"app":"@"}'
 pair snapshot "$SB" snap_01JF0000000000000000000000 'workspace.restore {"id":"@"}'
 intask "$TA2" python3 $G/probe.py fetch cnryproj nosuch-project > $G/op-fetch
 intask "$TA2" python3 $G/probe.py connect cnry-b-host.example:443 missing-host.example:443 > $G/op-connect
-for n in remote comment pending quote member task ref host app snapshot; do
+for n in remote comment pending quote member ref host app snapshot; do
   check "C-G7: A naming B's $n gets the bytes A gets for a missing one, but for what A sent and the ids" 'cat $G/op-$n-b $G/op-$n-m && [ -s $G/op-$n-b.m ] && cmp $G/op-$n-b.m $G/op-$n-m.m &&
     ! grep -q cnry $G/op-$n-b.m'
 done
@@ -550,6 +603,40 @@ check "C-G7: A's fetch of B's project and of a missing one, and its CONNECT to B
   cat $G/op-fetch $G/op-connect && [ "$(sed -n 1p $G/op-fetch | cut -d" " -f2- | mask)" = "$(sed -n 2p $G/op-fetch | cut -d" " -f2- | mask)" ] &&
   [ "$(sed -n 1p $G/op-connect | cut -d" " -f2- | sed "s/cnry-b-host.example/SENT/g" | mask)" = "$(sed -n 2p $G/op-connect | cut -d" " -f2- | sed "s/missing-host.example/SENT/g" | mask)" ] &&
   ! grep -qE "$IPS" $G/op-fetch $G/op-connect $G/op-*-b'
+# the ops of the bus and memory, each pair with the answer that both get. The missing project has another name in each run,
+# as the write leaves a fact there. In the last pair a task that vc sent A names the task that A sent vc on its own account:
+# that is another trace (#33)
+NEW='' MISS=NOT_FOUND_OR_NOT_OWNED NT=task_01JF0000000000000000000000 NF=fact_01JF0000000000000000000000 BT=$(cat $G/b-task) BF=$(cat $G/b-fact)
+new2() { NEW="$NEW $1"; pair "$@"; }
+fromvc() { sent "$VC" va "the next work for A"; }
+AT=$(sent "$(new va)" vc "more work for vc")
+: > $GPAD
+new2 bus.task.get "$BT" $NT 'bus.task.get {"taskId":"@"}' $MISS
+new2 bus.task.update "$BT" $NT 'bus.task.update {"taskId":"@","state":"TASK_STATE_WORKING"}' $MISS
+new2 bus.task.cancel "$BT" $NT 'bus.task.cancel {"taskId":"@"}' $MISS
+new2 bus.message.send vb nosuch 'bus.message.send {"to":"@","parts":[{"text":"hello"}]}' $MISS
+new2 bus.message.send-task "$BT" $NT 'bus.message.send {"to":"vb","taskId":"@","parts":[{"text":"hello"}]}' $MISS
+new2 bus.inbox.ack "$(cat $G/b-mail)" msg_01JF0000000000000000000000 'bus.inbox.ack {"messageId":"@"}' $MISS
+new2 memory.forget "$BF" $NF 'memory.forget {"factId":"@"}' $MISS
+new2 memory.read agent/vb agent/nosuch 'memory.read {"scope":"@"}' $MISS
+new2 memory.read-project project/cnryproj "project/nosuch$RUN" 'memory.read {"scope":"@"}' '{\"facts\":[]}'
+new2 memory.write agent/vb agent/nosuch 'memory.write {"scope":"@","title":"t","body":"b"}' MEMORY_QUARANTINED
+new2 memory.write-project project/cnryproj "project/nosuch$RUN" 'memory.write {"scope":"@","title":"t","body":"b"}' MEMORY_QUARANTINED
+new2 ask.quote-forget "$BF" $NF 'ask.quote {"ops":[{"name":"memory.forget","args":{"factId":"@"}}]}' '\"cost\":\"deny\",\"reason\":\"NOT_FOUND_OR_NOT_OWNED\"'
+new2 ask.quote-write agent/vb agent/nosuch 'ask.quote {"ops":[{"name":"memory.write","args":{"scope":"@","title":"t","body":"b"}}]}' '\"cost\":\"quarantine\",\"reason\":\"tainted\"'
+new2 bus.task.get-trace "$AT" $NT 'bus.task.get {"taskId":"@"}' $MISS fromvc
+cp $GPAD $G/pad-oracle.log
+for n in $NEW; do
+  case $n in *-trace) who="a task that vc sent A, naming the task that A sent vc," ;; *) who="A naming B's item" ;; esac
+  check "C-G7: $n: $who gets the bytes it gets for a missing one, but for what it sent and the ids: $(tr -d '\\"' < $G/op-$n.want)" '
+    cat $G/op-$n-b $G/op-$n-m && [ -s $G/op-$n-b.m ] && cmp $G/op-$n-b.m $G/op-$n-m.m && grep -qF -f $G/op-$n.want $G/op-$n-b.m && ! grep -q cnry $G/op-$n-b.m'
+done
+check "  ... while a task that a person started for A reads the task that A sent vc" 'mcp "$(new va)" bus.task.get "{\"taskId\":\"$AT\"}" > $G/oa-sent; cat $G/oa-sent; grep "\"isError\":false" $G/oa-sent | grep -qF "$AT"'
+bsees 2
+check "  ... and B reads the same bytes as before the pairs: its task, its message and its fact are there and unchanged" 'bhas 2 && cmp $G/b-sees-1 $G/b-sees-2'
+check "C-G7: agentboxd held each of the 18 misses of these pairs for 200 ms or more, by its pad log" '
+  grep " $MISS " $G/pad-oracle.log > $G/pad.oracle; cat $G/pad.oracle; within $G/pad.oracle 18 3 200 60000 && [ "$(cut -d" " -f1 $G/pad.oracle | sort | uniq -c | tr -s " " | tr "\n" ",")" = \
+    " 2 bus.inbox.ack, 4 bus.message.send, 2 bus.task.cancel, 4 bus.task.get, 2 bus.task.update, 2 memory.forget, 2 memory.read," ]'
 norelay
 $B policy set --file /dev/null >/dev/null; budgets
 ;;
@@ -560,8 +647,7 @@ check "the relay answers for decide" 'relay "1 0.95"'
 before=$(overruns) n0=$(relayed)
 busy
 check "latency: a SCHED_IDLE loop runs on each of the VM's $(nproc) CPUs, in a slice of idle weight" loops
-PROBE="misses cnry-remote-vb $(pnd $G/lb) cnryproj va" OPS="repo.push ask.status fetch"
-twice "C-G7 latency: @, B's live item against a missing one" misses "" $OPS
+twice "C-G7 latency: @, B's live item against a missing one" probes "" $OPS5
 check "C-G7 latency: decide saw none of the repo.push misses" '[ "$(relayed)" = "$n0" ]'
 # asker AGENT RUN CAUSE APP: 17 file.writes of AGENT's under /srv/APP, one after another, since an agent has one
 # CAS-binding ask open at a time (§5.2): a human denies each before the next
@@ -607,8 +693,7 @@ printf '[Service]\nEnvironment=AGENTBOX_TEST_COMMIT_DELAY=50ms\n' > $RS/agentbox
 check "#623: rootd starts with 50 ms more for each commit to rootd.db" 'systemctl daemon-reload && systemctl restart agentbox-rootd.service && systemctl show -P Environment agentbox-rootd.service | grep -q COMMIT_DELAY=50ms && systemctl is-active -q agentbox-rootd.service'
 before=$(overruns)
 busy
-PROBE="misses cnry-remote-vb $(pnd $G/lb) cnryproj va" OPS="repo.push ask.status fetch"
-misses slow
+probes slow
 idle
 check "#623: 0 PAD_OVERRUN records with the slow writer" '[ "$(overruns)" = "$before" ]'
 rm $RS/agentbox-rootd.service.d/60-slow.conf && systemctl daemon-reload && systemctl restart agentbox-rootd.service

@@ -89,8 +89,8 @@ func owners(t *testing.T, ps []Pin) {
 	}
 }
 
-// longest is the pin with the longest File that covers f, found with a scan of all pins, unless another pin has that
-// File too.
+// longest is the pin with the longest File that covers f, found with a scan of all pins, or only that File if another
+// pin has it too.
 func longest(ps []Pin, f string) (Pin, bool) {
 	var best Pin
 	two := false
@@ -106,7 +106,7 @@ func longest(ps []Pin, f string) (Pin, bool) {
 		}
 	}
 	if two || best.File == "" {
-		return Pin{}, false
+		return Pin{File: best.File}, false
 	}
 	return best, true
 }

@@ -9,13 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/treediff"
 	"agentbox/internal/wsfs"
 )
 
 // pinned is nodes of the tree at root with an owner, inode numbers and times that are the same on every machine, once edit
 // had each entry.
-func pinned(root string, edit func(*wsfs.Entry)) iter.Seq2[node, error] {
-	return func(yield func(node, error) bool) {
+func pinned(root string, edit func(*wsfs.Entry)) iter.Seq2[treediff.Node, error] {
+	return func(yield func(treediff.Node, error) bool) {
 		ino := int64(0)
 		wsfs.Walk(root, func(e wsfs.Entry) error {
 			ino++
@@ -24,7 +25,7 @@ func pinned(root string, edit func(*wsfs.Entry)) iter.Seq2[node, error] {
 				e.Mode = fs.ModeSymlink | 0o777 // a Mac gives a link other bits
 			}
 			edit(&e)
-			n, err := nodeOf(e)
+			n, err := treediff.NodeOf(e)
 			if !yield(n, err) {
 				return fs.SkipAll
 			}
