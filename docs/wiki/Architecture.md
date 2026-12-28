@@ -238,7 +238,7 @@ More: [Generations and Updates](Generations-and-Updates.md).
   It installs nothing unless both checks pass.
 - It installs the release into `/var/lib/agentbox/releases/<ver>/` and points the `current` link at it.
 - There is no supported way to update the agentbox release on an installed box.
-  A new release means a reinstall.
+  A new release means a reinstall. [An export](Encryption-and-Recovery.md#export-the-agents-work) carries the agents' work over.
   A release-update operation is out of scope for v1.
 
 More: [Release Pipeline](Release-Pipeline.md).
@@ -1536,6 +1536,7 @@ Almost everything that a tainted task asks for needs your signature. A note for 
 - A clear or a restore of the workspace ends that at once and for good. The note goes into quarantine.
 - At most 50 notes can be bound to a workspace at a time, also counting those that a task has hidden. A workspace that has been tainted for over 7 days takes no more.
   Any further note goes into quarantine, as every other one does. You can change the two limits in the box's `budgets.toml`: `memory.bound_max_per_epoch` and `memory.bound_stale_ms`.
+  The agent's own notes that came with an [import](Encryption-and-Recovery.md#import-it-on-the-new-box) are bound too. Of those, only the ones that a tainted task had written count here.
 - A task whose own workspace is clean can't leave such a note, also if another agent's tainted task sent it.
 
 `ask.status` shows a task `workspaceBound: true` while its own workspace is tainted, also when a limit is reached. A planted note could mislead the agent's next tasks until you clear the workspace. If you want to see each note first, [one line in your policy](Approvals.md#look-at-each-note-of-a-tainted-task-first) does that.
@@ -1612,6 +1613,8 @@ It fails when a saved head is past the log's end, in a segment the log no longer
 DEST must be the name you gave `agentbox approve`.
 A saved head proves only the log before it: records after the newest head can still be rewritten unseen.
 A reinstalled box starts a new log, so move the heads file aside after a reinstall, for example to `~/.agentbox/heads.old`.
+After an [import](Encryption-and-Recovery.md#import-it-on-the-new-box), the box keeps the old box's log beside its own, in `prior/1`.
+One record of the new log names the import's signed manifest and the last hash of the old log, so `agentbox audit verify` on the box checks both.
 Only rootd may log the records of an operation that waited for a human.
 Only rootd may log a floor denial, a task's witness or a gate mismatch: auditd refuses them from any other service.
 Its INTENT holds the operation's H and its bound inputs.

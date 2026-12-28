@@ -39,6 +39,10 @@ func (f *fakeBtrfs) Send(context.Context, io.Writer, string) error {
 	return errors.New("a fakeBtrfs has nothing to send")
 }
 
+func (f *fakeBtrfs) Receive(string, func(io.Writer) error) error {
+	return errors.New("a fakeBtrfs receives nothing")
+}
+
 func (f *fakeBtrfs) Delete(p string) error {
 	f.calls = append(f.calls, "delete "+filepath.Base(p))
 	return os.RemoveAll(p)

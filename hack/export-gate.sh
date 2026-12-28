@@ -1,8 +1,9 @@
 #!/bin/sh
-# The export of a box (ARCHITECTURE.md §3.2; issue #117) on the local QEMU VM, none mode, through the real rootd, auditd and btrfs. The
-# laptop is the host: it holds the recovery key, runs agentbox export over ssh, signs with its own agentbox approve, and checks the file.
-#   hack/export-gate.sh [install|release|export ...]   default: all but release
-# install    hack/gate.sh none: the unattended install and the release pipeline.
+# The export of a box, and its import on a new one (ARCHITECTURE.md §3.2; issue #117), on the local QEMU VM, none mode
+# (AGENTBOX_EXPORT_MODE=tpm2: tpm2), through the real rootd, auditd, agentboxd, agentbox-git and btrfs. The laptop is the host: it holds
+# the recovery key, runs agentbox export over ssh, signs with its own agentbox approve, checks the file, and decrypts it for the import.
+#   hack/export-gate.sh [install|release|export|import ...]   default: all but release
+# install    hack/gate.sh none, or tpm2: the unattended install and the release pipeline.
 # release    installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box that
 #            install made.
 # export     One agent has a workspace of over 300 MB, which something writes to the whole time, a repo and a task that runs. The other
@@ -13,16 +14,28 @@
 #            a kill of rootd, before the signature or right after the record that starts the file, no copy is left and the approval
 #            ends without a file.
 #            Then a new export runs.
-# Not covered: the import of the file, which isn't built yet; an encrypted box, whose recovery key has nothing to do with the export's.
-# The stage's tasks have no container (AGENTBOX_TEST_NO_LAUNCH). It shares the clear gate's set-up, so the git gate's GitHub stand-in
-# (hack/git-gate/stub) runs on the host's loopback, port 7900+ID.
+# import     Two agents work: tasks in containers push a clean and a tainted branch, write facts of each kind, and send each other a task
+#            and a message. A task waits for the signature of a merge. One agent holds more than its disk limit. Then the box is exported
+#            and installed again, in tpm2 mode with a new recovery key. The new box refuses the file while it is encrypted, with a changed
+#            manifest, with a changed audit record and cut by a byte, and it has nothing of it after each of these, after a kill of rootd
+#            in the middle, after an import without agentboxd, and after a power cut right after such a one. Then it takes the file, also
+#            with a limit on all agents' data that the file is too large for. All is there as it was: the files with their modes, owners,
+#            times and hashes, the branches, the tasks, messages and facts, the agents' numbers, users and limits. All of it is tainted.
+#            The old approval is unknown. The audit log verifies, with the old box's in it. After a reboot the agent that is over its limit
+#            gets a higher one, a review shows the one commit that nobody had reviewed on the old box, the laptop's clears work, and a new
+#            task goes on from that branch and stays clean. It must be the last stage: the new box lacks what the others set up.
+# Not covered: the import of a box with more than one earlier box in its past.
+# The export stage's tasks have no container (AGENTBOX_TEST_NO_LAUNCH). Both stages share the clear gate's set-up, so the git gate's
+# GitHub stand-in (hack/git-gate/stub) runs on the host's loopback, port 7900+ID. The image of the import's tasks is built on the VM, online.
 # PASS/FAIL lines go to .vm/export-gate.txt, command output to .vm/export-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-[ $# -gt 0 ] || set -- install export
+[ $# -gt 0 ] || set -- install export import
+STAGES=" $* " MODE=${AGENTBOX_EXPORT_MODE:-none}
+case $MODE in none|tpm2) ;; *) echo "AGENTBOX_EXPORT_MODE is none or tpm2" >&2; exit 2 ;; esac
 OUT="$VM/export-gate.txt" LOG="$VM/export-gate.log"
 mkdir -p "$VM"
 : > "$OUT"
@@ -44,14 +57,16 @@ up() { { AGENTBOX_VM_FWD="$*" hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 
 # shellcheck disable=SC2034 # the host half reads LIB
 LIB=/run/eg/lib.sh D="$VM/export-gate"
 . hack/clear-gate/host.sh
-# begin AGENT...: the stage's new agents, on a box that is ready
+# begin AGENT...: the stage's new agents, on a box that is ready. libs: the box halves
 begin() {
   ready
+  WHO=$(echo "$*" | sed 's/ /, /g')
   for a; do vcheck "$S: a new agent $a" <<EOF
 renew $a
 EOF
   done
 }
+libs() { halves "" pending:pg workspace:wg clear:cg bus:bus export:eg; }
 # ready: once per run, the laptop with a new recovery key, the GitHub stand-in, and a new boot that reaches it. SUM is the key's number
 ready() {
   [ -z "${CHECKED:-}" ] || return 0
@@ -60,7 +75,8 @@ ready() {
   ! running || vm_off
   up "$GH_PORT"
   CHECKED=1
-  halves "" pending:pg workspace:wg clear:cg export:eg
+  libs
+  case $STAGES in *" import "*) image ;; esac # before gate-dns answers for github.com, which the image's build downloads from
   github
   ! failed || die "the box setup failed; see $OUT and $LOG"
 }
@@ -77,9 +93,9 @@ exports() {
 # waits: the last export waits for a signature, and said so, with the key's number. torn: it has ended with an error and no whole file
 waits() { cat "$X.err"; [ -n "$P" ] && kill -0 $XPID && grep -qxF "encrypting to the recovery.pub with SHA-256 $SUM" "$X.err"; }
 torn() { ! wait $XPID && cat "$X.err" && ! grep '^the file is whole' "$X.err" && ! verify; }
-# whole: it has ended well, and the recovery key opens its file and finds the agents ea and eb in it. SEQ and LAST are its last audit record's
+# whole: it has ended well, and the recovery key opens its file and finds the stage's agents in it. SEQ and LAST are its last audit record's
 whole() {
-  wait $XPID && tail -n 4 "$X.err" && verify && grep -qx 'agents: ea, eb' "$X.out" &&
+  wait $XPID && tail -n 4 "$X.err" && verify && grep -qxF "agents: $WHO" "$X.out" &&
     grep -qxF "manifest: SHA-256 $(sed -n 's/^the file is whole\. The SHA-256 of its manifest is //p' "$X.err")" "$X.out"
   r=$?; SEQ='' LAST=''; [ $r != 0 ] || read -r SEQ LAST <<EOF
 $(sed -n 's/^audit log: \([0-9]*\) records, the last with SHA-256 \([0-9a-f]*\)$/\1 \2/p' "$X.out")
@@ -92,12 +108,18 @@ signs() { laptop "$P" "$N" && grep -F "$SUM" "$L/out"; }
 late() { sign "$P"; r=$(submit "$P"); echo "$r"; case $r in *'"reason":"approval_stale"'*) ;; *) return 1 ;; esac; }
 secret() { ! LC_ALL=C grep -a -c "$1" "$X"; }
 
-for S; do case $S in
-install)
-  hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
-  log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
-release)
-  running || up
+# plain: the last export's file, decrypted. imports CMD...: the box imports what CMD makes of that; what it says is in $L/imp
+plain() { "$L/agentbox" export decrypt --key "$L/keys/recovery.key" --in "$X" 2>>"$LOG"; }
+imports() { plain | "$@" | hack/vm.sh ssh "$A import" > "$L/imp" 2>&1; r=$?; cat "$L/imp"; return $r; }
+# rejects WHY CMD...: that import fails, and says WHY. bounces WHY CMD...: and the box has nothing of the file then
+rejects() { why=$1; shift; ! imports "$@" && grep -F "$why" "$L/imp"; }
+bounces() { rejects "$@" && box blank; }
+# halting: a CMD that stops in the middle of ia's big file for a while. died: the import IPID ended with rootd
+halting() { head -c 50000000; sleep 15; cat; }
+died() { ! wait "$IPID" && grep -F 'rootd has ended the call' "$L/imp"; }
+unknown() { ! laptop "$1" yes && grep -F not_found "$L/out"; }
+# checkout: this checkout as a new release on the running box, with its own install.sh
+checkout() {
   V=0.0.2-dev$(date +%s)
   R=$(mktemp -d "$VM/rel.XXXXXX")
   make -s release VERSION="$V" MINISIGN_KEY="$VM/keys/minisign.key" DIST="$R" >/dev/null
@@ -105,7 +127,26 @@ release)
   rm -rf "$R"
   echo "sh /tmp/rel/install.sh --from-firstboot && systemctl restart agentbox-rootd.service agentboxd.service && systemctl try-restart agentbox-git.service agentbox-proxy.service" |
     root >>"$LOG" 2>&1 || die "install.sh $V failed; see $LOG"
-  log "installed release $V" ;;
+  log "installed release $V"
+}
+# reinstall: the box is installed again, with a new recovery key of its own if it is an encrypted one. No box takes the export of
+# a newer release, so after the stage release the new box gets this checkout too
+reinstall() {
+  vm_off
+  rm -f "$VM/keys/recovery.key" "$VM/keys/recovery.pub"
+  hack/gate.sh "$MODE" >>"$LOG" 2>&1 || die "the second hack/gate.sh $MODE failed; see $VM/gate-$MODE.txt"
+  up "$GH_PORT"
+  case $STAGES in *" release "*) checkout ;; esac
+  libs
+}
+
+for S; do case $S in
+install)
+  hack/gate.sh "$MODE" >>"$LOG" 2>&1 || die "hack/gate.sh $MODE failed; see $VM/gate-$MODE.txt"
+  log "PASS install: hack/gate.sh $MODE (install, release pipeline, firstboot, no failed units)" ;;
+release)
+  running || up
+  checkout ;;
 export)
   begin ea eb
   WORD=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
@@ -175,9 +216,140 @@ EOF
 systemctl stop wg-grows; waits $P executed && bare && calm && live ea "\$(cat \$G/ea.task)" && tdone ea "\$(cat \$G/ea.task)"
 EOF
   stop ea eb ;;
-*) die "unknown stage $S (install, release, export)" ;;
+import)
+  # --- the old box, with work of each kind ---
+  begin ia ib
+  vcheck "import: rootd launches tasks in the gate's image. ia has the repos app and lib, and ib has one" <<'EOF'
+for a in ia ib; do loads $a && tools $a || exit 1; done; launches && seed ia app lib && seed ib app
+EOF
+  vcheck "import: a clean task of ia pushes a branch, writes a fact of its own and one for the project, and sends ib a task, which answers, and a message" <<'EOF'
+run ia clean <<'S' && [ "$(taint "task:$(cat $G/clean.task)") $(taint "$(wsub ia)")" = "0 0" ] && [ "$(facts)" = "own active shared quarantined " ]
+work app && made one && ours clean && cd /workspace && . ./bus.sh || exit 1
+call memory.write '{"scope":"agent/ia","title":"own","body":"what a clean task of ia knows"}'
+call memory.write '{"scope":"project/app","title":"shared","body":"what the project has to know"}'
+b=$(sends ib 'sleep 5; echo the answer is 42') && call bus.message.send '{"to":"ib","parts":[{"text":"a note for ib"}]}' && waits "$b" && grep "the answer is 42" got && echo "child $b"
+S
+EOF
+  CHILD=$(box "sed -n 's/^child //p' \$G/clean.out") || :
+  P=$(box "runuser -u boxadmin -- \$B memory review --release --id \$(dbrows agentbox \$MDB \"select id from facts where title = 'shared'\" | tr -d '[]\"') | grep -o 'pnd_[0-9A-Z]*' | head -n 1") || :
+  hcheck "import: the laptop signs the release of the project's fact" laptop "$P" yes
+  vcheck "import: a second task of ia asks for a merge, and waits for the signature" <<EOF
+waits $P executed && o=\$(script ia '. ./bus.sh; git clone -q http://127.0.0.1:8082/app /tmp/app && cd /tmp/app && call repo.merge "{\"p\":\"app\",\"srcOid\":\"\$(git rev-parse origin/agent/ia/clean)\",\"dstOid\":\"\$(git rev-parse origin/main)\"}"; sleep 900') &&
+  [ -n "\$o" ] && echo "\$o" > \$G/open && within 60 waiting "\$o"
+EOF
+  OLD=$(box 'sq "select id from pending where task = ?" "$(cat $G/open)"') || :
+  vcheck "import: a third one is tainted, and so are the branch that it pushes on top of the clean one, the fact that it writes, and ia's workspace, which gets files of all sorts" <<'EOF'
+run ia dirty <<'S' && [ "$(taint ref:ia/app:refs/heads/agent/ia/dirty) $(taint ref:ia/app:refs/heads/agent/ia/clean) $(taint "$(wsub ia)") $(taint "$(wsub ib)")" = "1 0 1 0" ] && [ "$(facts)" = "later active own active shared active " ] && odd ia
+own && work app && git checkout -q origin/agent/ia/clean && made two && ours dirty && call memory.write '{"scope":"agent/ia","title":"later","body":"what a tainted task of ia knows"}'
+S
+EOF
+  vcheck "import: ia gets a disk limit that is below what it holds, as it would have on a smaller disk, and ib one of its own" <<'EOF'
+btrfs filesystem sync $M && $B agent add --name ia --disk-bytes 150000000 >/dev/null && $B agent add --name ib --disk-bytes 9000000000 >/dev/null &&
+  echo "$(quotaof ia max_exclusive) $(quotaof ib max_exclusive), ia holds $(quotaof ia exclusive)" && [ "$(quotaof ia max_exclusive) $(quotaof ib max_exclusive)" = "150000000 9000000000" ] && [ "$(quotaof ia exclusive)" -gt 200000000 ]
+EOF
+  box 'inventory ia ib' > "$L/before" || log "FAIL import: the inventory of the old box (see $LOG)"
+  exports old
+  hcheck "import: an export of the old box waits for a signature" waits
+  hcheck "  ... the laptop signs it" signs
+  hcheck "  ... the file is whole: the recovery key opens it, and finds the agents ia and ib" whole
+  MAN=$(sed -n 's/^manifest: SHA-256 //p' "$X.out") SIZE=$(plain | wc -c | tr -d ' ')
+  box 'cat $TAR' > "$L/image.tar"
+
+  # --- the machine installed again ---
+  reinstall
+  vcheck "import: the box is new, and has nothing of the old one" <<'EOF'
+setup && blank
+EOF
+  hcheck "import: the box refuses the file while it is encrypted" bounces 'the file is still encrypted' cat "$X"
+  hcheck "import: the box refuses a file whose manifest has another name for an agent than the signed one" bounces "isn't of this manifest" perl -pe 's/"name":"ib"/"name":"ic"/'
+  hcheck "import: the box refuses a file with changed records in the audit log" bounces 'its bytes are not the ones that the manifest has' perl -pe 's/"type":"INTENT"/"type":"INTENX"/'
+  hcheck "import: the box refuses a file without its last byte" bounces 'it ends too early' head -c $((SIZE - 1))
+  imports halting >>"$LOG" 2>&1 &
+  IPID=$!
+  vcheck "import: rootd is killed while the file comes in: the next one deletes what came" <<'EOF'
+p=$(rootd) && within 60 half && kill -9 "$p" && within 60 again "$p" && within 60 blank
+EOF
+  hcheck "  ... the import has ended with an error" died
+  vcheck "import: agentboxd is off" <<'EOF'
+systemctl stop agentboxd.service agentboxd-svc-gate.socket
+EOF
+  hcheck "  ... an import ends with an error" rejects 'import: agentboxd: ' cat
+  vcheck "  ... no agent can be added, as what it had restored waits for agentboxd, also when rootd dies. It goes once agentboxd is back" <<'EOF'
+test -e $M/.import && ! $B agent add --name late && p=$(rootd) && kill -9 "$p" && within 60 again "$p" && sleep 12 && test -e $M/.import && systemctl start agentboxd-svc-gate.socket agentboxd.service && within 60 blank
+EOF
+  vcheck "import: agentboxd is off once more" <<'EOF'
+systemctl stop agentboxd.service agentboxd-svc-gate.socket
+EOF
+  hcheck "  ... an import ends with an error" rejects 'import: agentboxd: ' cat
+  b=$(bootid)
+  hack/vm.sh cut >>"$LOG" 2>&1 || die "vm.sh cut failed"
+  wait_boot "$b" 900 || die "no SSH after the power cut (see $VM/boot-*.log)"
+  settle; libs
+  vcheck "  ... the power is cut right then: the box starts with no failed unit, and what had come goes" <<'EOF'
+[ "$(systemctl is-system-running)" = running ] && within 60 blank && setup && $B audit verify
+EOF
+  vcheck "import: the agents' data together are at their limit, as rootd's quota check can leave it while a large file comes in" <<'EOF'
+# btrfs frees a deleted subvolume only later, which would make room again
+btrfs subvolume sync $M && btrfs filesystem sync $M && o=$(qg 2/0 referenced) && [ "$o" -gt 0 ] && btrfs qgroup limit "$o" 2/0 $M && echo "$o of $(qg 2/0 max_referenced)" && [ "$(qg 2/0 max_referenced)" = "$o" ]
+EOF
+  T=$(date +%s)
+  hcheck "import: the box takes the file as the laptop decrypts it" imports cat
+  log "the import of $((SIZE / 1000000)) MB took $(($(date +%s) - T)) s"
+  hcheck "  ... and says what it has restored" grep -x 'restored: agents 2, repos 3, tasks 4, messages 1, facts 3' "$L/imp"
+  box 'inventory ia ib' > "$L/after" || log "FAIL import: the inventory of the new box (see $LOG)"
+  hcheck "  ... all of it is as it was: files, branches, tasks, messages, facts, numbers and users" diff "$L/before" "$L/after"
+  vcheck "  ... nothing of it counts as clean, the disk quotas are consistent, and no agent was frozen" <<'EOF'
+clean ia ib > $G/clean; cat $G/clean; [ ! -s $G/clean ] && calm
+EOF
+  vcheck "  ... agentbox audit verify reads the old box's log too, which ends as the laptop saw it, and one record names the signed manifest" <<EOF
+\$B audit verify > \$G/verify; r=\$?; cat \$G/verify; [ \$r = 0 ] && grep -q '^prior/1: ' \$G/verify && ends "$SEQ" "$LAST" && within 30 imported "$MAN"
+EOF
+  vcheck "  ... and fails while that log is away" <<'EOF'
+mv $AU/prior $M/away; $B audit verify > $G/verify 2>&1; r=$?; mv $M/away $AU/prior; cat $G/verify; [ $r = 1 ] && grep -q 'prior/1: ' $G/verify && $B audit verify
+EOF
+  vcheck "  ... no approval came with it" <<'EOF'
+[ "$(sq 'select count(*) from pending')" = 0 ]
+EOF
+  hcheck "  ... so the laptop can't sign the merge that waited on the old box" unknown "$OLD"
+  hcheck "import: the box takes no second one" rejects 'only a box that never had an agent takes an import' cat
+
+  # --- the agents go on ---
+  vm_off
+  up "$GH_PORT"
+  libs
+  put "$L/image.tar" /var/tmp/clear-gate-image.tar 0644
+  vcheck "import: after a reboot ia, which holds more than its limit, can't write, until agentbox agent add gives it a higher one" <<'EOF'
+more() { runuser -u ag-ia -- sh -c 'head -c 1000000 /dev/urandom > "$1"' sh $WS/ia/more; }
+! more && $B agent add --name ia --disk-bytes 9000000000 >/dev/null && more && rm $WS/ia/more
+EOF
+  vcheck "import: the audit log verifies, and rootd launches tasks of both agents in the gate's image" <<'EOF'
+setup && $B audit verify && for a in ia ib; do loads $a || exit 1; done && launches
+EOF
+  RC=ref:ia/app:refs/heads/agent/ia/clean RD=ref:ia/app:refs/heads/agent/ia/dirty RM=ref:ia/app:refs/heads/main RL=ref:ia/lib:refs/heads/main W=$(box 'wsub ia') || :
+  review ia
+  vcheck "import: the review of ia shows its four branches, and then its workspace. The branch that was tainted shows the one commit that nobody had reviewed, and the others show none" <<EOF
+[ "\$(shown)" = "$RC $RD $RM $RL $W " ] && [ "\$(commits $RC) \$(commits $RD) \$(commits $RM) \$(commits $RL)" = "0 1 0 0" ] && grep -x "commit \$(tip ia/app agent/ia/dirty), which a tainted push brought in" \$RV
+EOF
+  hcheck "  ... the laptop signs the clears, and all of that is clean" cleans "$RC" "$RD" "$RM" "$RL" "$W"
+  vcheck "  ... a new task goes on from that branch in a container, pushes, and stays clean" <<'EOF'
+run ia after <<'S' && [ "$(taint "task:$(cat $G/after.task)") $(taint ref:ia/app:refs/heads/agent/ia/more) $(taint "$(wsub ia)")" = "0 0 0" ]
+work app && git checkout -q origin/agent/ia/dirty && [ -e one ] && [ -e two ] && made three && ours more
+S
+EOF
+  vcheck "  ... agentbox memory review names what ia knew, and only counts the note of its tainted task. The project's fact stays, and ib is still tainted" <<'EOF'
+$B memory review --agent ia > $G/list; cat $G/list; grep -q ' bytes own$' $G/list && grep -q '^1 fact by ia waits: ' $G/list && grep -q '^1 note of an ended epoch needs nothing' $G/list || exit 1
+[ "$(facts)" = "later quarantined own quarantined shared active " ] && [ "$(taint "$(wsub ib)")" = 1 ]
+EOF
+  vcheck "import: agentbox task result has the answer that a task gave on the old box" <<EOF
+\$B task result --task "$CHILD" | grep 'the answer is 42'
+EOF
+  vcheck "import: the next agent gets a number that no agent had on either box" <<'EOF'
+most=$(sq "select max(n) from ids where kind = 'agent'") && renew ic && [ "$(wsub ic)" = "workspace:ic#$((most + 1))" ] && setup && calm
+EOF
+  stop ia ib ic ;;
+*) die "unknown stage $S (install, release, export, import)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
-echo 'journalctl -b -u agentbox-rootd -u agentbox-auditd -o short-precise --no-pager | tail -n 3000' | root > "$VM/export-gate-journal.txt" 2>&1 || :
+echo 'journalctl -b -u agentbox-rootd -u agentbox-auditd -u agentbox-git -u agentboxd -u agentbox-accounts -u agentbox-receive -o short-precise --no-pager | tail -n 3000' | root > "$VM/export-gate-journal.txt" 2>&1 || :
 ! failed || die "export gate failed; see $OUT and $LOG"
 log "export gate: all checks passed"

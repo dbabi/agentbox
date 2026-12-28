@@ -643,7 +643,7 @@ var (
 	bestEffort = map[string][]string{"DENY": nil, "DENY_FLOOD": nil, "WITNESS": {rootdProducer}, "GATE_MISMATCH": {rootdProducer},
 		"PAD_OVERRUN": {rootdProducer, "agentboxd"}, "QUOTE": {rootdProducer}, "PAUSE_PID_STALE": {rootdProducer},
 		"ALERT": {rootdProducer, "keys"}, "CACHE": {"proxy"}, "LLM": {"keys"}, "PASSKEY": {rootdProducer}, "CONNECT": {"proxy"},
-		"BUS_STRIP": {"agentboxd"}}
+		"BUS_STRIP": {"agentboxd"}, TypeImport: {rootdProducer}}
 	rootdOnly = map[string]bool{"WRITER_ADD": true, "WRITER_DEL": true, "SUBJECT_ADD": true, "op.get": true, "audit.head": true}
 	queryFrom = map[string]bool{rootdProducer: true, "agentboxd": true} // taint.get and taint.subject
 	// reApproverSigner is an approver's signer as rootd records it (#24, #25): <name>:ssh or <name>:pk:<credIdHash>;

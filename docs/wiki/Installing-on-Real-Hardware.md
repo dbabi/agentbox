@@ -46,7 +46,7 @@ Know these limits before the box joins your network:
 - The host services (firewall, audit daemon, root daemon, quotas, ntfy) and the request checks have passed their gates in `none` mode only. They ran on arm64 and amd64 UEFI, and on amd64 BIOS in a weekly CI job. Agent accounts have passed theirs on arm64 and amd64 UEFI. The brokers' gates passed on arm64 and amd64 UEFI in `none` mode, against stand-ins for the services they reach. The keys broker's gate also passed in `tpm2` mode. The task container, agent CLI, keys broker and pinned dialing gates also passed on amd64 BIOS.
 - Nothing updates packages by itself until you sign a policy for [nightly updates](Generations-and-Updates.md#at-night). Until then, ask for each update with `agentbox os update` and sign it on the laptop.
 - The box alerts you once its kernel is 7 days behind Ubuntu's newest. Past 14 days it starts no new task ([what to do](Generations-and-Updates.md#get-a-newer-kernel)).
-- The agentbox release on the box cannot be updated. A new release means a reinstall.
+- The agentbox release on the box cannot be updated. A new release means a reinstall. [An export](Encryption-and-Recovery.md#export-the-agents-work) carries the agents' work over.
 
 Time: the project estimates about one hour of hands-on work, plus the install itself. No install has been timed on real hardware.
 

@@ -15,10 +15,10 @@ import (
 // storeSchema is the service's own state, git/.state.db (owned by agentbox-git). push_days is each agent's pushed bytes
 // per UTC day (the daily cap). tainted_refs and tainted_commits are what tainted pushes and merges brought in (§6.3): a
 // fetch that may deliver them gets read taint first, and repo.merge carries them to main. Only the clear of a branch
-// deletes rows: of the branch, and of the commits that a person has reviewed with it (#959). A ref that a task deletes
-// keeps its row. ops is every effect op id the service started, so rootd's one-shot capability runs once, and op_outcomes
-// is the reply each one ended with, for rootd's reconcile when it lost that reply (a table of its own, so a store from
-// before it needs no migration).
+// deletes rows: of the branch, and of the commits that a person has reviewed with it (#959), and an import that starts
+// over (#117). A ref that a task deletes keeps its row. ops is every effect op id the service started, so rootd's
+// one-shot capability runs once, and op_outcomes is the reply each one ended with, for rootd's reconcile when it lost
+// that reply (a table of its own, so a store from before it needs no migration).
 const storeSchema = `
 CREATE TABLE IF NOT EXISTS push_days(day_start INTEGER NOT NULL, agent TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY(day_start, agent)) STRICT;
 CREATE TABLE IF NOT EXISTS tainted_refs(repo TEXT NOT NULL, ref TEXT NOT NULL, since INTEGER NOT NULL, PRIMARY KEY(repo, ref)) STRICT;
@@ -125,6 +125,12 @@ func dropTainted(db *sql.DB, repo, ref string, commits []string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// forget deletes repo's rows, all of them.
+func forget(db *sql.DB, repo string) error {
+	_, err := db.Exec(`DELETE FROM tainted_refs WHERE repo=?1; DELETE FROM tainted_commits WHERE repo=?1`, repo)
+	return err
 }
 
 // taintedRefs lists repo's refs that a tainted push or merge updated.
