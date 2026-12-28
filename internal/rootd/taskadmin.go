@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 
+	"agentbox/internal/ids"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/witness"
 	"agentbox/internal/taskenv"
@@ -18,7 +19,7 @@ func (s *server) goPrivateSet(r request) reply {
 	if err := taskenv.ValidGoPrivate(*r.Patterns); err != nil {
 		return reply{"ok": false, "error": err.Error()}
 	}
-	id := newDenyID()
+	id := ids.New(ids.Op)
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": r.Op, "origin": "admin",
 		"args": map[string]string{"agent": r.Agent, "patterns": *r.Patterns}}); err != nil {
 		return reply{"ok": false, "error": "audit: the INTENT was not ACKed, nothing changed: " + err.Error()}
