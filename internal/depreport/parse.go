@@ -182,8 +182,8 @@ func raw(s string) string {
 		return s
 	}
 	return escaped.ReplaceAllStringFunc(body, func(e string) string {
-		n, _ := strconv.ParseUint(e[len(`\u{`):len(e)-1], 16, 32)
-		if escape.Passes(rune(n)) {
+		n, _ := strconv.ParseInt(e[len(`\u{`):len(e)-1], 16, 32)
+		if n <= math.MaxUint8 && escape.Passes(rune(n)) {
 			return string([]byte{byte(n)}) // such a rune is never escaped, but a byte that is no UTF-8 is
 		}
 		return string(rune(n))
