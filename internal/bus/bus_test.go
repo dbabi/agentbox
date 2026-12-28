@@ -451,7 +451,11 @@ func TestOwnRows(t *testing.T) {
 	row("op_1", true, `{"outputs":{}}`)
 	write(func(tx *sql.Tx) error { return IntentSent(tx, "op_2") })
 	row("op_2", true, `{"more":1}`)
-	for _, id := range []string{"op_1", "op_2"} {
+	write(func(tx *sql.Tx) error {
+		return errors.Join(PutOp(tx, OwnOp{ID: "op_3"}), OpFailed(tx, "op_3", json.RawMessage(`{"errorCode":"X"}`)), OpDone(tx, "op_3", nil))
+	})
+	row("op_3", true, "") // it wrote after all, and its RESULT has no code
+	for _, id := range []string{"op_1", "op_2", "op_3"} {
 		write(func(tx *sql.Tx) error { return DropOp(tx, id) })
 		if _, err := GetOp(d.Read(), id); !errors.Is(err, sql.ErrNoRows) {
 			t.Errorf("%s: %v, want no row", id, err)

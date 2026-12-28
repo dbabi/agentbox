@@ -287,6 +287,19 @@ func (s *Server) markTorn(tail []byte) error {
 	return s.logClockStep(d) // only now: the first chained record after the torn bytes must be the torn record
 }
 
+// dropCommit empties taint.db-wal after a commit that failed. If only its fsync did, the file has the whole transaction. This process
+// doesn't look at that any more, but the next one would take it for a commit, and its row for that of a confirmed INTENT (#1048).
+func (s *Server) dropCommit() {
+	var busy, frames, done int
+	err := s.db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &done)
+	if err == nil && busy != 0 {
+		err = errors.New("a reader has it")
+	}
+	if err != nil {
+		s.logf("audit: taint.db-wal can still have a commit that failed: %v", err)
+	}
+}
+
 // checkIntent appends unconfirmed{seq} if taint.db lacks in, the chain's last INTENT: the sync, the insert or the commit after
 // its write failed, or auditd ended before them (#1048). So nobody had its ACK, and no RESULT comes for it. rdb, as the caller
 // can hold db's one connection.
@@ -890,6 +903,8 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 		err = tx.Commit() // synchronous=FULL: durable when Commit returns
 	}
 	if err != nil {
+		tx.Rollback()
+		s.dropCommit()
 		s.unacked = r.Type == "INTENT"
 		s.failed(err)
 		return Reply{Code: CodeUnavailable, Detail: err.Error()}

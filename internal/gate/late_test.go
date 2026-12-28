@@ -2,6 +2,7 @@ package gate
 
 import (
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,8 @@ import (
 
 	"agentbox/internal/audit"
 	"agentbox/internal/memory"
+
+	"modernc.org/sqlite"
 )
 
 // awayAtResults has auditd take no RESULT.
@@ -24,7 +27,8 @@ func awayAtResults(rec map[string]any, send func() error) error {
 }
 
 // #1048: a RESULT that goes out late says the same as one sent at once: the outputs of an op that wrote, and the code of the denial
-// of one that didn't. Late is once auditd answers again, also after a start of agentboxd in between.
+// of one that didn't. Late is once auditd answers again, also after a start of agentboxd in between, and after a stop between a write
+// to memory.db and its row in state.db.
 func TestLateResult(t *testing.T) {
 	for name, c := range map[string]struct {
 		op      string
@@ -74,7 +78,10 @@ func TestLateResult(t *testing.T) {
 			says:    map[string]any{"status": "failed", "errorCode": "TASK_ENDED"},
 		},
 	} {
-		for _, when := range []string{"at once", "late", "after a restart"} {
+		for _, when := range []string{"at once", "late", "after a restart", "after a stop before its row"} {
+			if when == "after a stop before its row" && c.says["status"] != "executed" {
+				continue // no fact names such an op, so its RESULT has no code
+			}
 			t.Run(name+", "+when, func(t *testing.T) {
 				r := newMemRig(t)
 				tk := r.task(t, "claude")
@@ -103,7 +110,10 @@ func TestLateResult(t *testing.T) {
 				if now, rows := len(r.l.chain(t, "RESULT"))-before, opRows(t, r.s); when == "at once" && (now != 1 || len(rows) != 0) || when != "at once" && (now != 0 || len(rows) != 1) {
 					t.Fatalf("with auditd away %d RESULTs, and the rows %v", now, rows)
 				}
-				if when == "after a restart" {
+				if when == "after a stop before its row" {
+					exec(t, r.s, `UPDATE own_ops SET done = 0, more = NULL`)
+				}
+				if when != "at once" && when != "late" {
 					r.start(t)
 					if err := r.s.restartedOps(); err != nil {
 						t.Fatal(err)
@@ -158,6 +168,86 @@ func TestLateBoundResult(t *testing.T) {
 	}
 }
 
+// #1048: the fact is there, but not yet the outputs in the op's row, when a person decides on the fact. The RESULT still says what the
+// op did.
+func TestLateResultDecided(t *testing.T) {
+	for _, call := range []string{"memory.release", "memory.reject", "memory.purge"} {
+		t.Run(call, func(t *testing.T) {
+			r := newMemRig(t)
+			tk := r.task(t, "claude")
+			exec(t, r.s, `CREATE TRIGGER no BEFORE UPDATE OF done ON own_ops BEGIN SELECT RAISE(ABORT, 'no room'); END`)
+			rep := r.write(t, tk, "project/app", "t", "b")
+			exec(t, r.s, `DROP TRIGGER no`)
+			f := r.newest(t)
+			if said(rep) != quarantinedReply || len(opRows(t, r.s)) != 1 {
+				t.Fatalf("the write: %s, rows %v", said(rep), opRows(t, r.s))
+			}
+			if rep := r.human(t, call, map[string]any{"factId": f.ID, "bodyHash": f.BodyHash(), "approvedBy": "boxadmin:ssh"}); rep["ok"] != true {
+				t.Fatalf("%v", rep)
+			}
+			r.s.sendResults()
+			if out, code := r.l.says(t, f.Meta.OpID); !reflect.DeepEqual(out, map[string]any{"id": f.ID, "state": "quarantined", "bound": false}) || code != nil {
+				t.Errorf("the RESULT says %v %v", out, code)
+			}
+		})
+	}
+}
+
+// opWaits is what the trigger of TestLateCode calls with the id of an op whose row changes.
+var opWaits func(id string)
+
+func init() {
+	sqlite.MustRegisterScalarFunction("op_waits", 1, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		opWaits(args[0].(string))
+		return nil, nil
+	})
+}
+
+// #1048: a fact can't be stored. The op's row has the denial's code before a round of sendResults may send it.
+func TestLateCode(t *testing.T) {
+	r := newMemRig(t)
+	tk := r.task(t, "claude")
+	r.sql(t, `CREATE TRIGGER no BEFORE INSERT ON facts BEGIN SELECT RAISE(ABORT, 'no room'); END`)
+	exec(t, r.s, `CREATE TRIGGER code AFTER UPDATE OF more ON own_ops BEGIN SELECT op_waits(NEW.op_id); END`)
+	var at []int
+	opWaits = func(id string) {
+		r.s.ownMu.Lock()
+		defer r.s.ownMu.Unlock()
+		at = append(at, r.s.ownOps[id])
+	}
+	rep := r.write(t, tk, "agent/claude", "t", "b")
+	if d := denial(rep); d.Code != "BROKER_UNAVAILABLE" || !slices.Equal(at, []int{running}) {
+		t.Errorf("the write: %s, and the op was at %v when its row got the code, want %d", said(rep), at, running)
+	}
+	r.s.sendResults()
+	if rs := r.l.chain(t, "RESULT"); len(rs) != 1 || rs[0]["status"] != "failed" || rs[0]["errorCode"] != "BROKER_UNAVAILABLE" {
+		t.Errorf("the RESULTs: %v", rs)
+	}
+}
+
+// #1048: a state.db from before own_ops had the column for all of that. agentboxd starts on it, sends the RESULT that it still owes, and
+// goes on.
+func TestOldState(t *testing.T) {
+	r := newMemRig(t)
+	tk := r.task(t, "claude")
+	r.l.set(awayAtResults)
+	r.write(t, tk, "agent/claude", "t", "b")
+	r.l.set(nil)
+	exec(t, r.s, `ALTER TABLE own_ops DROP COLUMN more`)
+	r.start(t)
+	r.start(t)
+	if err := r.s.restartedOps(); err != nil {
+		t.Fatal(err)
+	}
+	r.s.sendResults()
+	if n := len(r.l.chain(t, "RESULT")); n != 1 || len(opRows(t, r.s)) != 0 {
+		t.Errorf("%d RESULTs, and the rows %v", n, opRows(t, r.s))
+	}
+	if rep := r.write(t, tk, "agent/claude", "next", "b"); said(rep) != "ok" {
+		t.Errorf("the next write: %s", said(rep))
+	}
+}
+
 // #1048: the same for the writes of the bus, which say so in the transaction of the write.
 func TestLateBusResult(t *testing.T) {
 	b := newBusRig(t)
@@ -179,6 +269,38 @@ func TestLateBusResult(t *testing.T) {
 	}
 	if want := map[string]string{"bus.message.send": "executed map[messageId:" + id + "]", "bus.task.update": "executed map[state:TASK_STATE_INPUT_REQUIRED]"}; !reflect.DeepEqual(says, want) {
 		t.Errorf("the late RESULTs say %v, want %v", says, want)
+	}
+}
+
+// #1048: the child ends between the INTENT's ACK and the write. The op writes nothing, and its RESULT has the code that the task got.
+func TestLateBusRefusal(t *testing.T) {
+	for _, op := range []string{"bus.message.send", "bus.task.update"} {
+		for _, late := range []bool{false, true} {
+			b := newBusRig(t)
+			a := b.human("claude")
+			x := b.child(a, "codex", "")
+			b.l.set(func(rec map[string]any, send func() error) error {
+				if late && rec["type"] == "RESULT" {
+					return audit.ErrNotSent
+				}
+				err := send()
+				if rec["type"] == "INTENT" {
+					exec(t, b.s, `UPDATE tasks SET state = 'completed', ended_at = 1 WHERE id = ?`, x.id)
+				}
+				return err
+			})
+			var rep rpcRep
+			if op == "bus.message.send" {
+				rep, _ = b.say(a, "codex", "hi", "")
+			} else {
+				rep = b.update(x, x.id, "INPUT_REQUIRED", message("which one?"))
+			}
+			b.l.set(nil)
+			b.s.sendResults()
+			if rs := b.l.chain(t, "RESULT"); said(rep) == "ok" || len(rs) != 1 || rs[0]["status"] != "failed" || rs[0]["errorCode"] != denial(rep).Code {
+				t.Errorf("%s, late %v: the task got %s, and the RESULTs are %v", op, late, said(rep), rs)
+			}
+		}
 	}
 }
 

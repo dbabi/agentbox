@@ -44,6 +44,19 @@ CREATE INDEX IF NOT EXISTS messages_inbox ON messages(recipient, acked_at, n);
 CREATE INDEX IF NOT EXISTS messages_sender ON messages(sender);
 `
 
+// Create makes state.db's tables. A file from before #1048 has own_ops without the column more.
+func Create(tx *sql.Tx) error {
+	if _, err := tx.Exec(Schema); err != nil {
+		return err
+	}
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('own_ops') WHERE name = 'more'`).Scan(&n); err != nil || n > 0 {
+		return err
+	}
+	_, err := tx.Exec(`ALTER TABLE own_ops ADD COLUMN more TEXT`)
+	return err
+}
+
 // The states that agentboxd sets. The last three are final: a row in one of them never changes again.
 const (
 	Submitted     = "submitted"

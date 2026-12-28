@@ -314,7 +314,7 @@ func effect(c *ownCall, args map[string]any, fn func(opID string, acked bool) (o
 		}
 	}
 	out, d, err := c.write(&op, acked, fn)
-	if !op.Done && d != nil {
+	if !op.Done && d != nil && op.More == nil {
 		s.failedOp(&op, d)
 	}
 	if err != nil { // that is for sendResults to find out, from the fact or the row
@@ -376,6 +376,9 @@ func (c *ownCall) write(op *bus.OwnOp, acked bool, fn func(string, bool) (map[st
 		err = s.ownRow(func(tx *sql.Tx, id string) error { return bus.OpDone(tx, id, op.More) }, op.ID)
 	}
 	if err != nil && memory {
+		if out == nil {
+			s.failedOp(op, d) // before the move, after which a round of sendResults can send the row
+		}
 		s.move(op.ID, running, unread)
 	}
 	return out, d, err

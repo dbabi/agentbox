@@ -29,7 +29,7 @@ type storePart struct {
 
 // UseState has s keep its tasks in db, which is state.db.
 func (s *Server) UseState(db *bus.DB) error {
-	if err := db.Write(context.Background(), func(tx *sql.Tx) error { _, err := tx.Exec(bus.Schema); return err }); err != nil {
+	if err := db.Write(context.Background(), bus.Create); err != nil {
 		return err
 	}
 	s.state, s.ends, s.stopEvery, s.endEvery, s.oweEvery, s.storeWait = db, map[string]bus.Ending{}, time.Second, 30*time.Second, 10*time.Second, 10*time.Second
