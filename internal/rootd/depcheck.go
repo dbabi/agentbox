@@ -54,13 +54,14 @@ func depcheckArgv(root, exe, id, base, snapshot, cache string) []string {
 }
 
 // historyArgv is the unit of the git dirs. It has what git needs: the programs of the box less those that somebody put into /usr/local, and
-// a /tmp in memory. cleared are the commits that a human signed for.
+// a /tmp in memory. git asks with access(2) whether it can read the objects, and without the secure bit the kernel answers that for the user
+// alone, without the capability: git then takes each repo for none. cleared are the commits that a human signed for.
 func historyArgv(root, exe, id, base, snapshot string, cleared []string) []string {
 	args := []string{"--history"}
 	if len(cleared) > 0 {
 		args = append(args, "--cleared", strings.Join(cleared, ","))
 	}
-	return depArgv(root, exe, id, base, snapshot, "-+/usr/local", []string{"PrivateTmp=disconnected", "BindReadOnlyPaths=/usr /lib -/lib64"}, args...)
+	return depArgv(root, exe, id, base, snapshot, "-+/usr/local", []string{"SecureBits=no-setuid-fixup", "PrivateTmp=disconnected", "BindReadOnlyPaths=/usr /lib -/lib64"}, args...)
 }
 
 // depcheckUnit runs the unit of the report, whose root is in control, for agent a. For out and failed see runUnit.

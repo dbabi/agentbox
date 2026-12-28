@@ -102,7 +102,7 @@ func TestHistoryArgv(t *testing.T) {
 	}
 	swap("InaccessiblePaths=-+/tmp -+/var/tmp -+/run -+/sys -+/dev/shm -+/dev/mqueue -+/dev/hugepages -+/dev/pts",
 		"InaccessiblePaths=-+/usr/local -+/var/tmp -+/run -+/sys -+/dev/shm -+/dev/mqueue -+/dev/hugepages -+/dev/pts")
-	swap("BindReadOnlyPaths=-/c/claude:/cache", "PrivateTmp=disconnected", "-p", "BindReadOnlyPaths=/usr /lib -/lib64")
+	swap("BindReadOnlyPaths=-/c/claude:/cache", "SecureBits=no-setuid-fixup", "-p", "PrivateTmp=disconnected", "-p", "BindReadOnlyPaths=/usr /lib -/lib64")
 	swap("--cache", "--history")
 	at := slices.Index(want, "/cache")
 	want = slices.Delete(want, at, at+1)
