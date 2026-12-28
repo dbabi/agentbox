@@ -161,14 +161,14 @@ func (d *diff) toolLists() error {
 	return nil
 }
 
-// versions adds an item for each module of the vendor/ in dir that has code in S in a version in which the base had none, or had it with
-// another hash, if none of its files changed. In the next review a new file of it is routine if it is as in the zip of that version, so this
-// is the last time that somebody is asked. some is whether there is one.
+// versions adds an item for each module of the vendor/ in dir that has code in S in a version in which the base had none, if none of its
+// files changed. In the next review a new file of it is routine if it is as in the zip of that version, so this is the last time that
+// somebody is asked. some is whether there is one. A version with another hash than before has its entry elsewhere, but its zip is a new one.
 func (d *diff) versions(dir string) (some bool, err error) {
 	for name := range d.modules[dir] {
 		i := id{eco: "go", dir: dir, name: name}
 		base, now := d.pins[0][i], d.pins[1][i]
-		if len(now) == 0 || now[0].at != "" || !d.goCode[1][i] || d.goCode[0][i] && sole(base) && base[0].version == now[0].version && equal(base[0], now[0]) {
+		if len(now) == 0 || now[0].at != "" || !d.goCode[1][i] || d.goCode[0][i] && kept(base, now) {
 			continue
 		}
 		if _, known := d.goes[[2]string{dir, module(now[0])}]; !known { // the Go version of its zip
@@ -176,7 +176,7 @@ func (d *diff) versions(dir string) (some bool, err error) {
 				return some, err
 			}
 		}
-		if d.said[i] {
+		if d.said[i] || d.goCode[0][i] && sole(base) && base[0].version == now[0].version {
 			continue
 		}
 		class, why := depreport.NewCode, depreport.NoCode

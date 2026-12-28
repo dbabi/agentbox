@@ -807,8 +807,12 @@ func TestGo(t *testing.T) {
 			base.with(vendored(m1, "sub"), noted(both, older, "example.com/m v1.0.0")),
 			relisted + "anomaly, 2 added, 1 changed (same version, other hash): " + isM + ": " + m + " vendor/example.com/m/sub/more.go " + sub + "\n"},
 		{"the same with no changed file, and a new module", base.with(files{"go.sum": "example.com/m v1.0.0 h1:" + digest(1, 32) + "\n"}, noted(base, older, "example.com/m v1.0.0")), vendored(n, "").with(withN("v1.0.0"), noted(withN("v1.0.0"), older, "example.com/m v1.0.0")),
-			relisted + "anomaly (same version, other hash): " + isM + "\n" +
+			relisted + "anomaly (same version, other hash): go example.com/m v1.0.0, go.mod\n" +
 				"new, 1 added (new code, same as the cached zip): go example.com/n v1.0.0, vendor/example.com/n: vendor/example.com/n/n.go\n"},
+		{"another hash in a workspace, and a new module", inSpace(base.with(files{"go.sum": "example.com/m v1.0.0 h1:" + digest(1, 32) + "\n"}), "v0.9.0"), inSpace(base.with(vendored(n, ""), withN("v1.0.0")), "v0.9.0"),
+			"anomaly (same version, other hash): go example.com/m v1.0.0, app/go.mod\n" +
+				"new, 1 added (new code, same as the cached zip): go example.com/n v1.0.0, vendor/example.com/n: vendor/example.com/n/n.go\n" +
+				"routine (no code changed): go example.com/n v1.0.0, app/go.mod\n"},
 		{"another source", base, files{m: n.Files["n.go"], "go.sum": sum("example.com/m v1.0.0", "example.com/n v1.0.0")}.with(
 			req("require example.com/m v1.0.0", "replace example.com/m => example.com/n v1.0.0"), list("example.com/m v1.0.0 => example.com/n v1.0.0: example.com/m")),
 			"anomaly, 1 changed (other source): go example.com/m v1.0.0 to v1.0.0 => example.com/n v1.0.0, vendor/example.com/m: " + m + "\n"},
