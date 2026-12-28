@@ -742,6 +742,7 @@ func TestGo(t *testing.T) {
 		{"an upgrade with another Go version than in the zip", base, next.with(list("example.com/m v1.1.0: example.com/m")),
 			relisted + "changed, 1 changed (new version, changed code): go example.com/m v1.0.0 to v1.1.0, vendor/example.com/m: " + m + "\n"},
 		{"an upgrade with no changed code", base, sameCode, upgraded},
+		{"another version with the hash of the old one, and no changed code", base, sameCode.with(files{"go.sum": strings.ReplaceAll(sum("example.com/m v1.0.0"), "v1.0.0", "v1.1.0")}), upgraded},
 		{"such an upgrade of a module whose only code is a link", base.with(files{m: link + "../../../m.go", "m.go": "package m\n"}), next.with(files{m: link + "../../../m.go"}),
 			"new (no code changed): go example.com/m v1.0.0 to v1.1.0, vendor/example.com/m\n"},
 		{"such an upgrade, and a file more of another module", base.with(vendored(n, ""), withN("v1.0.0")), vendored(m1, "sub").with(withN("v1.1.0", "example.com/m/sub")),
