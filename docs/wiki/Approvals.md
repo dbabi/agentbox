@@ -452,7 +452,7 @@ to hide one:  agentbox memory review --id FACT --reject
 - `--text` prints each note with its text, as above. Type `q` and press Enter to go to the next note. `--agent claude` shows only the notes of that agent.
 - `forgotten` means that no task can read the note any more: a task has hidden it, or you have rejected it.
 - To keep a note for good, put it into the [standing instructions](Architecture.md#standing-instructions). A released note stays tainted, so clean tasks skip it.
-- After an [import](Encryption-and-Recovery.md#import-it-on-the-new-box) the first line also says how many notes of untainted tasks came with it. They aren't in this list. `agentbox memory review --all --agent claude` has them.
+- After an [import](Encryption-and-Recovery.md#import-it-on-the-new-box) the first line also counts the notes of untainted tasks that came with it and that tasks can still read. They aren't in this list. `agentbox memory review --all --agent claude` has them.
 - If the box can't say for an agent, its line says `unknown`, and the command ends with exit status 1.
 
 ### Release a fact
