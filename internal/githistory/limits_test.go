@@ -74,6 +74,11 @@ func TestInFiles(t *testing.T) {
 			b.write("b", bin)
 		}, 1},
 		{"a file with a reason of its own", func(b *box) { put(b, "", ".gitattributes", "*.txt working-tree-encoding=UTF-16\n") }, 1},
+		{"a message of 64 KiB", func(b *box) { b.git("", "commit", "-q", "--allow-empty", "-m", strings.Repeat("a", 64<<10-1)) }, 0},
+		{"a longer message", func(b *box) { b.git("", "commit", "-q", "--allow-empty", "-m", strings.Repeat("a", 64<<10)) }, 1},
+		{"a commit in another encoding", func(b *box) {
+			b.git("", "-c", "i18n.commitEncoding=UTF-7", "commit", "-q", "--allow-empty", "-m", "another encoding")
+		}, 1},
 		{"a submodule", func(b *box) {
 			b.repo("sub")
 			b.git("", "add", "sub")

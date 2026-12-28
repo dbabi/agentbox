@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -70,7 +69,7 @@ func (r *run) readIndex(t *tree, p *repo) (why string, err error) {
 		return depreport.BadIndex, err
 	}
 	files := [][]byte{b}
-	if name := "sharedindex." + x.shared.String(); x.shared != (oid{}) { // git looks for it beside the HEAD of the git dir that it runs in
+	if name := "sharedindex." + x.shared.String(); x.shared != (oid{}) { // git looks for it in our own git dir, and then beside the index
 		rest, err := wsfs.ReadFile(t.root, filepath.Join(p.dir, name), maxIndex-int64(len(b)))
 		if err == nil {
 			_, err = parseIndex(rest)
@@ -79,11 +78,6 @@ func (r *run) readIndex(t *tree, p *repo) (why string, err error) {
 			return depreport.BadIndex, fmt.Errorf("%s: %w", name, err)
 		}
 		files = append(files, rest)
-		ours := filepath.Join(r.own, name)
-		if err := os.Symlink(filepath.Join(t.root, p.dir, name), ours); err != nil {
-			return depreport.GitFailed, err
-		}
-		defer os.Remove(ours)
 	}
 	var listed []entry
 	if why, err := r.git(depreport.BadIndex, r.objects(p.store()), []string{"GIT_INDEX_FILE=" + filepath.Join(t.root, at)}, func(out io.Reader) (err error) {
@@ -223,7 +217,7 @@ func parseIndex(b []byte) (*parsed, error) {
 				i += int(binary.BigEndian.Uint32(t[4:]))
 			}
 			if i != n {
-				return bad("its table of entries lacks some")
+				return bad("its table of entries has another number of them")
 			}
 		}
 		at += size

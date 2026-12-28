@@ -70,9 +70,8 @@ func Report(base, snapshot string, cleared []string, said io.Writer) (*depreport
 	}
 	var old known
 	for _, s := range was.stores {
-		if r.check(s); s.unread == "" { // else it counts as empty, which can only make the lists longer
-			old.commits, old.tags = append(old.commits, s.commits...), append(old.tags, s.tags...)
-		}
+		r.check(s) // an unread one has no commits then, which can only make the lists longer
+		old.commits, old.tags = append(old.commits, s.commits...), append(old.tags, s.tags...)
 		s.commits, s.tags, s.trees = nil, nil, nil
 	}
 	for _, l := range []*[]oid{&old.commits, &old.tags} {

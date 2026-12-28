@@ -333,16 +333,21 @@ func TestGitStops(t *testing.T) {
 	id := b.git("z", "rev-parse", "HEAD")
 	want := lists("z/.git", 0, "", 1, b.says("z", id, added("a", "one\n")), 0)
 	path := os.Getenv("PATH")
-	for name, call := range map[string]string{ // the objects that git has, and what it does
-		"index-pack":   `*" index-pack "*/a/.git/objects/*`,
-		"the list":     `*/a/.git/objects" cat-file --batch-all-objects "*`,
-		"an index":     `*/a/.git/objects" ls-files "*`,
-		"an object":    `*/a/.git/objects" cat-file --batch"`,
-		"what it says": `*/a/.git/objects" cat-file --batch-check"`,
+	const object = `*/a/.git/objects" cat-file --batch"`
+	for _, x := range []struct{ name, call string }{ // the objects that git has, and what it does
+		{"index-pack", `*" index-pack "*/a/.git/objects/*`},
+		{"the list", `*/a/.git/objects" cat-file --batch-all-objects "*`},
+		{"an index", `*/a/.git/objects" ls-files "*`},
+		{"an object", object},
+		{"what it says", `*/a/.git/objects" cat-file --batch-check"`},
+		{"a directory that an index names", object},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(x.name, func(t *testing.T) {
+			if strings.HasPrefix(x.name, "a directory") { // which git has to read, because no staged file makes it
+				b.swapID("a/.git/index", b.git("a", "rev-parse", "HEAD^{tree}"), b.tree("a", "x", "two\n"), 0)
+			}
 			dir := t.TempDir()
-			script := "#!/bin/sh\ncase \"$GIT_OBJECT_DIRECTORY $*\" in\n" + call + ") kill -9 $$ ;;\nesac\nexec " + git + " \"$@\"\n"
+			script := "#!/bin/sh\ncase \"$GIT_OBJECT_DIRECTORY $*\" in\n" + x.call + ") kill -9 $$ ;;\nesac\nexec " + git + " \"$@\"\n"
 			b.no(os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755))
 			t.Setenv("PATH", dir+":"+path)
 			h, _ := b.report()

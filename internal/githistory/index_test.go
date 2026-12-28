@@ -98,6 +98,13 @@ func (b *box) dirs(dir string) {
 	b.git(dir, "commit", "-qm", "first")
 }
 
+// conflict puts the file name of HEAD into the index as one side of a conflict, and another file as the other one.
+func (b *box) conflict(name string) {
+	b.t.Helper()
+	ours, theirs := b.git("", "rev-parse", "HEAD:"+name), b.feed("", "hidden\n", "hash-object", "-w", "--stdin")
+	b.feed("", fmt.Sprintf("0 %040d\t%s\n100644 %s 1\t%s\n100644 %s 3\t%s\n", 0, name, ours, name, theirs, name), "update-index", "--index-info")
+}
+
 // next is what the next commit takes for the file name, if somebody stages the new file add and commits with plain git. The workspace stays as
 // it is.
 func (b *box) next(dir, name, add string) string {
@@ -152,8 +159,8 @@ func TestIndexThatLies(t *testing.T) {
 			return as(b, "docs", "040000 tree %s\tsamples\n", "docs/samples")
 		}, "docs", "tree HEAD:docs\n\nsamples/\n", ""},
 		{"a directory with one file more", func(b *box) (string, string) {
-			return as(b, "vendor", "100644 blob %s\tevil\n100644 blob %s\tx\n", "z", "vendor/x")
-		}, "vendor/evil", "z\n", ""},
+			return as(b, "vendor", "100644 blob %s\tx\n100644 blob %s\ty\n", "vendor/x", "z")
+		}, "vendor/y", "z\n", ""},
 		{"a directory whose file has another name", func(b *box) (string, string) {
 			return as(b, "vendor", "100644 blob %s\tevil\n", "vendor/x")
 		}, "vendor/evil", "vendor/x\n", ""},
@@ -266,6 +273,15 @@ func TestIndexThatLies(t *testing.T) {
 			b.resum(".git/index", func(s []byte) { copy(s[bytes.Index(s, []byte("vendor\x001 0\n")):], "vendor\x002 0\n") })
 			return "", ".git"
 		}, "", "", ""},
+		{"the table for a directory with a conflict in it", func(b *box) (string, string) {
+			b.dirs("")
+			b.conflict("ci/x")
+			b.retable(".git/index", func(string) string {
+				raw, _ := hex.DecodeString(b.git("", "rev-parse", "HEAD:ci"))
+				return "\x00-1 1\nci\x002 0\n" + string(raw)
+			})
+			return "", ".git"
+		}, "", "", ""},
 		{"a table that is cut", func(b *box) (string, string) {
 			b.dirs("")
 			b.resum(".git/index", func(s []byte) { copy(s[bytes.Index(s, []byte("vendor\x001 0\n")):], "vendor\x001 7\n") })
@@ -369,6 +385,12 @@ func TestIndexesOfGit(t *testing.T) {
 			has(b, ".git/index", "link")
 		}, "", 0},
 		{"in version 4", func(b *box) {
+			b.git("", "update-index", "--index-version=4")
+			has(b, ".git/index", "DIRC\x00\x00\x00\x04")
+		}, "", 0},
+		{"in version 4 with a long name", func(b *box) {
+			b.write("ci/"+strings.Repeat("long", 60), "x\n") // the next name takes more than 127 bytes less of it
+			b.git("", "add", ".")
 			b.git("", "update-index", "--index-version=4")
 			has(b, ".git/index", "DIRC\x00\x00\x00\x04")
 		}, "", 0},
@@ -495,7 +517,7 @@ func TestParseIndex(t *testing.T) {
 		{"with no entries at all", first(made(2)), ""},
 		{"with a few bytes that git doesn't read", append(bytes.Clone(two), "1234567"...), ""},
 		{"something else", set(two, 0, "DIRD"), "no index"},
-		{"too short", nil, "no index"},
+		{"too short", []byte("DIRC\x00\x00\x00\x02"), "no index"},
 		{"another version", set(two, 4, num(5)), "version 5"},
 		{"more entries than there is room for", set(two, 8, num(1<<31)), "entries"},
 		{"a cut entry", long[:atLong[1]+63], "entry 1 is cut"},
@@ -508,8 +530,10 @@ func TestParseIndex(t *testing.T) {
 		{"entries that start elsewhere", with(two, "IEOT", num(1, at[0], 2, at[2]+8, 1)), "table of entries is wrong"},
 		{"entries that start in the middle of a name", with(four, "IEOT", num(1, at4[0], 1, at4[1], 2)), "table of entries is wrong"},
 		{"more entries than there are", with(two, "IEOT", num(1, at[0], 3, at[2], 1)), "table of entries is wrong"},
-		{"fewer entries than there are", with(two, "IEOT", num(1, at[0], 2)), "lacks some"},
-		{"no entries", with(two, "IEOT", "x"), "lacks some"},
+		{"more entries than there are, in the last place", with(two, "IEOT", num(1, at[0], 2, at[2], 2)), "another number"},
+		{"a place after the last entry", with(two, "IEOT", num(1, at[0], 3, at[3], 0)), "table of entries is wrong"},
+		{"fewer entries than there are", with(two, "IEOT", num(1, at[0], 2)), "another number"},
+		{"no entries", with(two, "IEOT", "x"), "another number"},
 		{"entries that end elsewhere", with(two, "EOIE", num(at[2])+none), "end somewhere else"},
 		{"entries that end somewhere before the end", with(two, "EOIE", num(at[3])+none, "TREE", "x"), "end somewhere else"},
 		{"entries that end nowhere", with(two, "EOIE", "abc", "XTRA", none[:13]), "end somewhere else"},

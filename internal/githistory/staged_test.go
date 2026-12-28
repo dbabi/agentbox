@@ -186,11 +186,10 @@ func TestStagedByHand(t *testing.T) {
 	b = newBox(t)
 	b.dirs("")
 	b.reviewed()
-	x := b.git("", "rev-parse", "HEAD:ci/x")
-	evil := b.feed("", "hidden\n", "hash-object", "-w", "--stdin")
-	b.feed("", fmt.Sprintf("0 %040d\tci/x\n100644 %s 1\tci/x\n100644 %s 3\tci/x\n", 0, x, evil), "update-index", "--index-info")
+	b.conflict("ci/x")
+	b.conflict("docs/samples/x")
 	h, _ = b.report()
-	shows(t, h, 1, lists(".git", 0, "staged in conflict, content not shown: ci/x\n", 0, "", 0))
+	shows(t, h, 2, lists(".git", 0, "staged in conflict, content not shown: ci/x\nstaged in conflict, content not shown: docs/samples/x\n", 0, "", 0))
 }
 
 // #964: what a tag says shows, and what a tag or another ref names shows as a commit or has a line.
