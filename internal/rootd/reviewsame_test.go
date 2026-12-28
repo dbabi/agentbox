@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"agentbox/internal/ids"
+	"agentbox/internal/wsfs"
 )
 
 // sameRig is a refRig whose agent pushed the commit y of project app to a branch too, and left a clone of it in its workspace.
@@ -289,21 +290,28 @@ func TestReviewSameGitFails(t *testing.T) {
 		{"another file's content", "ref.blob", 3, func(*testing.T) []byte { return []byte(`{"ok":true,"size":4,"data":"b25lCg=="}` + "\n") }, r.as("3 files", onChristmasEve, "a/"), all[1:2]},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if strings.HasPrefix(c.name, "no answer") {
-				short(t, &sameWait, time.Second)
-			}
+			var wrong atomic.Bool
 			gitVia(t, func(asked map[string]any, answer []byte) []byte {
 				if asked["call"] == c.call && asked["nth"] == c.nth {
+					wrong.Store(true)
 					return c.answer(t)
 				}
 				return answer
 			})
-			began := time.Now()
-			v := r.review(t)
-			if counts, names := filesOf(v.page); counts != c.counts || !slices.Equal(names, c.show) || time.Since(began) > 30*time.Second {
-				t.Errorf("%q and %q after %s, want %q and %q", counts, names, time.Since(began), c.counts, c.show)
+			wait := sameWait
+			if strings.HasPrefix(c.name, "no answer") {
+				wait = time.Second
 			}
-			v.hangUp()
+			runsOut(t, &sameWait, wait, func() bool {
+				began := time.Now()
+				v := r.review(t)
+				defer v.hangUp()
+				came := wrong.Load()
+				if counts, names := filesOf(v.page); came && (counts != c.counts || !slices.Equal(names, c.show) || time.Since(began) > 30*time.Second) {
+					t.Errorf("%q and %q after %s, want %q and %q", counts, names, time.Since(began), c.counts, c.show)
+				}
+				return came
+			})
 		})
 	}
 	t.Run("all of them", func(t *testing.T) {
@@ -361,6 +369,18 @@ func TestAsRead(t *testing.T) {
 	} {
 		if r.asRead(&c.j, c.m, c.sum) != nil {
 			t.Errorf("%s: it counts as read", c.name)
+		}
+	}
+}
+
+// #959: the line of a count takes room as any other does: a task can leave a work tree in each of many directories.
+func TestReviewSameLine(t *testing.T) {
+	const line = "3 files, the same as at commit c of b, read: a/\n"
+	for room, want := range map[int][]string{len(line) + 64: {line}, len(line) + 63: nil} {
+		r := &reading{l: &wsfs.Limit{Lines: room}}
+		r.sameTrees = []*sameTree{{dir: "a", at: "commit c of b, read", files: 3}}
+		if err := r.finish(""); strings.Contains(fmt.Sprint(err), wsfs.TooLong) != (want == nil) || !slices.Equal(r.page.same, want) {
+			t.Errorf("%d bytes of room: %q, %v", room, r.page.same, err)
 		}
 	}
 }
