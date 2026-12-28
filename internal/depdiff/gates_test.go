@@ -168,19 +168,8 @@ func TestNobodyAskedForHash(t *testing.T) {
 		return goproxytest.Module{Path: "example.com/m", Version: "v1.0.0", Files: map[string]string{"go.mod": "module example.com/m\n\ngo 1.26\n", "m.go": "package m\n", "sub/sub.go": text}}
 	}
 	first, other := module("package sub\n"), module("package sub // of the other zip\n")
-	cache, sum := cached(t, first)
-	from, ofOther := cached(t, other)
-	blobs, err := os.ReadDir(filepath.Join(from, "blobs"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, b := range blobs { // both zips in one cache
-		if err := os.Rename(filepath.Join(from, "blobs", b.Name()), filepath.Join(cache, "blobs", b.Name())); err != nil {
-			t.Fatal(err)
-		}
-	}
-	lines := strings.SplitAfter(sum("example.com/m v1.0.0"), "\n") // the hash of the zip and that of its go.mod
-	sums := []string{lines[0] + lines[1], lines[1], "", ofOther("example.com/m v1.0.0")}
+	cache, sum, ofOther := cachedBoth(t, first, other)
+	sums := []string{sum, strings.SplitAfter(sum, "\n")[1], "", ofOther} // the second one has only the hash of the go.mod
 
 	// whether it is a workspace, the module's go.sum and that of a directory beside it, whether its go.mod requires the vendored one, and whose
 	// second package it has, 0 for none
