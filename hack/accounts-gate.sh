@@ -499,6 +499,7 @@ fence)
   trap 'rm -rf "${L:?}"' EXIT
   . hack/clear-gate/host.sh
   halves '' pending:pg workspace:wg clear:cg gocache:gc bus:bus memory:mg
+  [ -z "${AGENTBOX_FAULT:-}" ] || echo "rm -rf /run/agentbox-fault; mkdir -m 0755 /run/agentbox-fault; for f in $AGENTBOX_FAULT; do : > /run/agentbox-fault/\$f; done; ls -l /run/agentbox-fault" | root >>"$LOG" 2>&1
   vcheck "fence: two new agents. A task of fa writes three facts for a project, which wait. A task of fb taints its workspace, and ends" <<'EOF'
 rm -f /run/mg/vars && mkdir -p $RS/agentbox-rootd.service.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_QUOTA_HOLD=/run/agentbox-quota-hold\n' > $RS/agentbox-rootd.service.d/60-quota-hold.conf && setup && renew fa && renew fb || exit 1
 keep W "$(wsub fb)" && keep PS "project/fence-$(date +%s)" && keep OLD "$(mq 'select coalesce(max(n), 0) from facts')" && keep U "$(id -u ag-fa)" && keep H "$(home fa)" && t=$(tnew fa) && keep T $t && u=$(tnew fb) && taintself fb $u && tdone fb $u && is 1 "$(taint "$W")" || exit 1

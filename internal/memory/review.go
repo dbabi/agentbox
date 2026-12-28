@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"agentbox/internal/bus"
+	"agentbox/internal/fault"
 )
 
 // What a person does with a fact (ARCHITECTURE.md §8, #958): look at it, release or reject it, and purge it.
@@ -90,7 +92,7 @@ func (s *Store) List(agent string, all bool, after string, now time.Time, show f
 		return false, 0, err
 	}
 	rows, err := db.Read().Query(`SELECT id, scope, state, taint, author, coalesce(expires_at, 0), title, octet_length(body), meta, created_at
-		FROM facts WHERE n > :last AND `+wrote+` AND (:all OR `+waits+`) ORDER BY n`,
+		FROM facts WHERE n > :last AND `+wrote+` AND (:all OR `+waits+`) ORDER BY n`+map[bool]string{true: ` DESC`}[fault.On("list-order")],
 		sql.Named("last", last), sql.Named("agent", agent), sql.Named("all", all), sql.Named("now_ms", now.UnixMilli()))
 	if err != nil {
 		return false, 0, err
@@ -106,6 +108,7 @@ func (s *Store) List(agent string, all bool, after string, now time.Time, show f
 		if err := json.Unmarshal([]byte(meta), &f.Meta); err != nil {
 			return false, 0, fmt.Errorf("%s: its meta: %w", f.ID, err)
 		}
+		f.Tainted = f.Tainted && !fault.On("list-clean")
 		if !show(f, size) {
 			return true, notes, nil
 		}
@@ -179,7 +182,22 @@ func (s *Store) Notes(workspace string, epoch int64, now time.Time) (all []Note,
 	if err := db.Read().QueryRow(epochImports, ws, at, sql.Named("now_ms", now.UnixMilli()), sql.Named("most", maxCount)).Scan(&imports); err != nil {
 		return nil, 0, err
 	}
-	_, all, err = noted(db, epochNotes, ws, at)
+	query := epochNotes
+	if fault.On("notes-order") {
+		query = strings.Replace(query, `ORDER BY n DESC`, `ORDER BY n`, 1)
+	}
+	if fault.On("notes-old") {
+		query = strings.Replace(query, `ws_epoch = :epoch AND state <> 'quarantined'`, `ws_epoch <= :epoch AND state IN ('active', 'forgotten', 'quarantined')`, 1)
+	}
+	if fault.On("notes-active") {
+		query = strings.Replace(query, `state <> 'quarantined'`, `state = 'active'`, 1)
+	}
+	_, all, err = noted(db, query, ws, at)
+	if fault.On("notes-old") {
+		for i := range all { // rootd takes no other state
+			all[i].State = Active
+		}
+	}
 	return all, imports, err
 }
 
@@ -268,14 +286,14 @@ func (s *Store) Release(ctx context.Context, id, hash, approver string, now time
 			return err
 		}
 		_, err = tx.Exec(`UPDATE facts SET state = 'active', approved_by = :by, scope = :scope, changed_at = :now_ms, ws_subject = NULL, ws_epoch = NULL WHERE id = :id`,
-			sql.Named("by", approver), sql.Named("scope", scope), sql.Named("now_ms", now.UnixMilli()), sql.Named("id", id))
+			sql.Named("by", approver+map[bool]string{true: "x"}[fault.On("release-approver")]), sql.Named("scope", scope), sql.Named("now_ms", now.UnixMilli()), sql.Named("id", id))
 		return err
 	})
 }
 
 // Reject takes the fact id from every reader, for good. A binding stays, so the fact still counts for its epoch.
 func (s *Store) Reject(ctx context.Context, id, hash string, now time.Time) error {
-	return s.decide(ctx, id, hash, now, []string{Quarantined, Active}, func(tx *sql.Tx, _ Fact) error {
+	return s.decide(ctx, id, hash, now, map[bool][]string{false: {Quarantined, Active}, true: {Quarantined}}[fault.On("reject-waiting")], func(tx *sql.Tx, _ Fact) error {
 		_, err := tx.Exec(`UPDATE facts SET state = 'forgotten', changed_at = ? WHERE id = ?`, now.UnixMilli(), id)
 		return err
 	})
@@ -370,10 +388,10 @@ func (s *Store) clean(db *bus.DB) error {
 	if err == nil && n > VacuumMax {
 		return Incomplete{Whys[1], fmt.Errorf("%d bytes are in use, over %d", n, VacuumMax)}
 	}
-	if err == nil {
+	if err == nil && !fault.On("purge-memory") {
 		err = db.Vacuum()
 	}
-	if err == nil {
+	if err == nil && !fault.On("purge-memory") {
 		err = db.Truncate()
 	}
 	if err == nil {

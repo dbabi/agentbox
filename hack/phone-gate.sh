@@ -732,6 +732,7 @@ memory)
   guestbin authn
   # in a shell of its own, since the clear gate's host half has other functions with the names of these
   (. hack/clear-gate/host.sh; halves '' pending:pg workspace:wg clear:cg gocache:gc bus:bus memory:mg)
+  [ -z "${AGENTBOX_FAULT:-}" ] || echo "rm -rf /run/agentbox-fault; mkdir -m 0755 /run/agentbox-fault; for f in $AGENTBOX_FAULT; do : > /run/agentbox-fault/\$f; done; ls -l /run/agentbox-fault" | root >>"$LOG" 2>&1
   guest <<'EOF'
 no_health_timer
 : > /tmp/gate-check.log # this stage's check output goes to the log at its end; it holds no token or key

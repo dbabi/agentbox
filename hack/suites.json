@@ -1,8 +1,22 @@
 [
-  {"name": "try-a", "run": "hack/memory-gate.sh install write write bound session cap forget review digest"},
-  {"name": "try-b", "run": "hack/memory-gate.sh install epoch purge canary audit-down quarantine ids"},
-  {"name": "try-c", "run": "hack/memory-gate.sh install exports postinstall postinstall note retire read-taint"},
-  {"name": "try-e", "run": "hack/accounts-gate.sh install fence"},
-  {"name": "try-f", "run": "hack/phone-gate.sh install serve memory"},
-  {"name": "try-g", "run": "hack/cli-gate.sh install checks"}
+  {
+    "name": "try-h1",
+    "run": "hack/memory-gate.sh install fault:none bound fault:index-agents bound fault:read-agents bound fault:session-gate session fault:session-bound session fault:write-shared write fault:write-clean write fault:write-unbound write fault:intent-text bound"
+  },
+  {
+    "name": "try-h2",
+    "run": "hack/memory-gate.sh install fault:none postinstall fault:push-tainted postinstall fault:ask-more postinstall fault:bind-writes postinstall fault:end-none+read-epochs note epoch"
+  },
+  {
+    "name": "try-g1",
+    "run": "hack/accounts-gate.sh install; for f in none fence-signed fence-approvals fence-asks fence-reviews fence-warm; do AGENTBOX_FAULT=$f hack/accounts-gate.sh fence || :; for x in txt log; do mv .vm/accounts-gate.$x .vm/accounts-gate-$f.$x; done; timeout 300 sh -c 'while [ -f .vm/qemu.pid ] && kill -0 \"$(cat .vm/qemu.pid)\" 2>/dev/null; do sleep 2; done'; done"
+  },
+  {
+    "name": "try-g2",
+    "run": "hack/phone-gate.sh install serve; for f in none phone-facts phone-tells; do AGENTBOX_FAULT=$f hack/phone-gate.sh memory || :; for x in txt log; do mv .vm/phone-gate.$x .vm/phone-gate-$f.$x; done; done"
+  },
+  {
+    "name": "try-g3",
+    "run": "hack/cli-gate.sh install; AGENTBOX_FAULT=exports-facts hack/cli-gate.sh checks"
+  }
 ]

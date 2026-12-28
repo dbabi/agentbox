@@ -11,10 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
 	"agentbox/internal/bus"
+	"agentbox/internal/fault"
 	"agentbox/internal/ops"
 )
 
@@ -214,7 +216,11 @@ func used(q bus.Row, author, first, task, workspace string, epoch int64) (u Used
 	if u.File, err = bus.InUse(q); err != nil {
 		return u, err
 	}
-	if err = q.QueryRow(`SELECT count(*) FROM facts WHERE `+ofEpoch, sql.Named("ws", workspace), sql.Named("epoch", epoch)).Scan(&u.Bound); err != nil {
+	counts := ofEpoch
+	if fault.On("cap-active") {
+		counts = strings.Replace(counts, `state <> 'quarantined'`, `state = 'active'`, 1)
+	}
+	if err = q.QueryRow(`SELECT count(*) FROM facts WHERE `+counts, sql.Named("ws", workspace), sql.Named("epoch", epoch)).Scan(&u.Bound); err != nil {
 		return u, err
 	}
 	err = q.QueryRow(`SELECT count(*), coalesce(sum(octet_length(title) + octet_length(body)), 0), coalesce(sum(json_extract(meta, '$.task') = ?), 0)
@@ -246,12 +252,12 @@ func (s *Store) Put(f Fact, l Limits) (*Cap, error) {
 		if full = u.Cap(len(f.Title)+len(f.Body), &l); full != nil {
 			return nil
 		}
-		if f.Bound() && u.Bound >= l.Bound {
+		if f.Bound() && u.Bound >= l.Bound && !fault.On("cap-none") {
 			return ErrNoPlace
 		}
 		_, err = tx.Exec(`INSERT INTO facts(id, scope, state, taint, author, first, approved_by, expires_at, title, body, meta, created_at, changed_at,
 			ws_subject, ws_epoch) VALUES(?,?,?,?,?,?,nullif(?,''),nullif(?,0),?,?,?,?,?,nullif(?,''),?)`,
-			f.ID, f.Scope, f.State, f.Tainted, f.Author, f.First, f.ApprovedBy, f.Expires, f.Title, f.Body, string(meta), f.Created, f.Changed,
+			map[bool]string{false: f.ID, true: strings.ToLower(f.ID)}[fault.On("id-form")], f.Scope, f.State, f.Tainted, f.Author, f.First, f.ApprovedBy, f.Expires, f.Title, f.Body, string(meta), f.Created, f.Changed,
 			f.BoundTo, sql.NullInt64{Int64: f.BoundEpoch, Valid: f.Bound()})
 		return err
 	})
@@ -269,7 +275,7 @@ func (s *Store) Forget(f Fact, r Reader, op string) (bool, error) {
 	var n int64
 	err = db.Write(context.Background(), func(tx *sql.Tx) error {
 		res, err := tx.Exec(`UPDATE facts SET state = 'forgotten', changed_at = :now_ms, meta = json_set(meta, '$.opId', :op)
-			WHERE id = :id AND `+readable, r.args(sql.Named("id", f.ID), sql.Named("op", op))...)
+			WHERE id = :id AND `+readable(), r.args(sql.Named("id", f.ID), sql.Named("op", op))...)
 		if err == nil {
 			n, err = res.RowsAffected()
 		}
@@ -329,6 +335,9 @@ const over = `state = 'active' AND ws_subject = :ws AND ws_epoch < :epoch`
 // End puts each fact that is bound to an epoch of workspace before epoch, and still active, into quarantine at now (§8). It keeps
 // its binding. Most of the time there is none, and then End writes nothing.
 func (s *Store) End(workspace string, epoch int64, now time.Time) error {
+	if fault.On("end-none") {
+		return nil
+	}
 	db, done, err := s.use()
 	if err != nil {
 		return err
@@ -340,7 +349,11 @@ func (s *Store) End(workspace string, epoch int64, now time.Time) error {
 		return err
 	}
 	return db.Write(context.Background(), func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE facts SET state = 'quarantined', changed_at = :now_ms WHERE `+over, append(args, sql.Named("now_ms", now.UnixMilli()))...)
+		set := ``
+		if fault.On("end-approver") {
+			set = `, approved_by = 'nobody'`
+		}
+		_, err := tx.Exec(`UPDATE facts SET state = 'quarantined', changed_at = :now_ms`+set+` WHERE `+over, append(args, sql.Named("now_ms", now.UnixMilli()))...)
 		return err
 	})
 }

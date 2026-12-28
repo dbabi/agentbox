@@ -37,6 +37,7 @@ import (
 	"agentbox/internal/bus"
 	"agentbox/internal/canary"
 	"agentbox/internal/decide"
+	"agentbox/internal/fault"
 	"agentbox/internal/ids"
 	"agentbox/internal/memory"
 	"agentbox/internal/ops"
@@ -805,6 +806,12 @@ func (s *Server) answer(t *task, line []byte, after *func(bool)) (reply []byte) 
 			return unavailable("gate.rootd_reply")
 		}
 		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": r.ID, "result": json.RawMessage(out)})
+		if fault.On("status-cause") {
+			b = bytes.Replace(b, []byte(`"open":[`), []byte(`"taintSource":"a web page","open":[`), 1)
+		}
+		if fault.On("status-intent") && o.Name == "ask.status" {
+			log.Printf("fault: %v", s.audit(map[string]any{"type": "READ_INTENT", "reader": "task:" + t.id, "source": workspaceOf(t)}))
+		}
 		return b
 	}
 	res := map[string]any{"opId": rr.OpID}
@@ -878,6 +885,15 @@ func (s *Server) taskCall(t *task, r rpcReq, gd func(ops.Denial, string) []byte)
 		}
 		if r.Params == nil || d.Decode(&p) != nil || p.Source != TaintSelfSource {
 			return rpcError(r.ID, -32602, "invalid params", nil)
+		}
+		if fault.On("fetch-no-taint") {
+			return ok(map[string]any{})
+		}
+		if fault.On("fetch-late-taint") {
+			time.AfterFunc(10*time.Second, func() {
+				s.audit(map[string]any{"type": "TAINT", "subject": "task:" + t.id, "source": TaintSelfSource})
+			})
+			return ok(map[string]any{})
 		}
 		if err := s.audit(map[string]any{"type": "TAINT", "subject": "task:" + t.id, "source": TaintSelfSource}); err != nil {
 			log.Printf("task %s: task.taint_self: %v", t.id, err)
