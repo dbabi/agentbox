@@ -39,6 +39,9 @@ func depcheckHere(t *testing.T) func(ctx context.Context, a accounts.Agent, id, 
 			t.Errorf("depcheck of %s: %v", id, err)
 		}
 		b, _ := json.Marshal(r)
+		if len(b) > depreport.MaxReport {
+			return nil, "size"
+		}
 		return b, ""
 	}
 }
