@@ -327,7 +327,8 @@ func TestCountOfVenv(t *testing.T) {
 	}
 }
 
-// FuzzReport: whatever depcheck prints, rootd refuses it or gets a report that keeps every rule (#35). The rules are told here again.
+// FuzzReport: whatever depcheck prints, rootd refuses it or gets a report that keeps every rule (#35), or an answer about the git dirs that
+// does (#964). The rules are told here again.
 func FuzzReport(f *testing.F) {
 	r, files := good()
 	text := written(f, r)
@@ -342,7 +343,35 @@ func FuzzReport(f *testing.F) {
 	f.Add(bytes.Repeat(text, 3))
 	f.Add(bytes.Replace(text, []byte(`"files":2`), []byte(`"files":2,"files":2`), 1))
 	f.Add([]byte(strings.Repeat(`{"high":[`, 10_000)))
+	h, dirs := goodHistory()
+	hist := encoded(f, h)
+	if _, err := ParseHistory(hist, dirs); err != nil {
+		f.Fatalf("a good answer about the git dirs: %v\n%s", err, hist)
+	}
+	f.Add(hist)
+	f.Add(bytes.Replace(hist, []byte(`"notShown":1`), []byte(`"notShown":1,"x":1`), 1))
+	f.Add(bytes.Replace(hist, []byte(`"commits":3`), []byte(`"commits":-3`), 1))
 	f.Fuzz(func(t *testing.T, b []byte) {
+		if h, err := ParseHistory(b, dirs); (h == nil) == (err == nil) {
+			t.Fatalf("%+v and %v", h, err)
+		} else if h != nil {
+			if len(b) > 16<<20 || !bytes.Equal(encoded(t, h), b) || len(h.Dirs) != 2 || h.Dirs[0].Dir != ".git" || h.Dirs[1].Dir != "site/.git" || h.NotShown < 0 {
+				t.Fatalf("%+v", h)
+			}
+			for _, d := range h.Dirs {
+				if d.Unread != "" {
+					continue
+				}
+				if min(d.Alone.Commits, d.Other.Commits, d.Covered, d.More) < 0 || int64(len(d.Left))+d.More > d.Alone.Commits+d.Other.Commits || len(d.Left) > 10_000 {
+					t.Fatalf("%+v", d)
+				}
+				for _, s := range []string{d.Alone.Text, d.Other.Text} {
+					if s != "" && !strings.HasSuffix(s, "\n") || strings.ContainsFunc(s, func(r rune) bool { return r != '\n' && !unicode.IsPrint(r) }) {
+						t.Fatalf("%q", s)
+					}
+				}
+			}
+		}
 		r, err := Parse(b)
 		if err != nil {
 			if r != nil {
