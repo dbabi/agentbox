@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"agentbox/internal/alarm"
-	"agentbox/internal/fault"
 	"agentbox/internal/ids"
 	"agentbox/internal/memory"
 	"agentbox/internal/ops"
@@ -304,7 +303,7 @@ func workspaceBound(o ops.Op, args map[string]any, item any, t *task, v taintVie
 		return !named || scope == ownScope(t)
 	}
 	f, _ := item.(*memory.Fact)
-	return f != nil && !fault.On("forget-unbound") && f.BoundTo == v.bound.Subject && f.BoundEpoch == v.bound.Epoch
+	return f != nil && f.BoundTo == v.bound.Subject && f.BoundEpoch == v.bound.Epoch
 }
 
 // cedarDenial is Cedar's Deny d of op o as task t sent it with params raw: the denial by cedar, which names its rule

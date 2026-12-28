@@ -1041,13 +1041,6 @@ func (s *server) handle(sock string, p peer, r request) reply {
 		return s.pushReport(r)
 	case (sock == "resolve-git" || sock == sockGate) && r.Op == "canary.hit":
 		return s.canaryHit(r.Task, r.Name)
-	case sock == sockGate && r.Op == "fault.ask":
-		_, err := s.db.Exec(`UPDATE task_registry SET asks_used = asks_used + 1 WHERE task = ?`, r.Task)
-		return reply{"ok": err == nil}
-	case sock == sockGate && r.Op == "fault.alert":
-		return reply{"ok": queueClick(s.db, "agentbox: a fact", "a task has stored a fact", "") == nil}
-	case sock == sockGate && r.Op == "fault.review":
-		return s.factReview(request{Op: "memory.review", FactID: r.FactID, Decision: "release", BodyHash: r.BodyHash}, "boxadmin")
 	case sock == "resolve-keys" && r.Op == "canary.hit":
 		return s.canaryHit(r.Task, "llm") // a model request carried it (#291): keys alerts only
 	case sock == sockGate && r.Op == "task.start":

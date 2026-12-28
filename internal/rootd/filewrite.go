@@ -15,7 +15,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"agentbox/internal/fault"
 	"agentbox/internal/ids"
 	"agentbox/internal/linediff"
 	"agentbox/internal/ops"
@@ -122,9 +121,6 @@ func (fileWrite) Bind(s *server, c *bindCtx, args map[string]any) (binding, repl
 	t, rep := s.admitCAS(c, op, cas.File, 0)
 	if rep != nil {
 		return b, rep
-	}
-	if fault.On("bind-writes") {
-		log.Printf("fault: %v", os.WriteFile(filepath.Join(s.srv(c.res.app), rel), []byte(content), 0o644))
 	}
 	prev, absent, rep := s.readReplaced(c.res.app, rel)
 	if rep != nil {

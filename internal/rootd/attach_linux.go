@@ -14,7 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	"agentbox/internal/fault"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
@@ -301,9 +300,6 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 			log.Printf("agent.attach %s %s: the wall clock went back during the session: the token scan reads the whole workspace", r.Name, id)
 		}
 		hits, serr = attach.Scan(p.Workspace, since, tokens)
-		if fault.On("token-scan") {
-			hits = nil
-		}
 	}
 	status := "token scan: clean, tasks may start"
 	switch {
@@ -324,9 +320,6 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		}
 		status = fmt.Sprintf("%d workspace file(s) %s: tasks blocked (agentbox attach status)", len(hits), what)
 		log.Printf("agent.attach %s %s: token scan hit: %v", r.Name, id, hits)
-		if fault.On("token-alert") {
-			status += " " + string(tokens[0])
-		}
 		s.alert(r.Name, status)
 		fallthrough
 	default:

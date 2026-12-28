@@ -9,7 +9,6 @@ import (
 
 	"agentbox/internal/approval"
 	"agentbox/internal/approvald/wire"
-	"agentbox/internal/fault"
 	"agentbox/internal/ops"
 	"agentbox/internal/webauthn"
 )
@@ -28,9 +27,6 @@ import (
 // no phone_allowed value, enters it.
 func phoneEligible(op, task string, batch sql.NullString) bool {
 	p, err := approval.ParseP([]byte(op))
-	if err == nil && fault.On("phone-facts") && (p.Name == "memory.review" || p.Name == "memory.purge" || p.Name == "taint.clear") {
-		return true
-	}
 	if err != nil || task == "" || p.Task != task || batch.Valid || p.Batch != nil {
 		return false
 	}

@@ -21,7 +21,6 @@ import (
 	"agentbox/internal/audit"
 	"agentbox/internal/canary"
 	"agentbox/internal/export"
-	"agentbox/internal/fault"
 	"agentbox/internal/gate"
 	"agentbox/internal/git"
 	"agentbox/internal/ids"
@@ -575,9 +574,6 @@ type cedarOutcome struct {
 // Cedar's cause. It never reads workspaceBound; row and b are the inputs Cedar's later rules read.
 func floorOutcome(o ops.Op, row taskRow, tainted bool, b binding, cedar cedarOutcome, push string) (v verdict, why string, d ops.Denial) {
 	v = verdictRun
-	if fault.On("push-tainted") && o.Name == "repo.push" && push == pushCovered {
-		return v, "", d
-	}
 	switch {
 	case o.Class == ops.Read || o.Class == ops.Safe || o.Class == ops.Coord:
 	case tainted:

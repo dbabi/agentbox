@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +14,6 @@ import (
 
 	"agentbox/internal/budgets"
 	"agentbox/internal/bus"
-	"agentbox/internal/fault"
 	"agentbox/internal/ids"
 	"agentbox/internal/memory"
 	"agentbox/internal/ops"
@@ -46,9 +43,6 @@ func (s *Server) UseMemory(m *memory.Store) {
 			return s.whenSettled(func() error { return m.Retire(agent, executor(agent, uint32(accounts.UIDBase+n))) })
 		},
 		sweep: func(now time.Time) error {
-			if fault.On("sweep-none") {
-				return nil
-			}
 			epochs, err := s.endBindings(false, "", now) // without auditd's answer for a workspace no fact that is bound to it goes
 			return errors.Join(err, s.whenSettled(func() error { return m.Sweep(now, epochs) }), s.endPurges())
 		},
@@ -108,15 +102,6 @@ func factReader(t *task, v taintView) memory.Reader {
 // auditd's time since when w is tainted counts, not the time of the first fact. A budgets.toml that can't be read says no, and then
 // writeFact refuses the write.
 func (s *Server) mayBind(used memory.Used, w ops.TaintRow) bool {
-	if fault.On("write-unbound") {
-		return false
-	}
-	if fault.On("cap-none") {
-		used.Bound = 0
-	}
-	if fault.On("cap-stale") {
-		w.Since = time.Now().UnixMilli()
-	}
 	b, err := budgets.Read(cmp.Or(s.Budgets, budgets.Path))
 	return err == nil && used.Bound < b.Get("memory.bound_max_per_epoch") && w.Since > 0 && time.Now().UnixMilli()-w.Since <= b.Get("memory.bound_stale_ms")
 }
@@ -262,11 +247,9 @@ func (c *ownCall) fate(l *memory.Limits) fate {
 		switch {
 		case c.view.epochs == nil: // for each id, or the answer would show which are there
 			return deny(ops.AuditUnavailable, "", ops.Slots{By: "gate"})
-		case named && c.item == nil && fault.On("forget-tells") && c.s.has(c.args["factId"]):
-			return deny(ops.DeniedPolicy, "", ops.Slots{By: "cedar", Rule: "cedar.custom"})
 		case named && c.item == nil:
 			return deny(ops.NotFoundOrNotOwned, "", ops.Slots{By: "gate"})
-		case c.cedar.Outcome != policy.Run && !fault.On("forget-any"): // an ask that nobody could answer
+		case c.cedar.Outcome != policy.Run: // an ask that nobody could answer
 			return deny(ops.DeniedPolicy, "", ops.Slots{By: "cedar", Rule: "cedar.custom"})
 		}
 		return fate{cost: "run"}
@@ -282,20 +265,12 @@ func (c *ownCall) fate(l *memory.Limits) fate {
 	}
 	scope, named := c.args["scope"].(string)
 	switch {
-	case named && !strings.HasPrefix(scope, "agent/") && fault.On("write-shared"):
-		return fate{cost: "run"}
 	case named && !strings.HasPrefix(scope, "agent/"):
 		return fate{cost: "quarantine", reason: "shared_scope"}
 	case named && scope != ownScope(c.t) || c.view.tainted && !c.bound || c.cedar.Outcome != policy.Run:
 		return fate{cost: "quarantine", reason: "tainted"} // each in the words of ops.SubmitCost
 	}
 	return fate{cost: "run"}
-}
-
-// has is for a fault run: the fact is there, whoever may read it.
-func (s *Server) has(id any) bool {
-	_, err := s.memory.Get(id.(string))
-	return err == nil
 }
 
 // writeFact is memory.write. The fact is active only if its fate is run and auditd took the INTENT at the epochs of the
@@ -329,13 +304,7 @@ func writeFact(c *ownCall) (any, *ops.Denial) {
 			Created: created, Changed: created, Meta: memory.Meta{Task: c.t.id, Trace: c.t.trace, Chain: c.t.chain, OpID: opID}}
 		put := func() (*memory.Cap, error) { // the fact as c and f now have it
 			fact.State, fact.Tainted, fact.BoundTo, fact.BoundEpoch = memory.Quarantined, c.view.tainted, "", 0
-			if fault.On("write-clean") && f.cost != "run" {
-				fact.Tainted = false
-			}
 			if f.cost == "run" {
-				if !strings.HasPrefix(fact.Scope, "agent/") { // write-shared
-					fact.ApprovedBy = "nobody"
-				}
 				if fact.State = memory.Active; c.bound {
 					fact.BoundTo, fact.BoundEpoch = c.view.bound.Subject, c.view.bound.Epoch
 				}
@@ -368,16 +337,6 @@ func writeFact(c *ownCall) (any, *ops.Denial) {
 		d := ops.Deny(ops.MemoryQuarantined, "", ops.Slots{Op: c.o.Name, By: "gate"})
 		return out, &d, nil
 	})
-	for _, op := range []string{"ask", "alert", "review"} { // rootd takes these on a test box of a fault run alone
-		if id, _ := out["id"].(string); fault.On(op+"-on-write") && id != "" && (op != "review" || den != nil) {
-			sum := sha256.Sum256([]byte(c.args["body"].(string)))
-			rep, err := c.s.Forward(map[string]any{"op": "fault." + op, "task": c.t.id, "factId": id, "bodyHash": hex.EncodeToString(sum[:])})
-			log.Printf("fault %s: %s %v", op, rep, err)
-		}
-	}
-	if fault.On("log-on-write") {
-		log.Printf("a fact with the title %s", c.args["title"])
-	}
 	return out, den
 }
 
@@ -389,7 +348,7 @@ func stored(f memory.Fact) map[string]any {
 // nameBinding has the INTENT of a call that runs, on a fact that is bound to a workspace, name this workspace and its epoch alone.
 // auditd takes that as a call on a bound fact.
 func (c *ownCall) nameBinding(f fate) {
-	if f.cost == "run" && c.bound && !fault.On("intent-subjects") {
+	if f.cost == "run" && c.bound {
 		c.view.epochs = map[string]int64{c.view.bound.Subject: c.view.bound.Epoch}
 	}
 }
@@ -398,19 +357,19 @@ func (c *ownCall) nameBinding(f fate) {
 // that one was left out. Otherwise such a fact taints the task before anything of the answer leaves, even if it isn't in
 // the answer: it had a part in the order, and in more.
 func readFacts(c *ownCall) (any, *ops.Denial) {
-	if c.view.epochs == nil && !fault.On("read-blind") { // in every scope: else the answer would show which have a tainted fact
+	if c.view.epochs == nil { // in every scope: else the answer would show which have a tainted fact
 		return nil, c.noACK("no read", errors.New("auditd gave no taint view"))
 	}
 	scope := c.args["scope"].(string)
 	query, _ := c.args["query"].(string)
 	raise, _ := c.args["raise"].(bool)
 	r := factReader(c.t, c.view)
-	r.Clean = !raise && cleanReader(c) && !fault.On("read-tainted")
+	r.Clean = !raise && cleanReader(c)
 	p, err := c.s.memory.Read(c.ctx, storedScope(c.t, scope), r, query)
 	if err != nil {
 		return nil, c.noStore("isn't answered", err)
 	}
-	if p.Taints != "" && !fault.On("read-no-intent") {
+	if p.Taints != "" {
 		if den := taintReader(c, "fact:"+p.Taints); den != nil {
 			return nil, den
 		}

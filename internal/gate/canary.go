@@ -13,7 +13,6 @@ import (
 
 	"agentbox/internal/bus"
 	"agentbox/internal/canary"
-	"agentbox/internal/fault"
 	"agentbox/internal/ops"
 )
 
@@ -28,7 +27,7 @@ var scanned = []string{"bus.message.send", "bus.task.send", "bus.task.update", "
 // between the halves of a canary that is cut across two parts.
 func planted(o ops.Op, args map[string]any, c string) bool {
 	w := canary.New(c)
-	if w == nil || o.Name == "memory.write" && fault.On("canary-none") || !slices.Contains(scanned, o.Name) {
+	if w == nil || !slices.Contains(scanned, o.Name) {
 		return false
 	}
 	var walk func(v any, keys bool)
@@ -56,9 +55,6 @@ func planted(o ops.Op, args map[string]any, c string) bool {
 	}
 	for _, keys := range []bool{false, true} {
 		for _, name := range o.FreeText {
-			if name == "title" && fault.On("canary-body") {
-				continue
-			}
 			walk(args[name], keys)
 		}
 	}

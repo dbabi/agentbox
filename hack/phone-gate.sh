@@ -732,7 +732,6 @@ memory)
   guestbin authn
   # in a shell of its own, since the clear gate's host half has other functions with the names of these
   (. hack/clear-gate/host.sh; halves '' pending:pg workspace:wg clear:cg gocache:gc bus:bus memory:mg)
-  [ -z "${AGENTBOX_FAULT:-}" ] || echo "rm -rf /run/agentbox-fault; mkdir -m 0755 /run/agentbox-fault; for f in $AGENTBOX_FAULT; do : > /run/agentbox-fault/\$f; done; ls -l /run/agentbox-fault" | root >>"$LOG" 2>&1
   guest <<'EOF'
 no_health_timer
 : > /tmp/gate-check.log # this stage's check output goes to the log at its end; it holds no token or key
@@ -740,6 +739,7 @@ cp $G/say.py /run/wg/ && . /run/mg/lib.sh # the memory gate's helpers win where 
 KD=$G/mkeys TN=$(date +%s) && GM=gm-$TN PS=project/phone-$TN TM=$((TN * 1000))
 install -m 0755 /tmp/authn $G/authn && rm -rf $KD $G/gm $G/gm.pub && install -d -o agentbox-approve -g agentbox-approve -m 0700 $KD
 check "memory: rootd starts tasks with no launch, on the stand-in's ready phone path, and the agents pm and pn are new" 'setup && $B phone status | grep -F "\"state\":\"ready\"" && renew pm && renew pn'
+OLD=$(mq 'select coalesce(max(n), 0) from facts') # the memory gate's fact and factof look only at later ones
 ssh-keygen -q -t ed25519 -N "" -C phone-gate-gm -f $G/gm < /dev/null
 check "memory: root adds approver $GM with a throwaway key" '$B approver add --name $GM --pub "$(cat $G/gm.pub)" | grep -qF "\"ok\":true"'
 # sshsig ID: GM's SSHSIG over row ID's H, as ssh-keygen -Y sign makes it on the laptop, through pending approve's stdin. linked ID: how many
@@ -757,7 +757,7 @@ check "memory: a clean task of pm writes two facts for a project, which wait. A 
 adm memory review --id "$(factof m-one)" --release >&2 && P1=$(waiting)
 adm memory purge --id "$(factof m-two)" >&2 && P2=$(waiting)
 P3=$(review pn | cut -d " " -f 1)
-for r in "release of a fact:memory.release $P1" "purge of another:memory.purge $P2" "clear of pn's workspace:taint.clear $P3"; do
+for r in "release of a fact:memory.review $P1" "purge of another:memory.purge $P2" "clear of pn's workspace:taint.clear $P3"; do
   RID=${r##* } OP=${r#*:} && OP=${OP% *} && WAS=$(kept "$RID")
   printf '{"op":"pending.get","id":"%s"}\n' "$RID" > $G/mget
   check "memory: the ${r%%:*} waits for a person. pending.get is not_found, a valid assertion over its H is refused, and the row keeps its state, nonce and signer, with no INTENT" '
