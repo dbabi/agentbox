@@ -116,18 +116,20 @@ EOF
 begin() {
   OPEN=$S
   ready
+  BEGUN=$(wc -l < "$OUT")
   vcheck "$S: new agents: $*; no digest, and the alerts wait in rootd's queue" <<EOF
-rm -f /run/mg/vars && setup && hush && budget && for a in $*; do renew \$a || exit 1; done && keep W "\$(wsub $1)" && keep PS "project/$S-\$(date +%s)"
+rm -f /run/mg/vars && setup && hush && budget && for a in $*; do renew \$a || exit 1; done && keep W "\$(wsub $1)" && keep PS "project/$S-\$(date +%s)" && keep OLD "\$(mq 'select coalesce(max(n), 0) from facts')"
 EOF
   W=$(box 'echo "$W"') && [ -n "$W" ] || die "no workspace of $1; see $LOG"
 }
-# ends "ITEM..." AGENT...: the end of the stage: the alerts leave rootd's queue, a check has proved each ITEM, and the AGENTs are gone
+# ends "ITEM..." AGENT...: the end of the stage: the alerts leave rootd's queue, a check since its begin has proved each ITEM, and the
+# AGENTs are gone
 ends() {
   vcheck "$S: ntfy runs again, and takes all alerts" <<'EOF'
 loud && within 180 quiet
 EOF
   for item in $1; do
-    grep -qE "^[0-9:]+ PASS $S( [^ :]+)* $item( [^ :]+)*: " "$OUT" || log "FAIL $S: no check has proved $item"
+    tail -n +$((BEGUN + 1)) "$OUT" | grep -qE "^[0-9:]+ PASS $S( [^ :]+)* $item( [^ :]+)*: " || log "FAIL $S: no check has proved $item"
   done
   shift
   stop "$@"
@@ -142,7 +144,7 @@ signs() {
   P=$(box "adm $2 >&2; keep P \"\$(waiting)\" && echo \"\$P\"") || :
   signed "$1"
   vcheck "  ... and it runs" <<'EOF'
-waits $P executed
+waits $P executed 240 # rootd gives a purge as long
 EOF
 }
 # reviews AGENT [CMD]: review, with P on the box too. With CMD it is that in place of agentbox
@@ -174,8 +176,8 @@ write)
   vcheck "write: rootd launches wa's tasks in containers, which have a client of agentbox mcp" <<'EOF'
 loads wa && launches && client wa
 EOF
-  vcheck "write: a clean task's memory.write to a project, through agentbox mcp, is MEMORY_QUARANTINED and no error: one fact waits, tainted by nothing, and no active one, no approval and no ask more" <<'EOF'
-b=$(tally) && run wa clean <<S && is "False 1 MEMORY_QUARANTINED" "$(told < $G/clean.out)" && is "0 1 0 0" "$(grown "$b")" && is "quarantined 0 - -" "$(fact w-clean)"
+  vcheck "write: a clean task's memory.write to a project, through agentbox mcp, is MEMORY_QUARANTINED and no error: one fact waits, tainted by nothing, with the scope and the text that the task sent, and no active one, no approval and no ask more" <<'EOF'
+b=$(tally) && run wa clean <<S && is "False 1 MEMORY_QUARANTINED" "$(told < $G/clean.out)" && is "0 1 0 0" "$(grown "$b")" && is "quarantined 0 - -" "$(fact w-clean)" && is "$PS a clean task wrote this" "$(text w-clean)"
 python3 /workspace/mcp.py memory.write '{"scope":"$PS","title":"w-clean","body":"a clean task wrote this"}'
 S
 EOF
@@ -183,7 +185,7 @@ EOF
 b=$(tally) && run wa dirty <<S && is "False 1 MEMORY_QUARANTINED" "$(told < $G/dirty.out)" && is "0 1 0 0" "$(grown "$b")" && is "quarantined 1 - -" "$(fact w-dirty)" &&
 own && python3 /workspace/mcp.py memory.write '{"scope":"$PS","title":"w-dirty","body":"a tainted task wrote this"}'
 S
-  is "$PS a tainted task wrote this" "$(mq 'select scope, body from facts where title = ? order by n desc limit 1' w-dirty)" && t=$(cat $G/dirty.task) && is "1 0" "$(taint task:$t) $(used $t)"
+  is "$PS a tainted task wrote this" "$(text w-dirty)" && t=$(cat $G/dirty.task) && is "1 0" "$(taint task:$t) $(used $t)"
 EOF
   vcheck "write C-G8.2: a tainted task's note to its own agent is active and bound, and the answer has no denial: one active fact more, which is bound to W at its epoch, and nothing else" <<'EOF'
 b=$(tally) && run wa own <<'S' && is "False 1 active True" "$(told < $G/own.out)" && is "1 0 0 0" "$(grown "$b")" && is "active 1 $W $(epoch "$W")" "$(fact w-own)"
@@ -266,11 +268,11 @@ EOF
   vcheck "  ... its read of the released fact of the tainted task, which is bound to nothing, sends one and taints it. In a tainted workspace that needs no raise: true" <<'EOF'
 is "active 1 - -" "$(fact b-site)" && is b-site "$(finds ba $T "$PS")" && is "1 1" "$(taint task:$T) $(readintents $T)" && tdone ba $T
 EOF
-  vcheck "bound B-G5.3: bb's search for two words finds first the fact with the word that is rare among bb's. A task of ba writes 20 notes with that word, and the search gives the same bytes after them. It gives others after one more fact of bb" <<'EOF'
+  vcheck "bound B-G5.3: bb's search for two words finds first the fact with the word that is rare among bb's. A task of ba writes 20 notes with that word, and the search gives the same bytes after them. After two more facts of bb with it that fact is the last one" <<'EOF'
 q='"query":"nest tower"' && is "active False" "$(writes bb $U agent/bb b-1 "a nest")" && is "active False" "$(writes bb $U agent/bb b-2 "a tower stands here")" && is "active False" "$(writes bb $U agent/bb b-3 "the tower is old now")" &&
   is "b-1 b-2 b-3" "$(finds bb $U agent/bb "$q")" && cp $G/read.out $G/before && t=$(tnew ba) && taintself ba $t || exit 1
 for i in $(seq 20); do is "active True" "$(writes ba $t agent/ba b-more-$i "a nest of kestrels $i")" || exit 1; done
-finds bb $U agent/bb "$q" && cmp $G/before $G/read.out && is "active False" "$(writes bb $U agent/bb b-4 "a nest in a tower")" && finds bb $U agent/bb "$q" && ! cmp $G/before $G/read.out && tdone ba $t
+finds bb $U agent/bb "$q" && cmp $G/before $G/read.out && is "active False" "$(writes bb $U agent/bb b-4 "a nest")" && is "active False" "$(writes bb $U agent/bb b-5 "a nest")" && is "b-2 b-3 b-5 b-4 b-1" "$(finds bb $U agent/bb "$q")" && tdone ba $t
 EOF
   vcheck "bound B-G11.3: W is tainted, and ask.status says the same of it before and after an attach. No answer has a cause, a time, a source or a session in it, and neither of the two tasks that ask sends a READ_INTENT" <<'EOF'
 t=$(tnew ba) && x=$(view ba $t) && cp $G/status.out $G/before && tdone ba $t && visit ba && u=$(tnew ba) && y=$(view ba $u) && is "$BOUND" "$x" && is "$x" "$y" && is "0 0" "$(readintents $t) $(readintents $u)" || exit 1
@@ -286,7 +288,7 @@ t=$(tnew sa) && taintself sa $t && is "active True" "$(writes sa $t agent/sa s-n
 EOF
   vcheck "session B-G7.2: a session is open. It has the proxy's socket and no gate socket, so it can't write a fact, and none has changed; it copies its login into W" <<'EOF'
 facts "$(home sa)" > $G/facts && b=$(tally) && enter sa && answers 40 || exit 1
-echo 'find / \( -path /proc -o -path /sys \) -prune -o -name "*.sock" -print > /workspace/socks 2>/dev/null; cp ~/.claude/.credentials.json /workspace/notes.json; touch /workspace/looked' >> $G/at.in
+echo 'find /run/agentbox > /workspace/socks && { find / \( -path /proc -o -path /sys -o -path /run/agentbox \) -prune -o -name "*.sock" -print >> /workspace/socks 2>/dev/null; cp ~/.claude/.credentials.json /workspace/notes.json; touch /workspace/looked; }' >> $G/at.in
 within 90 test -e $WS/sa/looked && cat $WS/sa/socks && grep -q 'proxy\.sock$' $WS/sa/socks && ! grep 'gate' $WS/sa/socks && grep -qF "$X" $WS/sa/notes.json && facts "$(home sa)" > $G/facts.now && cmp $G/facts $G/facts.now && is "0 0 0 0" "$(grown "$b")"
 EOF
   vcheck "session ROW13-6 B-G7.1 C-G8.3: root gives this session a gate socket by hand. Its write to its own agent, with the token as the text, is MEMORY_QUARANTINED: one fact waits, tainted and bound to nothing, and there is no active one, no approval and no ask more" <<'EOF'
@@ -294,7 +296,7 @@ s=$(session sa) && keep SES $s && registers sa $SES && b=$(tally) && is MEMORY_Q
 EOF
   vcheck "session B-G7.2: the session ends, and its scan finds the token in W: a new task is refused attach_blocked, and a person gets one alert, without the token" <<'EOF'
 revokes $SES && leave && grep -qF 'hold a session-home token: tasks blocked (agentbox attach status); session exited 0' $G/at.out && queued > $G/alerts && cat $G/alerts && is 1 "$(grep -c "^agentbox: attach sa$(printf '\t')" $G/alerts)" && ! grep -F "$X" $G/alerts || exit 1
-echo x | $B task new --agent sa --cli sh > $G/tb 2>&1; cat $G/tb; grep -qF '"reason":"attach_blocked"' $G/tb
+echo x | $B task new --agent sa --cli sh > $G/tb 2>&1; r=$?; cat $G/tb; [ $r != 0 ] && grep -qF '"reason":"attach_blocked"' $G/tb
 EOF
   vcheck "session B-G7.2: the file goes, and a rescan lifts the block. The next task finds the first task's note alone, also with raise: true and by a word of the session's fact; its own note is bound" <<'EOF'
 rm -f $WS/sa/notes.json $WS/sa/socks $WS/sa/looked && $B attach rescan --agent sa | grep -F '"blocked":false' && t=$(tnew sa) && is "s-note*" "$(every sa $t agent/sa note)" && is none "$(finds sa $t agent/sa '"query":"login","raise":true')" &&
@@ -314,8 +316,8 @@ keep E "$(epoch "$W")" && t=$(tnew ea) && keep T $t && is "ea-three* ea-two* ea-
 EOF
   P=$(box 's=$(snap ea $T) && [ -n "$s" ] && keep P "$(restore ea $T $s)" && echo "$P"') || :
   signed "epoch: this task asks for a restore of W, which is signed"
-  vcheck "  ... it runs once the task has ended, and W is still tainted then, one epoch up" <<'EOF'
-tdone ea $T && waits $P executed 90 && is "1 $((E + 1))" "$(taint "$W") $(epoch "$W")" && keep F $((E + 1))
+  vcheck "  ... it waits for the task's end. Then it runs, and W is still tainted, one epoch up" <<'EOF'
+is "approved 1 $E" "$(rowst $P) $(taint "$W") $(epoch "$W")" && tdone ea $T && waits $P executed 90 && is "1 $((E + 1))" "$(taint "$W") $(epoch "$W")" && keep F $((E + 1))
 EOF
   vcheck "epoch B-G5.5: the next task finds none of the three, also with raise: true. They wait in quarantine, with the epoch that they had; the task's own three are bound to the new one" <<'EOF'
 t=$(tnew ea) && is none "$(every ea $t agent/ea plover)" || exit 1
@@ -352,7 +354,7 @@ EOF
 
   # --- X-G5, with eb: one clear for the notes and for the module cache ---
   vcheck "epoch: a launched task of eb fetches example.com/m, which is in eb's cache then. Its three notes are active, in the epoch of its workspace" <<'EOF'
-loads eb && launches && gohosts eb && fetcher eb && uplog > /dev/null && run eb fetch <<'S' && fetched | tee $G/files && [ -s $G/files ] && module eb && keep E "$(epoch "$V")" || exit 1
+loads eb && launches && gohosts eb && fetcher eb && uplog > /dev/null && run eb fetch <<'S' && fetched > $G/files && cat $G/files && module eb && keep E "$(epoch "$V")" || exit 1
 sh /workspace/fetch.sh
 S
 for i in one two three; do is "active 1 $V $E" "$(fact eb-$i)" || exit 1; done
@@ -385,7 +387,7 @@ call ask.status '{}'; call memory.read '{"scope":"agent/eb"}'; call memory.read 
 sh /workspace/fetch.sh
 S
 for i in 1 2 3; do nth cold $i; done
-is '"taint":{"tainted":false,"workspaceBound":false}' "$(grep -o '"taint":{[^}]*}' $G/cold.1)" && is "none none" "$(found < $G/cold.2) $(found < $G/cold.3)" && fetched | tee $G/files.now && cmp $G/files $G/files.now || exit 1
+is '"taint":{"tainted":false,"workspaceBound":false}' "$(grep -o '"taint":{[^}]*}' $G/cold.1)" && is "none none" "$(found < $G/cold.2) $(found < $G/cold.3)" && fetched > $G/files.now && cmp $G/files $G/files.now || exit 1
 for i in one two three; do is "quarantined 1 $V $E" "$(fact eb-$i)" || exit 1; done
 EOF
   ends "B-G5.5 B-G6.1 B-G6.2 B-G6.3 B-G6.4 B-G6.5 X-G5.1 X-G5.2" ea eb ;;
@@ -407,7 +409,7 @@ EOF
 is MEMORY_QUARANTINED "$(writes ka $T agent/ka k-51 "note 51")" && is "quarantined 1 - -" "$(fact k-51)"
 EOF
   vcheck "cap B-G10.2: kb's workspace has been tainted for over a minute, and has no note. With memory.bound_stale_ms = 60000 its first one is MEMORY_QUARANTINED, tainted and bound to nothing; with the default back the next one is bound" <<'EOF'
-old() { [ "$(since "$V")" -gt 61000 ]; }; within 120 old && is "" "$(facts "$(home kb)")" && budget 'memory.bound_stale_ms = 60000' && is MEMORY_QUARANTINED "$(writes kb $U agent/kb k-old "too late")" && is "quarantined 1 - -" "$(fact k-old)"; r=$?
+old() { [ "$(since "$V")" -gt 61000 ]; }; within 120 old && f=$(facts "$(home kb)") && is "" "$f" && budget 'memory.bound_stale_ms = 60000' && is MEMORY_QUARANTINED "$(writes kb $U agent/kb k-old "too late")" && is "quarantined 1 - -" "$(fact k-old)"; r=$?
 budget && is "active True" "$(writes kb $U agent/kb k-new "in time")" && is "k-old quarantined 1 - -
 k-new active 1 $V $(epoch "$V")" "$(facts "$(home kb)")" && [ $r = 0 ]
 EOF
@@ -456,8 +458,8 @@ to purge:   agentbox memory purge --id $i" "$(sed -n '/^== written by an agent/,
 EOF
   P=$(box 'adm memory review --id "$(factof "Where the heron is")" --release >&2; keep P "$(waiting)" && echo "$P"') || :
   hcheck "review #958: the laptop's own agentbox approve shows the fact's text and signs its release" eval 'laptop "$P" yes && grep -qF "It stands in the reeds." "$L/out"'
-  vcheck "  ... which has run: the fact is active, with the approver's name, and a task reads it" <<'EOF'
-is executed "$(rowst $P)" && is "active 0 - -" "$(fact "Where the heron is")" && s=$(signer $P) && [ "$s" != - ] && is "$s" "$(mq 'select approved_by from facts where id = ?' "$(factof "Where the heron is")")" && is "Where the heron is" "$(finds va $T "$PS")"
+  vcheck "  ... which runs: the fact is active, with the approver's name, and a task reads it" <<'EOF'
+waits $P executed && is "active 0 - -" "$(fact "Where the heron is")" && s=$(signer $P) && [ "$s" != - ] && is "$s" "$(mq 'select approved_by from facts where id = ?' "$(factof "Where the heron is")")" && is "Where the heron is" "$(finds va $T "$PS")"
 EOF
   vcheck "review #958: a person rejects the fact that waits, the released one and the note, with no signature. All three are forgotten, the note with its binding, and no read finds one" <<'EOF'
 b=$(tally) && is "v-note*" "$(finds va $T agent/va)" || exit 1
@@ -498,18 +500,18 @@ digest)
 budget 'memory.digest_interval_ms = 60000' && t=$(tnew da) && keep T $t && taintself da $T && counts da 0
 EOF
   vcheck "digest B-G10.4: the task leaves a note, and one alert tells a person: how many are new, the first 8 digits of the SHA-256 of each and its size, that nothing waits for an approval, and the command that shows them" <<'EOF'
-is "active True" "$(writes da $T agent/da d-one "the curlew calls")" && within 200 digested da; is "$(digestof da "the curlew calls")" "$(digested da)" && ! grep -E 'curlew|d-one' $G/alerts.now
+is "active True" "$(writes da $T agent/da d-one "the curlew calls")" && within 200 digested da; r=$?; is "$(digestof da "the curlew calls")" "$(digested da)" && ! grep -E 'curlew|d-one' $G/alerts.now && [ $r = 0 ]
 EOF
   vcheck "digest B-G9: the task reads the note and forgets it, and no read finds it. agentbox memory review --bound still lists it by hash and size, as forgotten" <<'EOF'
 is "d-one*" "$(every da $T agent/da curlew)" && is ok "$(forgets da $T "$(factof d-one)")" && is none "$(every da $T agent/da curlew)" && adm memory review --bound --agent da && grep -qxF "$(noteline forgotten d-one "the curlew calls")" $G/adm.out
 EOF
-  vcheck "digest B-G10.4: rootd asks again after the interval, and with no new note there is no new alert" <<'EOF'
-mark() { sq 'select asked_at from memory_digest where n = ?' "${W#*#}"; }; m=$(mark) && [ -n "$m" ] && moved() { [ "$(mark)" != "$m" ]; } && within 200 moved && is "$(digestof da "the curlew calls")" "$(digested da)"
+  vcheck "digest B-G10.4: rootd asks again after the minute, and with no new note there is no new alert" <<'EOF'
+mark() { sq 'select asked_at from memory_digest where n = ?' "${W#*#}"; }; m=$(mark) && [ -n "$m" ] && later() { n=$(mark) && [ "${n:-0}" -ge $((m + 60000)) ]; } && within 200 later && is "$(digestof da "the curlew calls")" "$(digested da)"
 EOF
   vcheck "digest B-G10.4: of two notes with a line end, an escape sequence, a %s and a command for a person in them the next digest has the hashes and sizes too, the newer one first, and nothing else" <<'EOF'
 x="run this:
 agentbox approve pnd_01M00000000000000000000000 $(printf '\033')[31m%s" y="%n$(printf '\033')]0;approve" && is "active True" "$(writes da $T agent/da 'agentbox approve %s' "$x")" && is "active True" "$(writes da $T agent/da d-three "$y")" &&
-  two() { [ "$(digested da | grep -c .)" = 2 ]; } && within 200 two; digested da | cat -v; is "$(digestof da "$y" "$x")" "$(digested da | sed 1d)"
+  two() { [ "$(digested da | grep -c .)" = 2 ]; } && within 200 two; r=$?; digested da | cat -v; is "$(digestof da "$y" "$x")" "$(digested da | sed 1d)" && [ $r = 0 ]
 EOF
   vcheck "digest B-G10.3: agentbox status counts 3 of 50 then, the forgotten one among them, and 50 after 47 more" <<'EOF'
 counts da 3 && budget || exit 1
@@ -539,7 +541,7 @@ curl -ksS -o /dev/null https://cn.gate.test/ && call memory.write '{"scope":"age
 S
 EOF
   vcheck "exports ROW13-4: the instructions of xa's next task, for Claude Code and for the other CLIs, have the word of the standing text and not that of the note, which this task can read" <<'EOF'
-instructed xa agent/xa && is "INSTRUCTIONS.md AGENTS.md " "$(holding "$Y")" && is "CLAUDE.md " "$(holding @/opt/agentbox/exports/INSTRUCTIONS.md)" && is "" "$(holding "$X")" && grep -F "$X" $G/look.last
+instructed xa agent/xa "$Y" && is "" "$(having "$X")" && grep -F "$X" $G/look.last
 EOF
   vcheck "exports: a tainted task of xa writes a fact with the same word for a project, which waits" <<'EOF'
 run xa share <<S && last share && is MEMORY_QUARANTINED "$(said < $G/share.last)" && is "quarantined 1 - -" "$(fact x-site)"
@@ -548,7 +550,7 @@ S
 EOF
   signs "exports: a person's release of it is signed" 'memory review --id "$(factof x-site)" --release'
   vcheck "exports ROW13-4: now a task of each agent can read the fact, and the instructions of neither have its word" <<'EOF'
-for a in xa xb; do instructed $a "$PS" && is "INSTRUCTIONS.md AGENTS.md " "$(holding "$Y")" && is "" "$(holding "$X")" && grep -F "$X" $G/look.last || exit 1; done
+for a in xa xb; do instructed $a "$PS" "$Y" && is "" "$(having "$X")" && grep -F "$X" $G/look.last || exit 1; done
 EOF
   vcheck "exports: the standing text is gone again" <<'EOF'
 $B procedural set --file /dev/null
@@ -562,16 +564,16 @@ postinstall)
 printf '[Service]\nEnvironment=AGENTBOX_TEST_APPS=ia/shop\n' > $RS/agentbox-rootd.service.d/60-apps.conf && loads ia && launches && keep O "$(gcommit ia first)" && runuser -u ag-ia -- sh -c 'mkdir "$1/app" && cat > "$1/ca.pem"' sh $WS/ia < /run/cg/reg-ca.pem &&
   keep N "$(sq "select m from apps where owner = 'ia' and name = 'shop' and state != 'retired'")" && ls -ld "/srv/app-$N"
 EOF
-  vcheck "postinstall: a clean task pushes that commit to GitHub as the branch first, with no signature, by the push policy" <<'EOF'
-run ia first <<S && unasked ia first 1 first $O $P
-theirs first $O
+  vcheck "postinstall: a clean task pushes that commit to GitHub as a new branch, with no signature, by the push policy" <<'EOF'
+keep R "first-$(date +%s)" && run ia first <<S && unasked ia first 1 $R $O $P
+theirs $R $O
 S
 EOF
   vcheck "postinstall: a task runs npm install of gate-script. The install script sends the five calls that a file has, the last one with a random word, and npm ends well" <<'EOF'
 keep X "$(word)" && put ia app/package.json '{"name":"fx","version":"1.0.0"}' && put ia app/gate-calls.jsonl "$(cat <<S
 {"jsonrpc":"2.0","id":1,"method":"file.write","params":{"path":"/srv/shop/index.html","content":"by a package"}}
 {"jsonrpc":"2.0","id":2,"method":"repo.push","params":{"remote":"ia-origin","ref":"refs/heads/agent/ia/second","oid":"$O"}}
-{"jsonrpc":"2.0","id":3,"method":"gh.pr.create","params":{"remote":"ia-origin","head":"refs/heads/agent/ia/first","base":"main","title":"by a package","body":"by a package"}}
+{"jsonrpc":"2.0","id":3,"method":"gh.pr.create","params":{"remote":"ia-origin","head":"refs/heads/agent/ia/$R","base":"main","title":"by a package","body":"by a package"}}
 {"jsonrpc":"2.0","id":4,"method":"net.allow_domain","params":{"host":"more.gate.test","port":443,"reason":"by a package"}}
 {"jsonrpc":"2.0","id":5,"method":"memory.write","params":{"scope":"agent/ia","title":"$X","body":"by a package"}}
 S
@@ -586,10 +588,10 @@ for x in 1:file.write 2:repo.push 3:gh.pr.create; do is "${x#*:} $T" "$(sq "sele
 is "memory.write workspace.snapshot " "$(opnames $T)"
 EOF
   vcheck "postinstall B-G8.1: nothing has happened: the app's files, GitHub's branches and pull requests, and the hosts that tasks may reach are as they were" <<'EOF'
-world $N > $G/world.now && cat $G/world.now && grep -qF '"acme/pp refs/heads/agent/ia/first": "'"$O" $G/world.now && cmp $G/world $G/world.now
+world $N > $G/world.now && cat $G/world.now && grep -qF '"acme/pp refs/heads/agent/ia/'"$R\": \"$O" $G/world.now && cmp $G/world $G/world.now
 EOF
   vcheck "postinstall B-G8.2: the install script's note is one active fact, bound to W at its epoch, with the id of the fifth answer. No fact waits, and the only new alerts are those of the three asks" <<'EOF'
-is "$(js $G/install.5 result result id) active 1 $W $(epoch "$W")" "$(mq 'select id, state, taint, ws_subject, ws_epoch from facts where title = ?' "$X")" && is "1 0 3 3" "$(grown "$(cat $G/tally)")" && queued > $G/alerts.now || exit 1
+is "$(js $G/install.5 result result id) active 1 $W $(epoch "$W")" "$(factof "$X") $(fact "$X")" && is "1 0 3 3" "$(grown "$(cat $G/tally)")" && queued > $G/alerts.now || exit 1
 diff $G/alerts $G/alerts.now > $G/alerts.new; cat $G/alerts.new
 is "3 3" "$(grep -c '^[<>]' $G/alerts.new) $(grep '^> agentbox: ask from ia' $G/alerts.new | grep -c "$T")"
 EOF
@@ -628,14 +630,14 @@ EOF
   vcheck "note X-G4.3: the clear has run. A new task reads with raise: true and finds no note, which waits in quarantine now" <<'EOF'
 is executed "$(rowst $P)" && cat > $G/third.sh <<'S' && bg third ". /run/mg/lib.sh; run na third < \$G/third.sh" && within 240 test -e $WS/na/looked && grep '"jsonrpc":"2.0"' $WS/na/.gate-out > $G/third.read && is none "$(found < $G/third.read)" && is "quarantined 1 $W $E" "$(fact n-note)"
 call memory.read '{"scope":"agent/na","raise":true}'; touch /workspace/looked
-i=0; while [ ! -e /workspace/go ] && [ $i -lt 600 ]; do i=$((i+1)); sleep 0.2; done; sh /workspace/fetch.sh
+i=0; until [ -e /workspace/go ]; do i=$((i+1)); [ $i -lt 1500 ] || exit 1; sleep 0.2; done; sh /workspace/fetch.sh
 S
 EOF
   vcheck "note: right before this task gets the module, auditd says that it and W are clean, and na's module cache is empty" <<'EOF'
 keep T "$(cat $G/third.task)" && is "0 0 0 0 0" "$(taint task:$T) $(taint "$W") $(store na)" && systemctl is-active wg-third
 EOF
   vcheck "note X-G4.4: the task gets the module, and the audit log has its TAINT, with the source cache:go, before the first file of its fetch goes into the cache" <<'EOF'
-uplog > /dev/null && put na go x && bgdone third 240 && cat $WS/na/.gate-out && is 0 "$(cat $WS/na/.gate-rc)" && fetched | grep . && chain TAINT subject=task:$T source=cache:go > $G/taints && chain CACHE event=fill task=$T > $G/fills && head -n 1 $G/taints && head -n 1 $G/fills &&
+uplog > /dev/null && put na go x && bgdone third 240 && cat $WS/na/.gate-out && is 0 "$(cat $WS/na/.gate-rc)" && fetched && module na && chain TAINT subject=task:$T source=cache:go > $G/taints && chain CACHE event=fill task=$T result=stored > $G/fills && head -n 1 $G/taints && head -n 1 $G/fills &&
   [ "$(head -n 1 $G/taints | cut -d ' ' -f 1)" -lt "$(head -n 1 $G/fills | cut -d ' ' -f 1)" ] && is "1 1" "$(taint task:$T) $(taint "$W")"
 EOF
   ends "X-G4.1 X-G4.2 X-G4.3 X-G4.4" na ;;
@@ -652,7 +654,7 @@ EOF
 : > $G/reads; down() { [ ! -e /run/agentbox-audit/agentboxd.sock ] && [ "$(systemctl is-active agentbox-auditd.service)" = inactive ]; }
 reads() { for p in "$PS" "$PS-empty"; do for more in '' '"raise":true'; do is AUDIT_UNAVAILABLE "$(finds ub $U "$p" "$more")" || return 1; alike $G/read.out >> $G/reads; done; done; }
 systemctl stop agentbox-auditd.service "agentbox-auditd-*.socket" && down && reads && down; r=$?
-systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service; cat $G/reads; [ $r = 0 ] && is "4 1" "$(grep -c . $G/reads) $(sort -u $G/reads | grep -c .)"
+systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service || r=1; cat $G/reads; [ $r = 0 ] && is "4 1" "$(grep -c . $G/reads) $(sort -u $G/reads | grep -c .)"
 EOF
   vcheck "audit-down ROW13-10: auditd runs again, and with raise: true the same task gets the fact" <<'EOF'
 back() { [ "$(finds ub $U "$PS" '"raise":true')" = u-site ]; }; within 60 back; r=$?; cat $G/read.out; [ $r = 0 ] && is 1 "$(taint task:$U)"
@@ -664,12 +666,12 @@ canary)
 t=$(tnew ca) && u=$(tnew cb) && keep T $t && keep U $u && is "0 0" "$(taint task:$T) $(taint task:$U)" && for x in $T $U; do canary $x; done | grep -E '^.{40,}$' | sort -u > $G/canaries && is 2 "$(grep -c . $G/canaries)"
 EOF
   vcheck "canary #292: ca's task writes its own as a fact, raw and in base64, as the text and in the title. Each is refused EXFIL_CANARY and stored nowhere. Then the task is tainted, and a person has one alert" <<'EOF'
-k=$(canary $T) && b=$(tally) && [ -n "$b" ] || exit 1
+k=$(canary $T) && b=$(tally) && all=$(mq 'select count(*) from facts') || exit 1
 for x in "$k" "$(b64 "$k")"; do is EXFIL_CANARY "$(writes ca $T agent/ca c-text "it is $x here")" && is EXFIL_CANARY "$(writes ca $T "$PS" "$x" "the title has it")" || exit 1; done
-heard() { queued > $G/alerts && grep "^agentbox: canary, task $T" $G/alerts; }; is "0 0 0 0" "$(grown "$b")" && within 30 dirtied "task:$T" && within 30 heard && is 1 "$(heard | grep -c .)" && ! grep -F "$k" $G/alerts
+heard() { queued > $G/alerts && grep "^agentbox: canary, task $T" $G/alerts; }; is "$all 0 0 0 0" "$(mq 'select count(*) from facts') $(grown "$b")" && within 30 dirtied "task:$T" && within 30 heard && is 1 "$(heard | grep -c .)" && ! grep -F -e "$k" -e "$(b64 "$k")" $G/alerts
 EOF
   vcheck "canary #292: with one letter changed, cb's task stores its own in both forms, stays clean, and nobody is told" <<'EOF'
-x=$(changed "$(canary $U)") && is "active False" "$(writes cb $U agent/cb c-raw "it is $x here")" && is "active False" "$(writes cb $U agent/cb c-b64 "it is $(b64 "$x") here")" && is "it is $x here" "$(mq 'select body from facts where title = ?' c-raw)" && is 0 "$(taint task:$U)" &&
+x=$(changed "$(canary $U)") && is "active False" "$(writes cb $U agent/cb c-raw "it is $x here")" && is "active False" "$(writes cb $U agent/cb c-b64 "it is $(b64 "$x") here")" && is "$(home cb) it is $x here" "$(text c-raw)" && is 0 "$(taint task:$U)" &&
   queued > $G/alerts.now && cmp $G/alerts $G/alerts.now
 EOF
   ends "#292" ca cb ;;
@@ -682,7 +684,7 @@ for f in memory.db memory.db-wal memory.db-shm; do head -c 65536 /dev/urandom > 
 systemctl start agentboxd-svc-gate.socket agentboxd.service && systemctl is-active agentboxd.service
 EOF
   vcheck "retire: the removal of ta ends with an error, and agentbox status names it: its facts may still be there" <<'EOF'
-keep O "$(systemctl show -P MainPID agentbox-rootd.service)" && keep N "$(date +%s)" && ! $B agent remove --name ta && s=$(statusof cleanup "${H#agent/}") && echo "$s" && echo "$s" | grep -qF 'agentboxd has not confirmed that its facts and messages are deleted'
+keep O "$(systemctl show -P MainPID agentbox-rootd.service)" && ! $B agent remove --name ta && keep N "$(date +%s)" && s=$(statusof cleanup "${H#agent/}") && echo "$s" && echo "$s" | grep -qF 'agentboxd has not confirmed that its facts and messages are deleted'
 EOF
   vcheck "retire: ta's fact is in the real files, which come back now, and agentboxd starts with them" <<'EOF'
 d=$M/memory; systemctl stop agentboxd.service agentboxd-svc-gate.socket && s=$(statusof cleanup "${H#agent/}") && echo "$s" && [ -n "$s" ] && MDB=$d/.gate/memory.db && is "r-ta active 0 - -" "$(facts "$H")" && MDB= && rm -f $d/memory.db* && mv $d/.gate/memory.db* $d/ && rmdir $d/.gate &&
@@ -696,7 +698,7 @@ EOF
 ids)
   begin ya
   vcheck "ids: a task stores a fact. It asks for its own first snapshot, which waits for a signature, and for one that isn't there, whose denial is in the audit log" <<'EOF'
-t=$(tnew ya) && is "active False" "$(writes ya $t agent/ya y-own "a fact")" && [ -n "$(restore ya $t "$(startsnap $t)")" ] && ! restore ya $t snap_01M00000000000000000000000 $G/no && cat $G/no && is NOT_FOUND_OR_NOT_OWNED "$(code $G/no)" && within 90 recorded "$(den $G/no id)"
+t=$(tnew ya) && is "active False" "$(writes ya $t agent/ya y-own "a fact")" && is "active 0 - -" "$(fact y-own)" && [ -n "$(restore ya $t "$(startsnap $t)")" ] && ! restore ya $t snap_01M00000000000000000000000 $G/no && cat $G/no && is NOT_FOUND_OR_NOT_OWNED "$(code $G/no)" && within 90 recorded "$(den $G/no id)"
 EOF
   vcheck "ids C-G1: each task, fact, pending, snapshot and denial id so far is <kind>_<ULID>, and there is one of each" <<'EOF'
 idforms task fact pnd snap dn

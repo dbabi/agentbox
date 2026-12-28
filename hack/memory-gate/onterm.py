@@ -18,10 +18,7 @@ fcntl.ioctl(its, termios.TIOCSWINSZ, struct.pack("HHHH", 1000, 200, 0, 0))
 child = subprocess.Popen(cmd, stdin=its, stdout=its, stderr=its, start_new_session=True)
 os.close(its)
 out, end = b"", time.monotonic() + 400
-while True:
-    if not select.select([ours], [], [], max(0, end - time.monotonic()))[0]:
-        os.killpg(child.pid, signal.SIGKILL)
-        break
+while (left := end - time.monotonic()) > 0 and select.select([ours], [], [], left)[0]:
     try:
         read = os.read(ours, 65536)
     except OSError:  # Linux says so once nobody has the terminal open any more
@@ -34,5 +31,9 @@ while True:
         answer = ""
 sys.stdout.buffer.write(out.replace(b"\r\n", b"\n"))
 sys.stdout.flush()
-code = child.wait()
+try:
+    code = child.wait(max(0, end - time.monotonic()))
+except subprocess.TimeoutExpired:
+    os.killpg(child.pid, signal.SIGKILL)
+    code = child.wait()
 sys.exit(code if code >= 0 else 128 - code)

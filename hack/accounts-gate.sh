@@ -501,19 +501,19 @@ fence)
   halves '' pending:pg workspace:wg clear:cg gocache:gc bus:bus memory:mg
   vcheck "fence: two new agents. A task of fa writes three facts for a project, which wait. A task of fb taints its workspace, and ends" <<'EOF'
 rm -f /run/mg/vars && mkdir -p $RS/agentbox-rootd.service.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_QUOTA_HOLD=/run/agentbox-quota-hold\n' > $RS/agentbox-rootd.service.d/60-quota-hold.conf && setup && renew fa && renew fb || exit 1
-keep W "$(wsub fb)" && keep PS "project/fence-$(date +%s)" && t=$(tnew fa) && keep T $t && u=$(tnew fb) && taintself fb $u && tdone fb $u && is 1 "$(taint "$W")" || exit 1
+keep W "$(wsub fb)" && keep PS "project/fence-$(date +%s)" && keep OLD "$(mq 'select coalesce(max(n), 0) from facts')" && keep U "$(id -u ag-fa)" && keep H "$(home fa)" && t=$(tnew fa) && keep T $t && u=$(tnew fb) && taintself fb $u && tdone fb $u && is 1 "$(taint "$W")" || exit 1
 for i in one two three; do is MEMORY_QUARANTINED "$(writes fa $T "$PS" f-$i "fact $i")" || exit 1; done
 EOF
   RELEASE=$(box 'adm memory review --id "$(factof f-one)" --release >&2; keep RELEASE "$(waiting)" && echo "$RELEASE"') || :
   PURGE=$(box 'adm memory purge --id "$(factof f-two)" >&2; keep PURGE "$(waiting)" && echo "$PURGE"') || :
   CLEAR=$(box 'review fb > $G/clear; keep CLEAR "$(cut -d " " -f 1 $G/clear)" && echo "$CLEAR"') || :
-  for p in "$RELEASE" "$PURGE" "$CLEAR"; do hcheck "fence: the VM's key has signed the approval ${p:-(there is none)}, and nobody sends the signature yet" eval '[ -n "$p" ] && sign "$p"'; done
-  vcheck "fence: a loop in fa's slice writes a fact a second. Then the delete of a snapshot makes the disk quotas inconsistent, and rootd freezes fa" <<'EOF'
-D=$M/data U=$(id -u ag-fa) && keep Q "/sys/fs/btrfs/$(btrfs filesystem show $M | sed -n 's/.* uuid: \([0-9a-f-]*\).*/\1/p')/qgroups" && is 0 "$(cat $Q/inconsistent)" && fenced false && touch /run/agentbox-quota-hold &&
+  for p in "$RELEASE" "$PURGE" "$CLEAR"; do hcheck "fence: the VM's key has signed the approval ${p:-(there is none)}, and nobody sends the signature yet" eval '[ -n "$p" ] && [ -n "$(box "h $p")" ] && sign "$p"'; done
+  vcheck "fence: a loop in fa's slice writes a fact every two seconds. Then the delete of a snapshot makes the disk quotas inconsistent, and rootd freezes fa" <<'EOF'
+D=$M/data && keep Q "/sys/fs/btrfs/$(btrfs filesystem show $M | sed -n 's/.* uuid: \([0-9a-f-]*\).*/\1/p')/qgroups" && is 0 "$(cat $Q/inconsistent)" && fenced false && touch /run/agentbox-quota-hold &&
   btrfs subvolume create $D/qg-gate && python3 -c "import os,sys; [open(os.path.join(sys.argv[1], 'f%d' % i), 'wb').write(os.urandom(2000)) for i in range(20000)]" $D/qg-gate &&
   echo 1 > $Q/drop_subtree_threshold && btrfs subvolume snapshot $D/qg-gate $D/qg-snap && sync && loops fa && some() { [ "$(looped)" -gt 1 ]; } && within 30 some || exit 1
 btrfs subvolume delete $D/qg-snap && btrfs subvolume sync $D && is 1 "$(cat $Q/inconsistent)" && ( $B quota check > $G/held.json 2>&1 & ) &&
-  within 60 grep -qx 'frozen 1' /sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/cgroup.events && fenced true
+  within 60 frozen && fenced true
 EOF
   busy() { echo "$1"; echo "$1" | grep -F '"code":"BUSY"' | grep -qF '"reason":"quota_fence"'; }
   hcheck "fence #79: the signature for the release of a fact is refused BUSY, with the reason quota_fence" busy "$(submit "$RELEASE")"
@@ -524,27 +524,31 @@ n=$(sq 'select count(*) from pending') && i=$(factof f-three) || exit 1
 for a in "memory review --id $i --release" "memory review --id $i --reject" "memory purge --id $i" "taint review fb"; do ! adm $a && grep -qF quota_fence $G/adm.out || exit 1; done
 is "$n" "$(sq 'select count(*) from pending')" && is "quarantined 0 - -" "$(fact f-three)"
 EOF
-  vcheck "fence #79: for 10 seconds the loop writes no fact, and the fence is up all the time" <<'EOF'
-n=$(looped) && [ "$n" -gt 1 ] && sleep 10 && is "$n" "$(looped)" && fenced true
+  vcheck "fence #79: for 10 seconds the loop writes no fact. In each of them the fence is up and fa's slice is frozen" <<'EOF'
+n=$(looped) && [ "$n" -gt 1 ] && for i in $(seq 10); do frozen && fenced true && sleep 1 || exit 1; done && is "$n" "$(looped)"
 EOF
   vcheck "fence #79: the three approvals still wait, and the audit log has no INTENT of one" <<'EOF'
-for p in $RELEASE $PURGE $CLEAR; do is "pending 0" "$(rowst $p) $(intents $p)" || exit 1; done
+for p in "$RELEASE" "$PURGE" "$CLEAR"; do is "pending 0" "$(rowst "$p") $(intents "$p")" || exit 1; done
 EOF
   vcheck "fence: once the disk quotas are repaired, the loop writes again" <<'EOF'
-n=$(looped) && rm -f /run/agentbox-quota-hold && within 120 fenced false && more() { [ "$(looped)" -gt "$n" ]; } && within 60 more; r=$?; echo "$n facts of the loop before, $(looped) now"; [ $r = 0 ]
+n=$(looped) && rm -f /run/agentbox-quota-hold && within 300 fenced false && more() { [ "$(looped)" -gt "$n" ]; } && within 60 more; r=$?; echo "$n facts of the loop before, $(looped) now"; [ $r = 0 ]
 EOF
   hcheck "fence: the same signature for the release is accepted" approved "$(submit "$RELEASE")"
   hcheck "  ... so is the one for the purge" approved "$(submit "$PURGE")"
   hcheck "  ... and the one for the clear" approved "$(submit "$CLEAR")"
   vcheck "  ... and all three run: the first fact is active, the second one is gone, and fb's workspace is clean" <<'EOF'
-for p in $RELEASE $PURGE $CLEAR; do waits $p executed 90 || exit 1; done
-is "active 0 - -" "$(fact f-one)" && is "" "$(fact f-two)" && is 0 "$(taint "$W")"
+for p in "$RELEASE" "$PURGE" "$CLEAR"; do waits "$p" executed 240 || exit 1; done
+is "active 0 - -" "$(fact f-one)" && two=$(fact f-two) && is "" "$two" && is 0 "$(taint "$W")"
 EOF
   vcheck "fence: the loop, the snapshot's source and rootd's test settings are gone, and the disk quotas are consistent" <<'EOF'
-systemctl --user -M ag-fa@ stop gate-loop.service; echo 3 > $Q/drop_subtree_threshold; rm -f $RS/agentbox-rootd.service.d/60-quota-hold.conf $RS/agentbox-rootd.service.d/50-workspace.conf $RS/agentboxd.service.d/50-workspace.conf
-btrfs subvolume delete $M/data/qg-gate && btrfs subvolume sync $M/data && systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && is 0 "$(cat $Q/inconsistent)" && fenced false
+r=0; systemctl --user -M ag-fa@ stop gate-loop.service || r=1; echo 3 > $Q/drop_subtree_threshold || r=1; rm -f $RS/agentbox-rootd.service.d/60-quota-hold.conf $RS/agentbox-rootd.service.d/50-workspace.conf $RS/agentboxd.service.d/50-workspace.conf || r=1
+btrfs subvolume delete $M/data/qg-gate && [ $r = 0 ] && btrfs subvolume sync $M/data && systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && is 0 "$(cat $Q/inconsistent)" && fenced false
 EOF
-  stop fa fb ;;
+  stop fa fb
+  vcheck "fence: its agents are gone" <<'EOF'
+removed fa fb
+EOF
+  ;;
 apps)
   up
   { printf '%s\n' "$PRELUDE" "$APPS"; cat <<'EOF'; } | guest
