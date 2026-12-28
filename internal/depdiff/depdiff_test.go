@@ -468,6 +468,8 @@ func TestNPMPins(t *testing.T) {
 			"routine (no code changed): npm c 1.0.0, app/package-lock.json\n"},
 		{"another one in a second lockfile", lock("app/node_modules/c 1.0.0 3"), files{"app/package-lock.json": npm("node_modules/c 0.9.0 4")},
 			"anomaly (downgrade): npm c 1.0.0 to 0.9.0, app/package-lock.json\n"},
+		{"another hash for the version that a second lockfile has", lock("app/node_modules/c 1.0.0 3").with(files{"app/package-lock.json": npm("node_modules/c 1.1.0 4")}), lock("app/node_modules/c 1.1.0 5"),
+			"anomaly (same version, other hash): npm c 1.1.0, package-lock.json\n"},
 
 		{"a new request for a source", lock(project(""), asks("node_modules/a", "1.2.0", 1, "")), lock(project(""), asks("node_modules/a", "1.2.0", 1, git)),
 			"anomaly (no hash): npm c " + shown + " for node_modules/a, package-lock.json\n"},
@@ -523,7 +525,7 @@ func TestNPMPins(t *testing.T) {
 func TestGo(t *testing.T) {
 	module := func(path, version, goes string) goproxytest.Module {
 		name := filepath.Base(path)
-		return goproxytest.Module{Path: path, Version: version, Files: map[string]string{"go.mod": "module " + path + "\n\ngo " + goes + "\n",
+		return goproxytest.Module{Path: path, Version: version, Files: map[string]string{"cmd/first.go": "package main // before the go.mod in the zip\n", "go.mod": "module " + path + "\n\ngo " + goes + "\n",
 			name + ".go": "package " + name + "\n\nconst Version = \"" + version + "\"\n", "sub/sub.go": "package sub\n\nconst Version = \"" + version + "\"\n", "sub/more.go": "package sub\n"}}
 	}
 	m1, m2, n := module("example.com/m", "v1.0.0", "1.26"), module("example.com/m", "v1.1.0", "1.21"), module("example.com/n", "v1.0.0", "1.26")
@@ -590,6 +592,7 @@ func TestGo(t *testing.T) {
 		{"a changed file", base, files{m: "package m // planted"}, "drift, 1 changed (same version, the cached zip differs): " + isM + ": " + m + "\n"},
 		{"a file that the module doesn't have", base, files{"vendor/example.com/m/x.go": "package m"}, "drift, 1 added (same version, the cached zip differs): " + isM + ": vendor/example.com/m/x.go\n"},
 		{"a second package, as in the zip", base, vendored(m1, "sub").with(both), "routine, 2 added (same as the cached zip): " + isM + "\n"},
+		{"the same beside a link of the module's", base.with(files{"vendor/example.com/m/z.go": link + "m.go"}), vendored(m1, "sub").with(both), "routine, 2 added (same as the cached zip): " + isM + "\n"},
 		{"one that modules.txt doesn't name", base, vendored(m1, "sub"), "drift, 2 added (files changed, same version): " + isM + ": vendor/example.com/m/sub/more.go " + sub + "\n"},
 		{"a second package, one file not as in the zip", base, vendored(m1, "sub").with(both, files{sub: "package sub // planted"}),
 			"drift, 1 added (same version, the cached zip differs): " + isM + ": " + sub + "\n" +
@@ -604,6 +607,9 @@ func TestGo(t *testing.T) {
 		{"a package that goes to a module that was there, with another Go version", inTwo,
 			files{m: "package m // planted"}.with(noted(list("example.com/m v1.0.0: example.com/m", "example.com/m/sub v1.0.0: example.com/m/sub example.com/m/sub/x"), older, "example.com/m/sub v1.0.0")),
 			"drift, 1 changed (same version, the cached zip differs): " + isM + ": " + m + "\n" + relisted},
+		{"a package that two modules had, and that is the first one's now, with another Go version", inTwo.with(list("example.com/m v1.0.0: example.com/m/sub/x", "example.com/m/sub v1.0.0: example.com/m/sub example.com/m/sub/x"), files{m: gone}),
+			noted(list("example.com/m v1.0.0: example.com/m/sub/x", "example.com/m/sub v1.0.0: example.com/m/sub"), older, "example.com/m v1.0.0"),
+			relisted + "new (no code changed): " + isM + "\n"},
 		{"a new package that modules.txt gives to the module above its own", inTwo.with(files{x: gone}, list("example.com/m v1.0.0: example.com/m", "example.com/m/sub v1.0.0: example.com/m/sub")), files{x: inTwo[x]}.with(list("example.com/m v1.0.0: example.com/m example.com/m/sub/x", "example.com/m/sub v1.0.0: example.com/m/sub")),
 			"drift, 1 added (same version, the cached zip differs): " + isM + ": " + x + "\n"},
 		{"a new package right at the path of another module, as in the zip of that one", inTwo.with(files{sub: gone, "vendor/example.com/m/sub/more.go": gone}, list("example.com/m v1.0.0: example.com/m", "example.com/m/sub v1.0.0: example.com/m/sub/x")),
@@ -799,6 +805,9 @@ func TestGo(t *testing.T) {
 		{"another hash, of a zip with another Go version than both modules.txt files say", base.with(files{m: "package m // old", "go.sum": "example.com/m v1.0.0 h1:" + digest(1, 32) + "\n"}, noted(base, older, "example.com/m v1.0.0")),
 			base.with(vendored(m1, "sub"), noted(both, older, "example.com/m v1.0.0")),
 			relisted + "anomaly, 2 added, 1 changed (same version, other hash): " + isM + ": " + m + " vendor/example.com/m/sub/more.go " + sub + "\n"},
+		{"the same with no changed file, and a new module", base.with(files{"go.sum": "example.com/m v1.0.0 h1:" + digest(1, 32) + "\n"}, noted(base, older, "example.com/m v1.0.0")), vendored(n, "").with(withN("v1.0.0"), noted(withN("v1.0.0"), older, "example.com/m v1.0.0")),
+			relisted + "anomaly (same version, other hash): " + isM + "\n" +
+				"new, 1 added (new code, same as the cached zip): go example.com/n v1.0.0, vendor/example.com/n: vendor/example.com/n/n.go\n"},
 		{"another source", base, files{m: n.Files["n.go"], "go.sum": sum("example.com/m v1.0.0", "example.com/n v1.0.0")}.with(
 			req("require example.com/m v1.0.0", "replace example.com/m => example.com/n v1.0.0"), list("example.com/m v1.0.0 => example.com/n v1.0.0: example.com/m")),
 			"anomaly, 1 changed (other source): go example.com/m v1.0.0 to v1.0.0 => example.com/n v1.0.0, vendor/example.com/m: " + m + "\n"},
