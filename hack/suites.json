@@ -18,6 +18,7 @@
   {"name": "m7-app-limit", "run": "hack/app-gate.sh install limit"},
   {"name": "m7-os-exec", "run": "hack/osexec-gate.sh install refused stops fallback trial room"},
   {"name": "m8-clear", "run": "hack/clear-gate.sh install review ack stale holders crash restore disk-full npm npm-push branches big ids"},
+  {"name": "m8-powercut", "run": "hack/clear-gate.sh install cuts"},
   {"name": "m8-bus", "run": "hack/bus-gate.sh install chain deputy provenance taint audit-down inbox limits cancel restart grants canary ids"},
   {"name": "m9-export", "run": "hack/export-gate.sh install export"},
   {"name": "m9-import", "run": "AGENTBOX_EXPORT_MODE=tpm2 hack/export-gate.sh install import"},
