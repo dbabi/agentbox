@@ -208,8 +208,8 @@ func TestTaintReviewBranch(t *testing.T) {
 	for fields, want := range map[string]struct{ head, foot string }{
 		branch: {of + ", base " + base + "\n" + changed + "\n" + clone, at},
 		strings.Replace(branch, `"base":"`+base+`"`, `"base":null`, 1): {of + ", base: the empty tree\n" + changed + "\n" + clone, at},
-		`{"branches":[{"subject":"` + subject + `","oid":"` + oid + `"}]}`: {snap + changed + "\ntainted branches: 1\n",
-			"workspace:claude#3, snapshot snap_01KFMRX0000000000000000000, epoch 7\n" + counts + "\ntainted branches: 1\n"},
+		`{"highRisk":5,"branches":[{"subject":"` + subject + `","oid":"` + oid + `"}]}`: {snap + changed + "\ntainted branches: 1\n", // 4 items are packages
+			"workspace:claude#3, snapshot snap_01KFMRX0000000000000000000, epoch 7\n" + strings.Replace(counts, "items: 1", "items: 5", 1) + "\ntainted branches: 1\n"},
 		`{"branches":null}`: {snap + changed + "\ntainted branches: unknown\n",
 			"workspace:claude#3, snapshot snap_01KFMRX0000000000000000000, epoch 7\n" + counts + "\ntainted branches: unknown\n"},
 	} {

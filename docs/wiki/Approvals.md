@@ -184,7 +184,7 @@ Some changes come from you, not from an agent. On the box each of these prints a
 | `agentbox workbench plan --agent A --install PKG` | Ubuntu packages added to one agent's image, for its next tasks and sessions ([Architecture](Architecture.md#adding-packages-to-an-agents-image)) |
 | `agentbox workbench import A PATH` | The Ubuntu packages that a repo's `devcontainer.json` names, added to that agent's image in the same way ([Architecture](Architecture.md#starting-from-a-devcontainerjson)) |
 | `agentbox taint review AGENT` | The clear of the taint of that agent's workspace, as the review showed it ([below](#review-a-tainted-workspace)) |
-| `agentbox taint review ref:A/PROJECT:refs/heads/BRANCH` | The clear of the taint of one branch in an agent's repo on the box, as the review showed its commits ([Git and GitHub](Git-and-GitHub.md#review-a-tainted-branch)). The clear itself isn't built yet |
+| `agentbox taint review ref:A/PROJECT:refs/heads/BRANCH` | The clear of the taint of one branch in an agent's repo on the box, as the review showed its commits ([Git and GitHub](Git-and-GitHub.md#review-a-tainted-branch)) |
 | `agentbox memory review --id FACT --release` | The release of a fact in shared memory from quarantine, so that agents can read it ([below](#review-the-facts-in-shared-memory)) |
 | `agentbox memory purge --id FACT` | The deletion of a fact's text from the box's databases, for good ([below](#purge-a-fact)) |
 
