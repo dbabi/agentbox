@@ -364,11 +364,12 @@ check "  ... agent remove $QF moves them to data/archive/agent-$NF" 'ag remove -
   [ ! -e $D/workspaces/$QF ] && [ ! -e $D/agents/$QF ] && qg "$(qid $a/agent/storage)" parents | tr , "\n" | grep -qx 1/$NF'
 check "  ... and agent add $QF again makes it new stores, in its new 1/N alone" 'ag add --name $QF && n=$(f n) && [ $n -gt $NF ] &&
   [ "$(qg "$(qid $D/workspaces/$QF)" parents)" = 1/$n ] && [ "$(stat -c %u $D/workspaces/$QF)" = $((70000 + n)) ]'
-# the agents together can fill 2/0. Btrfs then refuses root too a new dir, a rename and the delete of a subvolume in data/
+# the agents together can fill 2/0. Btrfs then refuses root too a new dir, a rename and the delete of a subvolume in data/.
+# It frees a deleted subvolume only later, which would make room again: so first wait for that (subvolume sync)
 QG=qg$X
 nomore() { e=$(mkdir $D/gate-more 2>&1) && { rmdir $D/gate-more; return 1; }; echo "$e" | grep "Disk quota exceeded"; }
-check "agent add $QG, and then 2/0 may hold no more than it does: root can make no dir in data/" 'ag add --name $QG && sync && btrfs filesystem sync $M &&
-  btrfs qgroup limit $(qg 2/0 referenced) 2/0 $M && nomore'
+check "agent add $QG, and then 2/0 may hold no more than it does: root can make no dir in data/" 'ag add --name $QG && btrfs subvolume sync $M && sync &&
+  btrfs filesystem sync $M && btrfs qgroup limit $(qg 2/0 referenced) 2/0 $M && nomore'
 NG=$(f n)
 check "  ... agent remove $QG archives its stores all the same, and agent add $QG makes those of a new agent" 'ag remove --name $QG &&
   [ "$(stat -c "%i %u" $D/archive/agent-$NG/workspace $D/archive/agent-$NG/agent/storage)" = "$(printf "256 $((70000 + NG))\n256 $((70000 + NG))")" ] && [ ! -e $D/cache/$QG ] &&
