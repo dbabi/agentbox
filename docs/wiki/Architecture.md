@@ -298,8 +298,8 @@ Each service runs as its own Linux user, with only the access it needs.
 | `agentbox-llm@task`, `agentbox-llm@decide` | `agentbox-llm`, `agentbox-llm-decide` | Local models (llama-server) for tasks and for decide. Have no network. | Built (milestone 7): both instances, on the CPU only, with one pinned model the box fetches. decide, in `agentboxd`, calls the second instance. |
 | ntfy, tailscaled | `_ntfy`, root | Phone notifications. Tailnet access to the approval page. | ntfy: built (milestone 2). tailscaled: you install it; rootd writes and checks its serve config (milestone 6). [Phone](Phone.md) |
 
-- rootd is the only agentbox service that runs as root.
-  For OS builds, it starts short-lived helper units: `osbuild-fetch@` downloads packages, `osbuild-apply@` installs them in nspawn, and `osbuild-image@` builds [the task image](#the-task-image) and [an agent's own](#adding-packages-to-an-agents-image), with no network.
+- rootd is the only agentbox daemon that runs as root. The process of `agentbox-modprobe.service` is a `sleep`, which only keeps the unit's cgroup.
+  For OS builds, rootd starts short-lived helper units: `osbuild-fetch@` downloads packages, `osbuild-apply@` installs them in nspawn, and `osbuild-image@` builds [the task image](#the-task-image) and [an agent's own](#adding-packages-to-an-agents-image), with no network.
   For app bases, `osbuild-pull@` fetches an image by its pinned digest, as the unprivileged user `agentbox-pull`, and rootd checks every byte before it keeps the image.
 - `osbuild-apply@` also saves the state of ntfy and Tailscale before a trial that changes either, sets up the trial's one-time boot, takes it back if the reboot never comes, commits a healthy trial, and puts the boot files right after a fallback. The commit of a signed change also writes [the boot loader](Generations-and-Updates.md#the-boot-loader).
   rootd's own sandbox can't write to `/bootpart`, so it starts such a unit for every write there. The `agentbox os` commands only ask rootd.
@@ -379,7 +379,7 @@ Each service runs as its own Linux user, with only the access it needs.
 - The same profile allows only Unix sockets, routing netlink sockets, and TCP, MPTCP, UDP and ICMP over IPv4 and IPv6. It blocks new namespaces.
   It starts from a pinned copy of podman's upstream default profile, not the one the distro ships.
 - For some calls the kernel starts a program itself, as root and outside every agent's CPU and memory limits: `modprobe`, to look for a module, or a crash handler.
-  The profile refuses the calls that are known to start `modprobe`. Each `modprobe` gets a small share of the CPU, and a crash starts no program.
+  The profile refuses the calls that are known to start `modprobe` again and again. Each `modprobe` gets a small share of the CPU, and a crash starts no program.
   So one agent can't take the CPU from the others that way.
 - An admin starts a task with `agentbox task new --agent <name>`, with the prompt on stdin.
   The task records the admin's user name, so an admin with no entry in `/etc/passwd` can't start or undo a task.

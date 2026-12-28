@@ -1,8 +1,8 @@
 # Limits the modprobes that the kernel starts for a process (ARCHITECTURE.md §4.2, #995). It starts them as root, in no
 # slice, so a task that caused many of them would take the CPU from the rest of the box. The task seccomp profile refuses
-# the calls that are known to start modprobe. This unit is for the ones that are not known, and for processes with no
-# profile: kernel/modprobe moves each modprobe into this unit's cgroup. The unit stands beside system.slice and
-# user.slice, and all modprobes together have a tenth of the CPU weight of either.
+# the calls that are known to start modprobe again and again. This unit is for the ones that are not known, and for
+# processes with no profile: kernel/modprobe moves each modprobe into this unit's cgroup. The unit stands beside
+# system.slice and user.slice, and all modprobes together have a tenth of the CPU weight of either.
 # Not in /etc/sysctl.d: dracut copies that into the initrd, which doesn't have the script. No Requires= on the firewall and
 # reconcile: this unit needs neither, and each repair of the firewall would stop it for a moment.
 [Unit]

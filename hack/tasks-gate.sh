@@ -601,13 +601,13 @@ share() {
     c0=$(used system.slice/tg-busy.service) t0=$(up) && sleep 8 && c1=$(used system.slice/tg-busy.service) t1=$(up); _r=$?
   systemctl stop tg-busy.service; [ $_r = 0 ] && echo $(( (c1 - c0) / 10 / (t1 - t0) / $(nproc) )) | tee /tmp/tg-$1; }
 # hog NAME < script: that share while a task of gt's runs the script, which makes /workspace/hog.up
-hog() { rm -f $W/hog.up; T=$(new 5m) && wait_file $W/hog.up 60 && share $1; _r=$?; $B task stop --task $T && wait_end $T 30 && return $_r; }
+hog() { rm -f $W/hog.up /tmp/tg-$1; T=$(new 5m) && wait_file $W/hog.up 60 && share $1; _r=$?; $B task stop --task $T && wait_end $T 30 && return $_r; }
 { echo "cat > /tmp/loop.py <<'PY'"; cat /tmp/tg-loop.py; echo PY; echo 'exec python3 /tmp/loop.py /workspace/hog.up'; } > /tmp/tg-p1
 echo 'touch /workspace/hog.up; for i in $(seq 16); do while :; do sh -c "kill -SEGV \$\$"; done 2>/dev/null & done; wait' > /tmp/tg-p2
 hog sock < /tmp/tg-p1 >> /tmp/tg-check.log 2>&1; hog crash < /tmp/tg-p2 >> /tmp/tg-check.log 2>&1
 check "  ... beside a task that asks for that protocol in a loop, or one that crashes in a loop, a busy unit of system.slice keeps 40% of the CPU or more ($(cat /tmp/tg-sock)% and $(cat /tmp/tg-crash)%)" '
   [ "$(cat /tmp/tg-sock)" -ge 40 ] && [ "$(cat /tmp/tg-crash)" -ge 40 ]'
-rm -f /tmp/tg-up; m0=$(used agentbox-modprobe.service)
+rm -f /tmp/tg-up /tmp/tg-storm; m0=$(used agentbox-modprobe.service)
 systemd-run -q --collect --unit=tg-storm --slice=user-$U.slice --uid=ag-gt python3 /tmp/tg-loop.py /tmp/tg-up
 wait_file /tmp/tg-up 30 && share storm >> /tmp/tg-check.log 2>&1; systemctl stop tg-storm.service; m1=$(used agentbox-modprobe.service)
 check "  ... beside the first loop as the agent's user outside a container, which does start modprobe, it keeps 60% or more ($(cat /tmp/tg-storm)%), since modprobe runs in agentbox-modprobe.service" '

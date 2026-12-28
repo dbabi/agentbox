@@ -153,8 +153,9 @@ func TestModprobe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// where the script and its cgroup are; systemd deletes the cgroup of a unit that has no process
-	for _, l := range []string{"\nExecStart=/usr/bin/sleep infinity\n", "Slice=-.slice\n", " kernel.modprobe=/var/lib/agentbox/current/kernel/modprobe\n"} {
+	// where the script and its cgroup are, and the cgroup's limits; systemd deletes the cgroup of a unit that has no process
+	for _, l := range []string{"\nExecStart=/usr/bin/sleep infinity\n", "\nSlice=-.slice\n", " kernel.modprobe=/var/lib/agentbox/current/kernel/modprobe\n",
+		"\nCPUWeight=10\n", "\nMemoryMax=256M\n", "\nOOMPolicy=continue\n"} {
 		if !strings.Contains(string(unit), l) {
 			t.Errorf("the unit lacks %q", l)
 		}
