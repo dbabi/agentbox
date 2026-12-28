@@ -538,7 +538,7 @@ func TestCleared(t *testing.T) {
 	check("after", left, yRef)
 
 	// without the hold: the branch may have moved since, so its own row stays
-	again := map[string]any{"call": "ref.cleared", "agent": "claude", "project": "app", "oid": y}
+	again := map[string]any{"call": "ref.cleared", "agent": "claude", "project": "app", "ref": yRef, "oid": y}
 	for i, n := range []int{1, 0} {
 		if r := h.s.Control(replyLine(again)); r["ok"] != true || r["commits"] != n {
 			t.Errorf("call %d of ref.cleared: %v, want %d commits", i, r, n)

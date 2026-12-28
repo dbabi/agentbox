@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"agentbox/internal/ids"
+	"agentbox/internal/wsfs"
 )
 
 // sameRig is a refRig whose agent pushed the commit y of project app to a branch too, and left a clone of it in its workspace.
@@ -361,6 +362,18 @@ func TestAsRead(t *testing.T) {
 	} {
 		if r.asRead(&c.j, c.m, c.sum) != nil {
 			t.Errorf("%s: it counts as read", c.name)
+		}
+	}
+}
+
+// #959: the line of a count takes room as any other does: a task can leave a work tree in each of many directories.
+func TestReviewSameLine(t *testing.T) {
+	const line = "3 files, the same as at commit c of b, read: a/\n"
+	for room, want := range map[int][]string{len(line) + 64: {line}, len(line) + 63: nil} {
+		r := &reading{l: &wsfs.Limit{Lines: room}}
+		r.sameTrees = []*sameTree{{dir: "a", at: "commit c of b, read", files: 3}}
+		if err := r.finish(""); strings.Contains(fmt.Sprint(err), wsfs.TooLong) != (want == nil) || !slices.Equal(r.page.same, want) {
+			t.Errorf("%d bytes of room: %q, %v", room, r.page.same, err)
 		}
 	}
 }

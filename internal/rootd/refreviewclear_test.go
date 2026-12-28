@@ -297,11 +297,25 @@ func TestRefReviewWrongAnswers(t *testing.T) {
 }
 
 // #956: wherever a review of a branch waits for agentbox-git, the end of its time, a client that hangs up and a newer review end it at
-// once, and it says which.
+// once, and it says which. A client that takes nothing of the page gets no approval, whatever it answers: it is as good as gone.
 func TestRefReviewEndsEarly(t *testing.T) {
 	r := newReviewRig(t)
-	ids := commitsIn(t, r.repo(t, "app"), made{name: "main"}, made{name: "bad", parents: []string{"main"}, files: map[string]string{"100644 a.txt": "a\n"}})
-	sub := r.push(t, "app", claudeRef+"x", ids["bad"], ids["bad"])
+	ids := commitsIn(t, r.repo(t, "app"), made{name: "main"}, made{name: "bad", parents: []string{"main"}, files: map[string]string{"100644 a.txt": "a\n"}},
+		made{name: "big", parents: []string{"main"}, files: map[string]string{"100644 a.txt": strings.Repeat("0123456789abcdef\n", 60000)}})
+	sub, big := r.push(t, "app", claudeRef+"x", ids["bad"], ids["bad"]), r.push(t, "app", claudeRef+"big", ids["big"], ids["big"])
+	t.Run("the client takes nothing", func(t *testing.T) {
+		short(t, &reviewSend, 200*time.Millisecond)
+		v := r.start(t, big)
+		_, err := v.c.Write(encode(reply{"pend": true}))
+		must(t, err)
+		<-v.ended
+		if r.clears(t) != nil || r.left(t) != nothingLeft {
+			t.Errorf("clears %q, left %s", r.clears(t), r.left(t))
+		}
+		if cut := v.read(); cut == "" || v.head.Subject != big {
+			t.Errorf("the page has to start and not to fit: a head of %q, and at its end %q", v.head.Subject, cut)
+		}
+	})
 	for _, call := range []string{"ref.open", "ref.files", "ref.blob", "ref.log"} {
 		t.Run(call, func(t *testing.T) {
 			waits, never := make(chan struct{}, 9), make(chan struct{})
