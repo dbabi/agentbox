@@ -317,7 +317,11 @@ func TestGoVersion(t *testing.T) {
 		"module a.b/c\n\n// go 1.20\ngodebug default=go1.21\nreplace go => ./go\n":                   "1.16",
 		"module gopkg.in/c\n\nreplace (\n\tgo v1.2.3 => \"./a//b\"\n\tgo.d/e => ../e\n)\n\ngo 1.9\n": "1.9",
 		"module a.b/c // " + long(maxLine) + "\n\ngo 1.12.x\n":                                       "1.12",
-		"module a.b/c\n\ngo 1.26 // " + long(maxLine) + "\n":                                         "1.16",
+		"module a.b/c\n\ngo 1.26 // " + long(maxLine) + "\n":                                         "1.26",
+		"module a.b/c\nexclude (\n\tgo v1.2.3\n) // go 1.4\ngo 1.21\n":                               "1.21",
+		"module a.b/c\ngo ()\ngo 1.21\n":                                                             "1.21",
+		"module a.b/c\n(\ngo 1.21\n":                                                                 "1.21",
+		"module a.b/c\ngo1.20\ngo x\ngo 1.21\n":                                                      "1.16",
 	} {
 		if got := GoVersion([]byte(b)); got != want {
 			t.Errorf("%.40q: %q, not %q", b, got, want)

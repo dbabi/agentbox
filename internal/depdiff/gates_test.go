@@ -78,6 +78,75 @@ func TestVendoredEdit(t *testing.T) {
 	}
 }
 
+// #35: new code of a vendored module is routine only in a version that somebody was asked about, and so is its Go version. One clear can bring
+// the pin and a later one the code, so this goes every way of clears without an item, from a tree with one package of a module, and looks for
+// code of the next version, and for code that go compiles for another Go version than its module has.
+func TestNobodyAsked(t *testing.T) {
+	module := func(version string) goproxytest.Module {
+		return goproxytest.Module{Path: "example.com/m", Version: version, Files: map[string]string{"go.mod": "module example.com/m\n\ngo 1.26\n",
+			"m.go": "package m // " + version + "\n", "sub/sub.go": "package sub // " + version + "\n"}}
+	}
+	code := []goproxytest.Module{module("v1.0.0"), module("v1.1.0")}
+	cache, sum := cached(t, code...)
+	lists := []string{"", modules("example.com/m v1.0.0: example.com/m"), modules("example.com/m v1.0.0: example.com/m example.com/m/sub"), modules("example.com/m v1.1.0: example.com/m example.com/m/sub"),
+		modules("example.com/m v1.1.0: example.com/m/x"), strings.Replace(modules("example.com/m v1.0.0: example.com/m example.com/m/sub"), "go 1.26", "go 1.21", 1)}
+
+	type tree struct{ pin, list, m, sub int } // the version in go.mod, the modules.txt, and the version of the code of each package, 0 for none
+	dirs := map[tree]string{}
+	for pin := 1; pin <= 2; pin++ {
+		for list := range lists {
+			for m := range 3 {
+				for sub := range 3 {
+					w := files{"go.mod": gomod("require example.com/m " + code[pin-1].Version), "go.sum": sum("example.com/m v1.0.0", "example.com/m v1.1.0")}
+					if list > 0 {
+						w["vendor/modules.txt"] = lists[list]
+					}
+					if m > 0 {
+						w = w.with(vendored(code[m-1], ""))
+					}
+					if sub > 0 {
+						w = w.with(vendored(code[sub-1], "sub"))
+					}
+					dir := t.TempDir()
+					w.put(t, dir)
+					dirs[tree{pin, list, m, sub}] = dir
+				}
+			}
+		}
+	}
+
+	start := tree{1, 1, 1, 0}
+	from, found := map[tree]tree{start: start}, false
+	for next := []tree{start}; len(next) > 0; {
+		was := next[0]
+		next = next[1:]
+		for now, dir := range dirs {
+			if _, seen := from[now]; seen {
+				continue
+			}
+			r, err := Report(dirs[was], dir, cache)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(r.High) > 0 {
+				continue
+			}
+			from[now], next, found = was, append(next, now), found || now == tree{1, 2, 1, 1}
+			if now.m == 2 || now.sub == 2 || now.list == 5 && now.m+now.sub > 0 {
+				way := fmt.Sprint(now)
+				for at := now; at != start; at = from[at] {
+					way = fmt.Sprint(from[at], " to ", way)
+				}
+				t.Errorf("nobody is asked about %s", way)
+			}
+		}
+	}
+	if !found {
+		t.Error("the second package in the version of the first one isn't routine")
+	}
+	t.Logf("%d of %d trees without an item", len(from), len(dirs))
+}
+
 // flip changes one byte of the file name in the zip at blob.
 func flip(t *testing.T, blob, name string) {
 	t.Helper()

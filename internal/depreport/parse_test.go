@@ -120,6 +120,8 @@ func TestParse(t *testing.T) {
 		"a routine npm package with files": func(r *Report) { r.Routine.Direct[0].Eco = "npm" },
 		"removed, and added":               func(r *Report) { r.Routine.Rest[1].Added++; r.Routine.Rest[1].Files++ },
 		"no code changed, and a file":      func(r *Report) { r.Routine.Rest[2].Deleted++; r.Routine.Rest[2].Files++ },
+		"the same of a new module":         func(r *Report) { r.High[4].Why = NoCode },
+		"the same of a new version":        func(r *Report) { r.High[5].Why = NoCode },
 		"numbers that no int64 holds":      func(r *Report) { r.Routine.Rest[1].Deleted, r.Routine.Rest[1].Files = math.MaxInt64, math.MaxInt64 },
 		"one file more than there can be":  func(r *Report) { r.Routine.Rest[1].Deleted, r.Routine.Rest[1].Files = math.MaxInt32+1, math.MaxInt32+1 },
 		"the directory above as a path":    func(r *Report) { r.High[0].Paths[0] = ".." },
@@ -148,6 +150,10 @@ func TestParse(t *testing.T) {
 		"a venv that is the workspace":           func(r *Report) { r.High[1].Dir = "." },
 		"names that start with an escape's sign": func(r *Report) { r.High[4].Name, r.High[4].Dir, r.High[4].Paths[0] = "!a", "!a", "!../a" },
 		"two entries that are alike":             func(r *Report) { r.Routine.Rest = append(r.Routine.Rest, r.Routine.Rest[2]); r.Routine.Count++ },
+		"a new module and a new version with no changed file": func(r *Report) {
+			r.High[4] = item("new", "no code changed", "go", "a.test/m/sub", "v1.0.0", "", "vendor/a.test/m/sub", 0, 0, 0, false)
+			r.High[6] = item("changed", "no code changed", "go", "a.test/n", "v1.1.0", "v1.0.0", "vendor/a.test/n", 0, 0, 0, false)
+		},
 	} {
 		r, _ := good()
 		change(r)

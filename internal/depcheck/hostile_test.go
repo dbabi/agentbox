@@ -125,8 +125,8 @@ var hostiles = []struct {
 	{"go.work", "all its pins", filled("go 1.26\n", "replace e.co/%0*d => ../x\n", "", 199_999), "199999 pins"},
 	{"go.work", "uses", filled("go 1.26\n", "use ./%0*d\n", "", 199_999), "0 pins"},
 	{"go.mod by its Go version", "lines without one", repeated("module m\n", "go\n", ""), "0 pins"},
-	{"go.mod by its Go version", "lines with a wrong one", repeated("module m\n", "go 1\n", ""), "0 pins"},
-	{"go.mod by its Go version", "lines of commas", repeated("module m\n", "go"+strings.Repeat(",", 4094)+"\n", ""), "0 pins"},
+	{"go.mod by its Go version", "empty blocks", repeated("module m\n", "go ()\n", ""), "0 pins"},
+	{"go.mod by its Go version", "one line of commas", repeated("module m\ngo ", ",", "\n"), "0 pins"},
 	{"go.work", "lines of commas", repeated("go 1.26\n", "x "+strings.Repeat(",", 4094)+"\n", ""), "syntax at line 2"},
 
 	{"go.sum", "all its pins", filled("", "e.co/%0*d v1.0.0 h1:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=\n", "", 200_000), "200000 pins"},

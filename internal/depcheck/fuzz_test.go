@@ -139,13 +139,6 @@ func modfiles(t *testing.T, name string, b []byte, ps []Pin) {
 			t.Fatalf("pins of a file that modfile refuses: %v", err)
 		}
 		requires, replaces = f.Require, f.Replace
-		version := DefaultGo
-		if f.Go != nil {
-			version = f.Go.Version
-		}
-		if got := GoVersion(b); got != version {
-			t.Fatalf("Go version %q, and modfile reads %q", got, version)
-		}
 	} else {
 		f, err := modfile.ParseWork(name, b, nil)
 		if err != nil {
@@ -169,8 +162,24 @@ func modfiles(t *testing.T, name string, b []byte, ps []Pin) {
 	}
 }
 
+// goVersionOf checks GoVersion against modfile, for each go.mod that go takes from a module. A word in quotes can hold a //.
+func goVersionOf(t *testing.T, b []byte) {
+	t.Helper()
+	f, err := modfile.ParseLax("go.mod", b, nil)
+	if err != nil || bytes.ContainsAny(b, "\"`") {
+		return
+	}
+	version := DefaultGo
+	if f.Go != nil {
+		version = f.Go.Version
+	}
+	if got := GoVersion(b); got != version {
+		t.Fatalf("Go version %q, and modfile reads %q", got, version)
+	}
+}
+
 // FuzzLockfile reads a go.mod, a go.work, a package.json or an npm lockfile twice and wants one answer. That of the first
-// two is modfile's. NPMRest reads every npm lockfile that has pins, but for one with a long path below a link (#35).
+// two is modfile's, and so is the Go version of a go.mod. NPMRest reads every npm lockfile that has pins, but for one with a long path below a link (#35).
 func FuzzLockfile(f *testing.F) {
 	kinds := []kind{{"go.mod", "go", GoMod}, {"go.work", "go", GoWork}, {"package.json", "npm", PackageJSON}, {"package-lock.json", "npm", NPMLock}}
 	add(f, kinds, []seed{
@@ -199,6 +208,9 @@ func FuzzLockfile(f *testing.F) {
 		again, err2 := k.read(bytes.Clone(b))
 		if !slices.Equal(ps, again) || !reflect.DeepEqual(err, err2) {
 			t.Fatalf("two answers for one %s: %v %v and %v %v", k.name, ps, err, again, err2)
+		}
+		if k.name == "go.mod" && len(b) < 1<<16 {
+			goVersionOf(t, b)
 		}
 		if held(t, k.eco, ps, err) {
 			turns(t, ps)

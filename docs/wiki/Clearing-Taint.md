@@ -147,7 +147,7 @@ go mod vendor
 ```
 
 Your next review lists those modules as `new` packages. After its clear, the agent's Go tasks stay clean.
-When a task runs `go mod vendor` again later, more files of the same versions are `routine`, if they are the same as in the module that the box fetched.
+When a task runs `go mod vendor` again later, more files of the same versions are `routine`, if they are the same as in the module that the box fetched. A module with a new version is on the list again.
 
 ## See also
 

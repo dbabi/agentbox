@@ -78,14 +78,27 @@ func code(b []byte) ([]byte, error) {
 const DefaultGo = "1.16"
 
 // GoVersion is the Go version of the module with this go.mod. If the file names one, "go mod vendor" writes that into a modules.txt for the
-// module. In a file that go takes no other line reads like that one, so this gives modfile nothing else of it.
+// module. A whole file can take modfile too much memory, so it gets only the first line outside of a block that starts with "go". An
+// error in that one means that go doesn't take the file.
 func GoVersion(b []byte) string {
+	block := false
 	for _, s := range lines(b) {
-		if len(s) > maxLine || !strings.HasPrefix(strings.TrimSpace(s), "go") {
-			continue
-		}
-		if f, err := modfile.ParseLax("go.mod", []byte(s), nil); err == nil && f.Go != nil {
-			return f.Go.Version
+		s, _, _ = strings.Cut(s, "//") // in quotes this starts no comment, but a go version has none
+		s = strings.TrimSpace(s)
+		rest := strings.TrimLeft(strings.TrimPrefix(s, "go"), " \t\r")
+		switch {
+		case block:
+			block = s != ")"
+		case len(s) > 1 && s[len(s)-1] == '(':
+			block = true
+		case len(s) <= maxLine && strings.HasPrefix(s, "go") && len(rest) < len(s)-len("go"):
+			f, err := modfile.ParseLax("go.mod", []byte(s), nil)
+			if err != nil {
+				return DefaultGo
+			}
+			if f.Go != nil {
+				return f.Go.Version
+			}
 		}
 	}
 	return DefaultGo
