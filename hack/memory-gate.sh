@@ -121,7 +121,7 @@ rm -f /run/mg/vars && setup && hush && budget && for a in $*; do renew \$a || ex
 EOF
   W=$(box 'echo "$W"') && [ -n "$W" ] || die "no workspace of $1; see $LOG"
 }
-# ends "ITEM..." AGENT...: the end of the stage: the alerts leave rootd's queue, a check has proved each ITEM, and the AGENTs go
+# ends "ITEM..." AGENT...: the end of the stage: the alerts leave rootd's queue, a check has proved each ITEM, and the AGENTs are gone
 ends() {
   vcheck "$S: ntfy runs again, and takes all alerts" <<'EOF'
 loud && within 180 quiet
@@ -131,6 +131,9 @@ EOF
   done
   shift
   stop "$@"
+  vcheck "$S: its agents are gone" <<EOF
+removed $*
+EOF
   OPEN=
 }
 # signed NAME: the VM's key signs the approval P. signs NAME ARGS: the same for the approval that the admin's agentbox ARGS makes, which runs
@@ -180,7 +183,7 @@ EOF
 b=$(tally) && run wa dirty <<S && is "False 1 MEMORY_QUARANTINED" "$(told < $G/dirty.out)" && is "0 1 0 0" "$(grown "$b")" && is "quarantined 1 - -" "$(fact w-dirty)" &&
 own && python3 /workspace/mcp.py memory.write '{"scope":"$PS","title":"w-dirty","body":"a tainted task wrote this"}'
 S
-  is "$PS a tainted task wrote this" "$(mq 'select scope, body from facts where title = ?' w-dirty)" && t=$(cat $G/dirty.task) && is "1 0" "$(taint task:$t) $(used $t)"
+  is "$PS a tainted task wrote this" "$(mq 'select scope, body from facts where title = ? order by n desc limit 1' w-dirty)" && t=$(cat $G/dirty.task) && is "1 0" "$(taint task:$t) $(used $t)"
 EOF
   vcheck "write C-G8.2: a tainted task's note to its own agent is active and bound, and the answer has no denial: one active fact more, which is bound to W at its epoch, and nothing else" <<'EOF'
 b=$(tally) && run wa own <<'S' && is "False 1 active True" "$(told < $G/own.out)" && is "1 0 0 0" "$(grown "$b")" && is "active 1 $W $(epoch "$W")" "$(fact w-own)"
@@ -536,7 +539,7 @@ curl -ksS -o /dev/null https://cn.gate.test/ && call memory.write '{"scope":"age
 S
 EOF
   vcheck "exports ROW13-4: the instructions of xa's next task, for Claude Code and for the other CLIs, have the word of the standing text and not that of the note, which this task can read" <<'EOF'
-instructed xa agent/xa && is "2 0" "$(grep -cF "$Y" $G/files) $(grep -cF "$X" $G/files)" && grep -qx '@/opt/agentbox/exports/INSTRUCTIONS.md' $G/files && grep -F "$X" $G/look.last
+instructed xa agent/xa && is "INSTRUCTIONS.md AGENTS.md " "$(holding "$Y")" && is "CLAUDE.md " "$(holding @/opt/agentbox/exports/INSTRUCTIONS.md)" && is "" "$(holding "$X")" && grep -F "$X" $G/look.last
 EOF
   vcheck "exports: a tainted task of xa writes a fact with the same word for a project, which waits" <<'EOF'
 run xa share <<S && last share && is MEMORY_QUARANTINED "$(said < $G/share.last)" && is "quarantined 1 - -" "$(fact x-site)"
@@ -545,7 +548,7 @@ S
 EOF
   signs "exports: a person's release of it is signed" 'memory review --id "$(factof x-site)" --release'
   vcheck "exports ROW13-4: now a task of each agent can read the fact, and the instructions of neither have its word" <<'EOF'
-for a in xa xb; do instructed $a "$PS" && is "2 0" "$(grep -cF "$Y" $G/files) $(grep -cF "$X" $G/files)" && grep -F "$X" $G/look.last || exit 1; done
+for a in xa xb; do instructed $a "$PS" && is "INSTRUCTIONS.md AGENTS.md " "$(holding "$Y")" && is "" "$(holding "$X")" && grep -F "$X" $G/look.last || exit 1; done
 EOF
   vcheck "exports: the standing text is gone again" <<'EOF'
 $B procedural set --file /dev/null

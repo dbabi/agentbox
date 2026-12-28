@@ -109,6 +109,8 @@ adm() {
   return $rc
 }
 waiting() { grep -o 'pnd_[0-9A-Z]\{26\}' $G/adm.out | head -n 1; }
+# removed AGENT...: agentbox agent list has each of them, and none is active
+removed() { $B agent list > $G/agents && for a; do is "\"name\":\"$a\",\"active\":false" "$(grep -o "\"name\":\"$a\",\"active\":[a-z]*" $G/agents | sort -u)" || return 1; done; }
 # notes: the part of the review's page about the bound facts, with its heading
 notes() { awk '/^(== |-+$)/ {on = /^== facts bound to this epoch: /} on' $RV; }
 # hush: from here on the alerts wait in rootd's queue: ntfy is stopped, and so is the health check, which would report that. loud: both run
@@ -191,13 +193,14 @@ PY
 }
 
 # instructed AGENT SCOPE: a new task of AGENT prints what a CLI reads as its instructions, each of the three files after a line "its file NAME",
-# into $G/files. Then it reads SCOPE with raise: true, and the answer is in $G/look.last
+# into $G/files. Then it reads SCOPE with raise: true, and the answer is in $G/look.last. holding TEXT: the ones of the three that have TEXT in a line
 instructed() {
   run "$1" look <<S && sed '/^its read$/,$d' $G/look.out > $G/files && cat $G/files && last look && is "INSTRUCTIONS.md CLAUDE.md AGENTS.md " "$(sed -n 's/^its file //p' $G/files | tr '\n' ' ')"
 cd /opt/agentbox/exports && for f in INSTRUCTIONS.md CLAUDE.md AGENTS.md; do echo "its file \$f"; cat \$f; echo; done; echo "its read"
 call memory.read '{"scope":"$2","raise":true}'
 S
 }
+holding() { awk -v text="$1" '/^its file / {name = $3} index($0, text) {print name}' $G/files | tr '\n' ' '; }
 # opnames TASK: the name in each INTENT of TASK and of its start snapshot, in order. world M: what the calls of a package
 # could change: the files of the app with the number M, what GitHub's stand-in holds and how many posts it took, and the hosts that tasks may reach
 opnames() {
