@@ -81,8 +81,8 @@ type diff struct {
 	high, routine []depreport.Item
 	said          map[id]bool        // the packages with an item, or with an entry that they are gone
 	moved         map[string]bool    // the directories where a pin of go's changed
-	hashes        map[[2]string]bool // such a directory, and a module with another hash that an item is for
-	inVendor      map[[2]string]bool // the same of the code in the vendor/ there, also if it has no hash any more
+	hashes        map[[2]string]bool // a go.sum of S and a module in it that has an item for its hash
+	inVendor      map[[2]string]bool // the directory of a vendor/ and a module in it that has one, also for no hash
 
 	goes map[[2]string]string // the Go version of each module that was compared with its zip, by the directory and its "path version"
 }
