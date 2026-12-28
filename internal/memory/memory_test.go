@@ -383,6 +383,7 @@ func TestPlans(t *testing.T) {
 		{"a count of an epoch's facts", `SELECT count(*) FROM facts WHERE ` + ofEpoch, "facts_ws (ws_subject=? AND ws_epoch=?)"},
 		{"the end of an epoch", `SELECT n FROM facts WHERE ` + over, "facts_ws (ws_subject=? AND ws_epoch<?)"},
 		{"the notes of an epoch", epochNotes, "facts_ws (ws_subject=? AND ws_epoch=?)"},
+		{"the facts of an import beside them", epochImports, "facts_ws (ws_subject=? AND ws_epoch=?)"},
 	} {
 		if got := plan(c.query); len(got) != 1 || !strings.HasPrefix(got[0], "SEARCH facts USING ") || !strings.HasSuffix(got[0], c.index) {
 			t.Errorf("%s: %q", c.name, got)

@@ -687,6 +687,43 @@ func TestDigestDue(t *testing.T) {
 	}
 }
 
+// #963, #117: the facts that an import bound to a tainted workspace are none of its notes: no tainted task wrote them, and there can be
+// thousands. The review and the status give their number, the review says what the clear does to them, and no digest is about them.
+func TestNotesOfImport(t *testing.T) {
+	x := newFactRig(t)
+	set, _ := x.ledger(t, x.clocked())
+	set("claude#1", 7, 0)
+	set("codex#2", 0, 0)
+	for range 2 {
+		f := x.put(t, boundTo("claude#1", 7))
+		must(t, x.mem.Write(context.Background(), func(tx *sql.Tx) error {
+			_, err := tx.Exec(`UPDATE facts SET meta = json_set(meta, '$.imported', json('true')) WHERE id = ?`, f.ID) // as memory.Import does
+			return err
+		}))
+	}
+	const last = "the clear ends those of the import too, and each of them then waits for you; to list them: agentbox memory review --all --agent claude\n"
+	var note memory.Fact
+	for n, line := range []string{"", "a note"} {
+		var digest []string
+		if line != "" {
+			note = x.put(t, boundTo("claude#1", 7))
+			line, digest = noteLine(note), []string{digested("claude", 1, note)}
+		}
+		var p reviewed
+		x.s.notesPart(&p, Account{UID: accounts.UIDBase + 1, Name: "claude"}, 7)
+		if got, want := p.noted+"\n"+strings.Join(p.notes, ""), fmt.Sprintf(": %d, and 2 that came with an import\n", n)+line+last; got != want {
+			t.Errorf("the part of the page: %q\nwant %q", got, want)
+		}
+		if got, want := x.noted()["claude"], fmt.Sprintf("%d of 50 facts bound at epoch 7, 0 minutes old; 2 more came with an import", n); got != want {
+			t.Errorf("status: %q\nwant %q", got, want)
+		}
+		if got := x.ticks(t, x.s); !slices.Equal(got, digest) {
+			t.Errorf("the digest: %q\nwant %q", got, digest)
+		}
+		x.s.db.Exec(`DELETE FROM memory_digest`)
+	}
+}
+
 // #963: a digest and its mark are in the database together or not at all, and the queue is told of one that is. A tick that comes while one
 // before it still waits for agentboxd does nothing.
 func TestDigestOnce(t *testing.T) {
@@ -764,6 +801,7 @@ func TestNotesBadAnswers(t *testing.T) {
 			"a title of 201 bytes": in("facts", "titleLen", 201.0), "a state that isn't one": in("facts", "state", forged), "a state that no note of an epoch has": in("facts", "state", "quarantined"),
 			"an id of another kind": in("facts", "id", "task_01JD000000000000000000000Z"), "an id with more": in("facts", "id", note.ID+"\n"+forged), "a time that isn't one": in("facts", "createdAt", forged),
 			"one more member of a fact": in("facts", "title", forged), "one member less": out("facts", "state"), "one more member": top("label", forged), "no list": top("facts", nil), "another list": top("facts", map[string]any{}),
+			"an import that is a text": top("imported", forged), "an import below 0": top("imported", -1.0), "20001 of an import": top("imported", 20001.0),
 			"a row that is none": top("facts", []any{forged}), "1001 facts": repeat(1001), "a refusal": top("ok", false), "no word": top("ok", forged), "nothing": func(rep map[string]any) { clear(rep) },
 		},
 		"memory.digest": {

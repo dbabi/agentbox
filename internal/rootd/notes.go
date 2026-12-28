@@ -34,7 +34,8 @@ const (
 // noteCalls are the calls, each with what its answer has beside ok.
 var noteCalls = map[string][]factMember{
 	"memory.bound": {{"facts", listOf(1000, []factMember{{"id", ops.KindFact.Valid}, {"bodySha256", ops.KindDigest.Valid}, {"bodyLen", upTo(ops.MaxBody)},
-		{"titleSha256", ops.KindDigest.Valid}, {"titleLen", upTo(ops.MaxTitle)}, {"state", texts("active|forgotten")}, {"createdAt", ops.KindTime.Valid}})}},
+		{"titleSha256", ops.KindDigest.Valid}, {"titleLen", upTo(ops.MaxTitle)}, {"state", texts("active|forgotten")}, {"createdAt", ops.KindTime.Valid}})},
+		{"imported?", upTo(20_000)}},
 	"memory.digest": {{"count", upTo(20_000)}, {"facts", listOf(20, []factMember{{"hash", texts("[0-9a-f]{8}")}, {"len", upTo(ops.MaxBody)}})}, {"last?", ops.KindFact.Valid}},
 	"memory.counts": {{"authors", func(v any) bool {
 		authors, ok := v.(map[string]any)
@@ -87,17 +88,18 @@ func (s *server) askNotes(call string, req map[string]any, by time.Time) (map[st
 	return rep, nil
 }
 
-// notesAt are the notes that count for epoch of the workspace of agent name, number n, the newest first.
-func (s *server) notesAt(name string, n int, epoch int64, by time.Time) (notes []memory.Note, err error) {
+// notesAt are the notes that count for epoch of the workspace of agent name, number n, the newest first. imports is how many facts
+// are bound to it beside them because they came with an import: no tainted task wrote those, and there can be thousands (#117).
+func (s *server) notesAt(name string, n int, epoch int64, by time.Time) (notes []memory.Note, imports int64, err error) {
 	rep, err := s.askNotes("memory.bound", map[string]any{"agent": name, "n": n, "epoch": epoch}, by)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	b, err := json.Marshal(rep["facts"])
 	if err == nil {
 		err = json.Unmarshal(b, &notes)
 	}
-	return notes, err
+	return notes, num(rep, "imported"), err
 }
 
 // NotesPart is the part of a workspace's review that lists its notes, one on each line. The CLI counts these for its last lines.
@@ -107,7 +109,7 @@ const NotesPart = "facts bound to this epoch"
 // goes on: the clear ends them all the same.
 func (s *server) notesPart(page *reviewed, acct Account, epoch int64) {
 	page.noted, page.notes = ": "+noAgentboxd, []string{""} // the heading shows by itself too
-	notes, err := s.notesAt(acct.Name, int(acct.UID)-accounts.UIDBase, epoch, time.Now().Add(notesWait))
+	notes, imports, err := s.notesAt(acct.Name, int(acct.UID)-accounts.UIDBase, epoch, time.Now().Add(notesWait))
 	if err != nil {
 		log.Printf("taint.review of %s: %v", acct.Name, err)
 		return
@@ -115,6 +117,10 @@ func (s *server) notesPart(page *reviewed, acct Account, epoch int64) {
 	page.noted = fmt.Sprintf(": %d", len(notes))
 	for _, n := range notes {
 		page.notes = append(page.notes, n.String()+"\n")
+	}
+	if imports > 0 {
+		page.noted += fmt.Sprintf(", and %d that came with an import", imports)
+		page.notes = append(page.notes, "the clear ends those of the import too, and each of them then waits for you; to list them: agentbox memory review --all --agent "+acct.Name+"\n")
 	}
 }
 
@@ -125,13 +131,17 @@ func (s *server) boundOf(r agentRow, b budgets.Budgets, by time.Time) (line stri
 	case "clean":
 		return "", nil, true
 	case "tainted":
-		notes, err := s.notesAt(r.Name, r.N, *r.Taint.Epoch, by)
+		notes, imports, err := s.notesAt(r.Name, r.N, *r.Taint.Epoch, by)
 		if err != nil {
 			log.Printf("the notes of %s: %v", r.Name, err)
 			return noAgentboxd, nil, false
 		}
-		return fmt.Sprintf("%d of %d facts bound at epoch %d, %s old", len(notes), b.Get("memory.bound_max_per_epoch"), *r.Taint.Epoch,
-			age(s.clock().Sub(time.UnixMilli(r.Taint.Since)))), notes, true
+		line = fmt.Sprintf("%d of %d facts bound at epoch %d, %s old", len(notes), b.Get("memory.bound_max_per_epoch"), *r.Taint.Epoch,
+			age(s.clock().Sub(time.UnixMilli(r.Taint.Since))))
+		if imports > 0 {
+			line += fmt.Sprintf("; %d more came with an import", imports)
+		}
+		return line, notes, true
 	}
 	return noAuditd, nil, false
 }

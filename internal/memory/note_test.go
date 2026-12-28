@@ -37,13 +37,24 @@ func at(t time.Time) func(*Fact) {
 	}
 }
 
+// byImport marks f as Import does.
+func byImport(t *testing.T, s *Store, f Fact) {
+	t.Helper()
+	if err := exec(t, s, `UPDATE facts SET meta = json_set(meta, '$.imported', json('true')) WHERE id = ?`, f.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // #963 (B-G6.1): the notes of an epoch are the facts that count for it, active or forgotten, also once they have expired. The
 // newest comes first, whatever its times say. Those of an older epoch, of another workspace, in quarantine or without a
-// binding aren't among them.
+// binding aren't among them, nor are those that came with an import: of these the active ones are counted.
 func TestNotes(t *testing.T) {
 	s := open(t)
-	if got, err := s.Notes(ws, 7); err != nil || len(got) != 0 {
-		t.Errorf("an empty file: %+v, %v", got, err)
+	if got, imports, err := s.Notes(ws, 7); err != nil || len(got) != 0 || imports != 0 {
+		t.Errorf("an empty file: %+v, %d, %v", got, imports, err)
+	}
+	for _, set := range [][]func(*Fact){{bound(7)}, {bound(7), forgotten}, {bound(7), quarantined}, {bound(6)}, {bound(7), elsewhereBound}, {}, {bound(7)}} {
+		byImport(t, s, put(t, s, a(append(set, says("of an import", "b"))...)))
 	}
 	put(t, s, a(says("older epoch", "b"), bound(6)))
 	first := put(t, s, a(says("t", "b"), bound(7)))
@@ -52,9 +63,9 @@ func TestNotes(t *testing.T) {
 	put(t, s, a(says("ended", "b"), bound(7), quarantined))
 	put(t, s, a(says("no binding", "b")))
 	third := put(t, s, a(says("", ""), bound(7), until(t0)))
-	got, err := s.Notes(ws, 7)
-	if want := notesOf(third, second, first); err != nil || !slices.Equal(got, want) {
-		t.Errorf("%+v, %v\nwant %+v", got, err, want)
+	got, imports, err := s.Notes(ws, 7)
+	if want := notesOf(third, second, first); err != nil || !slices.Equal(got, want) || imports != 2 {
+		t.Errorf("%+v, %d of an import, %v\nwant %+v and 2", got, imports, err, want)
 	}
 	// two hashes that anybody can look up, so that this test doesn't only compare one computation with another
 	if n := got[2]; n.BodySHA256 != "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d" || n.TitleSHA256 != "e3b98a4da31a127d4bde6e43033f66ba274cab0eb7eb1c70ec41402bf6273dd8" {
@@ -66,7 +77,8 @@ func TestNotes(t *testing.T) {
 }
 
 // #963 (B-G9): the new notes of a workspace are those that were stored after a fact, in every state and of every epoch, but for
-// those that a person has released. All are counted, and the newest 20 named. Without a fact all are new.
+// those that a person has released or that came with an import. All are counted, and the newest 20 named. Without a fact all are
+// new.
 func TestNewNotes(t *testing.T) {
 	s := open(t)
 	is := func(what, after string, n int64, want ...Fact) {
@@ -95,6 +107,8 @@ func TestNewNotes(t *testing.T) {
 	}
 	is("a released one doesn't count", two.ID, 1, three)
 	is("after one that was released since", four.ID, 0)
+	byImport(t, s, put(t, s, a(says("of an import", "b"), bound(3))))
+	is("one that came with an import", two.ID, 1, three)
 	var many []Fact
 	for i := range 25 {
 		many = append(many, put(t, s, a(says("t", strings.Repeat("x", i)), bound(3))))
@@ -146,5 +160,11 @@ func TestCountsEnd(t *testing.T) {
 	}
 	if n, newest, err := s.NewNotes(ws, ""); err != nil || n != maxCount || len(newest) != 20 {
 		t.Errorf("%d notes are new: %d, %d named, %v", more, n, len(newest), err)
+	}
+	if err := exec(t, s, `UPDATE facts SET state = 'active', meta = '{"imported":true}'`); err != nil {
+		t.Fatal(err)
+	}
+	if all, imports, err := s.Notes(ws, 1); err != nil || len(all) != 0 || imports != maxCount {
+		t.Errorf("%d facts came with an import: %d, and %d notes, %v", more, imports, len(all), err)
 	}
 }

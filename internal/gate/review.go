@@ -145,12 +145,17 @@ func (s *Server) listFacts(agent string, r factReq, now time.Time) (map[string]a
 	return rep, errors.Join(err, bad)
 }
 
-// notes is memory.bound, the notes of one epoch of workspace, and memory.digest, how many are new since a fact and the newest of
-// them (#963). Neither is an operation of the agent, so neither ends an epoch's notes: rootd has asked auditd by itself.
+// notes is memory.bound, the notes of one epoch of workspace and how many facts of an import are bound to it beside them (#117),
+// and memory.digest, how many notes are new since a fact and the newest of them (#963). Neither is an operation of the agent, so
+// neither ends an epoch's notes: rootd has asked auditd by itself.
 func (s *Server) notes(call, workspace string, r factReq) (map[string]any, error) {
 	if call == "memory.bound" {
-		all, err := s.memory.Notes(workspace, r.Epoch)
-		return map[string]any{"ok": true, "facts": all}, err
+		all, imports, err := s.memory.Notes(workspace, r.Epoch)
+		rep := map[string]any{"ok": true, "facts": all}
+		if imports > 0 {
+			rep["imported"] = imports
+		}
+		return rep, err
 	}
 	n, newest, err := s.memory.NewNotes(workspace, r.After)
 	facts := []map[string]any{}

@@ -158,38 +158,53 @@ func (n Note) String() string {
 	return fmt.Sprintf("%s %s body %s %d bytes title %s %d bytes", n.ID, n.State, n.BodySHA256, n.BodyLen, n.TitleSHA256, n.TitleLen)
 }
 
-const epochNotes = `SELECT 0, id, title, body, state, created_at FROM facts WHERE ` + ofEpoch + ` ORDER BY n DESC`
-
-// Notes are the facts that count for epoch of workspace (Used), the newest first.
-func (s *Store) Notes(workspace string, epoch int64) ([]Note, error) {
-	_, all, err := s.noted(epochNotes, sql.Named("ws", workspace), sql.Named("epoch", epoch))
-	return all, err
-}
-
 // maxCount is the highest number of facts that an answer to rootd gives, and the most that memory.agent_max_rows can be.
 const maxCount = 20_000
 
+const (
+	epochNotes   = `SELECT 0, id, title, body, state, created_at FROM facts WHERE ` + ofEpoch + ` ORDER BY n DESC`
+	epochImports = `SELECT min(count(*), :most) FROM facts WHERE ws_subject = :ws AND ws_epoch = :epoch AND state = 'active' AND ` + imported
+)
+
+// Notes are the facts that count for epoch of workspace (Used), the newest first. imports is how many active ones are bound to it
+// beside them, because they came with an import (Import).
+func (s *Store) Notes(workspace string, epoch int64) (all []Note, imports int64, err error) {
+	db, done, err := s.use()
+	if err != nil {
+		return nil, 0, err
+	}
+	defer done()
+	ws, at := sql.Named("ws", workspace), sql.Named("epoch", epoch)
+	if err := db.Read().QueryRow(epochImports, ws, at, sql.Named("most", maxCount)).Scan(&imports); err != nil {
+		return nil, 0, err
+	}
+	_, all, err = noted(db, epochNotes, ws, at)
+	return all, imports, err
+}
+
 // since is the condition of a fact with a binding to a workspace that was stored after the fact :after. If that one is gone, the
 // times in the ids say it, to the millisecond: an id is made as its fact is stored, and created_at is from before that.
-const since = `ws_subject = :ws AND ws_epoch IS NOT NULL AND CASE WHEN EXISTS(SELECT 1 FROM facts WHERE id = :after)
+const since = `ws_subject = :ws AND ws_epoch IS NOT NULL AND NOT (` + imported + `)
+	AND CASE WHEN EXISTS(SELECT 1 FROM facts WHERE id = :after)
 	THEN n > (SELECT n FROM facts WHERE id = :after) ELSE substr(id, 1, 15) >= substr(:after, 1, 15) END`
 
 const newNotes = `SELECT (SELECT min(count(*), :most) FROM facts WHERE ` + since + `), id, title, body, state, created_at FROM facts
 	WHERE n IN (SELECT n FROM facts WHERE ` + since + ` ORDER BY n DESC LIMIT 20) ORDER BY n DESC`
 
 // NewNotes counts the notes of workspace that were stored after the fact after, or all if that is empty: in every state and of
-// every epoch, but without those that a person has released. newest are the last 20 of them, the newest first.
+// every epoch, but without those that a person has released, and without the facts that Import has marked. newest are the last 20
+// of them, the newest first.
 func (s *Store) NewNotes(workspace, after string) (n int64, newest []Note, err error) {
-	return s.noted(newNotes, sql.Named("ws", workspace), sql.Named("after", after), sql.Named("most", maxCount))
-}
-
-// noted are the rows of query: a number that all have, and what a Note is made of.
-func (s *Store) noted(query string, args ...any) (n int64, all []Note, err error) {
 	db, done, err := s.use()
 	if err != nil {
 		return 0, nil, err
 	}
 	defer done()
+	return noted(db, newNotes, sql.Named("ws", workspace), sql.Named("after", after), sql.Named("most", maxCount))
+}
+
+// noted are the rows of query: a number that all have, and what a Note is made of.
+func noted(db *bus.DB, query string, args ...any) (n int64, all []Note, err error) {
 	rows, err := db.Read().Query(query, args...)
 	if err != nil {
 		return 0, nil, err

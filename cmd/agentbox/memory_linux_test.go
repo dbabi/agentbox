@@ -54,4 +54,20 @@ func TestMemoryOnTerminal(t *testing.T) {
 	if out := show(rows, "memory review"); strings.Contains(out, stop) || strings.Count(out, "\n") <= 2*rows || !strings.HasSuffix(out, "\n30 facts wait: agentbox memory review --id FACT\n") {
 		t.Errorf("the list:\n%s", out)
 	}
+
+	// #963: in --bound --text a q goes to the next note and not to the end, so a long one hides no other. The end names those left early.
+	note := func(n int, title string) memory.Fact {
+		return noteOf(n, boundTo, says(title, body), func(f *memory.Fact) { f.State = memory.Active })
+	}
+	factBox(t, none, note(1, "kestrel"), note(2, "merlin"), note(3, "osprey"))
+	out := show(rows, "memory review --bound --agent claude --text", "q\n", "\n", "q\n")
+	if n := strings.Count(out, `"last"`); n != 1 || !strings.HasSuffix(out, "\nleft before the end: "+noteOf(3).ID+", "+noteOf(2).ID+"\nto hide one:  agentbox memory review --id FACT --reject\n"+
+		"to keep a note for good, put it into the standing text of all agents: agentbox procedural show, then set\n") {
+		t.Errorf("after a q in two of three notes, %d show to their end:\n%s", n, out)
+	}
+	for _, title := range []string{"kestrel", "merlin", "osprey"} {
+		if !strings.Contains(out, `"`+title+`"`) {
+			t.Errorf("%s doesn't show:\n%s", title, out)
+		}
+	}
 }
