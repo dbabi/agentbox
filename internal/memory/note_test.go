@@ -53,7 +53,8 @@ func TestNotes(t *testing.T) {
 	if got, imports, err := s.Notes(ws, 7, t0); err != nil || len(got) != 0 || imports != 0 {
 		t.Errorf("an empty file: %+v, %d, %v", got, imports, err)
 	}
-	for _, set := range [][]func(*Fact){{bound(7)}, {bound(7), forgotten}, {bound(7), quarantined}, {bound(6)}, {bound(7), elsewhereBound}, {}, {bound(7), until(t0)}, {bound(7), until(t0.Add(time.Millisecond))}} {
+	for _, set := range [][]func(*Fact){{bound(7)}, {bound(7), forgotten}, {bound(7), quarantined}, {bound(6)}, {bound(7), elsewhereBound}, {},
+		{bound(7), until(t0)}, {bound(7), until(t0.Add(time.Millisecond))}, {bound(7), until(t0.Add(time.Hour))}} {
 		byImport(t, s, put(t, s, a(append(set, says("of an import", "b"))...)))
 	}
 	put(t, s, a(says("older epoch", "b"), bound(6)))
@@ -64,8 +65,8 @@ func TestNotes(t *testing.T) {
 	put(t, s, a(says("no binding", "b")))
 	third := put(t, s, a(says("", ""), bound(7), until(t0)))
 	got, imports, err := s.Notes(ws, 7, t0)
-	if want := notesOf(third, second, first); err != nil || !slices.Equal(got, want) || imports != 2 {
-		t.Errorf("%+v, %d of an import, %v\nwant %+v and 2", got, imports, err, want)
+	if want := notesOf(third, second, first); err != nil || !slices.Equal(got, want) || imports != 3 {
+		t.Errorf("%+v, %d of an import, %v\nwant %+v and 3", got, imports, err, want)
 	}
 	// two hashes that anybody can look up, so that this test doesn't only compare one computation with another
 	if n := got[2]; n.BodySHA256 != "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d" || n.TitleSHA256 != "e3b98a4da31a127d4bde6e43033f66ba274cab0eb7eb1c70ec41402bf6273dd8" {

@@ -1140,13 +1140,13 @@ func (s *server) admin(r request, p peer) reply {
 		// removed agents that aren't cleaned up after yet (#1014)
 		rep := reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}, "onfailure": s.onfailureStatus(),
 			"os": s.osStatus(), "kernel": s.kernelStatus(), "image": s.imageStatus(), "clis": s.cliStatus(), "model": s.modelStatus()}
-		rows, err := s.activeRows("")
+		rows, removed, err := s.activeRows("")
 		by := time.Now().Add(notesWait) // for all that agentboxd is asked here, decide's speed first
 		rep["decide"] = s.decideStatus()
 		if t := s.taintStatus(rows, err); t != nil {
 			rep["taint"] = t
 		}
-		if m := s.memoryStatus(rows, err, by); len(m) > 0 {
+		if m := s.memoryStatus(rows, removed, err, by); len(m) > 0 {
 			rep["memory"] = m
 		}
 		if c := s.cleanupStatus(); c != nil {

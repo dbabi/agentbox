@@ -83,8 +83,8 @@ func (x *factRig) ledger(t *testing.T, clk *fakeClock) (set func(agent string, e
 
 // noted is agentbox status's section memory.
 func (x *factRig) noted() map[string]string {
-	rows, err := x.s.activeRows("")
-	return x.s.memoryStatus(rows, err, time.Now().Add(notesWait))
+	rows, removed, err := x.s.activeRows("")
+	return x.s.memoryStatus(rows, removed, err, time.Now().Add(notesWait))
 }
 
 // #963, B-G6.1 and rootd's half of B-G6.2: the review of a workspace lists each note that its clear ends, the newest first and also one
@@ -383,10 +383,11 @@ func TestMemoryStatusNear(t *testing.T) {
 var boxWait = notesWait
 
 // #963: agentboxd, auditd or both take rootd's connection and never answer. agentbox status then says unknown of what that one knows, asks
-// it nothing more, and has all its other sections. Its waits, one for each of the two, end before the CLI's, which gives up after 10 seconds.
+// it nothing more, and has all its other sections. Each of the two has 3 seconds, and the CLI gives up after 10. agentboxd's are for two
+// questions: decide's speed, which gives up after 2 seconds, and how many facts there are, if any time is left then.
 func TestStatusSilent(t *testing.T) {
-	if all := subjectsWait + boxWait; all > 9*time.Second {
-		t.Errorf("agentbox status can wait %v for two daemons", all)
+	if subjectsWait > 3*time.Second || boxWait > 3*time.Second {
+		t.Errorf("agentbox status can wait %v for auditd and %v for agentboxd", subjectsWait, boxWait)
 	}
 	x := newFactRig(t)
 	set, _ := x.ledger(t, x.clocked())
@@ -407,18 +408,20 @@ func TestStatusSilent(t *testing.T) {
 	noFacts := strings.ReplaceAll(noTaint, "auditd", "agentboxd")
 	for _, c := range []struct {
 		name          string
-		gate, auditd  bool // who hangs
+		gate          time.Duration // agentboxd hangs, and has this time. 0: it answers
+		most          int           // how many questions it gets
+		auditd        bool          // auditd hangs
 		taint, memory string
 	}{
-		{"agentboxd", true, false, jsonOf(good["taint"]), noFacts},
-		{"auditd", false, true, noTaint, noTaint},
-		{"both", true, true, noTaint, noFacts},
+		{"agentboxd", boxWait, 2, false, jsonOf(good["taint"]), noFacts},
+		{"auditd", 0, 0, true, noTaint, noTaint},
+		{"both", 100 * time.Millisecond, 1, true, noTaint, noFacts},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var gate, audit func() int
 			x.s.cfg.AuditSocket, x.s.tasks.cfg.Svc = auditd, x.svc
-			if c.gate {
-				lower(t, &notesWait, 100*time.Millisecond)
+			if c.gate > 0 {
+				lower(t, &notesWait, c.gate)
 				lower(t, &svcDir, sockDir(t))
 				gate, x.s.tasks.cfg.Svc = silent(t, filepath.Join(svcDir, "svc-gate.sock")), svcCall
 			}
@@ -427,7 +430,11 @@ func TestStatusSilent(t *testing.T) {
 				x.s.cfg.AuditSocket = auditSock(t)
 				audit = silent(t, x.s.cfg.AuditSocket)
 			}
+			began := time.Now()
 			rep := x.s.admin(request{Op: "status"}, peer{})
+			if took := time.Since(began); took < c.gate {
+				t.Errorf("rootd gave up on agentboxd after %v", took)
+			}
 			if got := jsonOf(rep["taint"]); got != c.taint {
 				t.Errorf("taint: %s", got)
 			}
@@ -439,7 +446,7 @@ func TestStatusSilent(t *testing.T) {
 					t.Errorf("no section %s", section)
 				}
 			}
-			if gate != nil && gate() > 1 { // decide's speed, and with that its time is over
+			if gate != nil && gate() > c.most {
 				t.Errorf("agentboxd got %d questions", gate())
 			}
 			if audit != nil && audit() > 1 { // for both sections

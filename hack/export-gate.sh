@@ -343,7 +343,7 @@ EOF
   hcheck "  ... the laptop signs the clears, and all of that is clean" cleans "$RC" "$RD" "$RM" "$RL" "$W"
   vcheck "  ... agentbox says that no fact is bound to ia's workspace any more (#963)" <<'EOF'
 $B memory review --bound --agent ia > $G/notes && $B status > $G/status; r=$?; cat $G/notes $G/status
-[ $r = 0 ] && grep -qx 'ia: clean, so no fact is bound' $G/notes && grep -qx '  ia: clean' $G/status && ! sed -n '/^memory$/,/^[^ ]/p' $G/status | grep -E 'bound|unknown|error'
+[ $r = 0 ] && grep -qx 'ia: clean, so no fact is bound' $G/notes && grep -qx '  ia: clean' $G/status && ! sed -n '/^memory$/,/^[^ ]/p' $G/status | grep -E '^  (ia: .*(bound|unknown)|error:)'
 EOF
   vcheck "  ... a new task goes on from that branch in a container, pushes, and stays clean" <<'EOF'
 run ia after <<'S' && [ "$(taint "task:$(cat $G/after.task)") $(taint ref:ia/app:refs/heads/agent/ia/more) $(taint "$(wsub ia)")" = "0 0 0" ]

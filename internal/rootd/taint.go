@@ -90,14 +90,25 @@ func (s *server) agentRows(agents []accounts.Agent) []agentRow {
 // clearEvery is how long an agent stays tainted before agentbox status asks for a clear (#959).
 const clearEvery = 7 * 24 * time.Hour
 
-// activeRows are the rows of the active agents, or with a name that agent's alone. With none it asks auditd nothing.
-func (s *server) activeRows(name string) ([]agentRow, error) {
+// activeRows are the rows of the active agents, or with a name that agent's alone. With none it asks auditd nothing. removed are the
+// agents that were removed by then.
+func (s *server) activeRows(name string) (rows []agentRow, removed []accounts.Agent, err error) {
 	all, err := accounts.List(s.db)
-	all = slices.DeleteFunc(all, func(a accounts.Agent) bool { return !a.Active || name != "" && a.Name != name })
-	if err != nil || len(all) == 0 {
-		return nil, err
+	if err != nil {
+		return nil, nil, err
 	}
-	return s.agentRows(all), nil
+	var active []accounts.Agent
+	for _, a := range all {
+		if !a.Active {
+			removed = append(removed, a)
+		} else if name == "" || a.Name == name {
+			active = append(active, a)
+		}
+	}
+	if len(active) > 0 {
+		rows = s.agentRows(active)
+	}
+	return rows, removed, nil
 }
 
 // taintStatus is agentbox status's taint section (#951): a line for each active agent, or nil on a box with none. rows and err are
