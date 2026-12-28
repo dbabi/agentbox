@@ -33,6 +33,14 @@ type id struct {
 	file           bool
 }
 
+// at is where i is in a tree of files.
+func (i id) at() string {
+	if i.eco == "go" && !i.file {
+		return path.Join(i.dir, "vendor", i.name)
+	}
+	return i.dir
+}
+
 // verb is how a file changed.
 type verb int
 
@@ -68,6 +76,7 @@ type diff struct {
 
 	pkgs   map[id]*pkg
 	code   [2]map[id]int      // how many files a package has
+	there  map[string]bool    // where the base has a package, or a file of a tree that is in none, and each directory above
 	given  map[id]int         // how many of a package of the base are still there, and are another one's by a list of S
 	goDirs [2]map[string]bool // the directories below a vendor/ with a Go file
 	named  map[string]bool    // of those in S, the packages that its modules.txt names
@@ -97,7 +106,7 @@ var maxSource int64 = 1 << 30
 // agent, in blobs/. The report's own names of the two trees are empty.
 func Report(base, snapshot, cache string) (*depreport.Report, error) {
 	d := &diff{l: &wsfs.Limit{Ctx: context.Background(), Entries: wsfs.MaxEntries}, trees: [2]string{base, snapshot}, venvs: depreport.Venvs{},
-		pkgs: map[id]*pkg{}, code: [2]map[id]int{{}, {}}, given: map[id]int{}, goDirs: [2]map[string]bool{{}, {}}, named: map[string]bool{}, goCode: [2]map[id]bool{{}, {}}, locks: map[string]bool{},
+		pkgs: map[id]*pkg{}, code: [2]map[id]int{{}, {}}, there: map[string]bool{}, given: map[id]int{}, goDirs: [2]map[string]bool{{}, {}}, named: map[string]bool{}, goCode: [2]map[id]bool{{}, {}}, locks: map[string]bool{},
 		above: map[string]bool{}, direct: map[id]bool{}, source: maxSource, said: map[id]bool{}, moved: map[string]bool{}, hashes: map[[3]string]bool{}, inVendor: map[[2]string]bool{}, goes: map[[3]string]string{}}
 	if cache != "" {
 		d.zips.dir = path.Join(cache, "blobs")
@@ -164,14 +173,19 @@ func (d *diff) see(t int) func(wsfs.Entry) error {
 		}
 		p, tree, in := d.venvs.Of(d.roots[t], e.Rel, false, link)
 		if in {
-			i, _ := d.owner(t, p, tree, e.Rel, link, to)
+			i, dir := d.owner(t, p, tree, e.Rel, link, to)
 			if d.code[t][i]++; i.eco == "go" && strings.HasSuffix(e.Name, ".go") {
 				d.goDirs[t][path.Dir(e.Rel)] = true
 				// in S all with such a name is code, since go reads through a link. In the base only a file is: the first one in place of a link is new
 				d.goCode[t][i] = d.goCode[t][i] || t == 1 || e.Mode.IsRegular()
 			}
-			if t == 0 && d.passed(i, tree, e.Rel) {
-				d.given[i]++ // until differs finds that S doesn't have it
+			if t == 0 {
+				if d.passed(i, tree, e.Rel) {
+					d.given[i]++ // until differs finds that S doesn't have it
+				}
+				for at := dir.at(); !d.there[at]; at = path.Dir(at) {
+					d.there[at] = true
+				}
 			}
 		}
 		if t == 1 && (!in || p.Loose) && e.Mode.IsRegular() && strings.HasSuffix(e.Name, ".go") {

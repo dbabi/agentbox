@@ -317,7 +317,7 @@ func (d *diff) pack(g *pkg) error {
 	zip := false
 	if g.eco == "go" && !less && y != nil {
 		var err error
-		if zip, err = d.compare(g, path.Join(g.dir, "vendor", g.name), *y); err != nil {
+		if zip, err = d.compare(g, g.at(), *y); err != nil {
 			return err
 		}
 	}
@@ -353,7 +353,7 @@ func (d *diff) pack(g *pkg) error {
 		why = depreport.InstalledZip
 	}
 	switch {
-	case y == nil && had:
+	case y == nil && (had || d.there[g.at()]): // a file that no list names is no new package where the base has code, whoever owns that by a list
 		class, why = depreport.Drift, depreport.NoLockfile
 	case same && had:
 		class, why = depreport.Drift, depreport.SameVersion
@@ -398,7 +398,7 @@ func kept(base, now []pin) bool {
 // dropped is whether the Go package that the file at p was part of, one of the module g, is gone from S. A package can embed what lies
 // below its directory, so that is the nearest one in which the base has a Go file.
 func (d *diff) dropped(g *pkg, p string) bool {
-	module := path.Join(g.dir, "vendor", g.name)
+	module := g.at()
 	if p == module {
 		return false // a link in its place
 	}
