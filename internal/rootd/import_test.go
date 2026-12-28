@@ -656,8 +656,9 @@ func TestImportEnds(t *testing.T) {
 				}
 			}
 			ctx, stop := context.WithCancel(context.Background())
-			defer stop()
-			go r.s.settleLoop(ctx)
+			ended := make(chan struct{})
+			go func() { defer close(ended); r.s.settleLoop(ctx) }()
+			defer func() { stop(); <-ended }()
 			if !eventually(func() bool { return !exists(r.s.importDir()) && r.s.exporting.Load() == nil }) || r.box(t) != want {
 				t.Errorf("the box:\n%s\nwant\n%s", r.box(t), want)
 			}
