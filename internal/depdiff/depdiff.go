@@ -47,7 +47,7 @@ func (i id) in() string {
 	if i.eco == "go" && !i.file {
 		return path.Join(i.dir, "vendor")
 	}
-	if at := strings.LastIndex("/"+i.dir, "/node_modules/"); i.eco == "npm" && at >= 0 {
+	if at := strings.LastIndex("/"+i.dir, "/node_modules/"); at >= 0 {
 		return i.dir[:at+len("node_modules")]
 	}
 	return path.Dir(i.dir)
@@ -244,12 +244,16 @@ func (d *diff) owner(t int, p depreport.Package, tree, rel string, link bool, to
 		if !fs.ValidPath(at) {
 			break
 		}
-		if p, tree, in := d.venvs.Of(d.roots[t], at, false, true); in && p.Eco == "npm" {
-			if i, ok := d.listed(t, p.Eco, tree, at); ok {
-				return i, dir
+		if p, its, in := d.venvs.Of(d.roots[t], at, false, true); in && p.Eco == "npm" {
+			i, known := d.listed(t, p.Eco, its, at)
+			if !known && p.Dir != its {
+				// beside packages that a list names, a link is no part of one where no list names any, and nowhere of what a tool keeps: it is
+				// new code there
+				i = byDir(p, its, at)
+				known = !i.isTools() && (d.tracked[its] || !d.tracked[tree])
 			}
-			if p.Dir != tree {
-				return byDir(p, tree, at), dir
+			if known && i.eco == p.Eco { // no tool makes a link to a file of Python's
+				return i, dir
 			}
 		}
 	case p.Eco == "python" && strings.HasSuffix(rel, ".pyc"):
