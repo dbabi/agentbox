@@ -32,8 +32,8 @@ type depRig struct {
 	stopped      func(unit string) error // what a stop does to the script
 }
 
-// journal is what the code logs while the test runs, without the times.
-func journal(t *testing.T) *bytes.Buffer {
+// rootdLog is what the code logs while the test runs, without the times.
+func rootdLog(t *testing.T) *bytes.Buffer {
 	says, flags := &bytes.Buffer{}, log.Flags()
 	log.SetOutput(says)
 	log.SetFlags(0)
@@ -135,7 +135,7 @@ func TestHistoryUnit(t *testing.T) {
 // #35: what the unit writes comes back as it is, up to 16 MiB. Else one word says why there is no report, and the journal what the unit
 // said, with nothing in it that a terminal acts on. A unit that is still there once its time is up is stopped by its name.
 func TestDepcheckUnit(t *testing.T) {
-	says := journal(t)
+	says := rootdLog(t)
 	r := newDepRig(t, "")
 	stop := "stop agentbox-depcheck@snap_2.service"
 	for _, c := range []struct {
@@ -185,7 +185,7 @@ func TestDepcheckUnit(t *testing.T) {
 // depMore and no longer, and a systemctl that hangs gets depStop once, not for each stop. The unit here is what the script leaves behind.
 // It says that it runs in a FIFO, which waits for the test.
 func TestDepcheckStopped(t *testing.T) {
-	says := journal(t)
+	says := rootdLog(t)
 	r := newDepRig(t, `sleep 1000 &
 echo $! > "$DIR/started"
 wait`)
@@ -268,7 +268,7 @@ func TestDepReport(t *testing.T) {
 	}
 	good := *depGood()
 	good.Base, good.Snapshot = "snap_1", "snap_2"
-	says := journal(t)
+	says := rootdLog(t)
 	of := func(change func(*depreport.Report)) string {
 		r := depGood()
 		change(r)
@@ -399,7 +399,7 @@ printf '{}'`)
 	}
 
 	// a rootd that starts stops what an earlier one left, whatever its name is
-	says := journal(t)
+	says := rootdLog(t)
 	for _, err := range []error{nil, errors.New("busy")} {
 		r.asked, r.stopped = nil, func(string) error { return err }
 		r.sweepDepchecks()
@@ -416,7 +416,7 @@ printf '{}'`)
 func TestDepcheckNoRoot(t *testing.T) {
 	r := newDepRig(t, "touch $DIR/ran")
 	must(t, os.WriteFile(filepath.Join(r.control, "depcheck-root"), nil, 0o600))
-	says := journal(t)
+	says := rootdLog(t)
 	if out, failed := r.depcheck(t.Context(), accounts.Agent{Name: "claude"}, "snap_2", "", "/s/snap_2"); out != nil || failed != "exit" {
 		t.Errorf("%q, %q", out, failed)
 	}
