@@ -101,7 +101,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	}
 	undo = func() { // nothing ran: no scan to wait for
 		undo = func() {}
-		s.tasks.dropLoose(acct, "agent.attach "+r.Name, loose...)
+		s.dropAttach(acct, loose...)
 		if err := attach.End(s.db, r.Name, block, nil); err != nil {
 			log.Printf("agent.attach %s: task block: %v", r.Name, err)
 		}
@@ -180,6 +180,15 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	}
 	if found.deps != "" {
 		args["ackDependencyChanges"] = found.deps
+	}
+	// on a nearly full disk a person frees space in the session, but none that a snapshot holds. So there this attach's own one goes before
+	// the session, unless it is to be the reviewed one. Else it goes after: a delete can raise the quota fence, which would freeze the session
+	low := s.lowDisk(acct)
+	if low && found.control == "" && found.deps == "" {
+		if s.dropAttach(acct, snap); s.fencedNow() {
+			deny(fenceReply("agent.attach"))
+			return
+		}
 	}
 	holder, ws := "session:"+id, accounts.WorkspaceSubject(r.Name, int(acct.UID))
 	was := s.taintOf([]string{ws})[ws] // nil if auditd doesn't say
@@ -282,6 +291,10 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		io.WriteString(c, "[agentbox] session sockets: "+escaped(m)+"; the session runs without it: its requests there get 503 BROKER_UNAVAILABLE\r\n")
 	}
 	io.WriteString(c, credentialLine(login, useLogin))
+	if low && (found.base != "" || found.control != "" || found.deps != "") {
+		io.WriteString(c, "[agentbox] "+r.Name+" has less than 1 GiB of disk left. The reviewed snapshot keeps the space of each file in it, also of one "+
+			"that you delete here. A clear frees it: agentbox taint review "+r.Name+"\r\n")
+	}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	out := make(chan struct{})
@@ -388,7 +401,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	}
 	result("executed", detail)
 	log.Printf("agent.attach %s: session %s ended (%v); %s", r.Name, id, runErr, status)
-	s.tasks.dropLoose(acct, "agent.attach "+r.Name, loose...) // not before the session: a delete can raise the quota fence, which would freeze it
+	s.dropAttach(acct, loose...)
 	// one line with both results, the last the admin reads: agentbox attach exits 0 only on AttachClean (#213)
 	c.Write([]byte("\r\n[agentbox] session ended; " + status + "; " + exit + AttachEnd(nonce)))
 	c.CloseWrite()

@@ -120,3 +120,33 @@ func TestAttachAsks(t *testing.T) {
 		t.Errorf("standard error: %q", b)
 	}
 }
+
+// #453: the question is for a human who sees the list and types the answer. With a pipe on either side the refusal is all there is.
+func TestAttachAsksNoPipe(t *testing.T) {
+	refusal, err := json.Marshal(map[string]any{"ok": false, "error": "high-risk changes", "dependencyDigest": "d1",
+		"report": depreport.Report{High: []depreport.Item{{Class: depreport.NewCode, Eco: "npm", Name: "left-pad", Version: "1.0.0", Why: depreport.Installed}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, side := range []string{"input", "output"} {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		defer w.Close()
+		io.WriteString(w, "1\n")
+		got := fakeAdminTalk(t, func(_ string, _ func() string, w io.Writer) { io.WriteString(w, string(refusal)+"\n") })
+		screen, err := onTerminal(t, 24, 100, func(tty *os.File) error {
+			in, out := r, tty
+			if side == "output" {
+				in, out = tty, w
+			}
+			_, _, _, err := openAttach(map[string]any{"op": "agent.attach", "name": "claude"}, nil, in, out)
+			return err
+		}, "1\n")
+		if err == nil || err.Error() != "attach: refused: high-risk changes" || screen != "" || len(got()) != 1 {
+			t.Errorf("a pipe as the %s: %v, %d requests, the terminal shows %q", side, err, len(got()), screen)
+		}
+	}
+}

@@ -59,6 +59,7 @@ func newAttachRig(t *testing.T) *attachRig {
 type attached struct {
 	attachAnswer
 	Code, Reason string
+	says         string // what comes after it
 }
 
 // attachAnswer is what agentbox attach reads of it.
@@ -94,8 +95,9 @@ func (r *attachRig) askOnly(t *testing.T, control, deps string) (a attached) {
 	b, err := io.ReadAll(cli)
 	cli.Close()
 	<-done
-	line, _, _ := bytes.Cut(b, []byte("\n"))
+	line, rest, _ := bytes.Cut(b, []byte("\n"))
 	must(t, err, json.Unmarshal(line, &a))
+	a.says = string(rest)
 	return a
 }
 
@@ -649,6 +651,70 @@ func TestAttachAfterClear(t *testing.T) {
 	if d := denialOf(t, "workspace.restore", args, r.opIn(task, "workspace.restore", args)); d.Code != "NOT_FOUND_OR_NOT_OWNED" {
 		t.Errorf("an agent's restore of the reviewed snapshot: %s", d.JSON())
 	}
+}
+
+// #453, #741: on a nearly full disk a person frees space in the session. So there an attach's own snapshot goes before the session, unless it
+// is to be the reviewed one, and rootd waits until Linux has given the space back. It waits before a refusal's answer too, which can say what
+// to delete. If the delete raises the quota fence, no session starts.
+func TestAttachLowDisk(t *testing.T) {
+	r := newAttachRig(t)
+	left, unread := uint64(lowRoom), error(nil)
+	r.s.bench.room = func(int) (uint64, error) { return left, unread }
+	bad := false
+	r.s.inconsistent = func() (bool, error) { return bad, nil }
+	var steps []string
+	r.s.freed = func() error { steps = append(steps, "freed"); return nil }
+	r.fb.before = func(call string) {
+		if id, ok := strings.CutPrefix(call, "delete "); ok {
+			if _, err := os.Lstat(filepath.Join(r.snaps, id)); err == nil {
+				steps = append(steps, "delete")
+			}
+		}
+	}
+	r.session = func() error {
+		_, dirs := r.kept(t)
+		steps = append(steps, fmt.Sprintf("session, %d snapshots", len(dirs)))
+		return nil
+	}
+	const line = "[agentbox] claude has less than 1 GiB of disk left. The reviewed snapshot keeps the space of each file in it, also of one that you delete here. " +
+		"A clear frees it: agentbox taint review claude\r\n"
+	is := func(what string, a attached, ok, told bool, want ...string) {
+		t.Helper()
+		if a.OK != ok || strings.Contains(a.says, line) != told || strings.Contains(a.says, "disk left") != told || !slices.Equal(steps, want) {
+			t.Errorf("%s: %q, want %q; %+v\n%s", what, steps, want, a.attachAnswer, a.says)
+		}
+		steps = nil
+	}
+	is("1 GiB left", r.ask(t, "", ""), true, false, "session, 1 snapshots", "delete")
+	left--
+	is("less than that", r.ask(t, "", ""), true, false, "delete", "freed", "session, 0 snapshots")
+	unread = errors.New("btrfs qgroup show: exit status 1")
+	is("no word on what is left", r.ask(t, "", ""), true, false, "session, 1 snapshots", "delete")
+	unread = nil
+	r.installed(t)
+	is("a refusal", r.ask(t, "", ""), false, false, "delete", "freed")
+	_, deps := r.digests(t)
+	is("the first accepted state", r.ask(t, "", deps), true, true, "session, 1 snapshots")
+	is("nothing to accept", r.ask(t, "", ""), true, true, "delete", "freed", "session, 1 snapshots")
+	r.put(t, leftPad, "module.exports = 2\n")
+	_, deps = r.digests(t)
+	is("another accepted state", r.ask(t, "", deps), true, true, "session, 2 snapshots", "delete", "freed")
+	left = lowRoom
+	is("1 GiB left again", r.ask(t, "", ""), true, false, "session, 2 snapshots", "delete")
+
+	left = 0
+	r.s.freed = func() error { steps = append(steps, "freed"); bad = true; return nil }
+	n := r.attaches()
+	a := r.ask(t, "", "")
+	if is("the delete raises the fence", a, false, false, "delete", "freed"); a.Reason != "quota_fence" || r.attaches() != n {
+		t.Errorf("a fence after the delete: %+v, %d INTENTs", a, r.attaches()-n)
+	}
+	bad = false
+	r.s.freed = func() error {
+		steps = append(steps, "freed")
+		return errors.New("btrfs filesystem sync: exit status 1")
+	}
+	is("a wait that fails", r.ask(t, "", ""), true, true, "delete", "freed", "session, 1 snapshots")
 }
 
 // #30, #453: an approved restore waits for the task block of an attach that rootd still checks, and runs once that attach is refused.

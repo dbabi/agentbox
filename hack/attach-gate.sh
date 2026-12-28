@@ -632,6 +632,10 @@ check "#914 symlinks with 4,094-byte targets, as many as big's disk takes: its a
   fill "$BW/a dir" 20 4094 9000000 | grep -E "^filled=1[0-9]{5}$" && t=$(date +%s) && { $B attach --agent big --cli bash </dev/null >/tmp/gate-f5 2>&1; r=$?; e=$(( $(date +%s) - t )); echo "refused after $e s"; cat /tmp/gate-f5;
   [ $r = 1 ]; } && [ $e -le 20 ] && grep -qF "control paths: \"a dir\" has too many files or links" /tmp/gate-f5 && [ "$(way /tmp/gate-f5)" = "$WAY" ] && peak'
 check "  ... and it starts once that command ran" 'sh -c "$(way /tmp/gate-f5)" && typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-f6 2>&1; cat -v /tmp/gate-f6; grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-f6'
+printf 'fallocate -l 300M /workspace/more && echo early; rm -f /workspace/pad; sync; fallocate -l 300M /workspace/more && echo room; rm -f /workspace/more; exit\n' > /tmp/gate-r0-in
+check "#741 one file fills big's disk: once the person deletes it in an attach session, its space is free in the same session" '
+  runuser -u ag-big -- fallocate -l 900M $BW/pad && typed /tmp/gate-r0-in | attach --agent big --cli bash >/tmp/gate-r0 2>&1; cat -v /tmp/gate-r0;
+  grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-r0 && grep -q "^room" /tmp/gate-r0 && ! grep -q "^early" /tmp/gate-r0'
 check "  ... 30,000 of them in big's session-home refuse it in the same way, and it starts once the command for them ran" '
   fill $BH/.agents/x 20 4094 30000 | grep -x filled=30000 && { $B attach --agent big --cli bash </dev/null >/tmp/gate-f10 2>&1; r=$?; cat /tmp/gate-f10; [ $r = 1 ]; } &&
   grep -qF "control paths: \".agents/x\" has too many files or links" /tmp/gate-f10 && [ "$(way /tmp/gate-f10)" = "sudo -u ag-big rm -rf -- '\''$BH/.agents/x'\''" ] && sh -c "$(way /tmp/gate-f10)" && [ ! -e $BH/.agents/x ] &&

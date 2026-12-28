@@ -419,7 +419,7 @@ func Run(cfg Config) error {
 			pid, err := quota.Run("systemctl", "show", "-p", "MainPID", "--value", ProxyUnit)
 			return strings.TrimSpace(string(pid)) != "0", err
 		},
-		limitCache: quota.LimitSubvol, limitCAS: quota.LimitCAS, past: quota.Past, lifted: quota.Lifted,
+		limitCache: quota.LimitSubvol, limitCAS: quota.LimitCAS, past: quota.Past, lifted: quota.Lifted, freed: quota.Freed,
 		bench: benchState{dir: filepath.Join(gens.StateDir, "workbench"), build: build.RunUnit, room: quota.AgentRoom,
 			parse: devcontainerUnit(task.ControlDir)}}
 	s.audit = func(r map[string]any) error { return auditSend(cfg.AuditSocket, r, s.slowDisk) }
@@ -684,6 +684,8 @@ type server struct {
 	past   func(step func() error) error
 	// lifted runs ask if 2/0 is full, with room in it for the service that ask asks (quota.Lifted); nil: it runs nothing (tests)
 	lifted func(ask func()) error
+	// freed waits until the space of deleted snapshots counts no more (quota.Freed)
+	freed func() error
 
 	// the OS planner (osplan.go, #739): nil in tests that plan nothing
 	osp *osPlanner

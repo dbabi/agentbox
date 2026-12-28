@@ -262,13 +262,13 @@ func (t *tasks) attachSnapshot(acct Account, id string) error {
 }
 
 // dropLoose deletes each of snaps, snapshots of acct, that nothing names: neither a row of workspace_snapshots nor attach_baseline, which
-// has the agent's reviewed one (#453). One of which rootd can't tell that stays, and its next start looks again. who is the step that
-// drops them, for the journal.
-func (t *tasks) dropLoose(acct Account, who string, snaps ...string) {
+// has the agent's reviewed one (#453), and says if it deleted one. One of which rootd can't tell that stays, and its next start looks again.
+// who is the step that drops them, for the journal.
+func (t *tasks) dropLoose(acct Account, who string, snaps ...string) (dropped bool) {
 	keep, err := attach.Reviewed(t.db, acct.Name)
 	if err != nil {
 		log.Printf("%s: which snapshot is the reviewed one: %v, so these stay: %s", who, err, strings.Join(snaps, " "))
-		return
+		return false
 	}
 	for _, id := range snaps {
 		if id == "" || id == keep {
@@ -283,11 +283,13 @@ func (t *tasks) dropLoose(acct Account, who string, snaps ...string) {
 		}
 		switch err := t.overQuota(func() error { return t.cfg.Btrfs.Delete(filepath.Join(acct.Snaps, id)) }); {
 		case err == nil:
+			dropped = true
 			log.Printf("%s: %s deleted: no row names it", who, id)
 		case !errors.Is(err, os.ErrNotExist):
 			log.Printf("%s: %s, which no row names: %v", who, id, err)
 		}
 	}
+	return dropped
 }
 
 // snapsOf are the snapshots in acct's directory.

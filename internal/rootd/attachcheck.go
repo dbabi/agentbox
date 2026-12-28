@@ -223,6 +223,33 @@ func inWorkspace(err error, dir, workspace string) error {
 	return errors.New(strings.ReplaceAll(err.Error(), dir, workspace))
 }
 
+// lowRoom is when an agent's disk counts as nearly full.
+const lowRoom = 1 << 30
+
+// lowDisk reports whether acct's disk is nearly full. One whose room rootd can't read isn't: only the space of a snapshot comes later then.
+func (s *server) lowDisk(acct Account) bool {
+	if s.bench.room == nil { // a rootd with no quotas: tests
+		return false
+	}
+	room, err := s.bench.room(benchN(acct))
+	if err != nil {
+		log.Printf("agent.attach %s: how much of its disk is left: %v", acct.Name, err)
+		return false
+	}
+	return room < lowRoom
+}
+
+// dropAttach deletes the snapshots that an attach leaves. On a nearly full disk it also waits until Linux has given their space back. Until
+// then what a person deletes from the workspace frees nothing, so the command that a refusal gives would not help at first.
+func (s *server) dropAttach(acct Account, snaps ...string) {
+	if !s.tasks.dropLoose(acct, "agent.attach "+acct.Name, snaps...) || !s.lowDisk(acct) {
+		return
+	}
+	if err := s.freed(); err != nil {
+		log.Printf("agent.attach %s: the space of its deleted snapshots: %v", acct.Name, err)
+	}
+}
+
 // against is the reviewed snapshot that the check compared with, for the journal.
 func (f *attachCheck) against() string {
 	if f.base == "" {
