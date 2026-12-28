@@ -395,17 +395,31 @@ func (d *diff) pack(g *pkg) error {
 // name. It has other code on each normal day. But npm runs what is in .bin/, pnpm what is in .hooks/, and git what a config in .git/ says.
 func (i id) isTools() bool {
 	_, name := folder(i.dir)
+	name, _, _ = strings.Cut(name, "/")
 	return strings.HasPrefix(name, ".") && name != ".bin" && name != ".hooks" && name != ".git"
 }
 
 // stray is whether g, which no list of S names and of which the base has no code, isn't just a new package: a list names others beside it, the
 // base has code in its place that a list gives to another one, or it is a file right in a node_modules/ that the base has, where npm puts none.
 func (d *diff) stray(g *pkg) bool {
-	loose := g.eco == "npm" && g.file && path.Base(g.dir) != "node_modules" // no link in the place of a node_modules/
-	if !d.inBase(g.at()) && !d.tracked[g.in()] && !(loose && d.inBase(g.in())) {
+	if !d.inBase(g.at()) && !d.listsIn(g.in()) && !(g.eco == "npm" && g.file && d.inBase(g.in())) {
 		return false
 	}
 	return slices.ContainsFunc(g.files, func(c change) bool { return !d.shared(c.path) })
+}
+
+// listsIn is whether a list names packages in the dependency tree at the directory tree, or in one around it. What a tool keeps is part of
+// none, so pnpm's trees below .pnpm/ go by themselves.
+func (d *diff) listsIn(tree string) bool {
+	for dir := range parents(path.Join(tree, "x")) {
+		if d.tracked[dir] {
+			return true
+		}
+		if (id{dir: dir}).isTools() {
+			return false
+		}
+	}
+	return false
 }
 
 // inBase is whether the base has something at rel, or nobody can say that it hasn't.

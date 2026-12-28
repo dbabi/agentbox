@@ -42,12 +42,14 @@ func (i id) at() string {
 	return i.dir
 }
 
-// in is the node_modules/, the vendor/ or the site-packages/ that i is right in.
+// in is the node_modules/, the vendor/ or the site-packages/ that i is right in, or the node_modules/ in whose place it is, as a link.
 func (i id) in() string {
-	if i.eco == "go" && !i.file {
+	switch at := strings.LastIndex("/"+i.dir, "/node_modules/"); {
+	case i.eco == "go" && !i.file:
 		return path.Join(i.dir, "vendor")
-	}
-	if at := strings.LastIndex("/"+i.dir, "/node_modules/"); at >= 0 {
+	case i.eco == "npm" && path.Base(i.dir) == "node_modules":
+		return i.dir
+	case at >= 0:
 		return i.dir[:at+len("node_modules")]
 	}
 	return path.Dir(i.dir)
@@ -250,7 +252,7 @@ func (d *diff) owner(t int, p depreport.Package, tree, rel string, link bool, to
 				// beside packages that a list names, a link is no part of one where no list names any, and nowhere of what a tool keeps: it is
 				// new code there
 				i = byDir(p, its, at)
-				known = !i.isTools() && (d.tracked[its] || !d.tracked[tree])
+				known = !i.isTools() && (d.listsIn(its) || !d.listsIn(tree))
 			}
 			if known && i.eco == p.Eco { // no tool makes a link to a file of Python's
 				return i, dir
