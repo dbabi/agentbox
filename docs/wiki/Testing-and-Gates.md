@@ -1452,6 +1452,12 @@ The Mac is the operator machine: it holds the recovery key, runs `agentbox expor
 - On arm64, in the Mac's VM, at `b7f0f26`: 31 PASS, 0 FAIL for the stage `export`, in 32 s. Nine faults planted in rootd each failed the check that is there for it.
 - By hand, on the same VM: a workspace of 6.4 GB in 200,000 files took 34 s to read and 97 s to write to the Mac. rootd used at most 67 MB of memory.
 
+`m9-import` passed on 2026-12-28:
+
+- On amd64, on GitHub's runner, at `f839328`: 56 PASS, 0 FAIL, in 46 minutes with the install (`gates` run 52254483154).
+- On arm64, in the Mac's VM, at `8a8bd08`: 55 PASS, 0 FAIL for the stages `release import`, with the second install, in 16 minutes.
+- A fault planted in rootd failed it too. Without the step that computes the shared disk limit again, 13 checks fail. The first of them is that the box takes the file.
+
 ### What they do not prove
 
 - Both boxes have the same release, so no file of an older one was imported yet.
