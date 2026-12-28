@@ -998,7 +998,7 @@ func (r *refReading) page(out func(part, text string) error) error {
 
 func (r *refReading) commitLines(yield func(string) bool) {
 	if len(r.log) == 0 {
-		yield("no new commit: a tainted push only made this branch or moved it, and the box doesn't record where it pointed before\n")
+		yield("no new commit: a tainted push only made this branch or moved it, or it came with an import. The box doesn't record where it pointed before\n")
 	}
 	for _, c := range r.log {
 		own := c.own.text
