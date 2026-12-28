@@ -483,6 +483,7 @@ The box first checks the whole file: the signature, each hash in the signed mani
 Good to know:
 
 - The agents keep their names, numbers and disk limits. No new agent ever gets the number of a removed one.
+- Without a limit of its own, an agent may use a quarter of the disk, and the new disk can be smaller. An agent that holds more than its limit is restored all the same, but can't write. Give it a higher limit on the box: `agentbox agent add --name <agent> --disk-bytes <bytes>`.
 - A task that was open at the export shows as failed. `agentbox task result` still prints the answers of old tasks, but `agentbox task show` doesn't know them.
 - No approval comes back. An operation that waited for your signature on the old box can't run on the new one.
 - The old box's audit log stays on the new one, beside its own. On the box, `agentbox audit verify` checks both. `agentbox audit export` writes only the new one.

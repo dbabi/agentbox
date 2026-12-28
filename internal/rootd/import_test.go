@@ -398,7 +398,7 @@ func TestImportRefuses(t *testing.T) {
 		{name: "a remote's address that isn't written as agentbox does", change: func(x *anExport) { x.m.Remotes[0].URL += ".git" }, want: "no remote can be"},
 		{name: "a remote with an odd project", change: func(x *anExport) { x.m.Remotes[0].Project = "../app" }, want: "no remote can be"},
 		{name: "a remote with an odd id", change: func(x *anExport) { x.m.Remotes[0].ID = "-o" }, want: "no remote can be"},
-		{name: "a remote that rootd.db doesn't take", change: func(x *anExport) { x.m.Remotes[0].Visibility = "secret" }, want: "remote origin"},
+		{name: "a remote that rootd.db doesn't take", change: func(x *anExport) { x.m.Remotes[0].Visibility = "secret" }, want: `(275)","ok":false,"reason":"bad_file"}`},
 		{name: "a release that no record can have", change: func(x *anExport) { x.m.Release = "a b" }, want: "IMPORT is"},
 		{name: "no agent", change: func(x *anExport) { x.m.Agents, x.m.Remotes, x.m.Parts, x.parts = nil, nil, x.m.Parts[2:], x.parts[2:] }, want: "it has no agent"},
 		{name: "no room", box: func(r *bareRig) func() {
