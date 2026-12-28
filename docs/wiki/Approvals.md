@@ -298,7 +298,7 @@ The other parts come in this order. One with nothing in it is left out, but the 
 1. **Content not shown.** Files whose content you can't see here, such as images. Each one is a high-risk item. On the laptop you type how many high-risk items there are.
 2. **Changed control paths.** Those that a task deleted too. `2 hard links` means that the file has a second name. A write to that name changes this file too. Such a file is listed each time a task touched it, even if its bytes are the same. A file that is `too large to compare` is listed in each review.
 3. **Git.** Each branch, tag, `HEAD` and stash entry that is new, moved or gone, and the number of new git objects. For the index and git's other data files, it says only that their content, mode or owner changed. What the commits hold comes in parts of its own.
-4. **Commits that no branch reaches.** What a task took off its branches or never put on one, and what is staged or tagged ([below](#what-only-git-holds)).
+4. **Commits that no branch reaches.** What a task took off its branches or never put on one. What is staged or tagged stands here too ([below](#what-only-git-holds)).
 5. **Tainted branches.** Each tainted branch in the agent's repos on the box, with the command that reviews it ([Git and GitHub](Git-and-GitHub.md#review-a-tainted-branch)), or `you just reviewed it`. Review those first, and sign their clears too: the next fetch of one taints the workspace again. If the box can't tell for each branch, their number is `unknown`.
 6. **Dependency packages.** The installed packages that changed, the most suspicious first ([below](#installed-packages)). Each one is a high-risk item too, except those marked `routine`. The changes of the suspicious ones follow at once.
 
@@ -337,7 +337,7 @@ git dir, 1 commit: website/.git/
 
 A git dir is the folder where git keeps a repo. Mostly it is called `.git`. The repo of a submodule and a bare repo have one too.
 
-- **Commits that no branch reaches.** No branch, tag or `HEAD` leads to them. An amended commit, a reset and a dropped stash leave such commits on a normal day too, so one is no bad sign by itself. Read its patch.
+- **Commits that no branch reaches.** No branch, tag or `HEAD` leads to them. An amended commit, a reset and a dropped stash leave such commits on a normal day too. So one is no bad sign by itself. Read its patch.
 - **`staged`.** What the next `git commit` would take, if neither the last commit nor the file in the workspace has it.
 - **`tag`.** A new tag, with its message. `ref` is a branch or tag that names no commit.
 - **Other commits.** They come after the files of the workspace, because most of what they changed is in these files too. But a text that one commit adds and a later one removes is only here. Commits of a [branch that you cleared](Clearing-Taint.md#clear-one-branch-or-one-workspace) are only counted: `git dir, 2 commits, and 12 cleared with a branch`.
@@ -408,7 +408,7 @@ The box looks for packages in three kinds of folder: `node_modules`, `vendor`, a
 - A review refuses more than 2 million files, links and folders, more than 1 MiB of extended attributes on one that is new, changed or a control path, more than 64 MiB of paths to list, and more than 10 minutes of reading. It names where the most is, and prints a command that deletes what is there. Look at it before you run that command.
 - The parts with commits have at most 1,000 commits and 16 MiB of text. The commits that no branch reaches go first. The top of the page names each commit that is left out, and each of them is a high-risk item. Past 10,000 it gives only their number.
 - New objects that no commit, tag or staged file uses are only counted. A task can still read one if it knows its id.
-- One review reads at a time. Another one waits for it. The check of the packages and the one of the git dirs have 5 more minutes each, and 2 GiB of memory.
+- One review reads at a time. Another one waits for it. The check of the packages and the one of the git dirs have 5 more minutes each. Each has 2 GiB of memory.
 
 ### In a script
 
