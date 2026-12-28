@@ -653,3 +653,108 @@ func TestRealLockfiles(t *testing.T) {
 		}
 	}
 }
+
+// #35: what a lockfile says beside its pins: npm goes by it, so a change of it is named by the package that says it and the one that it
+// is about. Who needs a package and what is only for people is left out, and so is what a pin has.
+func TestNPMRest(t *testing.T) {
+	const packages = `{
+  "name": "r", "version": "1.0.0", "lockfileVersion": 3, "requires": true,
+  "packages": {
+    "": {"name": "r", "version": "1.0.0", "bundleDependencies": ["b"], "dependencies": {"a": "^1.0.0", "b": "1"}, "engines": {"node": ">=20"}},
+    "node_modules/a": {"version": "1.0.0", "integrity": "{sha512}", "license": "MIT", "bin": {"a": "a.js"}, "dependencies": {"c": "^2.0.0"},
+      "peerDependencies": {"p": "3"}, "peerDependenciesMeta": {"p": {"optional": true}}},
+    "node_modules/b": {"version": "1.0.0", "integrity": "{sha512}", "dev": true}
+  }
+}`
+	const nested = `{
+  "lockfileVersion": 1,
+  "dependencies": {
+    "a": {"version": "1.0.0", "integrity": "{sha512}", "requires": {"c": "^2.0.0"},
+      "dependencies": {"c": {"version": "2.0.0", "bundled": true, "optional": true, "requires": {"d": "1"}}}},
+    "e": {"version": "1.0.0", "integrity": "{sha512}", "requires": {"f": "1"}}
+  }
+}`
+	type edit struct{ name, text, old, new, want string }
+	var keys []edit // of an entry: those that say nothing here, and those with names
+	for _, key := range []string{`"name": "x"`, `"resolved": "https://registry.npmjs.org/b/-/b-1.0.0.tgz"`, `"link": false`, `"devOptional": true`, `"extraneous": true`, `"funding": {"url": "https://a.test"}`, `"deprecated": "old"`} {
+		keys = append(keys, edit{key, packages, `"dev": true`, `"dev": true, ` + key, ""})
+	}
+	for _, key := range []string{`"devDependencies": {"z": "1"}`, `"optionalDependencies": {"z": "1"}`, `"peerDependencies": {"z": "1"}`, `"peerDependenciesMeta": {"z": {"optional": true}}`} {
+		keys = append(keys, edit{key, packages, `"dev": true`, `"dev": true, ` + key, "node_modules/b/z"})
+	}
+	for _, c := range append(keys, []edit{
+		{"nothing", packages, "", "", ""},
+		{"spaces, and names in another order", packages, `"a": "^1.0.0", "b": "1"`, `"b":"1","a":"^1.0.0"`, ""},
+		{"the project's version", packages, `"name": "r", "version": "1.0.0", "bundle`, `"name": "r", "version": "2.0.0", "bundle`, ""},
+		{"the file's version", packages, `"name": "r", "version": "1.0.0", "lock`, `"name": "r", "version": "2.0.0", "lock`, ""},
+		{"who needs a package", packages, `, "dev": true`, `, "peer": true`, ""},
+		{"a licence", packages, "MIT", "ISC", ""},
+		{"engines", packages, ">=20", ">=22", ""},
+		{"a hash", packages, `"1.0.0", "integrity": "{sha512}", "dev"`, `"1.0.0", "integrity": "{sha384}", "dev"`, ""},
+		{"what the project bundles", packages, `["b"]`, `["a", "b"]`, "/"},
+		{"what the project asks for", packages, `"^1.0.0", "b"`, `"^2.0.0", "b"`, "/a"},
+		{"that it asks for one more", packages, `"b": "1"}`, `"b": "1", "z": "1"}`, "/z"},
+		{"the list that a name is in", packages, `"dependencies": {"a": "^1.0.0", "b": "1"}`, `"dependencies": {"a": "^1.0.0"}, "devDependencies": {"b": "1"}`, "/b"},
+		{"what a package asks for", packages, "^2.0.0", "*", "node_modules/a/c"},
+		{"an optional peer", packages, `{"optional": true}`, `{"optional": false}`, "node_modules/a/p"},
+		{"its commands", packages, "a.js", "b.js", "node_modules/a/"},
+		{"a name that nobody knows", packages, `"dev": true`, `"dev": true, "x": 1`, "node_modules/b/"},
+		{"one of the file", packages, `"requires": true`, `"requires": false`, "/"},
+		{"the file's form", packages, `"lockfileVersion": 3`, `"lockfileVersion": 2`, "/"},
+		{"a requires", nested, `"^2.0.0"`, `"*"`, "node_modules/a/c"},
+		{"a nested one", nested, `"d": "1"`, `"d": "2"`, "node_modules/a/node_modules/c/d"},
+		{"one beside it", nested, `"f": "1"`, `"f": "2"`, "node_modules/e/f"},
+		{"a bundled package", nested, `"bundled": true`, `"bundled": false`, "node_modules/a/node_modules/c/"},
+		{"who needs a nested package", nested, `"optional": true`, `"optional": false`, ""},
+	}...) {
+		if c.old != "" && strings.Count(c.text, c.old) != 1 {
+			t.Fatalf("%s: the text has %q %d times", c.name, c.old, strings.Count(c.text, c.old))
+		}
+		var rests [2]map[[2]string]string
+		for i, text := range []string{c.text, strings.Replace(c.text, c.old, c.new, 1)} {
+			b := []byte(expand.Replace(text))
+			if _, err := NPMLock(b); err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			var err error
+			if rests[i], err = NPMRest(b); err != nil || len(rests[i]) == 0 {
+				t.Fatalf("%s: %v, %v", c.name, rests[i], err)
+			}
+		}
+		var got []string
+		for _, rest := range rests {
+			for at := range rest {
+				if rests[0][at] != rests[1][at] {
+					got = append(got, at[0]+"/"+at[1])
+				}
+			}
+		}
+		slices.Sort(got)
+		if got := strings.Join(slices.Compact(got), " "); got != c.want {
+			t.Errorf("%s: %q changed, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// #35: the longest path of a nested package that NPMLock takes is read here as well.
+func TestNPMRestLongPath(t *testing.T) {
+	for n, ok := range map[int]bool{maxText - 1: true, maxText: false} {
+		var text strings.Builder
+		text.WriteString(`{"lockfileVersion": 1`)
+		left, depth := n, 0
+		for ; left > 0; depth++ {
+			name := min(left-len("node_modules/"), 200) // npm's longest is 214
+			if rest := left - len("node_modules/") - name - 1; rest > 0 && rest <= len("node_modules/") {
+				name -= len("node_modules/")
+			}
+			fmt.Fprintf(&text, `, "dependencies": {"%s": {"version": "1.0.0"`, strings.Repeat("a", name))
+			left -= len("node_modules/") + name + 1
+		}
+		text.WriteString(strings.Repeat("}}", depth) + "}")
+		b := []byte(text.String())
+		_, lock := NPMLock(b)
+		if _, rest := NPMRest(b); (lock == nil) != ok || (rest == nil) != ok {
+			t.Errorf("%d bytes: NPMLock %v, NPMRest %v", n, lock, rest)
+		}
+	}
+}

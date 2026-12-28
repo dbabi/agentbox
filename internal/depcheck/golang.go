@@ -6,6 +6,7 @@ import (
 	"errors"
 	"go/scanner"
 	"go/token"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -72,6 +73,41 @@ func code(b []byte) ([]byte, error) {
 		out = append(append(out, s...), '\n')
 	}
 	return out, nil
+}
+
+// DefaultGo is the Go version that go gives a module that names none.
+const DefaultGo = "1.16"
+
+// GoVersion is the Go version of the module with this go.mod. If the file names one, "go mod vendor" writes that into a modules.txt for the
+// module. A whole file can take modfile too much memory, so it gets only the first line outside of a block that starts with "go". An
+// error in that one means that go doesn't take the file.
+func GoVersion(b []byte) string {
+	const blanks = " \t\r"
+	block := false
+	for _, s := range lines(b) {
+		s, _, _ = strings.Cut(s, "//") // in quotes this starts no comment, but a go version has none
+		s = strings.Trim(s, blanks)
+		rest, isGo := strings.CutPrefix(s, "go")
+		version := strings.TrimLeft(rest, blanks)
+		switch {
+		case block:
+			block = s != ")"
+		case len(s) > 1 && s[len(s)-1] == '(':
+			block = true
+		case isGo && (rest == "" || len(version) < len(rest)): // the word "go"
+			if len(version) > maxLine {
+				return DefaultGo // no version is that long
+			}
+			f, err := modfile.ParseLax("go.mod", []byte("go "+version), nil)
+			if err != nil {
+				return DefaultGo
+			}
+			if f.Go != nil {
+				return f.Go.Version
+			}
+		}
+	}
+	return DefaultGo
 }
 
 // canonical refuses a version that go takes for another one in a go.mod. It looks up a branch, or one such as v1.2, in
@@ -173,16 +209,14 @@ func isDigest(s string, n int) bool {
 }
 
 // ModulesTxt reads the vendor/modules.txt that "go mod vendor" writes: which module each package in vendor/ is from. A
-// module that lists a package owns vendor/<module path>/, and a replaced one goes by the path before "=>".
-//
-// shortcut: a package that lies in the path of another module goes to that module, the longer path. Upgrade if a real
-// tree has one: go allows it, and Pin has one File.
+// module that lists a package owns vendor/<module path>/, and a replaced one goes by the path before "=>". go also
+// allows a package in the path of another module: it has a pin of its own, with its module and with vendor/<package>/.
 func ModulesTxt(b []byte) ([]Pin, error) { return read("go", b, (*list).modulesTxt) }
 
 func (l *list) modulesTxt(b []byte) error {
 	targets := map[module.Version]string{}
 	for n, s := range lines(b) {
-		if s == "" || strings.HasPrefix(s, "## ") {
+		if s == "" || strings.HasPrefix(s, "## ") && len(s) <= maxText {
 			continue
 		}
 		if s, ok := strings.CutPrefix(s, "# "); ok {
@@ -205,7 +239,77 @@ func (l *list) modulesTxt(b []byte) error {
 			return &Error{syntax, n}
 		}
 	}
+	return l.elsewhere(b)
+}
+
+// elsewhere adds a pin for each package in b whose files Owners would give to another module than its own. l has one for each module's line.
+func (l *list) elsewhere(b []byte) error {
+	lists := map[string]bool{} // the modules with a package
+	for _, p := range l.pins {
+		if p.File != "" {
+			lists[p.Name] = true
+		}
+	}
+	packages := GoPackages(b)
+	// owner is the module of what lies in a folder: that of the nearest package, or else the nearest one of lists. "" is for a package right
+	// at the path of another module
+	owner := func(at string) string {
+		for ; ; at = at[:strings.LastIndexByte(at, '/')] {
+			switch m := packages[at]; {
+			case m != nil && lists[at] && m.Name != at:
+				return ""
+			case m != nil:
+				return m.Name
+			case lists[at]:
+				return at
+			}
+		}
+	}
+	var others []string
+	for s, m := range packages {
+		near := s
+		if !lists[s] {
+			near = owner(s[:strings.LastIndexByte(s, '/')]) // its own module is above it
+		}
+		if near != m.Name {
+			others = append(others, s)
+		}
+	}
+	slices.Sort(others)
+	for _, s := range others {
+		if err := l.add(0, Pin{Name: packages[s].Name, Version: packages[s].Version, File: "vendor/" + s + "/"}); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// GoModule is a module in a modules.txt, with the Version of its Pin. Go is the Go version that go compiles its packages for.
+type GoModule struct{ Name, Version, Go string }
+
+// GoPackages reads from a modules.txt that ModulesTxt takes which module each package is of. As go does, it takes the last line of a package
+// and the last Go version of a module, wherever they are.
+func GoPackages(b []byte) map[string]*GoModule {
+	packages, modules := map[string]*GoModule{}, map[module.Version]*GoModule{}
+	m := &GoModule{} // of the lines before the first module
+	for _, s := range lines(b) {
+		if line, ok := strings.CutPrefix(s, "# "); ok {
+			old, target, _ := vendored(line)
+			if m = modules[old]; m == nil {
+				m = &GoModule{Name: old.Path, Version: from(old.Version, target), Go: DefaultGo}
+				modules[old] = m
+			}
+		} else if notes, ok := strings.CutPrefix(s, "## "); ok {
+			for note := range strings.SplitSeq(notes, ";") {
+				if v, ok := strings.CutPrefix(strings.TrimSpace(note), "go "); ok {
+					m.Go = v
+				}
+			}
+		} else if s != "" {
+			packages[s] = m
+		}
+	}
+	return packages
 }
 
 // vendored reads a module's line: "path version", "path version => target" or "path => target". A target is a module

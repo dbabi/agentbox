@@ -2,6 +2,7 @@ package depcheck
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/csv"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
+	"golang.org/x/mod/semver"
 )
 
 // The fuzz tests of the readers, one for each kind of input (#952). A task can write all of these files.
@@ -160,8 +162,24 @@ func modfiles(t *testing.T, name string, b []byte, ps []Pin) {
 	}
 }
 
+// goVersionOf checks GoVersion against modfile, for each go.mod that go takes from a module. A word in quotes can hold a //.
+func goVersionOf(t *testing.T, b []byte) {
+	t.Helper()
+	f, err := modfile.ParseLax("go.mod", b, nil)
+	if err != nil || bytes.ContainsAny(b, "\"`") {
+		return
+	}
+	version := DefaultGo
+	if f.Go != nil {
+		version = f.Go.Version
+	}
+	if got := GoVersion(b); got != version {
+		t.Fatalf("Go version %q, and modfile reads %q", got, version)
+	}
+}
+
 // FuzzLockfile reads a go.mod, a go.work, a package.json or an npm lockfile twice and wants one answer. That of the first
-// two is modfile's.
+// two is modfile's, and so is the Go version of a go.mod. NPMRest reads every npm lockfile that has pins, but for one with a long path below a link (#35).
 func FuzzLockfile(f *testing.F) {
 	kinds := []kind{{"go.mod", "go", GoMod}, {"go.work", "go", GoWork}, {"package.json", "npm", PackageJSON}, {"package-lock.json", "npm", NPMLock}}
 	add(f, kinds, []seed{
@@ -191,18 +209,29 @@ func FuzzLockfile(f *testing.F) {
 		if !slices.Equal(ps, again) || !reflect.DeepEqual(err, err2) {
 			t.Fatalf("two answers for one %s: %v %v and %v %v", k.name, ps, err, again, err2)
 		}
+		if k.name == "go.mod" && len(b) < 1<<16 {
+			goVersionOf(t, b)
+		}
 		if held(t, k.eco, ps, err) {
 			turns(t, ps)
 			if k.eco == "go" && len(b) < 1<<16 { // modfile can take gigabytes for a large file with comments
 				modfiles(t, k.name, b, ps)
+			}
+			if k.name == "package-lock.json" {
+				rest, err := NPMRest(b)
+				again, err2 := NPMRest(b)
+				if !reflect.DeepEqual(rest, again) || !reflect.DeepEqual(err, err2) || err != nil && !bytes.Contains(b, []byte("file:")) {
+					t.Fatalf("beside the pins: %v %v and %v %v", rest, err, again, err2)
+				}
 			}
 		}
 	})
 }
 
 // FuzzGoSum reads a go.sum, a modules.txt or a Go file's imports. No line of a file that is read may be lost, and no
-// path and no version leaves its grammar. The imports are those that go/parser finds. The seeds hold a module inside
-// another one's path, a replaced module and a module in two versions, so there are paths to contest.
+// path and no version leaves its grammar. The imports are those that go/parser finds, and the module of each package is
+// the one that cmd/go takes (#35). The seeds hold a module inside another one's path, a replaced module and a module in
+// two versions, so there are paths to contest.
 func FuzzGoSum(f *testing.F) {
 	kinds := []kind{{"go.sum", "go", GoSum}, {"modules.txt", "go", ModulesTxt}, {"x.go", "go", GoImports}}
 	add(f, kinds, []seed{
@@ -210,6 +239,12 @@ func FuzzGoSum(f *testing.F) {
 		{"modules.txt", "## workspace\n# a.b/c v1.0.0 => ../c\n## explicit; go 1.26\na.b/c\na.b/c/x\n# a.b/c/d v1.1.0\na.b/c/d/y\n# e.f/g v1.0.0\n",
 			"a.b/c|v1.0.0 => ../c||vendor/a.b/c/\na.b/c/d|v1.1.0||vendor/a.b/c/d/\ne.f/g|v1.0.0\n"},
 		{"modules.txt", "# a.b/c v1.0.0\na.b/c\n# a.b/c v1.1.0\na.b/c\n# a.b v1.0.0\na.b\n", "a.b/c|v1.0.0||vendor/a.b/c/\na.b/c|v1.1.0||vendor/a.b/c/\na.b|v1.0.0||vendor/a.b/\n"},
+		{"modules.txt", "# a.b/c v1.0.0\n## go 1.26\na.b/c\na.b/c/d\n# a.b/c/d v1.0.0\n## go 1.20;x\na.b/c/d\n# a.b/c v1.0.0\n## x; go 1.21 \n",
+			"a.b/c|v1.0.0||vendor/a.b/c/\na.b/c/d|v1.0.0||vendor/a.b/c/d/\na.b/c|v1.0.0\n"},
+		{"modules.txt", "# a.b/c/d v1.0.0\na.b/c/d/x\n# a.b/c v1.0.0\na.b/c/d\na.b/c/d/y\n",
+			"a.b/c/d|v1.0.0||vendor/a.b/c/d/\na.b/c|v1.0.0||vendor/a.b/c/\na.b/c|v1.0.0||vendor/a.b/c/d/\na.b/c/d|v1.0.0||vendor/a.b/c/d/x/\na.b/c|v1.0.0||vendor/a.b/c/d/y/\n"},
+		{"modules.txt", "# a.b/c v1.0.0\na.b/c/d/x\n# a.b/c/d v1.1.0\na.b/c/d\na.b/c/d/x/z\n",
+			"a.b/c|v1.0.0||vendor/a.b/c/\na.b/c/d|v1.1.0||vendor/a.b/c/d/\na.b/c|v1.0.0||vendor/a.b/c/d/x/\na.b/c/d|v1.1.0||vendor/a.b/c/d/x/z/\n"},
 		{"x.go", "package p\n\nimport (\n\t\"fmt\"\n\tx \"a.b/c/d\"\n)\nimport \"C\"\nvar _ = 1\n", "fmt||||direct\na.b/c/d||||direct\n"},
 		{"x.go", "package p; import (`a`; . \"\\x62\"); import _ \"a\" // x\nfunc f() {}\n", "a||||direct\nb||||direct\na||||direct\n"},
 	})
@@ -232,7 +267,7 @@ func FuzzGoSum(f *testing.F) {
 			case "go.sum":
 				ok = ok && version != "" && source == "" && module.Check(p.Name, strings.TrimSuffix(version, "/go.mod")) == nil && strings.HasPrefix(p.Hash, "h1:")
 			case "modules.txt":
-				ok = ok && !strings.HasSuffix(version, "/go.mod") && version+source != "" && (p.File == "" || p.File == "vendor/"+p.Name+"/")
+				ok = ok && !strings.HasSuffix(version, "/go.mod") && version+source != "" && (p.File == "" || strings.HasPrefix(p.File, "vendor/"+p.Name+"/"))
 			case "x.go":
 				ok = ok && p.Version == "" && p.Direct
 			}
@@ -243,7 +278,71 @@ func FuzzGoSum(f *testing.F) {
 		if lost := lostLine(k.name, b, ps); lost != "" {
 			t.Fatalf("%s: the line %q is lost", k.name, lost)
 		}
+		if k.name == "modules.txt" {
+			vendorList(t, b, ps)
+		}
 	})
+}
+
+// vendorList checks GoPackages, and the owner of each package's files by the pins ps, against what cmd/go reads in a modules.txt: this is
+// its readVendorList (go 1.26.12) without what isn't about a package. A package has no owner if its module has packages in two versions, or if
+// it has the path of another module.
+func vendorList(t *testing.T, b []byte, ps []Pin) {
+	t.Helper()
+	var mod module.Version
+	of, versions := map[string]module.Version{}, map[module.Version]string{}
+	for line := range strings.SplitSeq(string(b), "\n") {
+		f := strings.Fields(line)
+		if strings.HasPrefix(line, "# ") {
+			switch {
+			case len(f) < 3:
+			case semver.IsValid(f[2]):
+				mod = module.Version{Path: f[1], Version: f[2]}
+			case f[2] == "=>":
+				mod = module.Version{Path: f[1]}
+			default:
+				mod = module.Version{}
+			}
+			continue
+		}
+		if mod.Path == "" {
+			continue
+		}
+		if annotations, ok := strings.CutPrefix(line, "## "); ok {
+			for entry := range strings.SplitSeq(annotations, ";") {
+				if v, ok := strings.CutPrefix(strings.TrimSpace(entry), "go "); ok {
+					versions[mod] = v
+				}
+			}
+			continue
+		}
+		if len(f) == 1 && module.CheckImportPath(f[0]) == nil {
+			of[f[0]] = mod
+		}
+	}
+	got, owner := GoPackages(b), Owners(ps)
+	lists := map[string][]Pin{} // of each module, its pins with a package
+	for _, p := range ps {
+		if p.File == "vendor/"+p.Name+"/" && !slices.Contains(lists[p.Name], p) {
+			lists[p.Name] = append(lists[p.Name], p)
+		}
+	}
+	if len(got) != len(of) {
+		t.Fatalf("%d packages, and go reads %d", len(got), len(of))
+	}
+	for p, m := range of {
+		g := got[p]
+		if g == nil {
+			t.Fatalf("%s is of no module, and go reads %v", p, m)
+		}
+		if v, _ := Split(g.Version); g.Name != m.Path || v != m.Version || g.Go != cmp.Or(versions[m], "1.16") {
+			t.Fatalf("%s is of %+v, and go reads %v for go %q", p, *g, m, versions[m])
+		}
+		none := len(lists[m.Path]) > 1 || p != m.Path && len(lists[p]) > 0
+		if o, ok := owner("vendor/" + p + "/x.go"); ok && (o.Name != g.Name || o.Version != g.Version) || !ok && !none {
+			t.Fatalf("a file of %s is of %+v, and go reads %v", p, o, m)
+		}
+	}
 }
 
 // imports checks an answer of GoImports against go/parser. That takes every file with pins and finds the same imports in
