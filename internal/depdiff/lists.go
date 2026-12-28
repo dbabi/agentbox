@@ -285,7 +285,9 @@ func (d *diff) npmPins(t int) {
 			q := pin{eco: "npm", name: p.Name, version: p.Version, hash: p.Hash, at: f.path}
 			if p.File != "" {
 				i := id{eco: "npm", dir: path.Join(dir, p.File)}
-				d.pins[t][i], d.tracked[i.in()] = append(d.pins[t][i], q), true
+				d.pins[t][i] = append(d.pins[t][i], q)
+				above, _ := folder(i.dir)
+				d.tracked[path.Join(above, "node_modules")] = true
 				continue
 			}
 			_, source := depcheck.Split(p.Version)
