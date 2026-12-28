@@ -363,6 +363,7 @@ check "firstboot started what it enabled: every release unit with [Install], and
 # #218: they need nothing reconcile writes, so a failing reconcile, which ends firstboot until its next retry, leaves them up
 check "firstboot started the firewall and the health timer before reconcile" 'f=\$(systemctl show -P ActiveEnterTimestampMonotonic agentbox-firewall.service) h=\$(systemctl show -P ActiveEnterTimestampMonotonic agentbox-health.timer) r=\$(systemctl show -P InactiveExitTimestampMonotonic agentbox-reconcile.service); [ "\$f" -gt 0 ] && [ "\$h" -gt 0 ] && [ "\$f" -lt "\$r" ] && [ "\$h" -lt "\$r" ]'
 check "firstboot leaves no /run copies"  '! ls -d /run/agentbox-firstboot*'
+[ "$ENC" = none ] || check "#967 memory/, the agents' facts, lies on the encrypted disk, and /bootpart doesn't" 'on() { lsblk -dno TYPE "\$(findmnt -nvo SOURCE -T "\$1")"; }; [ "\$(on /var/lib/agentbox/memory)" = crypt ] && [ "\$(on /bootpart)" = part ]'
 bad=\$(systemctl --failed --no-legend --plain | awk '{print \$1}' | paste -sd' ' -) # the FAIL line names them (#919)
 check "no failed units\${bad:+: \$bad}"  '[ -z "\$bad" ]'
 # the boot has finished (first check), so any unit that rewrites grubenv in place has run; GRUB's own save_env moves no mtime
