@@ -343,7 +343,8 @@ is "6 0" "$(mq 'select count(*), count(approved_by) from facts where scope = ?' 
 EOF
   vcheck "epoch B-G6.4: the clear is over, and the three notes still say active. agentboxd starts, and before anyone asks for a fact they are in quarantine" <<'EOF'
 all() { for i in four five six; do [ "$(fact ea-$i)" = "$1 1 $W $F" ] || return 1; done; }
-is executed "$(rowst $P)" && all active && systemctl start agentboxd-svc-gate.socket agentboxd.service && within 60 all quarantined; r=$?; facts "$(home ea)"; [ $r = 0 ]
+is executed "$(rowst $P)" && all active; r=$? # agentboxd starts in any case: the checks after this one need it
+systemctl start agentboxd-svc-gate.socket agentboxd.service && [ $r = 0 ] && within 60 all quarantined; r=$?; facts "$(home ea)"; [ $r = 0 ]
 EOF
   vcheck "epoch B-G6.3: a clean task finds none of them, also with raise: true. It and W stay clean, and it sends no READ_INTENT" <<'EOF'
 t=$(tnew ea) && keep T $t && is none "$(every ea $T agent/ea plover)" && is "0 0 0" "$(taint task:$T) $(taint "$W") $(readintents $T)"
@@ -687,8 +688,10 @@ EOF
 keep O "$(systemctl show -P MainPID agentbox-rootd.service)" && ! $B agent remove --name ta && keep N "$(date +%s)" && s=$(statusof cleanup "${H#agent/}") && echo "$s" && echo "$s" | grep -qF 'agentboxd has not confirmed that its facts and messages are deleted'
 EOF
   vcheck "retire: ta's fact is in the real files, which come back now, and agentboxd starts with them" <<'EOF'
-d=$M/memory; systemctl stop agentboxd.service agentboxd-svc-gate.socket && s=$(statusof cleanup "${H#agent/}") && echo "$s" && [ -n "$s" ] && MDB=$d/.gate/memory.db && is "r-ta active 0 - -" "$(facts "$H")" && MDB= && rm -f $d/memory.db* && mv $d/.gate/memory.db* $d/ && rmdir $d/.gate &&
-  systemctl start agentboxd-svc-gate.socket agentboxd.service && systemctl is-active agentboxd.service && echo "$(($(date +%s) - N)) s after the removal"
+d=$M/memory r=0; systemctl stop agentboxd.service agentboxd-svc-gate.socket || r=1
+s=$(statusof cleanup "${H#agent/}"); echo "$s"; MDB=$d/.gate/memory.db; [ -n "$s" ] && is "r-ta active 0 - -" "$(facts "$H")" || r=1; MDB= # what follows runs in any case
+[ ! -f $d/.gate/memory.db ] || { rm -f $d/memory.db* && mv $d/.gate/memory.db* $d/ && rmdir $d/.gate; } || r=1
+systemctl start agentboxd-svc-gate.socket agentboxd.service && systemctl is-active agentboxd.service && echo "$(($(date +%s) - N)) s after the removal" && [ $r = 0 ]
 EOF
   vcheck "retire #1014: rootd asks agentboxd again by itself: 8 minutes after the removal at the latest ta's fact is gone. agentbox status has no part cleanup then, tb's fact is there, and rootd was not restarted" <<'EOF'
 gone() { [ "$(mq 'select count(*) from facts where scope = ?' "$H")" = 0 ]; }; within $((480 - $(date +%s) + N)) gone; r=$?; echo "$(($(date +%s) - N)) s after the removal: $(facts "$H")"; [ $r = 0 ] || exit 1
