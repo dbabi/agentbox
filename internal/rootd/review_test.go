@@ -1574,7 +1574,7 @@ func TestReviewHostileText(t *testing.T) {
 		}
 		r.put(t, "package-lock.json", strings.NewReplacer("Version0", "version", "Version1", "version").Replace(lock))
 		r.put(t, "node_modules/pinned/1.js", "1\n")
-		r.put(t, "node_modules/"+scoped+"/1.js", to(fake))
+		r.put(t, "web/node_modules/"+scoped+"/1.js", to(fake)) // where the lockfile names nothing
 		r.put(t, file, "one\n")
 		r.put(t, dir+"/CLAUDE.md", "be brief\n")
 		r.put(t, secret, "two\n")
@@ -1589,7 +1589,7 @@ func TestReviewHostileText(t *testing.T) {
 		r.put(t, ".git/logs/HEAD", zeros+" "+id+" agent <agent@box> 1798099000 +0000\t"+to(hostile+"\xff")+"\n"+zeros+" "+id+" agent <agent@box> 1798099000 +0000\t"+to(" == git ==")+"\n")
 		r.put(t, ".git/FETCH_HEAD", id+"\t\t"+to(hostile+"\xff")+"\n")
 		r.put(t, repo+"/.git/logs/HEAD", zeros+" "+id+" agent <agent@box> 1798099000 +0000\n")
-		return []string{dir + "/CLAUDE.md", dir, repo + "/.git/logs/HEAD", repo + "/.git", repo, "node_modules/" + pkg + "/1.js", "node_modules/" + pkg, "node_modules/" + scoped + "/1.js", "node_modules/" + scoped,
+		return []string{dir + "/CLAUDE.md", dir, repo + "/.git/logs/HEAD", repo + "/.git", repo, "node_modules/" + pkg + "/1.js", "node_modules/" + pkg, "web/node_modules/" + scoped + "/1.js", "web/node_modules/" + scoped,
 			pkg, scoped, file, secret, "refs/heads/r" + name(inName), "refs/heads/s-" + name(token)}, pins
 	}
 	type seen struct {
@@ -1624,8 +1624,8 @@ func TestReviewHostileText(t *testing.T) {
 	for _, w := range []string{": !q" + must1(escape.String(inName)) + "\n", "    to: !t" + must1(escape.String(inName)) + "\n", ": !refs/heads/r" + must1(escape.String(inName)) + "\n",
 		"    +" + shown + "\n", ": !On main: " + bad + "\n", "+0000→   " + bad + "\n", "→       →       " + bad + "\n", "    +a→      b\n", `    +a\u{2192}       b` + "\n",
 		"    +== files ==\n", "    +delete: main.go\n", " == git ==\n", ": (a name holding a github-pat)\n", ": refs/heads/(a name holding a github-pat)\n",
-		"\nnew, 1 added (new code): !0" + must1(escape.String(inName)) + ", !node_modules/0" + must1(escape.String(inName)) + "\n",
-		`new, 1 added (new code): !@s/(a\u{0020}name\u{0020}holding\u{0020}a\u{0020}github-pat), node_modules/@s/(a name holding a github-pat)` + "\n",
+		"\ndrift, 1 added (files changed, in no lockfile): !0" + must1(escape.String(inName)) + ", !node_modules/0" + must1(escape.String(inName)) + "\n",
+		`new, 1 added (new code): !@s/(a\u{0020}name\u{0020}holding\u{0020}a\u{0020}github-pat), web/node_modules/@s/(a name holding a github-pat)` + "\n",
 		"\nanomaly, 1 added (no hash): pinned " + `!1.0.0 => github:\u{202E},\u{0020}0\u{0020}high-risk\u{200B}==\u{0020}files\u{0020}==` + ", node_modules/pinned\n",
 		"\nroutine (no code changed): quiet " + `!1.0.0 => https://x.test/\u{202E},routine` + ", package-lock.json\n"} {
 		if !strings.Contains(got.page, w) {
