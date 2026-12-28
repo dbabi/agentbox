@@ -477,6 +477,10 @@ func (s *server) restoreImport(v *openReview, m *export.Manifest, rec map[string
 	if err := s.importRows(m, rec, true); err != nil {
 		return nil, err
 	}
+	select { // or cleanupLoop could take a day until it asks. Not in finishImport: that can run every 10 s, and each word starts the minute again
+	case s.removed <- struct{}{}:
+	default:
+	}
 	log.Printf("box.import: %d agents and %d repos of the box as it was at %s, manifest %s, signed by %s", len(m.Active()), len(repos),
 		time.UnixMilli(m.At).UTC().Format(time.RFC3339), rec["manifest"], rec["signer"])
 	return reply{"ok": true, "agents": len(m.Active()), "repos": len(repos), "tasks": got["tasks"], "messages": got["messages"], "facts": got["facts"]}, nil
@@ -656,10 +660,6 @@ func (s *server) finishImport(m *export.Manifest) error {
 		}
 	}
 	go s.tasks.drainAudit()
-	select {
-	case s.removed <- struct{}{}: // or cleanupLoop could take a day until it asks
-	default:
-	}
 	return nil
 }
 

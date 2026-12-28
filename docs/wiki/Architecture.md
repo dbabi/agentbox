@@ -364,7 +364,7 @@ Each service runs as its own Linux user, with only the access it needs.
 - The removal can end with an error though the account is gone: a task of the agent didn't stop, the git service couldn't move the repos, or the agent's [facts](#shared-memory) and [messages](#messages-between-agents) couldn't be deleted.
   The box then keeps trying on its own: first after a minute, then less and less often.
   Until it works, `agentbox status` has a `cleanup` part. It names the agent and says what isn't confirmed yet: the move of its repos, the deletion of its facts and messages, or both.
-  After an [import](Encryption-and-Recovery.md#import-it-on-the-new-box) that part names the old box's removed agents for about a minute, until their facts and messages are deleted on the new box too.
+  After an [import](Encryption-and-Recovery.md#import-it-on-the-new-box) that part also names agents that the old box had removed, because some of their facts and messages can have come along. The box deletes those after about a minute.
 - `agentbox agent add` deletes an allowlist or private module paths that a removed agent of the same name left, so write an agent's own allowlist after you add it.
   It is refused while the git service can't move a removed agent's repos aside, or that agent's work can't be ended or its facts and messages deleted.
 

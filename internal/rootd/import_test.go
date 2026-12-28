@@ -361,18 +361,23 @@ prior/2/seg-000001.jsonl %s
 }
 
 // #1076: the other box may not have cleaned up yet after an agent that it had removed. What is left of that agent comes along with the facts
-// and the messages, so this box asks agentboxd to delete it, until it has. It asks nothing about a removed agent whose name a later one has
-// now: the other box cleaned up before it added that one, and agentboxd would delete what others have sent to the name since.
+// and the messages, so this box asks agentboxd to delete it, until it has. It asks nothing about a removed agent whose name a later one got:
+// the other box cleaned up before it added that one, and agentboxd would delete what others have sent to the name since.
 func TestImportRemoved(t *testing.T) {
 	x, r := exported(t), newBareRig(t)
 	x.m.Agents[1].Name = "codex" // and codex#3 has the name now
-	x.m.Agents = append(x.m.Agents, export.Agent{N: 4, Name: "gone", CreatedAt: 4, RetiredAt: 5})
+	x.m.Agents = append(x.m.Agents, export.Agent{N: 4, Name: "gone", CreatedAt: 4, RetiredAt: 5}, export.Agent{N: 5, Name: "gone", CreatedAt: 6, RetiredAt: 7})
 	r.s.removed = make(chan struct{}, 1)
 	if last, _ := r.ends(t, x.file(t, r.key)); last != wholeImport {
 		t.Fatalf("it ends with %s", last)
 	}
-	if len(r.s.removed) != 1 {
+	select {
+	case <-r.s.removed:
+	default:
 		t.Error("cleanupLoop doesn't hear of the import, so it can take a day until it asks")
+	}
+	if err := r.s.finishImport(&x.m); err != nil || len(r.s.removed) != 0 { // as settleLoop does every 10 s while a last step fails
+		t.Errorf("the last steps again: %v, and %d more word to cleanupLoop, which starts its minute again for each", err, len(r.s.removed))
 	}
 	var calls []string
 	ask := func(svc string, m map[string]any) (map[string]any, error) {
@@ -381,7 +386,7 @@ func TestImportRemoved(t *testing.T) {
 	}
 	r.s.tasks.cfg.Svc = ask
 	r.s.git = func(m map[string]any, _ time.Duration) (map[string]any, error) { return ask("git", m) }
-	for round, want := range [][]string{{"gone#4"}, {"gone#4"}, nil, nil} {
+	for round, want := range [][]string{{"gone#5"}, {"gone#5"}, nil, nil} {
 		if round > 0 {
 			r.s.cleanupAgain()
 		}
@@ -389,7 +394,7 @@ func TestImportRemoved(t *testing.T) {
 			t.Errorf("after %d rounds agentbox status has %v, want %q", round, got, want)
 		}
 	}
-	if want := []string{"gate agent.retire gone#4", "gate agent.retire gone#4"}; !slices.Equal(calls, want) {
+	if want := []string{"gate agent.retire gone#5", "gate agent.retire gone#5"}; !slices.Equal(calls, want) {
 		t.Errorf("rootd asks %q, want %q", calls, want)
 	}
 }

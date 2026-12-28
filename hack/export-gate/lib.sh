@@ -116,13 +116,16 @@ ends() { cat $AU/prior/1/seg-*.jsonl | tail -n 1 > $G/last && grep -F "\"seq\":$
 # commits SUBJECT: how many commits the last review shows of the branch SUBJECT. facts: the title and the state of each fact
 commits() { awk -v s="$1 is tainted since " 'index($0, s) == 1 {on = 1} on && /^== commits: / {print $3; exit}' $RV; }
 facts() { dbrows agentbox $MDB 'select title, state from facts order by title' | tr -d '[]",' | tr '\n' ' '; }
-# keeps AGENT: memory.db on this box refuses to delete what AGENT wrote. An import takes the facts from it, and not this. forgot AGENT: it
-# has no fact of AGENT. tidied: no clean-up after a removed agent is left to do
+# keeps AGENT: memory.db on this box refuses to delete what AGENT wrote, until frees. An import takes the facts from it, and not this.
+# owes AGENT: agentbox status says that agentboxd has still to delete what the removed AGENT left. forgot AGENT: memory.db has no fact of
+# AGENT. tidied: no clean-up after a removed agent is left to do
 keeps() { runuser -u agentbox -- python3 - $MDB "$1" <<'PY'
 import sqlite3, sys
 sqlite3.connect(sys.argv[1], timeout=10).execute("create trigger kept before delete on facts when old.author like '%s#%%' begin select raise(abort, 'kept'); end" % sys.argv[2])
 PY
 }
+frees() { runuser -u agentbox -- python3 -c 'import sqlite3, sys; sqlite3.connect(sys.argv[1], timeout=10).execute("drop trigger kept")' $MDB; }
+owes() { $B status | grep "^  $1#[0-9]*: removed .*, but agentboxd has not confirmed that its facts and messages are deleted"; }
 forgot() { [ -z "$(dbrows agentbox $MDB "select id, title from facts where author like '$1#%'")" ]; }
 tidied() { $B status > $G/status && ! grep -x cleanup $G/status; }
 # digests: ntfy's messages about new notes, a line each. digested: there is one
