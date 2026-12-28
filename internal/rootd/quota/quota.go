@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -147,15 +148,21 @@ func run(name string, args ...string) ([]byte, error) {
 
 // runIn is run, killed once ctx ends.
 func runIn(ctx context.Context, name string, args ...string) ([]byte, error) {
+	var out bytes.Buffer
+	err := Write(ctx, &out, name, args...)
+	return out.Bytes(), err
+}
+
+// Write is runIn with the command's output going to w as it comes.
+func Write(ctx context.Context, w io.Writer, name string, args ...string) error {
 	var stderr bytes.Buffer
 	c := exec.CommandContext(ctx, name, args...)
 	c.Env = append(os.Environ(), "LC_ALL=C")
-	c.Stderr = &stderr
-	out, err := c.Output()
-	if err != nil {
-		return out, fmt.Errorf("%s %s: %v: %s", name, strings.Join(args, " "), err, bytes.TrimSpace(stderr.Bytes()))
+	c.Stdout, c.Stderr = w, &stderr
+	if err := c.Run(); err != nil {
+		return fmt.Errorf("%s %s: %v: %s", name, strings.Join(args, " "), err, bytes.TrimSpace(stderr.Bytes()))
 	}
-	return out, nil
+	return nil
 }
 
 // ensureSubvol creates p as a subvolume, or checks that it is one: a plain directory can't become one in place.

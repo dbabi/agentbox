@@ -267,6 +267,9 @@ var Registry = withCodes(withTemplates(withAskFields([]Op{
 		"TASK_STATE_COMPLETED and TASK_STATE_FAILED end your task at once.", task, "taskId", str("taskId").is(KindTask), str("state").is(KindUpdateState),
 		obj("message").opt().hash().is(KindBusMessage), list("artifacts").opt().hash().is(KindArtifacts)).out(str("state").is(KindBusState)),
 	// budgets: an integer per key, from the CLI's budgets.toml, which audit logs; task and asks: one task's ask budget
+	// agentbox export (#117): recoveryPub is the SHA-256 of the public key that the file is encrypted to, manifest that of the file's
+	// list of all it holds. Only rootd's own stream call of that name asks for it, and runs it
+	admin("box.export", SigAlways, str("recoveryPub").is(KindDigest)).signed(CovNone, "recoveryPub", "manifest", "agents", "bytes"),
 	admin("budget.set", SigNone, obj("budgets").opt(), str("task").opt(), num("asks").opt()),
 	admin("cache.purge", SigNone, str("agent")),
 	rd("disk.usage", "Show disk usage and quotas.", host, ""),

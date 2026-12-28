@@ -729,7 +729,7 @@ func TestCheckBoundAndBatch(t *testing.T) {
 }
 
 // m8Ps are milestone 8's approvals (#949): a clear of a workspace and one of a branch, a release, a purge, and a merge
-// that taints main.
+// that taints main. The last is an export of the box (#117).
 func m8Ps() []any {
 	n := func(i int) json.Number { return json.Number(strconv.Itoa(i)) }
 	human := func(name string, args, bound map[string]any) P {
@@ -757,6 +757,8 @@ func m8Ps() []any {
 		human("memory.purge", map[string]any{"factId": "fact_01JF0000000000000000000000"},
 			map[string]any{"bodyHash": hexOf("2"), "scope": "project/app", "state": "quarantined"}),
 		merge,
+		human("box.export", map[string]any{"recoveryPub": hexOf("4")},
+			map[string]any{"recoveryPub": hexOf("4"), "manifest": hexOf("5"), "agents": n(2), "bytes": json.Number("5368709120")}),
 	}
 }
 

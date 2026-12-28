@@ -60,6 +60,7 @@ const (
 	oneReadsLine   = "after a release only %s can read it"
 	allReadLine    = "after a release every agent on this box can read it"
 	taintsMainLine = "this merge taints main; to avoid it, clear the branch first: agentbox taint review %s"
+	exportLine     = "EXPORT: whoever has the private key of this recovery.pub can read every agent's files, repositories, memory and tasks." // #117
 	ruleLine       = "----------------------------------------"
 	// maxExpiry is 9999-12-31T23:59:59.999Z: a later expiresAt has no four-digit year, and approvald's page can't show it
 	maxExpiry = 253402300799999
@@ -156,6 +157,9 @@ func member(op ops.Op, p *approval.P, plaintext map[string]string, related bool)
 	}
 	if v, _ := p.Bound["scope"].(string); op.Name == "memory.review" {
 		fixed["scope"] = []string{Readers(v)}
+	}
+	if op.Name == "box.export" {
+		fixed["recoveryPub"] = []string{exportLine}
 	}
 	if v, _ := p.Bound["taintsMain"].(bool); op.Name == "repo.merge" && v {
 		fixed["taintsMain"] = []string{fmt.Sprintf(taintsMainLine, p.Agent)}
@@ -414,6 +418,7 @@ const (
 	policyPrompt   = "Type the update policy"
 	highRiskPrompt = "Type the number of high-risk items to sign"
 	mismatchPrompt = "Type the number of items that don't match what they should be"
+	exportPrompt   = "Type the first 8 hex digits of recovery.pub's SHA-256, as recovery keygen printed it"
 )
 
 // prompts are what the human types for op (§5.4 step 4): each critical value from the bound inputs, or yes. bound
@@ -478,6 +483,8 @@ func prompts(op string, bound func(string) (any, bool)) ([]Prompt, error) {
 		return one(imagePrompt, "imageDigest", 8)
 	case "update.policy.set":
 		return one(policyPrompt, "policy", 0)
+	case "box.export":
+		return one(exportPrompt, "recoveryPub", 8)
 	case "app.deploy":
 		return deployPrompts(bound, need)
 	case "taint.clear":

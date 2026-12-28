@@ -30,13 +30,14 @@ var m8Denials = []struct {
 	{AuditUnavailable, "", "gate", "memory.read"}, {EgressNotAllowlisted, "chain", "proxy", "net.connect"},
 }
 
-// picked are the code, the what and the op that FuzzDeny takes from its input; a code with no list of words gets other.
+// picked are the code, the what and the op that FuzzDeny takes from its input; a code with no list of words gets other. The what and
+// the op come from different bits of n, so that each what comes with each op, however many ops there are.
 func picked(ci uint8, n int64, other string) (Code, string, Op) {
 	c := genCodes[int(ci)%len(genCodes)]
 	if ws := codeDefs[c.name].Whats; len(ws) > 0 {
 		other = ws[int(n&0xff)%len(ws)].Name
 	}
-	return c, other, Registry[int(uint64(n)%uint64(len(Registry)))]
+	return c, other, Registry[int(uint64(n)>>8%uint64(len(Registry)))]
 }
 
 // TestDenialSeeds: FuzzDeny's seed of each of m8Denials makes that denial, with its own sender and word, and the in-task

@@ -3,7 +3,7 @@
 
 Every op, from `internal/ops/registry.go` (ARCHITECTURE.md §5.1, §5.3). Args and outputs show their audit class when it is not `keep` (§9), and their kind (below) after a colon: an arg must pass its kind, and an output with a kind is one a task sees. A hidden op is on no agent's tool list, since nothing runs it yet.
 
-Registry digest: `0726e83e37753fde3050db2f1afee0bf60a8e2d6605ecb38225fa4f625345279`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
+Registry digest: `d9b61e0c9f64e7f5dfbb2110dfccdaee1dec8d20b18571de89e9c0c2e2542aff`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
 
 | Op | Class | Cedar group | Resource | Args | Outputs | Signature | Bound inputs | Rollback coverage | Reversible | Taints output | Workspace-bindable | Reaches rootd | Batch and quote | Free text | Resolution |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -30,6 +30,7 @@ Registry digest: `0726e83e37753fde3050db2f1afee0bf60a8e2d6605ecb38225fa4f6253452
 | `attach.login` | admin | n/a |  | name, value (drop) |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `attach.logout` | admin | n/a |  | name |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `attach.rescan` | admin | n/a |  | name, ackRestart | hits?, tasks? | none | n/a | n/a |  |  |  | yes |  |  |  |
+| `box.export` | admin | n/a |  | recoveryPub: digest |  | always | recoveryPub; manifest; agents; bytes | none |  |  |  | yes |  |  |  |
 | `budget.set` | admin | n/a |  | budgets?, task?, asks? |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `bus.agents.list` | read | Read | Host |  | agents: agentrows | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `bus.inbox.ack` | coordination | Coordination | Inbox | messageId: message |  | none | n/a | none |  |  |  |  |  |  | owned |
@@ -106,6 +107,7 @@ Each op a human can approve: the template's lines in order, `a` an arg and `b` a
 | `app.start` | a app (app), b appId (number) |  | app |
 | `app.stop` | a app (app), b appId (number) |  | app |
 | `approver.add` | a name (ident), a sshPub (sshkey), b name (ident), b sshPub (sshkey), b fingerprint (fingerprint) | name, fingerprint |  |
+| `box.export` | a recoveryPub (digest), b recoveryPub (digest), b manifest (digest), b agents (count), b bytes (count) | recoveryPub, agents, bytes |  |
 | `file.write` | a path (path), b path (path), b app (app), b appId (number), b contentSha256 (digest), b contentLen (count), b previousSha256 (prevdigest), b previousLen (count), b diff (text) | path, previousSha256 | path |
 | `gh.issue.comment` | a remote (remote), a number (number), b remote (remote), b remoteUrl (ident), b visibility (ident), b ghNodeId (ident), b project (ident), b number (number), b marker (ident), b bodySha256 (digest) | remoteUrl, visibility, number | remote, number |
 | `gh.pr.comment` | a remote (remote), a number (number), b remote (remote), b remoteUrl (ident), b visibility (ident), b ghNodeId (ident), b project (ident), b number (number), b marker (ident), b bodySha256 (digest) | remoteUrl, visibility, number | remote, number |

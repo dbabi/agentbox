@@ -434,6 +434,21 @@
       ],
       "additionalProperties": false
     },
+    "box.export": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "recoveryPub": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "recoveryPub"
+      ],
+      "additionalProperties": false
+    },
     "budget.set": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -2158,6 +2173,40 @@
     "attach.rescan": {
       "type": "object",
       "properties": {},
+      "additionalProperties": false
+    },
+    "box.export": {
+      "type": "object",
+      "properties": {
+        "agents": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "bytes": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "manifest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "recoveryPub": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "recoveryPub",
+        "manifest",
+        "agents",
+        "bytes"
+      ],
       "additionalProperties": false
     },
     "budget.set": {
@@ -5665,6 +5714,50 @@
       "sig": "none",
       "rollback": "n/a",
       "rootd": true
+    },
+    "box.export": {
+      "class": "admin",
+      "bound": [
+        "recoveryPub",
+        "manifest",
+        "agents",
+        "bytes"
+      ],
+      "sig": "always",
+      "rollback": "none",
+      "rootd": true,
+      "fields": [
+        {
+          "name": "recoveryPub",
+          "from": "arg",
+          "kind": "digest"
+        },
+        {
+          "name": "recoveryPub",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "manifest",
+          "from": "bound",
+          "kind": "digest"
+        },
+        {
+          "name": "agents",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "bytes",
+          "from": "bound",
+          "kind": "count"
+        }
+      ],
+      "critical": [
+        "recoveryPub",
+        "agents",
+        "bytes"
+      ]
     },
     "budget.set": {
       "class": "admin",

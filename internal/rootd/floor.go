@@ -20,6 +20,7 @@ import (
 	"agentbox/internal/approval"
 	"agentbox/internal/audit"
 	"agentbox/internal/canary"
+	"agentbox/internal/export"
 	"agentbox/internal/gate"
 	"agentbox/internal/git"
 	"agentbox/internal/ids"
@@ -775,6 +776,7 @@ var executors = map[string]executor{
 	clearOp:         clearExec{},                                // a review's row, never an agent's ask (#910)
 	"file.write":    fileWrite{},                                // an agent's own app's file, and agentbox file revert's human-started P (#28)
 	"memory.review": releaseExec{}, "memory.purge": purgeExec{}, // human-started P of a fact (#958)
+	export.Op: exportExec{}, // an open agentbox export's (#117)
 }
 
 func (s *server) executor(name string) executor {

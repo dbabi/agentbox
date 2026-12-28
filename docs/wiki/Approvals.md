@@ -187,6 +187,7 @@ Some changes come from you, not from an agent. On the box each of these prints a
 | `agentbox taint review ref:A/PROJECT:refs/heads/BRANCH` | The clear of the taint of one branch in an agent's repo on the box, as the review showed its commits ([Git and GitHub](Git-and-GitHub.md#review-a-tainted-branch)) |
 | `agentbox memory review --id FACT --release` | The release of a fact in shared memory from quarantine, so that agents can read it ([below](#review-the-facts-in-shared-memory)) |
 | `agentbox memory purge --id FACT` | The deletion of a fact's text from the box's databases, for good ([below](#purge-a-fact)) |
+| `agentbox export --to recovery.pub` | One file with all agents' work and the audit log, which only that key's owner can open ([Encryption and Recovery](Encryption-and-Recovery.md#export-the-agents-work)) |
 
 A new phone passkey works the same way: `agentbox passkey register` on the box, then `agentbox passkey confirm` on the laptop ([Phone](Phone.md#passkeys)).
 

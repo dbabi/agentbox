@@ -47,6 +47,8 @@ attach.logout agent: get not_found, approve refused
 attach.logout human: get not_found, approve refused
 attach.rescan agent: get not_found, approve refused
 attach.rescan human: get not_found, approve refused
+box.export agent: get not_found, approve refused
+box.export human: get not_found, approve refused
 budget.set agent: get not_found, approve refused
 budget.set human: get not_found, approve refused
 bus.agents.list agent: get not_found, approve refused

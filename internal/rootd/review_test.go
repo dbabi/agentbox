@@ -79,7 +79,7 @@ func (r *reviewRig) taint(t *testing.T) {
 	must(t, r.s.audit(map[string]any{"type": "TAINT", "subject": undoWS, "source": "proxy:registry.npmjs.org:443"}))
 }
 
-// reviewer is the client's end of one taint.review.
+// reviewer is the client's end of one taint.review, or of a box.export.
 type reviewer struct {
 	t     *testing.T
 	c     *net.UnixConn
@@ -94,19 +94,28 @@ type reviewer struct {
 // start sends taint.review of subject.
 func (r *reviewRig) start(t *testing.T, subject string) *reviewer {
 	t.Helper()
+	return keepsConn(t, peer{uid: r.reader, pid: r.pid}, func(c net.Conn, p peer) {
+		r.s.review(c, p, request{Op: "taint.review", Subject: subject}, nil)
+	})
+}
+
+// keepsConn has run answer p's call, one that keeps its connection, and gives the client's end.
+func keepsConn(t *testing.T, p peer, run func(net.Conn, peer)) *reviewer {
+	t.Helper()
 	cli, srv := unixPair(t)
 	v := &reviewer{t: t, c: cli, in: bufio.NewReader(cli), gone: make(chan struct{}), ended: make(chan struct{})}
+	p.gone = func(done <-chan struct{}) bool {
+		select {
+		case <-v.gone:
+			return true
+		case <-done:
+			return false
+		}
+	}
 	go func() {
 		defer close(v.ended)
 		defer srv.Close()
-		r.s.review(srv, peer{uid: r.reader, pid: r.pid, gone: func(done <-chan struct{}) bool {
-			select {
-			case <-v.gone:
-				return true
-			case <-done:
-				return false
-			}
-		}}, request{Op: "taint.review", Subject: subject}, nil)
+		run(srv, p)
 	}()
 	return v
 }
@@ -808,7 +817,7 @@ func TestReviewLife(t *testing.T) {
 			t.Errorf("%s: %s\nwant %s\nleft %s, %q", name, got, want, left, clears)
 		}
 	}
-	stop := strings.TrimSpace(string(encode(stopped(sockAdmin, request{Op: "taint.review"}))))
+	stop := strings.TrimSpace(string(encode(cutOff)))
 	stopAll := func() { // as a stop does, but it doesn't wait for them
 		r.s.reviews.mu.Lock()
 		defer r.s.reviews.mu.Unlock()
@@ -923,7 +932,7 @@ func TestReviewLife(t *testing.T) {
 	}
 	r.s.reqs.Unlock()
 	ended("a stop", v.last(), stop)
-	if got := r.refused(t, "claude"); got != stop {
+	if got, want := r.refused(t, "claude"), strings.TrimSpace(string(encode(stopped(sockAdmin, request{Op: "taint.review"})))); got != want {
 		t.Errorf("a review of a rootd that stops: %s", got)
 	}
 }
@@ -1144,6 +1153,17 @@ func TestReviewCut(t *testing.T) {
 		if !ok || !strings.HasPrefix(whole, got) || got != "" && !strings.HasSuffix(got, "\n") || int64(len(got)) < n {
 			t.Fatalf("the end after %d bytes: %q", n, got)
 		}
+	}
+
+	// a client that is slow to take the last message, which nothing cuts, gets it too
+	lower(t, &replyTimeout, 10*time.Millisecond)
+	c, client := net.Pipe()
+	v := &openReview{c: c}
+	v.ctx, v.stop = context.WithCancelCause(t.Context())
+	go func() { v.last(reply{"last": true}); c.Close() }()
+	time.Sleep(100 * time.Millisecond)
+	if got, _ := io.ReadAll(client); string(got) != last {
+		t.Errorf("a slow client got %q", got)
 	}
 }
 

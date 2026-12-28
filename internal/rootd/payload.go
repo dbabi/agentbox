@@ -21,6 +21,7 @@ import (
 
 	"agentbox/internal/approval"
 	"agentbox/internal/budgets"
+	"agentbox/internal/export"
 	"agentbox/internal/ids"
 	"agentbox/internal/jcs"
 	"agentbox/internal/ops"
@@ -510,7 +511,7 @@ func legacyP(op []byte) (pendingP, bool) {
 // registryDigest, related, reason, next, label, tainted}. p is P's own bytes as a JSON string, which every decoder and
 // encoder on the way keeps byte for byte; plaintext holds the texts of its hash-class values while the row is open,
 // and is {} once it is final, or past its window (effState); registryDigest is the registry the laptop must share;
-// error is why a decision about a fact did nothing, or why a purge isn't done; left, leftMore and leftUnknown, of a clear that
+// error is why a decision about a fact or an export did nothing, or why a purge isn't done; left, leftMore and leftUnknown, of a clear that
 // ran, are what is still tainted now (leftIn, #959);
 // related is whether a human denied a related ask of the task (#349); label and tainted are what the renderers show
 // after the footer (summaryOf, #31). A batch row adds members[{idx, id, h, p, plaintext, related}]. A malformed id, a
@@ -536,7 +537,7 @@ func (s *server) pendingGet(id string) reply {
 			rep["plaintext"] = p.plain
 		}
 		rep["related"] = s.related(id, task, p.Name)
-		if p.Name == "memory.review" || p.Name == "memory.purge" { // the only sentence about its end that a person gets (#958)
+		if p.Name == "memory.review" || p.Name == "memory.purge" || p.Name == export.Op { // the only sentence about its end that a person gets (#958)
 			var why struct{ Error string }
 			if json.Unmarshal([]byte(result.String), &why) == nil && why.Error != "" {
 				rep["error"] = why.Error

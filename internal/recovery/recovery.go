@@ -53,11 +53,10 @@ func GenerateKey(dir string) (privPath, pubPath, pubSHA256 string, err error) {
 		return "", "", "", err
 	}
 	defer clear(privDER) // shortcut: the key's big.Int limbs and pem.Encode's buffers can't be scrubbed
-	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	pub, err := encodePublic(&key.PublicKey)
 	if err != nil {
 		return "", "", "", err
 	}
-	pub := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER})
 	// recovery.key and its entry are on disk before recovery.pub exists: a crash can't leave a recovery.pub for seed
 	// to embed without the key that opens its recovery.bin
 	if err := writeSynced(privPath, 0o600, func(f *os.File) error {
@@ -70,6 +69,17 @@ func GenerateKey(dir string) (privPath, pubPath, pubSHA256 string, err error) {
 		return "", "", "", err
 	}
 	return privPath, pubPath, fmt.Sprintf("%x", sha256.Sum256(pub)), nil
+}
+
+func encodePublic(pub *rsa.PublicKey) ([]byte, error) {
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), err
+}
+
+// SHA256 is the SHA-256 that GenerateKey gives for pub, in hex, however the PEM file that pub was read from has its lines.
+func SHA256(pub *rsa.PublicKey) (string, error) {
+	b, err := encodePublic(pub)
+	return fmt.Sprintf("%x", sha256.Sum256(b)), err
 }
 
 // writeSynced creates p, O_EXCL so it never clobbers a file made since GenerateKey's check, fills it with write, then

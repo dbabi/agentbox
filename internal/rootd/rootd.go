@@ -455,6 +455,9 @@ func Run(cfg Config) error {
 	go s.tasks.resendLoop(ctx, auditRetry) // and every 10 s: WITNESS and GATE_MISMATCH auditd hasn't ACKed (#355)
 	s.endOverride()                        // before the first step of this one
 	s.tasks.sweepSnapshots()
+	if err := s.dropCopies(); err != nil {
+		log.Printf("what an export of an earlier rootd left: %v", err)
+	}
 	if s.cfg.Attach == nil {
 		t := s.tasks.cfg
 		s.cfg.Attach = attach.Podman{Seccomp: t.Seccomp, Image: t.Image, HostUsr: t.HostUsr, Ensure: s.tasks.ensureAttach}
@@ -617,7 +620,8 @@ type server struct {
 	agentMu sync.Mutex // one agent.add, agent.remove, budget.set or cache.purge at a time, and the day shares each writes
 	// agentOpMu is taken before agentMu: one agent.add or agent.remove at a time also while stopRemoved lets go of agentMu
 	agentOpMu sync.Mutex
-	removed   chan struct{} // cap 1: agent.remove tells cleanupLoop; nil: no loop (tests)
+	exporting atomic.Pointer[boxExport] // the box.export that runs, nil for none (#117)
+	removed   chan struct{}             // cap 1: agent.remove tells cleanupLoop; nil: no loop (tests)
 
 	store func(accounts.Agent, uint64) error
 	// storeApp makes an app's stores in its owner's 1/N (accounts.EnsureAppStore, #746); nil: none (tests)
@@ -921,6 +925,8 @@ type request struct {
 	All    bool    `json:"all,omitempty"`
 	// policy.set (§5.2): the whole custom.cedar
 	Policy *string `json:"policy,omitempty"`
+	// box.export (#117): the PEM of recovery.pub, the key that can open the file
+	Key string `json:"key,omitempty"`
 	// procedural.set (§8): the whole standing text
 	Body *string `json:"body,omitempty"`
 	// rootd-admin.sock memory.* (§8, #958): the fact, what to do with it and the SHA-256 of the body that the person read; after is
