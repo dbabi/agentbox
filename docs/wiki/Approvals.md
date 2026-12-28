@@ -335,9 +335,9 @@ A line starts with the kind of the change. `direct` means that your project name
 
 | Kind | What it means | What to do |
 |---|---|---|
-| `drift` | Files of a package changed, but its version didn't. A planted line looks like this. | Read the change, which stands below the list. Don't sign if you can't explain it. |
+| `drift` | Files of a package changed, but its version didn't. Or new code lies beside your packages, and no lockfile names it. What somebody planted looks like this. | Read the change, which stands below the list. Don't sign if you can't explain it. |
 | `anomaly` | A lockfile changed as an update normally doesn't change it. The reason says how, for example an older version, no hash, or a file that can't be read. | Find the change of the lockfile in the part `files`, and ask why it is there. |
-| `new` | A package with code that your last clear didn't have. | Check its name, and that your project needs it. |
+| `new` | A package with code that your last clear didn't have. If its line has no version, the box found no lockfile for it. Also what tools keep in `node_modules`, such as `.vite`, each time it changes. | Check its name, and that your project needs it. |
 | `changed` | Other code with another version. A Go module in `vendor` is here with each new version, also if its files stayed the same: later files of that version are `routine`. Also a lockfile that changed in a way that the box can't judge, such as each change of `uv.lock`. | Check that you want the new version. |
 | `routine` | No new code to trust: a version that is only in the lockfile so far, a removed package, or Go files in `vendor` that are the same as in the module that you accepted before. | Nothing. It isn't in the number that you type. |
 
@@ -353,7 +353,7 @@ A line starts with the kind of the change. `direct` means that your project name
 
 **If the check fails,** the list says `check failed` and has every package that changed, and one more item for the failure. Run the review again. If it fails again, `sudo journalctl -g depcheck` on the box says why. Only `check failed: size` stays as it is: more than about 250,000 files of packages are new or changed, and the check can't list so many. You can still clear the workspace.
 
-The box looks for packages in three kinds of folder: `node_modules`, `vendor`, and a Python virtual environment, which is a folder with a `pyvenv.cfg`. It reads the lockfiles of npm and Go. For Python it goes by the lists that the installer left in the environment. Installing the same packages again adds no line, because their bytes are the same. `report` is a hash of this list, which the approval on the laptop shows too.
+The box looks for packages in three kinds of folder: `node_modules`, `vendor`, and a Python virtual environment, which is a folder with a `pyvenv.cfg`. It reads the lockfiles of npm and Go. For Python it goes by the lists that the installer left in the environment. It can't read the lockfiles of yarn, pnpm and bun yet, so with them an upgrade can show as `drift`. Installing the same packages again adds no line, because their bytes are the same. `report` is a hash of this list, which the approval on the laptop shows too.
 
 ### Limits
 
