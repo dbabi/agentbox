@@ -10,6 +10,8 @@ SDB=$M/state/state.db
 ss() { runuser -u agentbox -- python3 -c 'import sqlite3,sys; r=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True,timeout=10).execute(sys.argv[2],sys.argv[3:]).fetchone(); print("" if r is None else r[0])' $SDB "$@"; }
 # bused ID: where bus task ID is, and why: "completed -", "failed agentboxd_restart"
 bused() { ss "select state||' '||coalesce(reason,'-') from tasks where id=?" "$1"; }
+# busrow ID: every column of its row
+busrow() { runuser -u agentbox -- python3 -c 'import sqlite3,sys; print(sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True,timeout=10).execute("select * from tasks where id=?",sys.argv[2:]).fetchone())' $SDB "$1"; }
 
 # --- the bus on a task's gate socket ---
 # js FILE KEY...: the value under these keys, one after another, of the reply in FILE, "" with none
@@ -30,8 +32,9 @@ new() { a=$1; shift; echo "a bus gate task" | $B task new --agent "$a" --cli sh 
 # send AGENT TASK TO TEXT [MORE]: TASK of AGENT sends agent TO a bus task with TEXT, and the members MORE of the call, as "asks":1.
 # Its id, and the reply in $G/send.out
 send() { rpc "$1" "$2" bus.task.send "{\"to\":\"$3\",\"message\":{\"parts\":$(parts "$4")}${5:+,$5}}" > $G/send.out; js $G/send.out result result taskId; }
-# served TASK: the gate of TASK is there: a send answers before its task has started. child: as send, and the task has started
-served() { within 60 test -S "/run/agentbox-gate/t/$1/gate.sock"; }
+# served TASK: the four sockets of TASK are there: a send answers before its task has started, and rootd has them made one after
+# another. child: as send, and the task has started
+served() { for sock in gate proxy keys git; do within 60 test -S "/run/agentbox-$sock/t/$1/$sock.sock" || return 1; done; }
 child() { c=$(send "$@") && [ -n "$c" ] && served "$c" && echo "$c"; }
 # asks AGENT TASK FILE: ask.status of TASK: how many asks are left, granted and used; the reply in FILE
 asks() { rpc "$1" "$2" ask.status '{}' > "$3"; echo "$(js "$3" result asks left) $(js "$3" result asks granted) $(js "$3" result asks used)"; }
@@ -94,6 +97,9 @@ spent() {
 }
 
 # --- the canary, and the phone ---
+# tainted SUBJECT: it is tainted. A check gives it 5 s after the refusal of a canary: the gate waits at most 2 s for rootd to take
+# its report, and sends one that rootd didn't take again after 10 s
+tainted() { [ "$(taint "$1")" = 1 ]; }
 # canary TASK: the credential planted in TASK, which is live. b64 TEXT; changed TEXT: TEXT with another letter in its middle
 canary() { sq 'select canary from task_canaries where task=?' "$1"; }
 b64() { printf %s "$1" | base64 -w 0; }
@@ -177,7 +183,8 @@ note() { cat "$WS/$1/$2"; }
 # inlog TEXT: how many lines of the audit log hold TEXT
 inlog() { cat $AU/seg-*.jsonl | grep -cF -- "$1" || :; }
 # up: the box's uptime in ms. unit AGENT TASK: the cgroup of TASK's unit. boxed AGENT TASK: TASK's container is there. gone AGENT
-# TASK: it isn't, and neither is anything else of TASK: a process in its unit, one that names it, or a socket of the four services
+# TASK: it isn't (podman says that with 1, and 125 is an error), and neither is anything else of TASK: a process in its unit, one that
+# names it, or a socket of the four services
 up() { read -r u _ < /proc/uptime; echo $((${u%.*}${u#*.} * 10)); }
 unit() { u=$(id -u "ag-$1") && echo "/sys/fs/cgroup/user.slice/user-$u.slice/user@$u.service/app.slice/agentbox-task-$2.service"; }
 boxed() {
@@ -186,7 +193,7 @@ boxed() {
 }
 gone() {
   ev=$(unit "$1" "$2")/cgroup.events
-  ! boxed "$1" "$2" && { [ ! -e "$ev" ] || grep -qx 'populated 0' "$ev"; } && ! pgrep -af "$2" && ! ls -d /run/agentbox-*/t/"$2" 2>/dev/null
+  boxed "$1" "$2"; [ $? = 1 ] && { [ ! -e "$ev" ] || grep -qx 'populated 0' "$ev"; } && ! pgrep -af "$2" && ! ls -d /run/agentbox-*/t/"$2" 2>/dev/null
 }
 # slow: the container of each task writes the file held in its workspace, and waits for the file go there before it runs agentbox
 # taskrun, which fetches the prompt. fast: no longer; a task that has waited must have ended

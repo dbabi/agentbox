@@ -70,7 +70,7 @@ start() { t=$(tid); fake "{\"op\":\"task.start\",\"task\":\"$t\",\"agent\":\"$1\
 child() {
   c=$(rpc "$1" "$2" bus.task.send "{\"to\":\"$1\",\"message\":{\"parts\":[{\"text\":\"an asks gate task\"}]},\"asks\":$3,\"cli\":\"claude\"}" |
     tee -a $G/check.log | jx result.result.taskId)
-  i=0; until [ -S "/run/agentbox-gate/t/$c/gate.sock" ]; do i=$((i+1)); [ $i -lt 100 ] || break; sleep 0.1; done; echo "$c"
+  i=0; until [ -S "/run/agentbox-gate/t/$c/gate.sock" ]; do i=$((i+1)); [ $i -lt 600 ] || break; sleep 0.1; done; echo "$c"
 }
 # outbox TASK: the alerts waiting in rootd.db's outbox that name TASK (ntfy is stopped, so none leaves)
 outbox() { sq "select count(*) from alert_outbox where msg like ?" "%$1%"; }
