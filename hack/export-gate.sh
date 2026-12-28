@@ -117,12 +117,25 @@ bounces() { rejects "$@" && box blank; }
 halting() { head -c 50000000; sleep 15; cat; }
 died() { ! wait "$IPID" && grep -F 'rootd has ended the call' "$L/imp"; }
 unknown() { ! laptop "$1" yes && grep -F not_found "$L/out"; }
-# reinstall: the box is installed again, with a new recovery key of its own if it is an encrypted one
+# checkout: this checkout as a new release on the running box, with its own install.sh
+checkout() {
+  V=0.0.2-dev$(date +%s)
+  R=$(mktemp -d "$VM/rel.XXXXXX")
+  make -s release VERSION="$V" MINISIGN_KEY="$VM/keys/minisign.key" DIST="$R" >/dev/null
+  hack/vm.sh ssh 'rm -rf /tmp/rel && mkdir /tmp/rel && tar -xz -C /tmp/rel' < "$R/agentbox-$V.tgz"
+  rm -rf "$R"
+  echo "sh /tmp/rel/install.sh --from-firstboot && systemctl restart agentbox-rootd.service agentboxd.service && systemctl try-restart agentbox-git.service agentbox-proxy.service" |
+    root >>"$LOG" 2>&1 || die "install.sh $V failed; see $LOG"
+  log "installed release $V"
+}
+# reinstall: the box is installed again, with a new recovery key of its own if it is an encrypted one. No box takes the export of
+# a newer release, so after the stage release the new box gets this checkout too
 reinstall() {
   vm_off
   rm -f "$VM/keys/recovery.key" "$VM/keys/recovery.pub"
   hack/gate.sh "$MODE" >>"$LOG" 2>&1 || die "the second hack/gate.sh $MODE failed; see $VM/gate-$MODE.txt"
   up "$GH_PORT"
+  case $STAGES in *" release "*) checkout ;; esac
   libs
 }
 
@@ -132,14 +145,7 @@ install)
   log "PASS install: hack/gate.sh $MODE (install, release pipeline, firstboot, no failed units)" ;;
 release)
   running || up
-  V=0.0.2-dev$(date +%s)
-  R=$(mktemp -d "$VM/rel.XXXXXX")
-  make -s release VERSION="$V" MINISIGN_KEY="$VM/keys/minisign.key" DIST="$R" >/dev/null
-  hack/vm.sh ssh 'rm -rf /tmp/rel && mkdir /tmp/rel && tar -xz -C /tmp/rel' < "$R/agentbox-$V.tgz"
-  rm -rf "$R"
-  echo "sh /tmp/rel/install.sh --from-firstboot && systemctl restart agentbox-rootd.service agentboxd.service && systemctl try-restart agentbox-git.service agentbox-proxy.service" |
-    root >>"$LOG" 2>&1 || die "install.sh $V failed; see $LOG"
-  log "installed release $V" ;;
+  checkout ;;
 export)
   begin ea eb
   WORD=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
