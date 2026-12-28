@@ -413,7 +413,7 @@ func (s *server) endSession(agent, id string) error {
 // changes, and the block stays.
 func (s *server) audited(agent string, ack bool, change func() (map[string]any, reply)) reply {
 	o, _ := ops.Lookup("attach.rescan")
-	id := newDenyID()
+	id := ids.New(ids.Op)
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": o.Name, "origin": "admin",
 		"args": ops.Classify(o.Args, map[string]any{"name": agent, "ackRestart": ack})}); err != nil {
 		return reply{"ok": false, "blocked": true, "error": "audit: the INTENT was not ACKed, the block stays: " + err.Error()}

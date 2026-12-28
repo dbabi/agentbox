@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"agentbox/internal/ids"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -1911,6 +1913,20 @@ func TestRootdOnlyRecords(t *testing.T) {
 	b.ok("agentboxd", `{"type":"DENY_FLOOD","by":"cedar","count":501}`)
 	if w, g, d, f := len(b.reasons("WITNESS")), len(b.reasons("GATE_MISMATCH")), len(b.reasons("DENY")), len(b.reasons("DENY_FLOOD")); w != 1 || g != 1 || d != 4 || f != 2 {
 		t.Errorf("records: %d WITNESS, %d GATE_MISMATCH, %d DENY, %d DENY_FLOOD", w, g, d, f)
+	}
+	b.verify()
+}
+
+// #575: an INTENT has the id of an op, of its pending row or of its snapshot, and of nothing else.
+func TestIntentID(t *testing.T) {
+	b := newBox(t)
+	for _, kind := range ids.Kinds {
+		rec := `{"type":"INTENT","opId":"` + ids.New(kind) + `","name":"agent.remove","origin":"admin","args":{"name":"bob"}}`
+		if kind == ids.Op || kind == ids.Pending || kind == ids.Snap {
+			b.ok(rootdProducer, rec)
+		} else {
+			b.nack(rootdProducer, rec, CodeBadRecord)
+		}
 	}
 	b.verify()
 }
