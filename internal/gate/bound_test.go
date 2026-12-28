@@ -1015,8 +1015,8 @@ func TestBoundNot(t *testing.T) {
 				has = append(has, strings.Join(says, " "))
 			}
 			switch {
-			case c.intent == "workspace": // the RESULT goes out later, and says only whether the write took place
-				should = []string{params(epochs) + map[int]string{0: " failed", 1: " executed"}[added] + " <nil> <nil>"}
+			case c.intent == "workspace" && added == 0: // the RESULT goes out later
+				should = []string{params(epochs) + " failed DENIED_POLICY <nil>"}
 			case c.intent != "none" && added == 1:
 				should = []string{fmt.Sprint(params(epochs), " executed <nil> ", map[string]any{"id": f.ID, "state": memory.Quarantined, "bound": false})}
 			}

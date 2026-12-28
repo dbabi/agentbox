@@ -62,7 +62,7 @@ func TestImport(t *testing.T) {
 	exec(t, old, `WITH RECURSIVE i(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM i WHERE x < 300)
 		INSERT INTO messages(n, id, task_id, sender, recipient, a2a, taint, created_at, acked_at)
 		SELECT 2 * x, 'm' || (1000 - x), 'z', 'a#1', 'b#2', json_object('x', x), x % 2, x, iif(x % 3 = 0, x + 1, NULL) FROM i`)
-	exec(t, old, `INSERT INTO stops VALUES('z'); INSERT INTO own_ops VALUES('op', 'bus.task.send', 'z', 1, 0, NULL);
+	exec(t, old, `INSERT INTO stops VALUES('z'); INSERT INTO own_ops(op_id, name, task, at, done) VALUES('op', 'bus.task.send', 'z', 1, 0);
 		INSERT INTO canary_hits VALUES('z', 'x', 1); INSERT INTO bus_days VALUES('a#1', 'a', 1, 500)`)
 	snap()
 
