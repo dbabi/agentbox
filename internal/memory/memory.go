@@ -379,31 +379,12 @@ func empty(db *bus.DB) {
 	}
 }
 
+// dropStep is how many facts one transaction deletes, or copies.
+const dropStep = 256
+
 // drop deletes the facts that meet cond, at most dropStep in each transaction that write runs. SQLite overwrites what it
 // frees, all of that goes through the WAL, and only a commit lets the WAL start over.
 func drop(write func(func(*sql.Tx) error) error, cond string, args ...any) error {
-	const dropStep = 256
-	last, n := int64(0), dropStep
-	for n == dropStep {
-		n = 0
-		if err := write(func(tx *sql.Tx) error {
-			rows, err := tx.Query(`DELETE FROM facts WHERE n IN (SELECT n FROM facts WHERE n > :last AND `+cond+` ORDER BY n LIMIT :step) RETURNING n`,
-				append(args, sql.Named("last", last), sql.Named("step", dropStep))...)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for ; rows.Next(); n++ {
-				var x int64
-				if err := rows.Scan(&x); err != nil {
-					return err
-				}
-				last = max(last, x)
-			}
-			return rows.Err()
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := bus.InSteps(write, dropStep, `DELETE FROM facts WHERE n IN (SELECT n FROM facts WHERE n > :last AND `+cond+` ORDER BY n LIMIT :step) RETURNING n`, args...)
+	return err
 }
