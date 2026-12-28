@@ -756,7 +756,7 @@ check "memory: a clean task of pm writes two facts for a project, which wait. A 
 adm memory review --id "$(factof m-one)" --release >&2 && P1=$(waiting)
 adm memory purge --id "$(factof m-two)" >&2 && P2=$(waiting)
 P3=$(review pn | cut -d " " -f 1)
-for r in "release of a fact:memory.release $P1" "purge of another:memory.purge $P2" "clear of pn's workspace:taint.clear $P3"; do
+for r in "release of a fact:memory.review $P1" "purge of another:memory.purge $P2" "clear of pn's workspace:taint.clear $P3"; do
   RID=${r##* } OP=${r#*:} && OP=${OP% *} && WAS=$(kept "$RID")
   printf '{"op":"pending.get","id":"%s"}\n' "$RID" > $G/mget
   check "memory: the ${r%%:*} waits for a person. pending.get is not_found, a valid assertion over its H is refused, and the row keeps its state, nonce and signer, with no INTENT" '

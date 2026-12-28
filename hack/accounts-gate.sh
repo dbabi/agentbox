@@ -46,8 +46,8 @@
 #          brings back a deleted /etc/cron.allow and takes away a crontab the agent's user had (#917), and nothing failed.
 # fence    #79, for shared memory and the clear (#965): with the fence up, each signature for a release, a purge and a clear that wait is
 #          refused BUSY with the reason quota_fence, the row still waits, and the audit log has no INTENT of it. A new release, reject,
-#          purge and review get the same reason. A loop in the slice of an agent writes a fact a second before the fence and after it,
-#          and none in 10 s of it. Then the same three signatures run. The VM's key makes them, and the tasks have no launch.
+#          purge and review get the same reason. A loop in the slice of an agent writes a fact every two seconds before the fence and
+#          after it, and none in 10 s of it. Then the same three signatures run. The VM's key makes them, and the tasks have no launch.
 # apps     #746, m7-app-accounts: rootd's AGENTBOX_TEST_APPS hook makes three apps of two agents, as a first deploy's
 #          Alloc does: rows in state stopped beside ids rows <owner>/<app>, then app-<M> with uid/gid 71000+M, nologin
 #          and a root-owned empty home, its 65536-wide sub-id block at 0x74000000+M*65536, root-owned XDG dirs with
