@@ -584,7 +584,7 @@ func TestRefClearMerges(t *testing.T) {
 	if got := r.of(t, main); got != "clean at epoch 2" {
 		t.Errorf("after its clear main is %s", got)
 	}
-	if want := "== commits: 0 ==\nno new commit: a merge tainted main, but each commit of main that came from a tainted task has been reviewed\n"; page != want {
+	if want := "== commits: 0 ==\nno new commit: a merge or an import tainted main, but each commit of main that came from a tainted task has been reviewed\n"; page != want {
 		t.Errorf("the page of main:\n%s\nwant\n%s", page, want)
 	}
 	gitIn(t, r.dir, "update-ref", "refs/heads/main", r.oids["main"])

@@ -1070,7 +1070,7 @@ Upkeep:
 
 - You can't choose other hours for the nightly reboot.
 - Nothing updates the firmware, or Secure Boot's list of revoked keys (dbx).
-- An OS change updates Ubuntu packages, not agentbox itself. A new agentbox release means a reinstall. See [Release Pipeline](Release-Pipeline.md).
+- An OS change updates Ubuntu packages, not agentbox itself. A new agentbox release means a reinstall. [An export](Encryption-and-Recovery.md#export-the-agents-work) carries the agents' work over. See [Release Pipeline](Release-Pipeline.md).
 
 [Roadmap](Roadmap.md) lists when these are planned.
 

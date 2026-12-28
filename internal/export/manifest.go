@@ -12,6 +12,7 @@ import (
 	jsonv2 "github.com/go-json-experiment/json"
 
 	"agentbox/internal/approval"
+	"agentbox/internal/audit"
 )
 
 const (
@@ -88,8 +89,8 @@ type Manifest struct {
 	Agents  []Agent  `json:"agents"`
 	Remotes []Remote `json:"remotes"`
 	// Audit are the audit chains in the copies: the box's own, then that of the box it was imported from, and so on back.
-	Audit []Chain `json:"audit"`
-	Parts []Part  `json:"parts"`
+	Audit []audit.Chain `json:"audit"`
+	Parts []Part        `json:"parts"`
 }
 
 // Agent is one agent of the box.
@@ -110,13 +111,6 @@ type Remote struct {
 	URL        string `json:"url"`
 	NodeID     string `json:"nodeId"`
 	Visibility string `json:"visibility"`
-}
-
-// Chain is an audit chain: the number and the hash of its last record, and how many segments it has. They count from 1.
-type Chain struct {
-	Seq      uint64 `json:"seq"`
-	Hash     string `json:"hash"`
-	Segments int    `json:"segments"`
 }
 
 // Part is one stream of bytes in the file: a btrfs send of a workspace, of git/, state/ or memory/, or one audit segment.

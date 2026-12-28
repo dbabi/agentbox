@@ -416,7 +416,8 @@ Then run the gate that covers what you changed:
 | `internal/apprun/`, `internal/applog/`, the app operations in `internal/rootd/` | `hack/app-gate.sh` |
 | `internal/rootd/attach/`, `internal/controlpaths/` | `hack/attach-gate.sh` |
 | `clear.go`, `cache.go`, `depcheck.go`, `ref*.go` or `review*.go` in `internal/rootd/`, `internal/git/hold.go`, `internal/gitdir/`, `internal/treediff/`, `internal/depcheck/`, `internal/depdiff/`, `internal/depreport/`, `depcheck.go` or `taint.go` in `cmd/agentbox/` | `hack/clear-gate.sh`, then `hack/gocache-gate.sh install clear` and `hack/workspace-gate.sh` |
-| `internal/export/`, `internal/rootd/export.go`, `cmd/agentbox/export.go` | `hack/export-gate.sh` |
+| `internal/export/`, and `export.go` or `import.go` in `internal/rootd/` and `cmd/agentbox/` | `hack/export-gate.sh` |
+| `import.go` in `internal/git/`, `internal/bus/`, `internal/memory/` and `internal/gate/`, and `internal/audit/prior.go` | `AGENTBOX_EXPORT_MODE=tpm2 hack/export-gate.sh install import` |
 | `internal/rootd/rmtree/` | `hack/attach-gate.sh`, then `hack/app-gate.sh`, `hack/osplan-gate.sh`, `hack/image-gate.sh`, `hack/taskimage-gate.sh` and `hack/workbench-gate.sh`: each deletes trees with it |
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | `hack/taskenv-gate.sh` |
 | `internal/taskrun/clifloor.go`, `internal/rootd/clifloor.go` | `hack/cli-gate.sh install floor` |

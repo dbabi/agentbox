@@ -188,7 +188,8 @@ func cmdAudit(args []string) error {
 		case *heads != "":
 			return verifyHeads(laptop{box: *box, config: *cfg, errw: os.Stderr}, *heads, *dir, set["dir"])
 		}
-		return verifyReport(audit.VerifyDir(*dir))
+		own, prior, err := audit.VerifyBox(*dir, set["dir"])
+		return verifyReport(own, err, prior...)
 	case "export":
 		if err := parse(fs, args[1:]); err != nil {
 			return err
@@ -227,8 +228,8 @@ func cmdAudit(args []string) error {
 	return fmt.Errorf("audit: unknown subcommand %q", args[0])
 }
 
-// verifyReport prints audit verify's line for each segment in rep, then the chain's result, err.
-func verifyReport(rep []audit.SegReport, err error) error {
+// verifyReport prints audit verify's line for each segment in rep, one for each log of an earlier box (#117), then the result, err.
+func verifyReport(rep []audit.SegReport, err error, prior ...audit.Prior) error {
 	records := 0
 	for i, r := range rep {
 		records += r.Records
@@ -246,6 +247,17 @@ func verifyReport(rep []audit.SegReport, err error) error {
 			fmt.Printf(", %d trailing bytes not yet marked torn (auditd marks them at its next start)", r.Undeclared)
 		}
 		fmt.Println()
+	}
+	for i, p := range prior {
+		n := 0
+		for _, r := range p.Segs {
+			n += r.Records
+		}
+		if p.Segs == nil {
+			fmt.Printf("prior/%d: not checked: this copy lacks the log of an earlier box, which has %d segments and ends with record %d\n", i+1, p.Chain.Segments, p.Chain.Seq)
+			continue
+		}
+		fmt.Printf("prior/%d: %d segments, %d records: the log of an earlier box, as it was imported\n", i+1, len(p.Segs), n)
 	}
 	if err != nil {
 		return fmt.Errorf("audit verify: FAILED: %w", err)

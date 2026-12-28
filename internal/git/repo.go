@@ -56,6 +56,9 @@ func git(repo string, args ...string) ([]byte, error) {
 	return run(context.Background(), repo, nil, args...)
 }
 
+// unmade begins the name of the directory in which CreateRepo makes project. One stays there if the process ends meanwhile.
+func unmade(project string) string { return "." + project + ".new-" }
+
 // CreateRepo makes agent's bare repo project under root, idempotently. Its branch is main; every push and fetch
 // setting comes from the service at serve time, not from this repo's config.
 func CreateRepo(root, agent, project string) error {
@@ -69,7 +72,7 @@ func CreateRepo(root, agent, project string) error {
 	if err := os.MkdirAll(filepath.Dir(repo), 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp(filepath.Dir(repo), "."+project+".new-")
+	tmp, err := os.MkdirTemp(filepath.Dir(repo), unmade(project))
 	if err != nil {
 		return err
 	}

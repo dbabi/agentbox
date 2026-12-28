@@ -40,7 +40,7 @@ func streamRequest(line []byte) (request, bool) {
 	var r request
 	dec := json.NewDecoder(bytes.NewReader(line))
 	dec.DisallowUnknownFields()
-	return r, dec.Decode(&r) == nil && (r.Op == "agent.attach" || r.Op == "audit.export" || r.Op == "taint.review" || r.Op == export.Op)
+	return r, dec.Decode(&r) == nil && (r.Op == "agent.attach" || r.Op == "audit.export" || r.Op == "taint.review" || r.Op == export.Op || r.Op == opImport)
 }
 
 // alert queues a high-priority ntfy message (Config.Alert); a failure only logs (the block already stands).

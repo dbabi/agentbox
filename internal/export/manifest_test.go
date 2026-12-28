@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"agentbox/internal/approval"
+	"agentbox/internal/audit"
 )
 
 func part(name string, size int) Part {
@@ -23,7 +24,7 @@ func whole() Manifest {
 		Agents: []Agent{{N: 1, Name: "claude", Active: true, CreatedAt: 1, Disk: 20 << 30},
 			{N: 2, Name: "codex", CreatedAt: 2, RetiredAt: 3}, {N: 4, Name: "codex", Active: true, CreatedAt: 4}},
 		Remotes: []Remote{{ID: "origin", Project: "app", Agent: "codex", URL: "https://github.com/acme/app", NodeID: "R_1", Visibility: "private"}},
-		Audit:   []Chain{{Seq: 9, Hash: digest(nil), Segments: 2}, {Seq: 30, Hash: digest([]byte("older")), Segments: 1}},
+		Audit:   []audit.Chain{{Seq: 9, Hash: digest(nil), Segments: 2}, {Seq: 30, Hash: digest([]byte("older")), Segments: 1}},
 		Parts: []Part{part("workspace/claude", 10), part("workspace/codex", piece+1), part("git", 3), part("state", 0), part("memory", 1),
 			part("audit/0/1", 5), part("audit/0/2", 6), part("audit/1/1", 7)}}
 }
