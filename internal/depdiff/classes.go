@@ -163,8 +163,8 @@ func (d *diff) toolLists() error {
 
 // versions adds an item for each module of the vendor/ in dir that has code in S in a version in which the base had none, if none of its
 // files changed. In the next review a new file of it is routine if it is as in the zip of that version, so this is the last time that
-// somebody is asked. some is whether there is one. A version that has only another hash gets its entry from pinsAlone or otherHashes, but
-// goVersions needs the Go version of its new zip.
+// somebody is asked. some is whether there is one. A version that has only another hash gets its item from otherSums, but goVersions needs the
+// Go version of its new zip.
 func (d *diff) versions(dir string) (some bool, err error) {
 	for name := range d.modules[dir] {
 		i := id{eco: "go", dir: dir, name: name}
@@ -197,15 +197,27 @@ func (d *diff) versions(dir string) (some bool, err error) {
 	return some, nil
 }
 
-// lostHashes adds an item for each module with code in a vendor/ whose hash is in no go.sum any more. A hash that comes back later is no
-// change, whatever it is, and new files as in a zip with that one are routine then.
-func (d *diff) lostHashes() {
+// otherSums adds an item for each module with code in a vendor/ whose version stays and whose hash doesn't: the go.sum files have another one
+// now, or none. In the next review a hash more is no change, and new files as in the zip with that one are routine, so this is the only time
+// that somebody is asked.
+func (d *diff) otherSums() {
 	for i := range d.goCode[1] {
-		if why, x, y := faults(d.pins[0][i], d.pins[1][i]); why == depreport.NoHash && !d.said[i] {
+		why, x, y := faults(d.pins[0][i], d.pins[1][i])
+		if (why == depreport.NoHash || why == depreport.OtherHash) && x != nil && x.version == y.version && !d.said[i] {
 			d.item(depreport.Anomaly, why, i, x, y, nil)
 			d.said[i], d.moved[i.dir] = true, true
 		}
 	}
+}
+
+// space is the directory of the vendor/ that go takes for the go.mod in dir: that of the workspace around it in S, or its own.
+func (d *diff) space(dir string) string {
+	for up := range parents(dir + "/go.mod") {
+		if d.files[1][path.Join(up, "go.work")] != nil {
+			return up
+		}
+	}
+	return dir
 }
 
 // goVersions is whether the modules.txt at p has other Go versions than it should. go compiles a package for the one of its module. In a
@@ -425,6 +437,9 @@ func (d *diff) item(class, why string, i id, x, y *pin, files []change) {
 		if why == depreport.OtherHash {
 			d.hashes[[2]string{i.dir, module(*y)}] = true
 		}
+		if i.eco == "go" && y.at == "" && (why == depreport.OtherHash || why == depreport.NoHash) {
+			d.inVendor[[2]string{i.dir, module(*y)}] = true
+		}
 	}
 	it.Name, it.Dir = depreport.Shown(name), depreport.Shown(dir)
 	var n [3]int64
@@ -466,6 +481,10 @@ func (d *diff) isDirect(i id) bool {
 // alone adds the entry of a new or changed pin y with no changed file. base and now are the pins of the same package in the two trees.
 func (d *diff) alone(i id, base, now []pin, y pin) {
 	x := before(base, now, y)
+	if i.eco == "go" && x != nil && x.version == y.version && d.inVendor[[2]string{d.space(i.dir), module(y)}] {
+		d.moved[i.dir] = true
+		return // the item of its code says it
+	}
 	class, why := depreport.Anomaly, fault(x, y, false)
 	if _, source := depcheck.Split(y.version); why == "" && source == "bundled" {
 		class, why = depreport.NewPin, depreport.Bundled // that it comes with another package is only the lockfile's word (#993)
@@ -632,12 +651,13 @@ func (d *diff) lockfiles() {
 func (d *diff) otherHashes(dir string, f *file) {
 	for line := range f.hashes {
 		m := strings.TrimSuffix(line, "/go.mod")
-		if old, _ := d.goHash(0, dir, line); old == "" || slices.Contains(strings.Fields(old), f.hashes[line]) || d.hashes[[2]string{dir, m}] {
+		if old, _ := d.goHash(0, dir, line); old == "" || slices.Contains(strings.Fields(old), f.hashes[line]) {
 			continue
 		}
-		name, version, _ := strings.Cut(m, " ")
-		d.item(depreport.Anomaly, depreport.OtherHash, id{eco: "go", dir: dir, name: name}, nil, &pin{name: name, version: version, at: f.path}, nil)
 		d.moved[dir] = true
+		if name, version, _ := strings.Cut(m, " "); !d.hashes[[2]string{dir, m}] && !d.inVendor[[2]string{d.space(dir), m}] {
+			d.item(depreport.Anomaly, depreport.OtherHash, id{eco: "go", dir: dir, name: name}, nil, &pin{name: name, version: version, at: f.path}, nil)
+		}
 	}
 }
 

@@ -82,6 +82,7 @@ type diff struct {
 	said          map[id]bool        // the packages with an item, or with an entry that they are gone
 	moved         map[string]bool    // the directories where a pin of go's changed
 	hashes        map[[2]string]bool // such a directory, and a module with another hash that an item is for
+	inVendor      map[[2]string]bool // the same of the code in the vendor/ there, also if it has no hash any more
 
 	goes map[[2]string]string // the Go version of each module that was compared with its zip, by the directory and its "path version"
 }
@@ -97,7 +98,7 @@ var maxSource int64 = 1 << 30
 func Report(base, snapshot, cache string) (*depreport.Report, error) {
 	d := &diff{l: &wsfs.Limit{Ctx: context.Background(), Entries: wsfs.MaxEntries}, trees: [2]string{base, snapshot}, venvs: depreport.Venvs{},
 		pkgs: map[id]*pkg{}, code: [2]map[id]int{{}, {}}, given: map[id]int{}, goDirs: [2]map[string]bool{{}, {}}, named: map[string]bool{}, goCode: [2]map[id]bool{{}, {}}, locks: map[string]bool{},
-		above: map[string]bool{}, direct: map[id]bool{}, source: maxSource, said: map[id]bool{}, moved: map[string]bool{}, hashes: map[[2]string]bool{}, goes: map[[2]string]string{}}
+		above: map[string]bool{}, direct: map[id]bool{}, source: maxSource, said: map[id]bool{}, moved: map[string]bool{}, hashes: map[[2]string]bool{}, inVendor: map[[2]string]bool{}, goes: map[[2]string]string{}}
 	if cache != "" {
 		d.zips.dir = path.Join(cache, "blobs")
 	}
@@ -126,7 +127,7 @@ func Report(base, snapshot, cache string) (*depreport.Report, error) {
 	if err := d.toolLists(); err != nil {
 		return nil, err
 	}
-	d.lostHashes()
+	d.otherSums()
 	d.pinsAlone()
 	d.requests()
 	d.replaces()
