@@ -165,7 +165,7 @@ func (d *diff) see(t int) func(wsfs.Entry) error {
 			i, _ := d.owner(t, p, tree, e.Rel, link, to)
 			if d.code[t][i]++; i.eco == "go" && strings.HasSuffix(e.Name, ".go") {
 				d.goDirs[t][path.Dir(e.Rel)] = true
-				// go reads through a link, so one in S is code. One in the base isn't: the first real file in its place is new
+				// in S all with such a name is code, since go reads through a link. In the base only a file is: the first one in place of a link is new
 				d.goCode[t][i] = d.goCode[t][i] || t == 1 || e.Mode.IsRegular()
 			}
 			if t == 0 && d.passed(i, tree, e.Rel) {
