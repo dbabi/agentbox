@@ -214,6 +214,16 @@ func Past(f func() error) error {
 
 const pastTries = 30
 
+// PastIfFull runs f, and once more past the quota limits if one stops it. btrfs refuses root too a rename or a chown in a full
+// quota, so without this whoever fills one could hold up what rootd does there (§4.1).
+func PastIfFull(f func() error) error {
+	err := f()
+	if errors.Is(err, syscall.EDQUOT) {
+		err = Past(f)
+	}
+	return err
+}
+
 var override struct {
 	sync.Mutex
 	path string
