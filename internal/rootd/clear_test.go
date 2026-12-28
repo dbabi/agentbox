@@ -30,6 +30,7 @@ import (
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
+	"agentbox/internal/rootd/quota"
 	"agentbox/internal/webauthn"
 	"agentbox/internal/wsfs"
 )
@@ -1550,7 +1551,7 @@ func TestClearFullQuota(t *testing.T) {
 		for {
 			set(true)
 			err := f()
-			if set(false); !errors.Is(err, syscall.EDQUOT) {
+			if set(false); !quota.Full(err) {
 				return err
 			}
 			mu.Lock()
