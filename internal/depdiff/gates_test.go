@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"agentbox/internal/depcheck"
+	"agentbox/internal/depreport"
 	"agentbox/internal/proxy/gocache/goproxytest"
 )
 
@@ -80,7 +81,8 @@ func TestVendoredEdit(t *testing.T) {
 
 // #35: new code of a vendored module is routine only in a version that somebody was asked about, and so is its Go version. One clear can bring
 // the pin and a later one the code, so this goes every way of clears without an item, from a tree with one package of a module, and looks for
-// code of the next version, and for code that go compiles for another Go version than its module has.
+// code of the next version, and for code that go compiles for another Go version than its module has. On the way an item names each version
+// that modules.txt gives code for the first time.
 func TestNobodyAsked(t *testing.T) {
 	module := func(version string) goproxytest.Module {
 		return goproxytest.Module{Path: "example.com/m", Version: version, Files: map[string]string{"go.mod": "module example.com/m\n\ngo 1.26\n",
@@ -89,7 +91,9 @@ func TestNobodyAsked(t *testing.T) {
 	code := []goproxytest.Module{module("v1.0.0"), module("v1.1.0")}
 	cache, sum := cached(t, code...)
 	lists := []string{"", modules("example.com/m v1.0.0: example.com/m"), modules("example.com/m v1.0.0: example.com/m example.com/m/sub"), modules("example.com/m v1.1.0: example.com/m example.com/m/sub"),
-		modules("example.com/m v1.1.0: example.com/m/x"), strings.Replace(modules("example.com/m v1.0.0: example.com/m example.com/m/sub"), "go 1.26", "go 1.21", 1)}
+		modules("example.com/m v1.1.0: example.com/m/x"), strings.Replace(modules("example.com/m v1.0.0: example.com/m example.com/m/sub"), "go 1.26", "go 1.21", 1),
+		modules("example.com/m v1.0.0: example.com/m", "example.com/m v1.1.0: example.com/m/sub")}
+	versions := []string{"", "v1.0.0", "v1.0.0", "v1.1.0", "v1.1.0", "v1.0.0", ""} // of the module in each, "" for none or two
 
 	type tree struct{ pin, list, m, sub int } // the version in go.mod, the modules.txt, and the version of the code of each package, 0 for none
 	dirs := map[tree]string{}
@@ -128,11 +132,15 @@ func TestNobodyAsked(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if v := versions[now.list]; v != "" && now.m+now.sub > 0 && (versions[was.list] != v || was.m+was.sub == 0) &&
+				!slices.ContainsFunc(r.High, func(i depreport.Item) bool { return i.Name == "example.com/m" && i.Version == v }) {
+				t.Errorf("from %v to %v no item names %s", was, now, v)
+			}
 			if len(r.High) > 0 {
 				continue
 			}
 			from[now], next, found = was, append(next, now), found || now == tree{1, 2, 1, 1}
-			if now.m == 2 || now.sub == 2 || now.list == 5 && now.m+now.sub > 0 {
+			if now.m == 2 || now.sub == 2 || now.list == 5 && now.m+now.sub > 0 || now.sub > 0 && !strings.Contains(lists[now.list], "/sub") {
 				way := fmt.Sprint(now)
 				for at := now; at != start; at = from[at] {
 					way = fmt.Sprint(from[at], " to ", way)
@@ -197,7 +205,7 @@ func TestZipGone(t *testing.T) {
 // and no attribute.
 func TestVendoredMetadata(t *testing.T) {
 	cache, sum := cached(t, two)
-	base := files{"go.mod": gomod("require example.com/two v1.0.0"), "go.sum": sum("example.com/two v1.0.0"), "vendor/modules.txt": modules("example.com/two v1.0.0: example.com/two/one")}.with(vendored(two, "one"))
+	base := files{"go.mod": gomod("require example.com/two v1.0.0"), "go.sum": sum("example.com/two v1.0.0"), "vendor/modules.txt": modules("example.com/two v1.0.0: example.com/two/one example.com/two/two")}.with(vendored(two, "one"))
 	const at, routine = "vendor/example.com/two/two/two.go", "routine, 1 added (same as the cached zip): go example.com/two v1.0.0, vendor/example.com/two\n"
 	const drift = "drift, 1 added (files changed, same version): go example.com/two v1.0.0, vendor/example.com/two: " + at + "\n"
 	now := base.with(files{at: two.Files["two/two.go"]})

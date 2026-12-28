@@ -124,7 +124,8 @@ var hostiles = []struct {
 
 	{"go.work", "all its pins", filled("go 1.26\n", "replace e.co/%0*d => ../x\n", "", 199_999), "199999 pins"},
 	{"go.work", "uses", filled("go 1.26\n", "use ./%0*d\n", "", 199_999), "0 pins"},
-	{"go.mod by its Go version", "lines without one", repeated("module m\n", "go\n", ""), "0 pins"},
+	{"go.mod by its Go version", "lines without one", repeated("module m\n", "x\n", ""), "0 pins"},
+	{"go.mod by its Go version", "a long way to it", repeated("module m\ngo", " ", "1.26\n"), "0 pins"},
 	{"go.mod by its Go version", "empty blocks", repeated("module m\n", "go ()\n", ""), "0 pins"},
 	{"go.mod by its Go version", "one line of commas", repeated("module m\ngo ", ",", "\n"), "0 pins"},
 	{"go.work", "lines of commas", repeated("go 1.26\n", "x "+strings.Repeat(",", 4094)+"\n", ""), "syntax at line 2"},
@@ -139,6 +140,8 @@ var hostiles = []struct {
 	{"modules.txt", "all its pins", filled("", "# e.co/%0*d v1.0.0\n", "", 200_000), "200000 pins"},
 	{"modules.txt", "more pins", numbered("", "# e.co/%d v1.0.0\n", "", all), "too_many at line 200001"},
 	{"modules.txt", "packages", numbered("# m v1.0.0\n", "m/%d\n", "", all), "1 pins"},
+	{"modules.txt", "packages in the path of another module", numbered("# m/a v1.0.0\nm/a\n# m v1.0.0\n", "m/a/%x\n", "", all), "too_many at line 200004"},
+	{"modules.txt", "deep ones", numbered("# m/a v1.0.0\nm/a\n# m v1.0.0\n", "m/a/"+strings.Repeat("a/", 500)+"%x\n", "", all), "16633 pins"},
 	{"modules.txt by package", "packages", numbered("# m v1.0.0\n", "m/%x\n", "", all), "0 pins"},
 	{"modules.txt by package", "modules with a package each", numbered("", "# %[1]x v1.0.0\n%[1]x\n", "", 200_000), "0 pins"},
 	{"modules.txt by package", "Go versions", repeated("# m v1.0.0\nm\n", "## go 1;go 1\n", ""), "0 pins"},

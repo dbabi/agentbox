@@ -241,6 +241,8 @@ func FuzzGoSum(f *testing.F) {
 		{"modules.txt", "# a.b/c v1.0.0\na.b/c\n# a.b/c v1.1.0\na.b/c\n# a.b v1.0.0\na.b\n", "a.b/c|v1.0.0||vendor/a.b/c/\na.b/c|v1.1.0||vendor/a.b/c/\na.b|v1.0.0||vendor/a.b/\n"},
 		{"modules.txt", "# a.b/c v1.0.0\n## go 1.26\na.b/c\na.b/c/d\n# a.b/c/d v1.0.0\n## go 1.20;x\na.b/c/d\n# a.b/c v1.0.0\n## x; go 1.21 \n",
 			"a.b/c|v1.0.0||vendor/a.b/c/\na.b/c/d|v1.0.0||vendor/a.b/c/d/\na.b/c|v1.0.0\n"},
+		{"modules.txt", "# a.b/c/d v1.0.0\na.b/c/d/x\n# a.b/c v1.0.0\na.b/c/d\na.b/c/d/y\n",
+			"a.b/c/d|v1.0.0||vendor/a.b/c/d/\na.b/c|v1.0.0||vendor/a.b/c/\na.b/c|v1.0.0||vendor/a.b/c/d/\na.b/c|v1.0.0||vendor/a.b/c/d/y/\n"},
 		{"x.go", "package p\n\nimport (\n\t\"fmt\"\n\tx \"a.b/c/d\"\n)\nimport \"C\"\nvar _ = 1\n", "fmt||||direct\na.b/c/d||||direct\n"},
 		{"x.go", "package p; import (`a`; . \"\\x62\"); import _ \"a\" // x\nfunc f() {}\n", "a||||direct\nb||||direct\na||||direct\n"},
 	})
@@ -263,7 +265,7 @@ func FuzzGoSum(f *testing.F) {
 			case "go.sum":
 				ok = ok && version != "" && source == "" && module.Check(p.Name, strings.TrimSuffix(version, "/go.mod")) == nil && strings.HasPrefix(p.Hash, "h1:")
 			case "modules.txt":
-				ok = ok && !strings.HasSuffix(version, "/go.mod") && version+source != "" && (p.File == "" || p.File == "vendor/"+p.Name+"/")
+				ok = ok && !strings.HasSuffix(version, "/go.mod") && version+source != "" && (p.File == "" || strings.HasPrefix(p.File, "vendor/"+p.Name+"/"))
 			case "x.go":
 				ok = ok && p.Version == "" && p.Direct
 			}
@@ -275,14 +277,14 @@ func FuzzGoSum(f *testing.F) {
 			t.Fatalf("%s: the line %q is lost", k.name, lost)
 		}
 		if k.name == "modules.txt" {
-			vendorList(t, b)
+			vendorList(t, b, ps)
 		}
 	})
 }
 
-// vendorList checks GoPackages against what cmd/go reads in a modules.txt: this is its readVendorList (go 1.26.12) without what
-// isn't about a package.
-func vendorList(t *testing.T, b []byte) {
+// vendorList checks GoPackages, and the owner of each package's files by the pins ps, against what cmd/go reads in a modules.txt: this is
+// its readVendorList (go 1.26.12) without what isn't about a package. A package can have no owner.
+func vendorList(t *testing.T, b []byte, ps []Pin) {
 	t.Helper()
 	var mod module.Version
 	of, versions := map[string]module.Version{}, map[module.Version]string{}
@@ -315,7 +317,7 @@ func vendorList(t *testing.T, b []byte) {
 			of[f[0]] = mod
 		}
 	}
-	got := GoPackages(b)
+	got, owner := GoPackages(b), Owners(ps)
 	if len(got) != len(of) {
 		t.Fatalf("%d packages, and go reads %d", len(got), len(of))
 	}
@@ -326,6 +328,9 @@ func vendorList(t *testing.T, b []byte) {
 		}
 		if v, _ := Split(g.Version); g.Name != m.Path || v != m.Version || g.Go != cmp.Or(versions[m], "1.16") {
 			t.Fatalf("%s is of %+v, and go reads %v for go %q", p, *g, m, versions[m])
+		}
+		if o, ok := owner("vendor/" + p + "/x.go"); ok && (o.Name != g.Name || o.Version != g.Version) {
+			t.Fatalf("a file of %s is of %+v, and go reads %v", p, o, m)
 		}
 	}
 }

@@ -4,7 +4,8 @@
 //
 // Two rules hold wherever a task could have made two files disagree. A package whose files changed counts as one whose version is the
 // same if any list of the snapshot still gives it a version that a list of the base gives it: so a second lockfile, nearer to the
-// package, hides nothing. And what no list names goes by its directory.
+// package, hides nothing. But a module that the snapshot's modules.txt names goes by modules.txt alone, because a go.mod can require
+// another version than vendor/ has. And what no list names goes by its directory.
 package depdiff
 
 import (
@@ -69,6 +70,7 @@ type diff struct {
 	code   [2]map[id]int      // how many files a package has
 	given  map[id]int         // how many of a package of the base are still there, and are another one's by a list of S
 	goDirs [2]map[string]bool // the directories below a vendor/ with a Go file
+	named  map[string]bool    // of those in S, the packages that its modules.txt names
 	goCode [2]map[id]bool     // the modules with one
 	locks  map[string]bool    // the lockfiles that changed
 	tools  []change           // the lists of npm and go that did
@@ -94,7 +96,7 @@ var maxSource int64 = 1 << 30
 // agent, in blobs/. The report's own names of the two trees are empty.
 func Report(base, snapshot, cache string) (*depreport.Report, error) {
 	d := &diff{l: &wsfs.Limit{Ctx: context.Background(), Entries: wsfs.MaxEntries}, trees: [2]string{base, snapshot}, venvs: depreport.Venvs{},
-		pkgs: map[id]*pkg{}, code: [2]map[id]int{{}, {}}, given: map[id]int{}, goDirs: [2]map[string]bool{{}, {}}, goCode: [2]map[id]bool{{}, {}}, locks: map[string]bool{},
+		pkgs: map[id]*pkg{}, code: [2]map[id]int{{}, {}}, given: map[id]int{}, goDirs: [2]map[string]bool{{}, {}}, named: map[string]bool{}, goCode: [2]map[id]bool{{}, {}}, locks: map[string]bool{},
 		above: map[string]bool{}, direct: map[id]bool{}, source: maxSource, said: map[id]bool{}, moved: map[string]bool{}, hashes: map[[2]string]bool{}, goes: map[[2]string]string{}}
 	if cache != "" {
 		d.zips.dir = path.Join(cache, "blobs")
@@ -113,6 +115,9 @@ func Report(base, snapshot, cache string) (*depreport.Report, error) {
 		return nil, err
 	}
 	if _, err := treediff.InStep(treediff.Nodes(d.l, base, d.see(0)), treediff.Nodes(d.l, snapshot, d.see(1)), d.differs); err != nil {
+		return nil, err
+	}
+	if err := d.goNames(); err != nil {
 		return nil, err
 	}
 	if err := d.packages(); err != nil {

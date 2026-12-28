@@ -309,7 +309,7 @@ func (d *diff) goPins(t int) {
 		dir := path.Dir(path.Dir(f.path))
 		d.owners[t][id{eco: "go", dir: dir}] = depcheck.Owners(f.pins)
 		for _, p := range f.pins {
-			if p.File != "" {
+			if p.File == "vendor/"+p.Name+"/" {
 				put(dir, d.goPin(t, dir, "", p.Name, p.Version))
 			}
 		}

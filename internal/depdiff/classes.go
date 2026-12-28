@@ -21,59 +21,104 @@ func equal(x, y pin) bool {
 	return x.name == y.name && x.version == y.version && (x.hash == "" || y.unsure)
 }
 
-// fault is what is odd about y, a pin of S that none of base is, those of the same package in the base; "" for nothing. x is the one
-// that y was before, or nil: the one with its version, or else the first. files is whether y is of files that changed. Then its go.sum needs
-// the hash of these. If not, y was what its own lockfile said: a go.mod can require an older version than the one that the vendor/ of its
-// workspace has.
-func fault(base []pin, y pin, files bool) (why string, x *pin) {
+// ofTree are those of a package's pins that the list of its dependency tree gives, or all if it gives none.
+func ofTree(pins []pin) []pin {
+	if n := slices.IndexFunc(pins, func(p pin) bool { return p.at != "" }); n > 0 {
+		return pins[:n]
+	}
+	return pins
+}
+
+// installs are the pins of a package in the base and in S that go with its files. If S has a modules.txt that names a module, only such
+// files count: a go.mod can require another version than its vendor/ has, in a workspace or until the next "go mod vendor".
+func installs(base, now []pin) (was, is []pin) {
+	if len(now) == 0 || now[0].at != "" {
+		return base, now
+	}
+	return ofTree(base), ofTree(now)
+}
+
+// before is what y, one of the pins now of a package in S, was in the base, which has the pins base: the one with the same version, or else
+// that of the same file, or else the first. It is nil if there is none, or if y is new in a go.mod, S's modules.txt has the module, and y
+// names no source.
+func before(base, now []pin, y pin) *pin {
+	if y.at == "" {
+		base = ofTree(base)
+	}
 	version, source := depcheck.Split(y.version)
 	at := slices.IndexFunc(base, func(x pin) bool { v, _ := depcheck.Split(x.version); return v == version && x.name == y.name })
-	if at < 0 && !files {
+	if at < 0 {
 		at = slices.IndexFunc(base, func(x pin) bool { return x.at == y.at })
 	}
-	if len(base) > 0 {
-		x = &base[max(at, 0)]
-		switch v, s := depcheck.Split(x.version); {
+	if at < 0 && (len(base) == 0 || y.at != "" && now[0].at == "" && source == "") {
+		return nil
+	}
+	return &base[max(at, 0)]
+}
+
+// fault is what is odd about y, a pin of S that the base doesn't have and that was x before; "" for nothing. files is whether files of the
+// package changed: then its go.sum needs the hash of these.
+func fault(x *pin, y pin, files bool) string {
+	if x != nil {
+		v, s := depcheck.Split(x.version)
+		switch version, source := depcheck.Split(y.version); {
 		case x.name != y.name || s != source:
-			return depreport.OtherSource, x
+			return depreport.OtherSource
 		case v == version && y.hash != "": // so has x, or y would be x
-			return depreport.OtherHash, x
+			return depreport.OtherHash
 		}
 	}
 	if y.hash == "" && !y.unsure && (files || !y.noZip) && depcheck.NeedsHash(depcheck.Pin{Eco: y.eco, Version: y.version}) {
-		return depreport.NoHash, x
+		return depreport.NoHash
 	}
 	if x != nil && y.eco != "python" { // whose versions have no order here
 		switch order, ok := depcheck.Compare(y.eco, x.version, y.version); {
 		case !ok:
-			return depreport.NoOrder, x
+			return depreport.NoOrder
 		case order > 0:
-			return depreport.Downgrade, x
+			return depreport.Downgrade
 		}
 	}
-	return "", x
+	return ""
 }
 
-// faults looks for something odd about the pins now of S that the base has none of, and gives the first one: why, what it was before, and the
-// pin itself. If nothing is odd, x and y are of the first of these pins, or nil if the base has them all.
+// faults looks for something odd about the pins that go with the files of a package and that the base has none of, and gives the first
+// one: why, what it was before, and the pin itself. If nothing is odd, x and y are of the first of these pins, or nil if the base has all.
 func faults(base, now []pin) (why string, x, y *pin) {
-	for i := range now {
-		old := base
-		if n := slices.IndexFunc(base, func(x pin) bool { return x.at != "" }); n > 0 && now[i].at == "" {
-			old = base[:n] // what the list of a vendor/ says goes by what it said, not by a go.mod
-		}
-		if slices.ContainsFunc(old, func(x pin) bool { return equal(x, now[i]) }) {
+	was, is := installs(base, now)
+	for i := range is {
+		if slices.ContainsFunc(was, func(x pin) bool { return equal(x, is[i]) }) {
 			continue
 		}
-		f, was := fault(old, now[i], now[i].at == "" || now[0].at != "")
-		if f != "" {
-			return f, was, &now[i]
+		b := before(base, now, is[i])
+		if f := fault(b, is[i], true); f != "" {
+			return f, b, &is[i]
 		}
 		if y == nil {
-			x, y = was, &now[i]
+			x, y = b, &is[i]
 		}
 	}
 	return "", x, y
+}
+
+// goNames marks the packages that the modules.txt of each vendor/ with a changed file names in S.
+func (d *diff) goNames() error {
+	for _, f := range d.sortedFiles(1, "modules.txt") {
+		vendor := path.Dir(f.path)
+		if f.why != "" || !d.above[vendor] {
+			continue
+		}
+		b, err := wsfs.ReadFile(d.trees[1], f.path, depcheck.MaxFile)
+		if err != nil {
+			return err
+		}
+		for name := range depcheck.GoPackages(b) {
+			if at := path.Join(vendor, name); d.goDirs[1][at] {
+				d.named[at] = true
+			}
+		}
+	}
+	return nil
 }
 
 // packages puts each package with changed files into the first class that fits.
@@ -118,13 +163,16 @@ func (d *diff) versions(dir string) (some bool, err error) {
 	for name := range d.modules[dir] {
 		i := id{eco: "go", dir: dir, name: name}
 		base, now := d.pins[0][i], d.pins[1][i]
-		if len(now) == 0 || now[0].at != "" || d.said[i] || !d.goCode[1][i] || d.goCode[0][i] && sole(base) && base[0].version == now[0].version {
+		if len(now) == 0 || now[0].at != "" || !d.goCode[1][i] || d.goCode[0][i] && sole(base) && base[0].version == now[0].version {
 			continue
 		}
-		if now[0].hash != "" { // for its Go version
+		if _, known := d.goes[[2]string{dir, module(now[0])}]; !known && now[0].hash != "" { // the Go version of its zip
 			if _, err := d.compare(&pkg{id: i}, "", now[0]); err != nil {
 				return some, err
 			}
+		}
+		if d.said[i] {
+			continue
 		}
 		class, why := depreport.NewCode, depreport.NoCode
 		if d.goCode[0][i] {
@@ -147,7 +195,7 @@ func (d *diff) versions(dir string) (some bool, err error) {
 // project for Go 1.22 or older it takes a package that the file doesn't name too, and compiles it for the newest one that it knows. So odd is
 //   - another one for a version of a module than in the base, or than in the module's zip,
 //   - a package that only one of the two files names, if both trees have code of it,
-//   - one that S's gives to a module whose path isn't the longest one: then its files are compared with those of another module,
+//   - one of a module that has packages in two versions, or right at the path of another module, because its files have no owner,
 //   - one that S has no code of, unless the base's file says the same of it: once the code comes, nobody would compare these versions, and
 //   - a file that can't be read, because go reads on where depcheck stops.
 func (d *diff) goVersions(p string) (odd bool, err error) {
@@ -187,7 +235,7 @@ func (d *diff) goVersions(p string) (odd bool, err error) {
 	own := d.owners[1][id{eco: "go", dir: dir}]
 	for name, y := range packages[1] {
 		x := packages[0][name]
-		if p, ok := own("vendor/" + name); ok && p.Name != y.Name || !d.goDirs[1][path.Join(vendor, name)] && (x == nil || *x != *y) {
+		if _, ok := own("vendor/" + name); !ok || !sole(d.pins[1][id{eco: "go", dir: dir, name: y.Name}]) || !d.goDirs[1][path.Join(vendor, name)] && (x == nil || *x != *y) {
 			return true, nil
 		}
 		if before, had := old[[2]string{y.Name, y.Version}]; had {
@@ -216,9 +264,10 @@ func (d *diff) pack(g *pkg) error {
 	}
 	var x, y *pin // of the base and of S
 	same := false
-	for i := 0; i < len(now) && !same; i++ {
-		if j := slices.IndexFunc(base, func(x pin) bool { return equal(x, now[i]) }); j >= 0 {
-			x, y, same = &base[j], &now[i], true
+	was, is := installs(base, now)
+	for i := 0; i < len(is) && !same; i++ {
+		if j := slices.IndexFunc(was, func(x pin) bool { return equal(x, is[i]) }); j >= 0 {
+			x, y, same = &was[j], &is[i], true
 		}
 	}
 	moved := !same && len(base)+len(now) > 0
@@ -242,12 +291,12 @@ func (d *diff) pack(g *pkg) error {
 
 	// what is routine: a file that a cached zip vouches for, of a module that the modules.txt of both trees has in this version and no other
 	// and that the base has code of, so that a human has seen it, and what went whole: S's lists alone can't say that, because a task can
-	// take a package off them
+	// take a package off them. A Go file needs its package in S's modules.txt: go can compile another one for a newer Go version
 	verified := d.goCode[0][g.id] && sole(base) && sole(now) && base[0].version == now[0].version && base[0].hash == now[0].hash
 	gone := d.code[1][g.id] == 0 && lost == d.code[0][g.id]
 	var files, ok []change
 	for _, c := range g.files {
-		if verified && c.zip == sameZip || c.verb == deleted && (gone || g.eco == "go" && same && d.dropped(g, c.path)) {
+		if verified && c.zip == sameZip && (path.Ext(c.path) != ".go" || d.named[path.Dir(c.path)]) || c.verb == deleted && (gone || g.eco == "go" && same && d.dropped(g, c.path)) {
 			ok = append(ok, c)
 		} else {
 			files = append(files, c)
@@ -292,8 +341,8 @@ func (d *diff) pack(g *pkg) error {
 		if had {
 			class, why = depreport.NewPin, depreport.Upgraded
 		}
-		if f, was, is := faults(base, now); is != nil {
-			if x, y = was, is; f != "" {
+		if f, b, n := faults(base, now); n != nil {
+			if x, y = b, n; f != "" {
 				class, why = depreport.Anomaly, f
 			}
 		}
@@ -390,10 +439,10 @@ func (d *diff) isDirect(i id) bool {
 	return d.direct[i]
 }
 
-// alone adds the entry of a new or changed pin y with no changed file. base are those of the same package in the base.
-func (d *diff) alone(i id, base []pin, y pin) {
-	class := depreport.Anomaly
-	why, x := fault(base, y, false)
+// alone adds the entry of a new or changed pin y with no changed file. base and now are the pins of the same package in the two trees.
+func (d *diff) alone(i id, base, now []pin, y pin) {
+	x := before(base, now, y)
+	class, why := depreport.Anomaly, fault(x, y, false)
 	if _, source := depcheck.Split(y.version); why == "" && source == "bundled" {
 		class, why = depreport.NewPin, depreport.Bundled // that it comes with another package is only the lockfile's word (#993)
 	} else if why == "" {
@@ -405,18 +454,19 @@ func (d *diff) alone(i id, base []pin, y pin) {
 	}
 }
 
-// pinsAlone adds an entry for each pin of a lockfile that is new, changed or gone, of the packages that have no item.
+// pinsAlone adds an entry for each pin of a lockfile that is new, changed or gone, unless the item of its package is for this pin.
 func (d *diff) pinsAlone() {
 	for i, now := range d.pins[1] {
 		seen := map[pin]bool{} // two lockfiles can have one pin
 		for _, y := range now {
 			key := y
 			key.at = ""
-			if y.at == "" || d.said[i] || seen[key] || slices.ContainsFunc(d.pins[0][i], func(x pin) bool { return equal(x, y) }) {
+			is := func(x pin) bool { return equal(x, y) }
+			if y.at == "" || seen[key] || slices.ContainsFunc(d.pins[0][i], is) || d.said[i] && slices.ContainsFunc(ofTree(now), is) {
 				continue
 			}
 			seen[key] = true
-			d.alone(i, d.pins[0][i], y)
+			d.alone(i, d.pins[0][i], now, y)
 		}
 	}
 	for i, base := range d.pins[0] {
@@ -454,7 +504,7 @@ func (d *diff) requests() {
 		for _, y := range now {
 			asked[[3]string{a.dir, a.name, source(y)}] = true
 			if !slices.ContainsFunc(d.asks[0][a], func(x pin) bool { return equal(x, y) }) {
-				d.alone(id{eco: "npm", dir: a.dir, name: a.name}, d.asks[0][a], y)
+				d.alone(id{eco: "npm", dir: a.dir, name: a.name}, d.asks[0][a], now, y)
 			}
 		}
 	}

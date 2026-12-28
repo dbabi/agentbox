@@ -6,6 +6,8 @@ import (
 	"errors"
 	"go/scanner"
 	"go/token"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -81,18 +83,23 @@ const DefaultGo = "1.16"
 // module. A whole file can take modfile too much memory, so it gets only the first line outside of a block that starts with "go". An
 // error in that one means that go doesn't take the file.
 func GoVersion(b []byte) string {
+	const blanks = " \t\r"
 	block := false
 	for _, s := range lines(b) {
 		s, _, _ = strings.Cut(s, "//") // in quotes this starts no comment, but a go version has none
-		s = strings.TrimSpace(s)
-		rest := strings.TrimLeft(strings.TrimPrefix(s, "go"), " \t\r")
+		s = strings.Trim(s, blanks)
+		rest, isGo := strings.CutPrefix(s, "go")
+		version := strings.TrimLeft(rest, blanks)
 		switch {
 		case block:
 			block = s != ")"
 		case len(s) > 1 && s[len(s)-1] == '(':
 			block = true
-		case len(s) <= maxLine && len(rest) < len(s)-len("go"): // the word "go", and then a blank
-			f, err := modfile.ParseLax("go.mod", []byte(s), nil)
+		case isGo && (rest == "" || len(version) < len(rest)): // the word "go"
+			if len(version) > maxLine {
+				return DefaultGo // no version is that long
+			}
+			f, err := modfile.ParseLax("go.mod", []byte("go "+version), nil)
 			if err != nil {
 				return DefaultGo
 			}
@@ -203,10 +210,8 @@ func isDigest(s string, n int) bool {
 }
 
 // ModulesTxt reads the vendor/modules.txt that "go mod vendor" writes: which module each package in vendor/ is from. A
-// module that lists a package owns vendor/<module path>/, and a replaced one goes by the path before "=>".
-//
-// shortcut: a package that lies in the path of another module goes to that module, the longer path. Upgrade if a real
-// tree has one: go allows it, and Pin has one File.
+// module that lists a package owns vendor/<module path>/, and a replaced one goes by the path before "=>". go also
+// allows a package in the path of another module: it has a pin of its own, with its module and with vendor/<package>/.
 func ModulesTxt(b []byte) ([]Pin, error) { return read("go", b, (*list).modulesTxt) }
 
 func (l *list) modulesTxt(b []byte) error {
@@ -233,6 +238,45 @@ func (l *list) modulesTxt(b []byte) error {
 		p.File = "vendor/" + p.Name + "/"
 		if s != p.Name && !strings.HasPrefix(s, p.Name+"/") || len(p.File) > maxText {
 			return &Error{syntax, n}
+		}
+	}
+	return l.elsewhere(b)
+}
+
+// elsewhere adds the pins of the packages in b that lie in the path of another module than their own. l has one for each
+// module's line.
+func (l *list) elsewhere(b []byte) error {
+	lists := map[string]bool{} // the modules with a package
+	for _, p := range l.pins {
+		if p.File != "" {
+			lists[p.Name] = true
+		}
+	}
+	pins, at := map[string]Pin{}, -1 // by the package, of which go takes the last line; and the module of the line
+	for n, s := range lines(b) {
+		switch {
+		case strings.HasPrefix(s, "# "):
+			at++
+			continue
+		case s == "" || strings.HasPrefix(s, "## "):
+			continue
+		}
+		near := s
+		for !lists[near] {
+			near = near[:strings.LastIndexByte(near, '/')] // it ends at the module of s
+		}
+		delete(pins, s)
+		if p := l.pins[at]; p.Name != near {
+			if len(pins) == MaxPins {
+				return &Error{tooMany, n}
+			}
+			p.File = "vendor/" + s + "/"
+			pins[s] = p
+		}
+	}
+	for _, s := range slices.Sorted(maps.Keys(pins)) {
+		if err := l.add(0, pins[s]); err != nil {
+			return err
 		}
 	}
 	return nil
