@@ -1083,7 +1083,7 @@ type liveRow struct {
 }
 
 // noSkills is every agent's skills, for Cedar's Agent entity (Appendix D).
-// shortcut: no agent has skills until milestone 8's agent.skills.set and skills board; then rootd reads them per agent.
+// shortcut: no agent has skills until agent.skills.set and the board (#971); then rootd reads them per agent.
 var noSkills = []string{}
 
 func (t *tasks) live() ([]liveRow, error) {
@@ -1333,6 +1333,8 @@ func svcWait(req map[string]any) time.Duration {
 		return 90 * time.Second
 	case "memory.purge": // agentboxd waits a minute for its turn, and writes up to 128 MiB of facts anew (#958)
 		return 4 * time.Minute
+	case "memory.bound", "memory.digest", "memory.counts": // nobody waits longer for their answers (askNotes)
+		return notesWait
 	case opImport: // agentboxd sends a record to auditd for each fact, and copies up to 1 GiB
 		return 30 * time.Minute
 	}
@@ -1365,7 +1367,10 @@ func svcCallFor(svc string, req map[string]any, timeout time.Duration) (map[stri
 		return nil, err
 	}
 	var rep map[string]any
-	return rep, json.Unmarshal(line, &rep)
+	if json.Unmarshal(line, &rep) != nil || rep == nil { // null gives no error
+		return nil, errors.New("the reply is no JSON object") // the decoder's own error can hold a part of the reply
+	}
+	return rep, nil
 }
 
 // svcLineFor is svcCallFor's reply line, for a caller that decodes it itself.

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"agentbox/internal/render"
+	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/attach"
 )
 
@@ -93,9 +94,15 @@ func TestTaintReviewAsks(t *testing.T) {
 		{"no changed control path", `{"controlPaths":0,"controlDigest":""}`, "", hangUp, "content not shown: 1\ntainted branches: 0\n" + pending, `{"pend":true}`, true},
 		{"a branch", `{"oid":"` + strings.Repeat("a", 40) + `","controlDigest":null}`, "", hangUp, "content not shown: 1\n" + pending, `{"pend":true}`, true},
 		{"a digest for none", `{"controlPaths":0,"controlDigest":""}`, reviewDigest, hangUp, "content not shown: 1\ntainted branches: 0\n" + pending, accepted, true},
+		{"notes", `{"controlPaths":0,"controlDigest":""}`, "", hangUp, // #963: they add a line at the end, and no question
+			"tainted branches: 0\nthis clear ends these 2 notes; to read them: agentbox memory review --bound --agent claude --text\n" + pending, `{"pend":true}`, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := reviewBox(t, c.fields, examplePage)
+			page := examplePage
+			if c.name == "notes" {
+				page = append(slices.Clip(page), render.Part{Name: rootd.NotesPart, Text: "== facts bound to this epoch: 2 ==\nfact_2 active\nfact_1 forgotten\n"})
+			}
+			got := reviewBox(t, c.fields, page)
 			out, err := onTerminal(t, 50, 100, func(tty *os.File) error { return taintReview([]string{"claude"}, 0, c.ack, tty, tty) }, c.number)
 			if !strings.HasSuffix(out, c.end) || (err == nil) != c.ok || err != nil && exitStatus(err) != 1 {
 				t.Errorf("%v\n%s\nwant the end\n%s", err, out, c.end)

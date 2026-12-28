@@ -82,6 +82,14 @@ func TestImportBox(t *testing.T) {
 	if want := map[string]string{"mine": memory.Active, "ours": memory.Active, "waits": memory.Quarantined, "nobody's": memory.Quarantined}; fmt.Sprint(states) != fmt.Sprint(want) {
 		t.Errorf("the facts are %v, want %v", states, want)
 	}
+	// #963: claude's own fact is bound, but no tainted task wrote it, so it is only counted, and no digest is about it
+	epoch := r.l.subject(t, "workspace:claude#1").Epoch
+	if rep := r.human(t, "memory.bound", map[string]any{"agent": "claude", "n": 1, "epoch": epoch}); fmt.Sprint(rep) != "map[facts:[] imported:1 ok:true]" {
+		t.Errorf("the notes of claude: %v", rep)
+	}
+	if rep := r.human(t, "memory.digest", map[string]any{"agent": "claude", "n": 1}); rep["count"] != 0.0 {
+		t.Errorf("the new notes of claude: %v", rep)
+	}
 	if got := r.own(t, r.task(t, "claude"), false); !slices.Equal(got, []string{"mine"}) {
 		t.Errorf("a task of claude finds %q in its own scope", got)
 	}

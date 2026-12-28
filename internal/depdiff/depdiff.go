@@ -5,7 +5,8 @@
 // Two rules hold wherever a task could have made two files disagree. A package whose files changed counts as one whose version is the
 // same if any list of the snapshot still gives it a version that a list of the base gives it: so a second lockfile, nearer to the
 // package, hides nothing. But a module that the snapshot's modules.txt names goes by modules.txt alone, because a go.mod can require
-// another version than vendor/ has. And what no list names goes by its directory.
+// another version than vendor/ has. And what no list names goes by its directory: beside packages that a list names, it is no new one, but
+// drift.
 package depdiff
 
 import (
@@ -31,6 +32,14 @@ import (
 type id struct {
 	eco, dir, name string
 	file           bool
+}
+
+// at is where i is in a tree of files.
+func (i id) at() string {
+	if i.eco == "go" && !i.file {
+		return path.Join(i.dir, "vendor", i.name)
+	}
+	return i.dir
 }
 
 // verb is how a file changed.
@@ -170,7 +179,7 @@ func (d *diff) see(t int) func(wsfs.Entry) error {
 				// in S all with such a name is code, since go reads through a link. In the base only a file is: the first one in place of a link is new
 				d.goCode[t][i] = d.goCode[t][i] || t == 1 || e.Mode.IsRegular()
 			}
-			if t == 0 && d.passed(i, tree, e.Rel) {
+			if t == 0 && d.passed(i, p.Eco, tree, e.Rel) {
 				d.given[i]++ // until differs finds that S doesn't have it
 			}
 		}
@@ -224,12 +233,16 @@ func (d *diff) owner(t int, p depreport.Package, tree, rel string, link bool, to
 		if !fs.ValidPath(at) {
 			break
 		}
-		if p, tree, in := d.venvs.Of(d.roots[t], at, false, true); in && p.Eco == "npm" {
-			if i, ok := d.listed(t, p.Eco, tree, at); ok {
-				return i, dir
+		if p, its, in := d.venvs.Of(d.roots[t], at, false, true); in && p.Eco == "npm" {
+			i, known := d.listed(t, p.Eco, its, at)
+			if !known && p.Dir != its {
+				// beside packages that a list names, a link is no part of one where no list names any, and nowhere of what a tool keeps: it is
+				// new code there
+				i = byDir(p, its, at)
+				known = !i.isTools() && (d.listsAt(its) || !d.listsAt(tree))
 			}
-			if p.Dir != tree {
-				return byDir(p, tree, at), dir
+			if known && i.eco == p.Eco { // no tool makes a link to a file of Python's
+				return i, dir
 			}
 		}
 	case p.Eco == "python" && strings.HasSuffix(rel, ".pyc"):
@@ -246,9 +259,9 @@ func (d *diff) owner(t int, p depreport.Package, tree, rel string, link bool, to
 	return dir, dir
 }
 
-// passed is whether a list of S gives the file at rel, which is of the package i in the base, to another one.
-func (d *diff) passed(i id, tree, rel string) bool {
-	now, ok := d.listed(1, i.eco, tree, rel)
+// passed is whether a list of S gives the file at rel, which is of the package i in the base, to another one. eco is that of the tree.
+func (d *diff) passed(i id, eco, tree, rel string) bool {
+	now, ok := d.listed(1, eco, tree, rel)
 	return ok && now != i
 }
 
@@ -312,7 +325,7 @@ func (d *diff) differs(a, b *treediff.Node) error {
 	}
 	to, _ := n.Target()
 	i, dir := d.owner(t, p, tree, n.Rel, isLink(n), to)
-	if b == nil && d.passed(i, tree, n.Rel) {
+	if b == nil && d.passed(i, p.Eco, tree, n.Rel) {
 		d.given[i]--
 	}
 	g := d.pkgs[i]

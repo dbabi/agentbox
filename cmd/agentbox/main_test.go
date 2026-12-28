@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -31,6 +32,7 @@ import (
 
 	"agentbox/internal/canary"
 	"agentbox/internal/gate"
+	"agentbox/internal/ids"
 	"agentbox/internal/recovery"
 	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/gens"
@@ -546,6 +548,42 @@ func fakeAdminTalk(t *testing.T, talk func(line string, next func() string, w io
 		}
 	}()
 	return func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(lines) }
+}
+
+// #967: each command that milestone 8 adds has its line in the usage text, and sends its call to rootd-admin.sock, which
+// answers no agent.
+func TestMilestone8Commands(t *testing.T) {
+	if filepath.Base(AdminSocket) != "rootd-admin.sock" {
+		t.Errorf("the commands ask %s", AdminSocket)
+	}
+	got := fakeAdmin(t, `{"ok":false,"error":"the test"}`)
+	text := filepath.Join(t.TempDir(), "text")
+	if err := os.WriteFile(text, []byte("Answer in German."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fact, task := ids.New(ids.Fact), ids.New(ids.Task)
+	for i, c := range []struct {
+		usage string
+		args  []string
+		call  string
+	}{
+		{`agentbox taint review AGENT\|SUBJECT `, []string{"taint", "review", "workspace:claude#1"}, `{"op":"taint.review","subject":"workspace:claude#1"}`},
+		{`agentbox memory review \[--agent A\] \[--all\] `, []string{"memory", "review"}, `{"agent":"","all":false,"op":"memory.list"}`},
+		{`agentbox memory review --bound \[--agent A\] \[--text\] `, []string{"memory", "review", "--bound"}, `{"op":"memory.bound"}`},
+		{`agentbox memory .*\| purge --id FACT `, []string{"memory", "purge", "--id", fact}, `{"factId":"` + fact + `","op":"memory.purge"}`},
+		{`agentbox procedural set --file F `, []string{"procedural", "set", "--file", text}, `{"body":"Answer in German.","op":"procedural.set"}`},
+		{`agentbox task result --task T `, []string{"task", "result", "--task", task}, `{"id":"` + task + `","op":"task.result"}`},
+	} {
+		if n := len(regexp.MustCompile(`(?m)^  `+c.usage).FindAllString(usage, -1)); n != 1 {
+			t.Errorf("%q: %d usage lines have %s", c.args, n, c.usage)
+		}
+		if _, err := stdout(t, func() error { return run(c.args) }); err == nil {
+			t.Errorf("%q: no error for a refusal", c.args)
+		}
+		if g := got(); len(g) != i+1 || g[i] != c.call {
+			t.Fatalf("%q: rootd-admin.sock got %q, want %s last", c.args, g, c.call)
+		}
+	}
 }
 
 // #213: goprivate set needs --patterns. Without it the CLI sent "", which rootd takes as a clear, so the agent's

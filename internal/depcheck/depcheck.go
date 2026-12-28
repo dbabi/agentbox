@@ -181,8 +181,9 @@ func Reader(path string) func([]byte) ([]Pin, error) {
 
 // Owners gives a function that finds the package that owns a path: the pin with the longest File that covers it, by
 // whole parts. A folder's pin owns the folder's own path too, because a link can take its place. A File that two
-// different pins have has no owner, and neither has what lies in it, unless a longer File covers that. pins are those of
-// one modules.txt, of one npm lockfile, or of every RECORD of one environment.
+// different pins have has no owner, and neither has what lies in it, unless a longer File covers that: then the pin that
+// comes back has nothing but this File, and for a path that no pin covers it is empty. pins are those of one modules.txt,
+// of one npm lockfile, or of every RECORD of one environment.
 func Owners(pins []Pin) func(path string) (Pin, bool) {
 	pins = slices.Clone(pins) // the caller may sort or change its own
 	at := map[string]*Pin{}   // nil for a File of two different pins
@@ -197,13 +198,18 @@ func Owners(pins []Pin) func(path string) (Pin, bool) {
 		if !inside(path) {
 			return Pin{}, false
 		}
-		p, ok := at[path]
+		file := path
+		p, ok := at[file]
 		dir := path + "/"
 		for n := len(dir); !ok && n > 0; n = strings.LastIndexByte(dir[:n-1], '/') + 1 {
-			p, ok = at[dir[:n]]
+			file = dir[:n]
+			p, ok = at[file]
 		}
-		if p == nil {
+		switch {
+		case !ok:
 			return Pin{}, false
+		case p == nil:
+			return Pin{File: file}, false
 		}
 		return *p, true
 	}

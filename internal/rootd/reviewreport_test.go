@@ -853,8 +853,9 @@ func TestReviewListCantRead(t *testing.T) {
 // #35: the text of an item that is a sign of an attack stays when the texts run out: that of new and changed packages goes, though it is
 // shorter.
 func TestReviewOddTextStays(t *testing.T) {
-	base := treeOf(t, map[string]string{"package-lock.json": npmLock("node_modules/odd 1.0.0"), "node_modules/odd/x.js": "1\n"})
-	snap := treeOf(t, map[string]string{"package-lock.json": npmLock("node_modules/odd 1.0.0"), "node_modules/odd/x.js": strings.Repeat("planted ", 20) + "\n", "node_modules/fresh/x.js": "new\n"})
+	lock := npmLock("node_modules/fresh 1.0.0", "node_modules/odd 1.0.0")
+	base := treeOf(t, map[string]string{"package-lock.json": lock, "node_modules/odd/x.js": "1\n"})
+	snap := treeOf(t, map[string]string{"package-lock.json": lock, "node_modules/odd/x.js": strings.Repeat("planted ", 20) + "\n", "node_modules/fresh/x.js": "new\n"})
 	const text = "    @@ -1,1 +1,1 @@\n    -1\n    +"
 	lower(t, &reviewText, len(text)+161)
 	_, page, err := reportOf(t, reviewLimit(t), base, snap)
@@ -866,8 +867,8 @@ func TestReviewOddTextStays(t *testing.T) {
 // #35: so do the lines of its files when the lines of the review run out, though it has the most of them. Of the other items the one with the
 // most gives up its own, and no other one does if that is enough.
 func TestReviewOddLinesStay(t *testing.T) {
-	was := map[string]string{"package-lock.json": npmLock("node_modules/odd 1.0.0")}
-	now := map[string]string{"package-lock.json": npmLock("node_modules/odd 1.0.0", "node_modules/quiet 1.0.0"), "node_modules/fresh/x.js": "new\n"}
+	was := map[string]string{"package-lock.json": npmLock("node_modules/fresh 1.0.0", "node_modules/large 1.0.0", "node_modules/odd 1.0.0")}
+	now := map[string]string{"package-lock.json": npmLock("node_modules/fresh 1.0.0", "node_modules/large 1.0.0", "node_modules/odd 1.0.0", "node_modules/quiet 1.0.0"), "node_modules/fresh/x.js": "new\n"}
 	for i := range 9 {
 		odd := fmt.Sprintf("node_modules/odd/%d.js", i)
 		if was[odd], now[odd] = "1\n", "planted\n"; i < 6 {

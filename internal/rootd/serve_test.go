@@ -381,7 +381,7 @@ func (x *phoneServer) records(typ string, n int) (out []map[string]any) {
 // then says ready.
 func TestPhoneSetup(t *testing.T) {
 	x := newPhoneServer(t)
-	var logs bytes.Buffer
+	var logs logBuf
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	if c := x.s.phoneStatus(); c.State != PhoneOff {
@@ -572,7 +572,7 @@ func TestPhoneSetupFails(t *testing.T) {
 // ntfy gets one alert an hour; a ready or off check ends the condition; phone.status stays read only.
 func TestPhoneStatusAlerts(t *testing.T) {
 	x := newPhoneServer(t)
-	var logs bytes.Buffer
+	var logs logBuf
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	ready := tsServeJSON(nil)

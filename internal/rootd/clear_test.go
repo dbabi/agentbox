@@ -1388,7 +1388,7 @@ func TestClearRowUnread(t *testing.T) {
 		return rep, err
 	}
 	for name, pass := range map[string]func(){"rootd's start": func() {
-		was, says := log.Writer(), &strings.Builder{}
+		was, says := log.Writer(), &logBuf{}
 		log.SetOutput(says)
 		r.s.reconcileStart()
 		if log.SetOutput(was); !strings.Contains(says.String(), ": left executing for the sweep") {
@@ -1855,7 +1855,7 @@ func TestCleanAllHungAuditd(t *testing.T) {
 		copies = append(copies, undoCopy(acct, ids.New(ids.Snap)))
 	}
 	lower(t, &ownerOf, func(p string) (uint32, error) { return 70001 + uint32(slices.Index(copies, p)), nil })
-	var logs strings.Builder
+	var logs logBuf
 	was := log.Writer()
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(was) })
@@ -1985,7 +1985,7 @@ func TestReviewReadBefore(t *testing.T) {
 			theirs, _ := noPackages("", other.head.Snapshot)
 			page := strings.Replace(other.page, theirs, mine, 1)
 			if c.part != whole {
-				page = "== " + c.part + " since the review that you read at " + time.UnixMilli(at).UTC().Format(time.RFC3339) + " ==\n" + c.lines + map[bool]string{false: page}[c.part == short]
+				page = "== " + c.part + " since the review that you read at " + time.UnixMilli(at).UTC().Format(time.RFC3339) + " ==\n" + c.lines + map[bool]string{false: page, true: noNotes}[c.part == short]
 			}
 			if v.page != page {
 				t.Errorf("the page:\n%s\nwant\n%s", v.page, page)
@@ -2060,7 +2060,7 @@ func TestReviewReadBeforeBranches(t *testing.T) {
 	} {
 		v := r.review(t)
 		v.hangUp()
-		if want := short + "== tainted branches: " + want; v.page != want || !exists(filepath.Join(r.snaps, snap)) {
+		if want := short + "== tainted branches: " + want + noNotes; v.page != want || !exists(filepath.Join(r.snaps, snap)) {
 			t.Errorf("the page:\n%s\nwant\n%s\nthe snapshot of the review before is there: %v", v.page, want, exists(filepath.Join(r.snaps, snap)))
 		}
 		lower(t, &svcDir, sockDir(t)) // agentbox-git is stopped
@@ -2138,7 +2138,7 @@ func TestReviewReadBeforeHostile(t *testing.T) {
 			only = append(only, l)
 		}
 	}
-	if want := []string{"== changed control paths: ", ControlsLast, "== git: 0 refs moved, 0 new objects; ", "== dependency packages: 1 high-risk; 0 routine ==\n", "report ", "== files ==\n",
+	if want := []string{"== changed control paths: ", ControlsLast, "== git: 0 refs moved, 0 new objects; ", "== dependency packages: 1 high-risk; 0 routine ==\n", "report ", noNotes, "== files ==\n",
 		"add mode 0644, 4 bytes: a.txt\n", "    @@ -0,0 +1,1 @@\n", "    +one\n", "== git logs: 1 new line ==\n", "== files of new and changed packages ==\n", "new, 1 added (new code): !k==",
 		"== the rest of the dependency trees ==\n"}; !slices.EqualFunc(only, want, strings.HasPrefix) {
 		t.Errorf("the page has besides the part %q", only)

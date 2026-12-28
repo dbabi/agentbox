@@ -2,11 +2,15 @@ package depdiff
 
 import (
 	"bytes"
+	"errors"
 	goversion "go/version"
+	"io/fs"
 	"maps"
 	"path"
 	"slices"
 	"strings"
+
+	"golang.org/x/sys/unix"
 
 	"agentbox/internal/depcheck"
 	"agentbox/internal/depreport"
@@ -317,19 +321,20 @@ func (d *diff) pack(g *pkg) error {
 	zip := false
 	if g.eco == "go" && !less && y != nil {
 		var err error
-		if zip, err = d.compare(g, path.Join(g.dir, "vendor", g.name), *y); err != nil {
+		if zip, err = d.compare(g, g.at(), *y); err != nil {
 			return err
 		}
 	}
 
 	// what is routine: a file that a cached zip vouches for, of a module that the modules.txt of both trees has in this version and no other
-	// and that the base has code of, so that a human has seen it, and what went whole: S's lists alone can't say that, because a task can
-	// take a package off them. A Go file needs its package in S's modules.txt: go can compile another one for a newer Go version
+	// and that the base has code of, so that a human has seen it, what a tool took from its own files, and what went whole: S's lists alone
+	// can't say that, because a task can take a package off them. A Go file needs its package in S's modules.txt: go can compile another one for
+	// a newer Go version
 	verified := d.goCode[0][g.id] && kept(base, now)
 	gone := d.code[1][g.id] == 0 && lost == d.code[0][g.id]
 	var files, ok []change
 	for _, c := range g.files {
-		if verified && c.zip == sameZip && (path.Ext(c.path) != ".go" || d.named[path.Dir(c.path)]) || c.verb == deleted && (gone || g.eco == "go" && same && d.dropped(g, c.path)) {
+		if verified && c.zip == sameZip && (path.Ext(c.path) != ".go" || d.named[path.Dir(c.path)]) || c.verb == deleted && (gone || g.isTools() || g.eco == "go" && same && d.dropped(g, c.path)) {
 			ok = append(ok, c)
 		} else {
 			files = append(files, c)
@@ -353,7 +358,8 @@ func (d *diff) pack(g *pkg) error {
 		why = depreport.InstalledZip
 	}
 	switch {
-	case y == nil && had:
+	case g.isTools():
+	case y == nil && had || len(now) == 0 && !had && d.stray(g):
 		class, why = depreport.Drift, depreport.NoLockfile
 	case same && had:
 		class, why = depreport.Drift, depreport.SameVersion
@@ -385,6 +391,43 @@ func (d *diff) pack(g *pkg) error {
 	return nil
 }
 
+// isTools is whether i is what a tool keeps in a node_modules/ under a name with a dot, such as .vite/. That is no package: npm takes no such
+// name. It has other code on each normal day. But npm runs what is in .bin/, pnpm what is in .hooks/, and git what a config in .git/ says.
+func (i id) isTools() bool {
+	_, name := folder(i.dir)
+	return strings.HasPrefix(name, ".") && !strings.Contains(name, "/") && name != ".bin" && name != ".hooks" && name != ".git"
+}
+
+// stray is whether g, which no list of S names and of which the base has no code, isn't just a new package: a list names others beside it, the
+// base has code in its place that a list gives to another one, or it is a file right in a node_modules/ that the base has, where npm puts none.
+func (d *diff) stray(g *pkg) bool {
+	in := path.Dir(g.dir)
+	if !d.inBase(g.at()) && !d.listsAt(g.at()) && !(g.file && path.Base(in) == "node_modules" && d.inBase(in)) {
+		return false
+	}
+	return slices.ContainsFunc(g.files, func(c change) bool { return !d.shared(c.path) })
+}
+
+// listsAt is whether a list names packages in a dependency tree at rel, or in one around it. What a tool keeps is part of none, so pnpm's
+// trees below .pnpm/ go by themselves. But a RECORD names each file of its package.
+func (d *diff) listsAt(rel string) bool {
+	for dir := range parents(path.Join(rel, "x")) {
+		if d.tracked[dir] {
+			return true
+		}
+		if (id{dir: dir}).isTools() && !strings.Contains(dir, "/site-packages/") {
+			return false
+		}
+	}
+	return false
+}
+
+// inBase is whether the base has something at rel, or nobody can say that it hasn't.
+func (d *diff) inBase(rel string) bool {
+	_, err := wsfs.Lstat(d.trees[0], rel)
+	return !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, unix.ENOTDIR) && !errors.Is(err, unix.ELOOP) // a file or a link above it
+}
+
 // sole is whether these pins of a package have one from the list of its dependency tree, and only one. Those come first.
 func sole(pins []pin) bool {
 	return len(pins) > 0 && pins[0].at == "" && (len(pins) == 1 || pins[1].at != "")
@@ -398,7 +441,7 @@ func kept(base, now []pin) bool {
 // dropped is whether the Go package that the file at p was part of, one of the module g, is gone from S. A package can embed what lies
 // below its directory, so that is the nearest one in which the base has a Go file.
 func (d *diff) dropped(g *pkg, p string) bool {
-	module := path.Join(g.dir, "vendor", g.name)
+	module := g.at()
 	if p == module {
 		return false // a link in its place
 	}

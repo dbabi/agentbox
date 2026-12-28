@@ -42,7 +42,7 @@ func Many(n int64, thing string) string {
 	if n == 1 {
 		return "1 " + thing
 	}
-	if s, y := strings.CutSuffix(thing, "y"); y {
+	if s, y := strings.CutSuffix(thing, "y"); y && thing != "day" {
 		thing = s + "ie"
 	}
 	return fmt.Sprintf("%d %ss", n, thing)

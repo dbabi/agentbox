@@ -230,6 +230,78 @@ pnd_01M90Q8680Y1Y2C05BDH67YDBZ waits for an approver's signature: on the laptop,
 $ agentbox memory purge --id fact_01JF0000000000000000000009
 {"id":"fact_01JF0000000000000000000009","ok":true,"state":"purged"}
 
+$ agentbox memory review --bound --agent claude
+claude: 2 of 50 facts bound at epoch 7, 3 days old
+fact_01JF0000000000000000000002 forgotten body 5af4c93ae18a5897300213c749b7c91d6
+  | 9be433e5e73ece1e1866ee57ff2167d 4 bytes title 72e9a59f5a1d6289dbacb35df897d6
+  | c007c55a27e77018455c37e7b372668475 4 bytes
+fact_01JF0000000000000000000001 active body 17a16493146b39e720506a1db8b44df98020
+  | fbef6a5d4aed46f3cecdb592482d 35 bytes title 2184a4e3f4ce0f213448243fb42d24df
+  | 4b7763ce99f5fedd2e73b45194774678 6 bytes
+to read them: agentbox memory review --bound --agent claude --text
+to hide one:  agentbox memory review --id FACT --reject
+
+$ agentbox memory review --bound --agent claude --text
+claude: 2 of 50 facts bound at epoch 7, 3 days old
+fact_01JF0000000000000000000002 forgotten
+scope    agent/claude: no agent can read it
+writer   claude in task_01JF0000000000000000000002, human:admin > agent:claude, 
+  | trace_01JF0000000000000000000000
+taint    tainted
+bound    yes
+dates    written 2026-12-24T08:02:00Z
+sha256   5af4c93ae18a5897300213c749b7c91d69be433e5e73ece1e1866ee57ff2167d
+== written by an agent: untrusted text ==
+  title (4 bytes, 4 code points)
+    "Port"
+  body (4 bytes, 4 code points)
+    "8181"
+== end of the agent's text ==
+fact_01JF0000000000000000000001 active
+scope    agent/claude: only claude can read it
+writer   claude in task_01JF0000000000000000000001, human:admin > agent:claude, 
+  | trace_01JF0000000000000000000000
+taint    tainted
+bound    yes: only for tasks in the workspace that it was written in, until that
+  |  is cleared or restored
+dates    written 2026-12-24T08:01:00Z, never expires
+sha256   17a16493146b39e720506a1db8b44df98020fbef6a5d4aed46f3cecdb592482d
+== written by an agent: untrusted text ==
+  title (6 bytes, 6 code points)
+    "Runner"
+  body (35 bytes, 35 code points)
+    "Use the arm64 runner."
+    "It is faster."
+== end of the agent's text ==
+to hide one:  agentbox memory review --id FACT --reject
+to keep a note for good, put it into the standing text of all agents: agentbox procedural show, then set
+
+$ agentbox memory review --bound
+claude: 2 of 50 facts bound at epoch 7, 3 days old
+fact_01JF0000000000000000000002 forgotten body 5af4c93ae18a5897300213c749b7c91d6
+  | 9be433e5e73ece1e1866ee57ff2167d 4 bytes title 72e9a59f5a1d6289dbacb35df897d6
+  | c007c55a27e77018455c37e7b372668475 4 bytes
+fact_01JF0000000000000000000001 active body 17a16493146b39e720506a1db8b44df98020
+  | fbef6a5d4aed46f3cecdb592482d 35 bytes title 2184a4e3f4ce0f213448243fb42d24df
+  | 4b7763ce99f5fedd2e73b45194774678 6 bytes
+docs: unknown: auditd doesn't answer
+to read them: agentbox memory review --bound --text
+to hide one:  agentbox memory review --id FACT --reject
+(exit 1)
+
+$ agentbox memory review --bound --agent web
+web: clean, so no fact is bound
+
+$ agentbox memory review --bound --agent nobody
+agentbox: memory review: refused: no_agent: no such active agent
+(exit 1)
+
+$ agentbox memory review --bound --agent claude --text
+claude: 0 of 50 facts bound at epoch 7, 3 days old
+
+$ agentbox memory review --bound
+no fact is bound: no workspace is tainted
+
 $ agentbox memory review
 fact_01JF0000000000000000000002 project/site quarantined clean by codex in task_
   | 01JF0000000000000000000002 2026-12-24T08:02:00Z 40 bytes Port of the test se

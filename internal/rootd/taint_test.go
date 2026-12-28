@@ -188,6 +188,7 @@ func TestTaintUnknown(t *testing.T) {
 // #951: an auditd that never answers, or answers each question late, holds agent.list up for one deadline, not for one an agent,
 // and no row that it left open reads clean. The call lasts as long as the deadline, so it is the deadline that ended it.
 func TestTaintHungAuditd(t *testing.T) {
+	lower(t, &subjectsWait, boxSubjects)
 	stop := make(chan struct{})
 	t.Cleanup(func() { close(stop) })
 	var names []string
@@ -201,7 +202,7 @@ func TestTaintHungAuditd(t *testing.T) {
 	}{
 		{"never", func(string) string { <-stop; return "" }, 50},
 		{"late", func(sub string) string {
-			time.Sleep(subjectsWait * 2 / 5)
+			time.Sleep(boxSubjects * 2 / 5)
 			return `{"ok":true,"subject":{"subject":"` + sub + `","tainted":false,"epoch":4}}`
 		}, 48},
 	} {
@@ -211,8 +212,8 @@ func TestTaintHungAuditd(t *testing.T) {
 			s := withAgents(t, sock, names...)
 			t0 := time.Now()
 			got := agentList(s)
-			if d := time.Since(t0); d < subjectsWait || d > 5*subjectsWait { // a deadline for each question makes it a minute
-				t.Errorf("agent.list took %v, and the deadline is %v", d, subjectsWait)
+			if d := time.Since(t0); d < boxSubjects || d > 5*boxSubjects { // a deadline for each question makes it a minute
+				t.Errorf("agent.list took %v, and the deadline is %v", d, boxSubjects)
 			}
 			if n := strings.Count(got, `"active":true,"taint":{"state":"unknown"}}`); n < x.unknown {
 				t.Errorf("%d of 50 rows are unknown, want %d: %s", n, x.unknown, got)
@@ -265,7 +266,8 @@ func TestTaintStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.now = func() time.Time { return time.Date(2026, 12, 31, 7, 59, 0, 0, time.UTC) }
-	got := s.taintStatus()
+	taints := func(s *server) map[string]string { rows, _, err := s.activeRows(""); return s.taintStatus(rows, err) }
+	got := taints(s)
 	for n, w := range want {
 		if got[n] != w {
 			t.Errorf("%s: %q\nwant %q", n, got[n], w)
@@ -274,11 +276,12 @@ func TestTaintStatus(t *testing.T) {
 	if n := asked(); len(got) != len(want) || len(n) != 1 || strings.Contains(fmt.Sprint(n), "gone") {
 		t.Errorf("status has %d lines, want %d; rootd asked %q", len(got), len(want), n)
 	}
-	if st := withAgents(t, sock).taintStatus(); st != nil {
-		t.Errorf("a box with no agent has the section %v", st)
+	none := withAgents(t, sock)
+	if st := taints(none); st != nil || len(asked()) != 1 {
+		t.Errorf("a box with no agent has the section %v, and rootd asked %q", st, asked())
 	}
 	s.db.Close()
-	if st := s.taintStatus(); len(st) != 1 || st["error"] == "" {
+	if st := taints(s); len(st) != 1 || st["error"] == "" {
 		t.Errorf("a rootd.db that can't be read: %v", st)
 	}
 }

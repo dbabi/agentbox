@@ -550,6 +550,7 @@ func (s *server) showReview(v *openReview, acct Account, ws, snap, human string,
 	for i, b := range page.branches {
 		page.branches[i].Read = read[b.Subject].oid == b.OID
 	}
+	s.notesPart(page, acct, taint.Epoch)
 	inGit := page.commits[0] + page.commits[1]
 	head := ReviewHead{Subject: ws, Snapshot: snap, Base: base.id, BaseClearedAt: base.cleared, Epoch: taint.Epoch, Since: taint.Since,
 		Source: taintSource(taint.Source), Added: page.added, Changed: page.changed, Deleted: page.deleted, NotShown: page.notShown,
@@ -584,9 +585,9 @@ func (v *openReview) show(head ReviewHead, page paged) error {
 
 // sinceRead gives page the part that goes before all others (since) if human read a review of ws already: its clear, the newest of ws,
 // ended without effect less than readTime ago (#910). A person who has to read the same text twice reads nothing the second time. If
-// that clear bound the same tree and the same numbers, its page was this one, so the part is all of it but for the tainted branches. Else
-// it is what changed from that S to snap, and the page follows whole, as it also does alone with an error. root is whoever used sudo, so
-// what root read counts for nobody.
+// that clear bound the same tree and the same numbers, its page was this one, so the part is all of it but for the tainted branches and
+// the notes. Else it is what changed from that S to snap, and the page follows whole, as it also does alone with an error. root is
+// whoever used sudo, so what root read counts for nobody.
 func (s *server) sinceRead(l *wsfs.Limit, acct Account, ws, snap, human string, page *reviewed, bound map[string]any, commits map[string]readCommit) error {
 	if human == "root" {
 		return nil

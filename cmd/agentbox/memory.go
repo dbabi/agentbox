@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,12 +15,13 @@ import (
 	"agentbox/internal/ids"
 	"agentbox/internal/memory"
 	"agentbox/internal/render"
+	"agentbox/internal/rootd"
 	"agentbox/internal/rootd/accounts"
 )
 
-// cmdMemory is what a person does with the facts of shared memory (§8, #958). agentbox memory review lists those that wait, and with
-// --id shows one with its text, releases it or rejects it. agentbox memory purge deletes one. A release and a purge wait for an
-// approver's signature on the laptop. A reject runs at once.
+// cmdMemory is what a person does with the facts of shared memory (§8, #958). agentbox memory review lists those that wait, with --bound
+// those that wait for nobody (#963), and with --id shows one with its text, releases it or rejects it. agentbox memory purge deletes
+// one. A release and a purge wait for an approver's signature on the laptop. A reject runs at once.
 func cmdMemory(args []string) error {
 	if len(args) == 0 || args[0] != "review" && args[0] != "purge" {
 		return usageError("memory: expected review or purge")
@@ -27,10 +30,12 @@ func cmdMemory(args []string) error {
 	fs := flag.NewFlagSet(what, flag.ContinueOnError)
 	id := fs.String("id", "", "the fact (fact_...), which the list names")
 	var agent string
-	var all, release, reject bool
+	var all, bound, text, release, reject bool
 	if !purge {
 		fs.StringVar(&agent, "agent", "", "list only what an agent of this name wrote")
 		fs.BoolVar(&all, "all", false, "list every fact, in every state")
+		fs.BoolVar(&bound, "bound", false, "list the notes that belong to the present taint of a workspace, by hash and size")
+		fs.BoolVar(&text, "text", false, "with --bound: print each of them with its text")
 		fs.BoolVar(&release, "release", false, "let agents read the fact, once an approver signs that on the laptop")
 		fs.BoolVar(&reject, "reject", false, "take the fact from agents at once and for good")
 	}
@@ -44,26 +49,22 @@ func cmdMemory(args []string) error {
 		return usageError(what + ": --id must be a fact's id, fact_ and a ULID")
 	case given["agent"] && !accounts.ValidName(agent):
 		return usageError(what + ": --agent must be an agent's name")
-	case one && (given["agent"] || all), !one && (release || reject), release && reject:
-		return usageError(what + ": expected [--agent A] [--all], or --id FACT with at most one of --release and --reject")
+	case one && (given["agent"] || all), !one && (release || reject), release && reject, bound && (one || all), text && !bound:
+		return usageError(what + ": expected [--agent A] [--all], --bound [--agent A] [--text], or --id FACT with at most one of --release and --reject")
+	case bound:
+		return memoryBound(agent, text)
 	case !one:
 		return memoryList(agent, all)
 	}
 
 	req := map[string]any{"op": "memory.purge", "factId": *id}
 	if !purge {
-		line, err := memoryCall(map[string]any{"op": "memory.get", "factId": *id}, what)
+		f, err := memoryFact(*id)
 		if err != nil {
 			return err
 		}
-		var rep struct {
-			Fact fact `json:"fact"`
-		}
-		if err := decodeLine(line, &rep, false); err != nil {
-			return err
-		}
 		if !release && !reject {
-			page, next := rep.Fact.page()
+			page, next := f.page()
 			if err := showDoc(page, os.Stdin); err != nil {
 				return err
 			}
@@ -72,7 +73,7 @@ func cmdMemory(args []string) error {
 			}
 			return nil
 		}
-		req = map[string]any{"op": "memory.review", "factId": *id, "decision": "reject", "bodyHash": rep.Fact.BodyHash}
+		req = map[string]any{"op": "memory.review", "factId": *id, "decision": "reject", "bodyHash": f.BodyHash}
 		if release {
 			req["decision"] = "release"
 		}
@@ -119,6 +120,18 @@ type fact struct {
 	ApprovedBy string   `json:"approvedBy"`
 	BodyHash   string   `json:"bodyHash"`
 	Body       string   `json:"body"`
+}
+
+// memoryFact is the fact id with its text.
+func memoryFact(id string) (fact, error) {
+	var rep struct {
+		Fact fact `json:"fact"`
+	}
+	line, err := memoryCall(map[string]any{"op": "memory.get", "factId": id}, "memory review")
+	if err == nil {
+		err = decodeLine(line, &rep, false)
+	}
+	return rep.Fact, err
 }
 
 // shown is the fact's state, or expired.
@@ -187,6 +200,77 @@ func memoryList(agent string, all bool) error {
 		d.Header = append(d.Header, fmt.Sprintf("%s %s %s %s by %s in %s %s %d bytes %s", f.ID, f.Scope, f.shown(), taint, f.Author, f.Task, utc(f.CreatedAt), f.Bytes, escape.Name(f.Title)))
 	}
 	return showDoc(d, nil)
+}
+
+// lostWait is how long memoryBound asks for texts in vain: with an agentboxd that hangs, each question takes a minute. A var: a test
+// lowers it.
+var lostWait = time.Minute
+
+// memoryBound prints the notes that count for the present taint of each tainted workspace, or of agent's alone, the newest first (#963):
+// by hash and size, as the review of that workspace has them, or with text as --id shows each, in one pager. It decides nothing.
+func memoryBound(agent string, text bool) error {
+	req, again := map[string]any{"op": "memory.bound"}, "agentbox memory review --bound"
+	if agent != "" {
+		req["agent"], again = agent, again+" --agent "+agent
+	}
+	var rep struct {
+		Agents []rootd.BoundAgent `json:"agents"`
+	}
+	line, err := memoryCall(req, "memory review")
+	switch {
+	case err == nil && len(line) > maxReply: // 17 agents can have as many, and one can't
+		err = errors.New("memory review: too many notes for one list; ask for one agent's: --agent A")
+	case err == nil:
+		err = decodeLine(line, &rep, false)
+	}
+	if err != nil {
+		return err
+	}
+	if len(rep.Agents) == 0 {
+		fmt.Println("no fact is bound: no workspace is tainted")
+	}
+	var d render.Doc // a part for each agent and each of its notes: q goes to the next one
+	var in io.Reader // the list doesn't stop
+	if text {
+		in = os.Stdin
+	}
+	var unknown error
+	var lost time.Duration // in questions for a text that failed
+	has := false
+	for _, a := range rep.Agents {
+		d.Parts = append(d.Parts, render.Part{Name: a.Agent, Text: a.Agent + ": " + a.Line + "\n"})
+		if a.Unknown {
+			unknown = exitCode(1)
+		}
+		for _, n := range a.Facts {
+			has = true
+			shows := n.String()
+			if text {
+				f, err, began := fact{}, errors.New("not asked for: the ones before it took too long"), time.Now()
+				if lost < lostWait {
+					f, err = memoryFact(n.ID)
+				}
+				if err == nil {
+					p, _ := f.page()
+					shows = strings.Join(slices.Concat(p.Header, p.Fields, p.Text, p.Footer), "\n")
+				} else { // one that can't be read hides no other
+					lost += time.Since(began)
+					shows, unknown = n.ID+" can't be shown: "+err.Error(), exitCode(1)
+				}
+			}
+			d.Parts = append(d.Parts, render.Part{Name: n.ID, Text: shows + "\n"})
+		}
+	}
+	if err := showDoc(d, in); err != nil {
+		return err
+	}
+	switch hide := "to hide one:  agentbox memory review --id FACT --reject"; {
+	case has && text:
+		fmt.Println(hide + "\nto keep a note for good, put it into the standing text of all agents: agentbox procedural show, then set")
+	case has:
+		fmt.Println("to read them: " + again + " --text\n" + hide)
+	}
+	return unknown
 }
 
 // showDoc prints d with main's pager, which stops at each full page if in is a terminal too. An agent's text can be longer than a

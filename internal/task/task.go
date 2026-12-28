@@ -311,7 +311,7 @@ var usrDirs = []string{"/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/
 // HostUsr is the part of usrDirs that exists on this host.
 //
 // shortcut: test boxes whose suites predate the box-built image (#757) run a root skeleton plus the host's /usr,
-// read-only (AGENTBOX_TEST_NO_IMAGE_BUILD=1); in milestone 8 they run the real image, and this and Skeleton go.
+// read-only (AGENTBOX_TEST_NO_IMAGE_BUILD=1); with #970 they run the real image, and this and Skeleton go.
 func HostUsr() []string {
 	var out []string
 	for _, d := range usrDirs {

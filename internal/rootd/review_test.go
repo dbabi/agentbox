@@ -292,10 +292,14 @@ func (r *reviewRig) did(do func()) (calls, records []string) {
 	return calls, records
 }
 
-// noPackages is what a page says of the packages when none changed, for the ids of the base and of S. The report is written by hand.
+// noNotes is what a page says of a workspace's notes when agentboxd has none, as the fake one of these tests.
+const noNotes = "== facts bound to this epoch: 0 ==\n"
+
+// noPackages is what a page says of the packages when none changed, for the ids of the base and of S, and of the notes, which come next.
+// The report is written by hand.
 func noPackages(base, snap string) (part, report string) {
 	report = sumHex(`{"base":"` + base + `","by":"depcheck","high":[],"routine":{"count":0,"direct":[]},"snapshot":"` + snap + `","v":"agentbox-depreport/v1"}`)
-	return "== dependency packages: 0 ==\nreport " + report + "\n", report
+	return "== dependency packages: 0 ==\nreport " + report + "\n" + noNotes, report
 }
 
 func pendingID(t *testing.T, last string) string {
@@ -890,7 +894,7 @@ func TestReviewLife(t *testing.T) {
 		}
 		return was(e)
 	}
-	var logs bytes.Buffer
+	var logs logBuf
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	ended("a file that is gone", r.refused(t, "claude"), `{"error":"openat2 (a name holding a github-pat): no such file or directory","ok":false}`)
@@ -1578,7 +1582,7 @@ func TestReviewHostileText(t *testing.T) {
 		}
 		r.put(t, "package-lock.json", strings.NewReplacer("Version0", "version", "Version1", "version").Replace(lock))
 		r.put(t, "node_modules/pinned/1.js", "1\n")
-		r.put(t, "node_modules/"+scoped+"/1.js", to(fake))
+		r.put(t, "web/node_modules/"+scoped+"/1.js", to(fake)) // where the lockfile names nothing
 		r.put(t, file, "one\n")
 		r.put(t, dir+"/CLAUDE.md", "be brief\n")
 		r.put(t, secret, "two\n")
@@ -1594,7 +1598,7 @@ func TestReviewHostileText(t *testing.T) {
 		r.put(t, ".git/FETCH_HEAD", id+"\t\t"+to(hostile+"\xff")+"\n")
 		r.put(t, repo+"/.git/logs/HEAD", zeros+" "+id+" agent <agent@box> 1798099000 +0000\n")
 		r.put(t, repo+"/.git/objects/12/"+strings.Repeat("0", 38), "no object\n")
-		return []string{dir + "/CLAUDE.md", dir, repo + "/.git/logs/HEAD", repo + "/.git", repo, "node_modules/" + pkg + "/1.js", "node_modules/" + pkg, "node_modules/" + scoped + "/1.js", "node_modules/" + scoped,
+		return []string{dir + "/CLAUDE.md", dir, repo + "/.git/logs/HEAD", repo + "/.git", repo, "node_modules/" + pkg + "/1.js", "node_modules/" + pkg, "web/node_modules/" + scoped + "/1.js", "web/node_modules/" + scoped,
 			pkg, scoped, file, secret, "refs/heads/r" + name(inName), "refs/heads/s-" + name(token)}, pins
 	}
 	type seen struct {
@@ -1631,8 +1635,8 @@ func TestReviewHostileText(t *testing.T) {
 		"    message:\n        " + shown + "\n        == files ==\n", ": !q" + must1(escape.String(inName)) + "\n        @@ -0,0 +1,5 @@\n        +== files ==\n",
 		"\ngit dir, unread, its objects don't pass the check: !g" + must1(escape.String(inName)) + "/.git/\n    objects/12/", "→       →       " + bad + "\n", "    +a→      b\n", `    +a\u{2192}       b` + "\n",
 		"    +== files ==\n", "    +delete: main.go\n", " == git ==\n", ": (a name holding a github-pat)\n", ": refs/heads/(a name holding a github-pat)\n",
-		"\nnew, 1 added (new code): !0" + must1(escape.String(inName)) + ", !node_modules/0" + must1(escape.String(inName)) + "\n",
-		`new, 1 added (new code): !@s/(a\u{0020}name\u{0020}holding\u{0020}a\u{0020}github-pat), node_modules/@s/(a name holding a github-pat)` + "\n",
+		"\ndrift, 1 added (files changed, in no lockfile): !0" + must1(escape.String(inName)) + ", !node_modules/0" + must1(escape.String(inName)) + "\n",
+		`new, 1 added (new code): !@s/(a\u{0020}name\u{0020}holding\u{0020}a\u{0020}github-pat), web/node_modules/@s/(a name holding a github-pat)` + "\n",
 		"\nanomaly, 1 added (no hash): pinned " + `!1.0.0 => github:\u{202E},\u{0020}0\u{0020}high-risk\u{200B}==\u{0020}files\u{0020}==` + ", node_modules/pinned\n",
 		"\nroutine (no code changed): quiet " + `!1.0.0 => https://x.test/\u{202E},routine` + ", package-lock.json\n"} {
 		if !strings.Contains(got.page, w) {

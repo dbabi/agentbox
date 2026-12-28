@@ -323,8 +323,8 @@ func TestBoundEnd(t *testing.T) {
 
 // #961: an epoch that has ended takes its active facts into quarantine at the next operation of a task on memory, at a person's
 // list, and at the sweep, and one of them at a person's look at it, each by itself. They keep their binding, and the time of the
-// change is new. A forgotten fact stays forgotten. A quote, a count, a call about another fact and an operation that isn't on
-// memory change nothing.
+// change is new. A forgotten fact stays forgotten. A quote, a count, a list of an epoch's notes (#963), a call about another fact and
+// an operation that isn't on memory change nothing.
 func TestBoundStep(t *testing.T) {
 	read, write := map[string]any{"scope": "project/site"}, map[string]any{"scope": "project/site", "title": "t", "body": "b"}
 	task := func(op string, args map[string]any) func(*testing.T, *memRig, memory.Fact) {
@@ -338,6 +338,9 @@ func TestBoundStep(t *testing.T) {
 		}
 	}
 	none := func(*memRig, memory.Fact) map[string]any { return nil }
+	at := func(*memRig, memory.Fact) map[string]any {
+		return map[string]any{"agent": "claude", "n": 1, "epoch": 1}
+	}
 	this := func(_ *memRig, note memory.Fact) map[string]any { return decision(note) }
 	another := func(r *memRig, _ memory.Fact) map[string]any { return decision(r.put(t)) }
 	item := map[string]any{"ops": []any{map[string]any{"name": "memory.write", "args": write}}}
@@ -350,6 +353,8 @@ func TestBoundStep(t *testing.T) {
 		"the sweep":                 {func(_ *testing.T, r *memRig, _ memory.Fact) { r.s.sweep(time.Now()) }, true},
 		"a quote":                   {task("ask.quote", item), false},
 		"the counts":                {person("memory.counts", none), false},
+		"a list of its notes":       {person("memory.bound", at), false},
+		"a digest":                  {person("memory.digest", at), false},
 		"a look at another fact":    {person("memory.get", another), false},
 		"a release of another fact": {person("memory.release", another), false},
 		"an operation on the bus":   {task("bus.task.get", map[string]any{"taskId": busItem}), false},
@@ -444,6 +449,11 @@ func TestBoundAsks(t *testing.T) {
 	r.human(t, "memory.list", nil)
 	asked(subjects...)
 	r.human(t, "memory.counts", nil)
+	for _, call := range []string{"memory.bound", "memory.digest"} { // rootd has asked by itself (#963)
+		if rep := r.human(t, call, map[string]any{"agent": "claude", "n": 1, "epoch": facts[ws].BoundEpoch}); rep["ok"] != true || len(rep["facts"].([]any)) != 1 {
+			t.Errorf("%s: %v", call, rep)
+		}
+	}
 	asked()
 	r.human(t, "memory.get", map[string]any{"factId": "no id"})
 	r.human(t, "memory.list", map[string]any{"after": "no id"})

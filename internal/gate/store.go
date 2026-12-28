@@ -209,9 +209,12 @@ func (s *Server) restarted(live map[string]bool) error {
 }
 
 // settle writes f, which ends task's row, and returns after the first try. rootd says how a task ended only once, so a
-// write that fails is tried again every endEvery.
+// write that fails is tried again every endEvery. A closed state.db takes no more writes: agentboxd is ending, and its next
+// start ends the row.
 func (s *Server) settle(task string, f func(*sql.Tx) error) {
-	if err := s.state.Write(context.Background(), f); err != nil {
+	if err := s.state.Write(context.Background(), f); errors.Is(err, bus.ErrClosed) {
+		return
+	} else if err != nil {
 		log.Printf("task %s: its end isn't stored, again in %v: %v", task, s.endEvery, err)
 		time.AfterFunc(s.endEvery, func() { s.settle(task, f) })
 		return

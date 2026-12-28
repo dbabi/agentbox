@@ -814,7 +814,7 @@ func TestFenceRefusesFrozenWork(t *testing.T) {
 	}
 }
 
-// logBuf takes the log's lines in a test, which reads and forgets them while other goroutines, an earlier test's too, still log.
+// logBuf takes the log's lines in a test; String reads them while other goroutines still log, an earlier test's too.
 type logBuf struct {
 	mu sync.Mutex
 	b  strings.Builder

@@ -3,6 +3,7 @@ package rootd
 import (
 	"os"
 	"testing"
+	"time"
 
 	"agentbox/internal/ops/opstest"
 )
@@ -17,6 +18,8 @@ var (
 
 func TestMain(m *testing.M) {
 	serveSync = func() {} // the tests' serve config is a fake, and sync(2) waits for all of the machine's disks: minutes on a busy one
+	// a machine that stands still for 3 seconds is no service that hangs
+	notesWait, subjectsWait = 2*time.Minute, 2*time.Minute
 	observeTaskOp = func(r request, rep reply) {
 		if r.ResolveOnly && rep["ok"] == true { // a resolveOnly hit's reply stays in agentboxd, which asks decide next (#31)
 			return

@@ -253,9 +253,12 @@ func newUndoRig(t *testing.T) *undoRig {
 	tk.cfg.Seccomp, tk.cfg.Image = "/s.json", "img"
 	tk.cfg.Launch = func([]string) error { return nil }
 	tk.cfg.MakeDir = func(string, string, uint32) error { return nil }
-	tk.cfg.Svc = func(svc string, _ map[string]any) (map[string]any, error) {
+	tk.cfg.Svc = func(svc string, req map[string]any) (map[string]any, error) {
 		if svc != "gate" {
 			return nil, ErrNoSvc
+		}
+		if req["call"] == "memory.bound" {
+			return map[string]any{"ok": true, "facts": []any{}}, nil
 		}
 		return map[string]any{"ok": true}, nil
 	}

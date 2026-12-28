@@ -665,11 +665,8 @@ func TestMemoryHumanErrors(t *testing.T) {
 	if err := r.db.Write(context.Background(), func(tx *sql.Tx) error { _, err := tx.Exec(`ALTER TABLE facts RENAME TO f`); return err }); err != nil {
 		t.Fatal(err)
 	}
-	for _, call := range []string{"memory.list", "memory.get", "memory.counts"} {
-		args := map[string]any{"factId": f.ID}
-		if call != "memory.get" {
-			args = nil
-		}
+	of := map[string]any{"agent": "claude", "n": 1, "epoch": 7}
+	for call, args := range map[string]map[string]any{"memory.list": nil, "memory.get": {"factId": f.ID}, "memory.counts": nil, "memory.bound": of, "memory.digest": of} {
 		if got := refused(r.human(t, call, args)); got != no {
 			t.Errorf("%s with no table: %s", call, got)
 		}

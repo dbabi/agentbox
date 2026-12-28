@@ -170,7 +170,7 @@ func OpenDB(path string) (*sql.DB, error) {
 	}
 	for _, schema := range []string{resolve.Schema, accounts.Schema, accounts.AppSchema, taskSchema, snapSchema, secretSchema, attach.Schema, attach.BaselineSchema, attach.LoginSchema, alertSchema,
 		taskAlertSchema, cacheAlertSchema, gitSchema, auditOutboxSchema, approverSchema, passkeySchema, pushPolicySchema, witnessSchema, cas.Schema,
-		onfailureSchema, fileSchema, appServeSchema, imageSchema, cliSchema, benchSchema, updatePolicySchema, nightlySchema, kernelSchema, importSchema, cleanupSchema} {
+		onfailureSchema, fileSchema, appServeSchema, imageSchema, cliSchema, benchSchema, updatePolicySchema, nightlySchema, kernelSchema, importSchema, cleanupSchema, digestSchema} {
 		if _, err := db.Exec(schema); err != nil {
 			db.Close()
 			return nil, err
@@ -538,6 +538,7 @@ func Run(cfg Config) error {
 			s.flushApprove()
 			s.expirePasskeys(false)
 			go s.collectCAS() // after the expiries: their final moves dropped their rows' refs (§5.2 CAS cleanup)
+			go s.digests()    // the new notes of each tainted workspace, once a day (#963)
 		case <-ctx.Done():
 			// the listeners stay open: a new request gets "stopping" instead of waiting for the next rootd, and the
 			// seal socket keeps serving the RESULTs in flight
@@ -719,6 +720,7 @@ type server struct {
 	loginMu sync.Mutex
 
 	alertMu sync.Mutex // taskAlert and cacheAlert: one decision at a time
+	digest  digestState
 
 	policy     atomic.Pointer[policy.Set]   // the Cedar set in force (§5.2): loaded at start, swapped by policy.set
 	policyMu   sync.Mutex                   // one policy.set at a time
@@ -1141,12 +1143,18 @@ func (s *server) admin(r request, p peer) reply {
 	case "status":
 		// agentbox status's sections (#736): the release this rootd runs and its registry digest, the laptop CLI's check,
 		// the triage agent (#755), the OS lock (#29), the kernel (#116), the task image (#757), the agent CLIs' floors (#122),
-		// the local LLM's model and instances (#287), decide's socket (#31), each agent's taint (#951), and the removed agents
-		// that aren't cleaned up after yet (#1014)
+		// the local LLM's model and instances (#287), decide's socket (#31), each agent's taint (#951) and facts (#963), and the
+		// removed agents that aren't cleaned up after yet (#1014)
 		rep := reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}, "onfailure": s.onfailureStatus(),
-			"os": s.osStatus(), "kernel": s.kernelStatus(), "image": s.imageStatus(), "clis": s.cliStatus(), "model": s.modelStatus(), "decide": s.decideStatus()}
-		if t := s.taintStatus(); t != nil {
+			"os": s.osStatus(), "kernel": s.kernelStatus(), "image": s.imageStatus(), "clis": s.cliStatus(), "model": s.modelStatus()}
+		rows, removed, err := s.activeRows("")
+		by := time.Now().Add(notesWait) // for all that agentboxd is asked here, decide's speed first
+		rep["decide"] = s.decideStatus()
+		if t := s.taintStatus(rows, err); t != nil {
 			rep["taint"] = t
+		}
+		if m := s.memoryStatus(rows, removed, err, by); len(m) > 0 {
+			rep["memory"] = m
 		}
 		if c := s.cleanupStatus(); c != nil {
 			rep["cleanup"] = c
@@ -1165,6 +1173,8 @@ func (s *server) admin(r request, p peer) reply {
 		return s.factList(r)
 	case "memory.get":
 		return s.factGet(r)
+	case "memory.bound":
+		return s.factBound(r)
 	case "file.revert", "apps.remove", "workbench.plan", "workbench.import", "workbench.setup", "memory.review", "memory.purge":
 		u, err := user.LookupId(strconv.Itoa(int(p.uid)))
 		if err != nil { // the name goes into the op's P (#222)

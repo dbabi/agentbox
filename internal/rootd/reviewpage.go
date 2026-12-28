@@ -194,9 +194,11 @@ type reviewed struct {
 	control, files, logs    []*pathChange
 	inPackages              []*pathChange // in the order of the items, and then what is in none
 	branches                []TaintedBranch
-	unknown                 bool  // one of them can be missing
-	since                   *part // what changed since the human read the last review, before all else (sinceRead); nil: nothing to say
-	short                   bool  // since and the branches are the whole page
+	unknown                 bool     // one of them can be missing
+	noted                   string   // how many notes the clear ends, or that nobody knows (notesPart)
+	notes                   []string // and their lines
+	since                   *part    // what changed since the human read the last review, before all else (sinceRead); nil: nothing to say
+	short                   bool     // since, the branches and the notes are the whole page
 }
 
 // finish makes the parts of the page of what the first walk found: all but the packages. digest is S's tree digest.
@@ -435,6 +437,7 @@ func (p *reviewed) page(out func(part, text string) error) error {
 	if p.unknown {
 		branches.count = ": unknown"
 	}
+	notes := part{NotesPart, p.noted, slices.Values(p.notes)}
 	parts := []part{
 		{notShown, ": " + many(p.highRisk-int64(len(p.packages)), "high-risk item"), slices.Values(p.hidden)},
 		{ControlPart, fmt.Sprintf(": %d", len(p.control)), changeLines(p.control, ControlsLast+p.controlDigest+"\n")},
@@ -442,6 +445,7 @@ func (p *reviewed) page(out func(part, text string) error) error {
 		{"commits that no branch reaches", fmt.Sprintf(": %d", p.commits[0]), listLines("not listed: new objects that no commit, tag or staged file here uses\n", p.lists[0])},
 		branches,
 		packages,
+		notes,
 		{"files", "", joined(slices.Values(p.same), changeLines(p.files, ""))},
 		{"other commits", fmt.Sprintf(": %d", p.commits[1]), listLines("", p.lists[1])},
 		{"git logs", ": " + many(int64(n), "new line"), changeLines(p.logs, "")},
@@ -450,8 +454,8 @@ func (p *reviewed) page(out func(part, text string) error) error {
 	if p.since != nil {
 		parts = slices.Insert(parts, 0, *p.since)
 	}
-	if p.short { // a branch is no file of the workspace, so the page still names those that are tainted
-		parts = []part{*p.since, branches}
+	if p.short { // a branch and a note are no files of the workspace, so the page still names them
+		parts = []part{*p.since, branches, notes}
 	}
 	return inParts(out, parts...)
 }

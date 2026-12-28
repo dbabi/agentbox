@@ -114,3 +114,6 @@ ends() { cat $AU/prior/1/seg-*.jsonl | tail -n 1 > $G/last && grep -F "\"seq\":$
 # commits SUBJECT: how many commits the last review shows of the branch SUBJECT. facts: the title and the state of each fact
 commits() { awk -v s="$1 is tainted since " 'index($0, s) == 1 {on = 1} on && /^== commits: / {print $3; exit}' $RV; }
 facts() { dbrows agentbox $MDB 'select title, state from facts order by title' | tr -d '[]",' | tr '\n' ' '; }
+# digests: ntfy's messages about new notes, a line each. digested: there is one
+digests() { dbrows root /var/lib/ntfy/cache.db "select title, message from messages where title like 'agentbox: new facts of %'"; }
+digested() { [ -n "$(digests)" ]; }
