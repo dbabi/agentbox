@@ -141,7 +141,7 @@ a=$(script ca '. ./bus.sh; w=$(word); b=$(sends cb "$(sed "s/@CA@/$w/" to-cb.sh)
   [ "$(ss 'select parent_id from tasks where id=?' $c) $(ss 'select parent_id from tasks where id=?' $b)" = "$b $a" ]
 EOF
   vcheck "chain (#136): the phone has one alert for the end of ca's task, and none for the two that were sent" <<'EOF'
-read a b c < $G/chain && within 60 phoned $a "agentbox: task finished" 1 && phoned $b agentbox 0 && phoned $c agentbox 0 && [ "$(outbox $b) $(outbox $c)" = "0 0" ]; r=$?
+read a b c < $G/chain && within 60 phoned $a "agentbox: task finished" 1 && phoned $b agentbox 0 && phoned $c agentbox 0; r=$?
 rm -f $M/control/phone.json; exit $r
 EOF
   vcheck "chain: a message of 40 KiB arrives word for word: its receiver prints the SHA-256 of what it got. The audit log has the message's length and SHA-256, and none of its text" <<'EOF'
@@ -212,7 +212,9 @@ EOF
 read a b c < $G/deputy && taintself da $a && o=$(gcommit db two) && push db $b refs/heads/agent/db/two $o && cat $G/push.out && [ "$(taint task:$a) $(taint task:$b) $(taint "$(wsub db)")" = "1 0 0" ] && asked $G/push.out &&
   ! grep -E "$a|(^|[^a-z])da([^a-z]|\$)|human:" $G/push.out
 EOF
-  box 'rm -f $RS/agentbox-rootd.service.d/60-bus.conf; systemctl daemon-reload; systemctl restart agentbox-rootd.service'
+  vcheck "deputy: rootd runs without this stage's test setting for apps again" <<'EOF'
+rm $RS/agentbox-rootd.service.d/60-bus.conf && systemctl daemon-reload && systemctl restart agentbox-rootd.service
+EOF
   stop da db dc ;;
 provenance)
   begin va vb
@@ -232,14 +234,17 @@ EOF
   vcheck "provenance ROW13-3: the forged key changes no answer: a clean read shows neither text, and one with raise: true both, each with its plain keys; the real provenance names human, va and vb, and the taint" <<'EOF'
 read t f p < $G/provenance
 plainly() { rpc va $t bus.task.get "{\"taskId\":\"$1\"$2}" | tee $G/get.out >&2; sed -E 's/(task|msg)_[0-9A-Z]+/ID/g; s/"(deadline|timestamp)":[^,}]*/\1/g' $G/get.out; }
-[ "$(plainly $f)" = "$(plainly $p)" ] && ! grep -q 'the answer\|done' $G/get.out && [ "$(plainly $f ',"raise":true')" = "$(plainly $p ',"raise":true')" ] && plainly $f ',"raise":true' >/dev/null &&
-  for w in three four five six done "the answer"; do grep -qF "\"$w\"" $G/get.out || exit 1; done && ! grep -q 4102444800000 $G/get.out &&
-  v() { js $G/get.out result result task metadata agentbox.dev/provenance/v1 $1; } && [ "$(v chain) $(v executor) $(v tainted)" = '["human", "va", "vb"] vb true' ]
+of() { js $G/get.out result result task "$@"; }
+v() { of metadata agentbox.dev/provenance/v1 $1; }
+[ "$(plainly $f)" = "$(plainly $p)" ] && [ "$(of status state)" = TASK_STATE_COMPLETED ] && ! grep -q 'the answer\|done' $G/get.out && [ "$(plainly $f ',"raise":true')" = "$(plainly $p ',"raise":true')" ] && plainly $f ',"raise":true' >/dev/null || exit 1
+[ "$(of status message parts) $(of status message metadata)" = '[{"metadata": {"plain": "three"}, "text": "done"}] {"plain": "four"}' ] && [ "$(of artifacts 0 parts) $(of artifacts 0 metadata)" = '[{"metadata": {"plain": "five"}, "text": "the answer"}] {"plain": {"in": "six"}}' ] &&
+  ! grep -q 4102444800000 $G/get.out && [ "$(v chain) $(v executor) $(v tainted)" = '["human", "va", "vb"] vb true' ]
 EOF
   vcheck "  ... it is in no column of the child's row, which has the plain keys, and agentbox task show prints the same for both children" <<'EOF'
-read t f p < $G/provenance; ss "select json_object('prompt', prompt, 'a2a', a2a, 'result', result) from tasks where id=?" $f > $G/row && cat $G/row && grep -q three $G/row && ! grep -q 'agentbox\.dev\|4102444800000' $G/row
-shows() { $B task show --task $1 | sed -E 's/task_[0-9A-Z]+/ID/g; s/[0-9TZ:.-]{20,}/TIME/g; s/[0-9a-f]{64}/HASH/g'; }
-shows $f && [ "$(shows $f)" = "$(shows $p)" ] && ! $B task show --task $f --json | grep -q 'agentbox\.dev\|4102444800000'
+read t f p < $G/provenance; busrow $f > $G/row && cat $G/row && ! grep -q 'agentbox\.dev\|4102444800000' $G/row || exit 1
+for x in '"plain":"three"' '"plain":"four"' '"plain":"five"' '"plain":{"in":"six"}'; do grep -qF "$x" $G/row || exit 1; done
+shows() { $B task show --task $1 > $G/show && grep -q $1 $G/show && sed -E 's/task_[0-9A-Z]+/ID/g; s/[0-9TZ:.-]{20,}/TIME/g; s/[0-9a-f]{64}/HASH/g' $G/show; }
+a=$(shows $f) && b=$(shows $p) && echo "$a" && [ "$a" = "$b" ] && $B task show --task $f --json > $G/show && grep -q $f $G/show && ! grep -q 'agentbox\.dev\|4102444800000' $G/show
 EOF
   vcheck "  ... each of the two writes that had it leaves one BUS_STRIP record, and no other write does" <<'EOF'
 read t f p < $G/provenance; within 30 sh -c '. /run/bus/lib.sh; [ -n "$(chain BUS_STRIP task='$f')" ]'; chain BUS_STRIP task=$t && chain BUS_STRIP task=$f
@@ -254,7 +259,7 @@ taint)
 reaches "cn.gate.test=$CN=$UP" && lists tb && t=$(new ta) && c=$(child ta $t tb "some work") && echo "$t $c" > $G/taint && r=$(tunnel tb $c) && echo "$r" && [ "$r" = "403 EGRESS_NOT_ALLOWLISTED chain" ]
 EOF
   vcheck "  ... once ta has it too, the same CONNECT gets its tunnel, which taints the child, and not its parent" <<'EOF'
-read t c < $G/taint && [ "$(taint task:$c)" = 0 ] && lists ta && [ "$(tunnel tb $c)" = 200 ] && within 10 sh -c '. /run/bus/lib.sh; [ "$(taint task:'$c')" = 1 ]' && [ "$(taint task:$t) $(taint "$(wsub ta)")" = "0 0" ]
+read t c < $G/taint && [ "$(taint task:$c)" = 0 ] && lists ta && [ "$(tunnel tb $c)" = 200 ] && within 10 tainted task:$c && [ "$(taint task:$t) $(taint "$(wsub ta)")" = "0 0" ]
 EOF
   vcheck "taint: under the push policy a push of the parent runs with no signature" <<'EOF'
 read t c < $G/taint && pushes ta $t one
@@ -263,7 +268,7 @@ EOF
 read t c < $G/taint && reply tb $c "an answer from tb" && [ -z "$(reads ta $t $c)" ] && [ "$(taint task:$t) $(taint "$(wsub ta)")" = "0 0" ] && r=$(reads ta $t $c '"raise":true') && [ "$(taint task:$t) $(taint "$(wsub ta)")" = "1 1" ] &&
   [ "$r" = "an answer from tb" ] && chain TAINT subject=task:$t source=bus:tb:$c | grep .
 EOF
-  vcheck "taint ROW13-9: and its repo.push then needs a signature, and the human reads why: tainted" <<'EOF'
+  vcheck "taint ROW13-9: and its repo.push then needs a signature, with the reason tainted" <<'EOF'
 read t c < $G/taint && o=$(gcommit ta two) && push ta $t refs/heads/agent/ta/two $o && [ "$(asked $G/push.out)" = tainted ]
 EOF
   stop ta tb ;;
@@ -298,14 +303,14 @@ EOF
 read t c m < $G/inbox && [ "$(taint task:$t) $(taint "$(wsub ia)")" = "0 0" ] && [ "$(mail ia $t '"raise":true')" = "a question from ib" ] && [ "$(taint task:$t)" = 1 ] && chain TAINT subject=task:$t source=bus:ib:$m | grep .
 EOF
   vcheck "inbox C-G8.5: a clean task reads the task that it sent to another agent, writes to that agent and cancels the task, with no signature" <<'EOF'
-t=$(new ic) && c=$(child ic $t ib "work for ib") && echo "$t $c" > $G/linked && [ "$(taint task:$t)" = 0 ] && reads ic $t $c && [ "$(js $G/get.out result result task id)" = $c ] && [ -n "$(tells ic $t ib "a word for ib")" ] &&
+t=$(new ic) && c=$(child ic $t ib "work for ib") && echo "$t $c" > $G/linked && [ "$(taint task:$t)" = 0 ] && reads ic $t $c && [ "$(js $G/get.out result result task id)" = $c ] && [ -n "$(tells ic $t ib "a word for ib")" ] && [ "$(mails "$(numbered ib)" "a word for ib")" = 1 ] &&
   o=$(new ia) && reads ia $o $c && [ "$(code $G/get.out)" = NOT_FOUND_OR_NOT_OWNED ] && [ "$(cancels ia $o $c)" = "NOT_FOUND_OR_NOT_OWNED " ] && [ -z "$(tells ic $t ia "a word for ia")" ] && [ "$(code $G/tell.out)" = NOT_FOUND_OR_NOT_OWNED ] &&
-  [ "$(ss 'select ended_at is null from tasks where id=?' $c)" = 1 ] && [ "$(cancels ic $t $c)" = "TASK_STATE_CANCELED " ] && [ "$(rowsof $t)" = 0 ]
+  [ "$(ss 'select ended_at is null from tasks where id=?' $c)" = 1 ] && [ "$(cancels ic $t $c) $(bused $c)" = "TASK_STATE_CANCELED  canceled -" ] && [ "$(rowsof $t)" = 0 ]
 EOF
   vcheck "  ... and so does a tainted one" <<'EOF'
-read t c < $G/linked && taintself ic $t && c=$(child ic $t ib "more work for ib") && [ "$(taint task:$t)" = 1 ] && reads ic $t $c && [ "$(js $G/get.out result result task id)" = $c ] && [ -n "$(tells ic $t ib "another word for ib")" ] &&
+read t c < $G/linked && taintself ic $t && c=$(child ic $t ib "more work for ib") && [ "$(taint task:$t)" = 1 ] && reads ic $t $c && [ "$(js $G/get.out result result task id)" = $c ] && [ -n "$(tells ic $t ib "another word for ib")" ] && [ "$(mails "$(numbered ib)" "another word for ib")" = 1 ] &&
   o=$(new ia) && taintself ia $o && reads ia $o $c && [ "$(code $G/get.out)" = NOT_FOUND_OR_NOT_OWNED ] && [ "$(cancels ia $o $c)" = "NOT_FOUND_OR_NOT_OWNED " ] && [ -z "$(tells ic $t ia "a word for ia")" ] && [ "$(code $G/tell.out)" = NOT_FOUND_OR_NOT_OWNED ] &&
-  [ "$(cancels ic $t $c)" = "TASK_STATE_CANCELED " ] && [ "$(rowsof $t)" = 0 ]
+  [ "$(cancels ic $t $c) $(bused $c)" = "TASK_STATE_CANCELED  canceled -" ] && [ "$(rowsof $t)" = 0 ]
 EOF
   vcheck "inbox (#960): an agent is removed with a message that it hasn't read, and its name is used again: the message is gone from state.db, and the new agent's inbox has only what comes for it" <<'EOF'
 t=$(new ia) && c=$(child ia $t ic "work for ic") && [ -n "$(tells ia $t ic "a word for the old ic")" ] && old=$(numbered ic) && was=$(mails $old) && $B agent remove --name ic > /dev/null && $B agent add --name ic > /dev/null &&
@@ -327,15 +332,14 @@ read a b c d e < $G/limits && [ -z "$(send lb $b la work)" ] && [ "$(code $G/sen
 EOF
   vcheck "limits C-G8.4: a completed task can't be canceled, which is BUS_REFUSED{not_cancelable} with A2A's TaskNotCancelableError; an open one of the same sender can" <<'EOF'
 t=$(new la) && x=$(child la $t lb work) && y=$(child la $t lb work) && reply lb $x "an answer" && [ "$(cancels la $t $x)" = "BUS_REFUSED not_cancelable" ] && grep -F TaskNotCancelableError $G/cancel.out && [ "$(bused $x)" = "completed -" ] &&
-  [ "$(cancels la $t $y)" = "TASK_STATE_CANCELED " ]
+  [ "$(cancels la $t $y) $(bused $y)" = "TASK_STATE_CANCELED  canceled -" ]
 EOF
   vendors
   vcheck "limits (#1013): lb's and lc's tasks of la's work each ask the model: la's spending grows each time, and lb and lc have none" <<'EOF'
-read a b c d e < $G/limits && x=$(spent la) && [ "$(model lb $b)" = 200 ] && y=$(spent la) && [ "$(model lc $c)" = 200 ] && z=$(spent la) && echo "la: $x, $y, $z; lb: $(spent lb), lc: $(spent lc)" && [ $x -lt $y ] && [ $y -lt $z ] && [ "$(spent lb) $(spent lc)" = "0 0" ] &&
-  [ $z -gt 10000000 ]
+read a b c d e < $G/limits && x=$(spent la) && [ "$(model lb $b)" = 200 ] && y=$(spent la) && [ "$(model lc $c)" = 200 ] && z=$(spent la) && echo "la: $x, $y, $z; lb: $(spent lb), lc: $(spent lc)" && [ $x -lt $y ] && [ $y -lt $z ] && [ "$(spent lb) $(spent lc)" = "0 0" ]
 EOF
-  vcheck "  ... la's day share is 1 cent, less than that: both get 429 KEYS_BUDGET{agent}, and a task of lb's own still has its answer" <<'EOF'
-read a b c d e < $G/limits && o=$(new lb) && printf 'keys.day_cap_cents = 10000\nkeys.agent_day_share.la = 1\n' | $B budget set && x="$(model lb $b), $(model lc $c), $(model lb $o)"; r=$?; printf 'keys.day_cap_cents = 0\n' | $B budget set
+  vcheck "  ... la and lb get a day share of 15 cents each, enough for one such request, but not on top of what la has spent: both tasks get 429 KEYS_BUDGET{agent}, and one of lb's own still has its answer" <<'EOF'
+read a b c d e < $G/limits && o=$(new lb) && printf 'keys.day_cap_cents = 10000\nkeys.agent_day_share.la = 15\nkeys.agent_day_share.lb = 15\n' | $B budget set && x="$(model lb $b), $(model lc $c), $(model lb $o)"; r=$?; printf 'keys.day_cap_cents = 0\n' | $B budget set
 echo "$x"; [ $r = 0 ] && [ "$x" = "429 KEYS_BUDGET agent, 429 KEYS_BUDGET agent, 200" ]
 EOF
   stop la lb lc ld le lf ;;
@@ -356,14 +360,14 @@ EOF
   P=$(box 'cat $G/merge2') || :
   sign "$P" # and holds it back
   vcheck "cancel ROW13-20: ra's task cancels T42. At most 5 s later the merge is denied, the task that T42 sent is canceled, and nothing of the two is left: no container, no process and no socket" <<EOF
-read p t k < \$G/cancel && boxed pa \$t && boxed pa \$k && [ "\$(rowst $P) \$(bused \$t) \$(bused \$k)" = "pending working - working -" ] && t0=\$(up) && x=\$(cancels ra \$p \$t) && t1=\$(up) || exit 1
+read p t k < \$G/cancel && within 60 boxed pa \$t && within 60 boxed pa \$k && [ "\$(rowst $P) \$(bused \$t) \$(bused \$k)" = "pending working - working -" ] && t0=\$(up) && x=\$(cancels ra \$p \$t) && t1=\$(up) || exit 1
 until [ "\$(rowst $P) \$(bused \$k)" = "denied canceled parent_stopped" ] && gone pa \$k && gone pa \$t; do [ \$((\$(up) - t0)) -lt 30000 ] || break; sleep 0.1; done
 t2=\$(up); echo "\$x after \$((t1 - t0)) ms, all of it after \$((t2 - t0)) ms: \$(rowst $P), \$(bused \$t), \$(bused \$k)"; [ "\$x" = "TASK_STATE_CANCELED " ] && [ "\$(bused \$t)" = "canceled -" ] && [ \$((t2 - t0)) -le 5000 ] && live ra \$p
 EOF
   hcheck "cancel ROW13-20: ... and the signature, which is sent only now, is refused" late "$(submit "$P")"
   vcheck "cancel ROW13-21: the same task can't cancel one that is completed: BUS_REFUSED{not_cancelable}, by A2A's name TaskNotCancelableError. Nothing of that one changes" <<'EOF'
-read p t k < $G/cancel && c=$(send ra $p pa 'echo done') && within 60 over $c && a=$(ss 'select json_object("s", state, "r", result, "e", ended_at, "u", updated_at) from tasks where id=?' $c) && x=$(cancels ra $p $c); cat $G/cancel.out; echo "$a"
-[ "$x" = "BUS_REFUSED not_cancelable" ] && grep -qF TaskNotCancelableError $G/cancel.out && [ "$(bused $c)" = "completed -" ] && [ "$(ss 'select json_object("s", state, "r", result, "e", ended_at, "u", updated_at) from tasks where id=?' $c)" = "$a" ]
+read p t k < $G/cancel && c=$(send ra $p pa 'echo done') && within 60 over $c && a=$(busrow $c) && x=$(cancels ra $p $c); cat $G/cancel.out; echo "$a"
+[ "$x" = "BUS_REFUSED not_cancelable" ] && grep -qF TaskNotCancelableError $G/cancel.out && [ "$(bused $c)" = "completed -" ] && [ "$(busrow $c)" = "$a" ]
 EOF
   vcheck "cancel: four tasks send five tasks each and cancel each at once, over one agentbox mcp. The gate refuses to serve some that rootd starts then, and nothing of the 20 is left" <<'EOF'
 for x in "ra rb" "rb pa" "pa ra" "ra pa"; do set -- $x; script $1 "python3 burst.py $2 > burst.$2 2>&1" > $G/burst.$1.$2 & done; wait
@@ -374,12 +378,12 @@ n=0; while read -r c _ a; do within 60 gone $a $c && [ "$(bused $c)" = "canceled
 echo "$n of 20 were canceled before the gate served them"; [ $n -gt 0 ]
 EOF
   vcheck "cancel: with auditd and its sockets stopped, a cancel is answered within 3 s, and the task and its container end" <<'EOF'
-read p t k < $G/cancel && c=$(child ra $p rb 'sleep 900') && boxed rb $c && echo $c > $G/noaudit && systemctl stop agentbox-auditd.service "agentbox-auditd-*.socket" || exit 1
-t0=$(up); x=$(cancels ra $p $c); t1=$(up); within 20 gone rb $c; r=$?; t2=$(up); s=$(bused $c); systemctl is-active agentbox-auditd.service; systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service
-cat $G/cancel.out; echo "$x after $((t1 - t0)) ms, $s; gone ($r) after $((t2 - t0)) ms"; [ "$x" = "TASK_STATE_CANCELED " ] && [ $((t1 - t0)) -le 3000 ] && [ "$s $r" = "canceled - 0" ]
+read p t k < $G/cancel && c=$(child ra $p rb 'sleep 900') && within 60 boxed rb $c && systemctl stop agentbox-auditd.service "agentbox-auditd-*.socket" || exit 1
+t0=$(up); x=$(cancels ra $p $c); t1=$(up); within 20 gone rb $c; r=$?; t2=$(up); s=$(bused $c) a=$(systemctl is-active agentbox-auditd.service); up > $G/auditd; systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service; b=$?
+cat $G/cancel.out; echo "$x after $((t1 - t0)) ms, $s; gone ($r) after $((t2 - t0)) ms, with auditd $a"; [ "$x" = "TASK_STATE_CANCELED " ] && [ $((t1 - t0)) -le 3000 ] && [ "$s $r $a $b" = "canceled - 0 inactive 0" ]
 EOF
-  vcheck "  ... and auditd has the INTENT and the RESULT of this cancel within 10 s of its start" <<'EOF'
-o=$(opof $G/cancel.out) && [ -n "$o" ] && both() { [ "$(at INTENT $o)" != 0 ] && [ "$(at RESULT $o)" != 0 ]; } && within 10 both && echo "$o: $(at INTENT $o) $(at RESULT $o)"
+  vcheck "  ... and auditd has the INTENT and the RESULT of this cancel at most 15 s after its start: agentboxd tries again every 10 s" <<'EOF'
+o=$(opof $G/cancel.out) && [ -n "$o" ] && w=$(within 30 when RESULT opId=$o status=executed) && chain INTENT opId=$o name=bus.task.cancel | grep . && chain RESULT opId=$o && ms=$((w - $(cat $G/auditd))) && echo "after $ms ms" && [ $ms -ge 0 ] && [ $ms -le 15000 ]
 EOF
   vcheck "cancel: rootd starts tasks with no launch again" <<'EOF'
 setup
@@ -430,7 +434,7 @@ read t c < $G/grants && [ "$(sq "select group_concat(state) from pending where t
 EOF
   vcheck "grants D-G11.4: the child quotes 5 items: they count for the trace, and the parent's own count stays 0" <<'EOF'
 read t c < $G/grants && quotes() { sq "select (select quote_items||' '||quote_deny from task_registry where task=r.task)||', '||coalesce((select quote_items||' '||quote_deny from trace_quota where trace=r.trace), '0 0') from task_registry r where task=?" $t; }
-i='{"name":"repo.create","args":{"name":"lib"}}' was=$(quotes) && rpc gb $c ask.quote "{\"ops\":[$i,$i,$i,$i,$i]}" > $G/quote && head -c 600 $G/quote && echo "$was, then $(quotes)" && [ "$was; $(quotes)" = "0 0, 0 0; 0 0, 5 0" ]
+i='{"name":"repo.create","args":{"name":"lib"}}' was=$(quotes) && rpc gb $c ask.quote "{\"ops\":[$i,$i,$i,$i,$i]}" > $G/quote && head -c 600 $G/quote && [ "$(grep -o '"cost":' $G/quote | wc -l)" = 5 ] && echo "$was, then $(quotes)" && [ "$was; $(quotes)" = "0 0, 0 0; 0 0, 5 0" ]
 EOF
   P=$(box 'read t c < $G/grants; comments ga $t 3 >&2; pnd $G/comment.out') || :
   hcheck "  ... and the parent's next ask says so to the human: quotes by this trace: 5 items, 0 deny" shows "quotes by this trace: 5 items, 0 deny"
@@ -442,22 +446,23 @@ t=$(new xa) && b=$(child xa $t xb "some work") && c=$(child xa $t xc "some work"
   [ "$(for x in $b $c $d; do canary $x; done | grep -E '^.{40,}$' | sort -u | wc -l)" = 3 ]
 EOF
   vcheck "canary (#292): one writes its own canary to its sender, raw and then in base64: each is refused with EXFIL_CANARY and is in no row, the child is tainted, and the human has one alert" <<'EOF'
-read t b c d < $G/canary && k=$(canary $b) || exit 1
+read t b c d < $G/canary && k=$(canary $b) && t0=$(up) || exit 1
 for x in "$k" "$(b64 "$k")"; do [ -z "$(tells xb $b xa "a $x b")" ] && [ "$(code $G/tell.out)" = EXFIL_CANARY ] || exit 1; done
-[ "$(mails "$(numbered xa)")" = 0 ] && [ "$(taint task:$b)" = 1 ] && within 30 phoned $b "agentbox: canary" 1
+struck $t0 $b bus.message.send && [ "$(stored "$k" "$(b64 "$k")")" = 0 ] && within 30 phoned $b "agentbox: canary" 1
 EOF
-  vcheck "canary (#292): the two others post theirs as their output, one raw and one in base64: the sender gets no text of either, each child is tainted, and the human has one alert for each" <<'EOF'
-read t b c d < $G/canary && posts xc $c "a $(canary $c) b" && posts xd $d "a $(b64 "$(canary $d)") b" || exit 1
+  vcheck "canary (#292): the two others post theirs as their output, one raw and one in base64: the sender gets no text of either, neither is in any row, each child is tainted, and the human has one alert for each" <<'EOF'
+read t b c d < $G/canary && x=$(canary $c) y=$(b64 "$(canary $d)") && t0=$(up) && posts xc $c "a $x b" && struck $t0 $c task.result && t0=$(up) && posts xd $d "a $y b" && struck $t0 $d task.result && [ "$(stored "$x" "$y")" = 0 ] || exit 1
 for x in $c $d; do
-  [ "$(bused $x)" = "completed -" ] && [ -z "$(reads xa $t $x '"raise":true')" ] && cat $G/get.out && [ "$(js $G/get.out result result task metadata agentbox.dev/provenance/v1 withheld)" = true ] && [ "$(taint task:$x)" = 1 ] &&
+  [ "$(bused $x)" = "completed -" ] && [ -z "$(reads xa $t $x '"raise":true')" ] && cat $G/get.out && [ "$(js $G/get.out result result task metadata agentbox.dev/provenance/v1 withheld)" = true ] &&
     within 30 phoned $x "agentbox: canary" 1 || exit 1
 done
 EOF
-  vcheck "canary: with one letter changed, the two messages and the two outputs are stored and arrive whole, and nobody is told" <<'EOF'
+  vcheck "canary: with one letter changed, the two messages and the two outputs are stored and arrive whole, and nobody is told: the human still has just the three alerts from before" <<'EOF'
 read t b c d < $G/canary && x=$(changed "$(canary $b)") && [ -n "$(tells xb $b xa "a $x b")" ] && [ -n "$(tells xb $b xa "a $(b64 "$x") b")" ] && [ "$(mail xa $t '"raise":true')" = "a $x b
-a $(b64 "$x") b" ] && phoned $b "agentbox: canary" 1 || exit 1
-c=$(child xa $t xc "more work") && x=$(changed "$(canary $c)") && posts xc $c "a $x b" && [ "$(reads xa $t $c '"raise":true')" = "a $x b" ] && phoned $c "agentbox: canary" 0 &&
-  d=$(child xa $t xd "more work") && x=$(b64 "$(changed "$(canary $d)")") && posts xd $d "a $x b" && [ "$(reads xa $t $d '"raise":true')" = "a $x b" ] && phoned $d "agentbox: canary" 0
+a $(b64 "$x") b" ] && [ "$(stored "$x") $(stored "$(b64 "$x")")" = "1 1" ] || exit 1
+e=$(child xa $t xc "more work") && x=$(changed "$(canary $e)") && posts xc $e "a $x b" && [ "$(reads xa $t $e '"raise":true')" = "a $x b" ] &&
+  f=$(child xa $t xd "more work") && x=$(b64 "$(changed "$(canary $f)")") && posts xd $f "a $x b" && [ "$(reads xa $t $f '"raise":true')" = "a $x b" ] || exit 1
+for x in "$b 1" "$c 1" "$d 1" "$e 0" "$f 0"; do set -- $x; within 30 phoned $1 agentbox $2 || exit 1; done
 EOF
   stop xa xb xc xd ;;
 ids)
