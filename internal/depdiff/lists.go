@@ -437,8 +437,11 @@ func (d *diff) pythonPins(t int) {
 			i.name, all[tree] = p.Name, append(all[tree], f.pins...)
 			d.tracked[path.Dir(path.Dir(f.path))] = true
 			for _, p := range f.pins {
-				if strings.Contains(p.File, "/node_modules/") {
-					d.tracked[id{eco: "npm", dir: path.Join(tree, p.File)}.in()] = true
+				if !strings.Contains(p.File, "/node_modules/") {
+					continue
+				}
+				if in := (id{eco: "npm", dir: path.Join(tree, p.File)}).in(); inSite(in) {
+					d.tracked[in] = true
 				}
 			}
 		}
@@ -456,7 +459,7 @@ func (d *diff) records(t int, eco, tree string) (own func(string) (depcheck.Pin,
 	switch {
 	case eco == "python":
 		return d.owners[t][id{eco: eco, dir: tree}], tree
-	case eco == "npm" && strings.Contains(tree, "/site-packages/"):
+	case eco == "npm" && inSite(tree):
 		for dir := range parents(tree) {
 			if own := d.owners[t][id{eco: "python", dir: dir}]; own != nil {
 				return own, dir
@@ -465,6 +468,9 @@ func (d *diff) records(t int, eco, tree string) (own func(string) (depcheck.Pin,
 	}
 	return nil, ""
 }
+
+// inSite is whether the node_modules/ at the directory tree is part of a Python package.
+func inSite(tree string) bool { return strings.Contains(tree, "/site-packages/") }
 
 // shared is whether two packages of a Python environment of S have the file at rel, as the __init__.py of a namespace can be in two RECORD
 // files. Then it has no owner.

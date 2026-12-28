@@ -361,9 +361,14 @@ func TestOwnPath(t *testing.T) {
 	}
 }
 
-// #292: each op that agentboxd runs itself has a handler and a lookup. bus.task.send and bus.task.claim are the two of
-// rootd's that it has a part in.
+// #292, #967: each op of agentboxd's has a handler and a lookup, or the mark that nothing runs it yet, and never both.
+// bus.task.send and bus.task.claim are the two of rootd's that agentboxd has a part in.
 func TestOwnTables(t *testing.T) {
+	for _, o := range ops.Registry {
+		if o.AgentCallable() && !o.Rootd && (own[o.Name] != nil) == o.Unbuilt() {
+			t.Errorf("%s: a handler %v, the mark %v", o.Name, own[o.Name] != nil, o.Unbuilt())
+		}
+	}
 	if a, b := slices.Sorted(maps.Keys(own)), slices.Sorted(maps.Keys(lookups)); !slices.Equal(a, b) {
 		t.Errorf("handlers of %v, lookups of %v", a, b)
 	}

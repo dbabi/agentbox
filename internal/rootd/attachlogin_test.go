@@ -1,7 +1,6 @@
 package rootd
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,7 +25,7 @@ const (
 )
 
 // loginRig is a server with agent claude, whose session-home is empty: every audit record and log line lands in out.
-func loginRig(t *testing.T) (s *server, home string, out *bytes.Buffer) {
+func loginRig(t *testing.T) (s *server, home string, out *logBuf) {
 	root := t.TempDir()
 	db, err := OpenDB(filepath.Join(root, "rootd.db"))
 	if err != nil {
@@ -43,7 +42,7 @@ func loginRig(t *testing.T) (s *server, home string, out *bytes.Buffer) {
 			t.Fatal(err)
 		}
 	}
-	out = &bytes.Buffer{}
+	out = &logBuf{}
 	log.SetOutput(out)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	s = &server{db: db, cfg: Config{AttachRoot: root}, audit: func(m map[string]any) error {
@@ -149,8 +148,8 @@ func TestAttachLoginRefused(t *testing.T) {
 		}
 		attach.End(s.db, "claude", id, nil)
 	}
-	if out.Len() != 0 {
-		t.Errorf("a refused login left records or log lines:\n%s", out)
+	if got := out.String(); got != "" {
+		t.Errorf("a refused login left records or log lines:\n%s", got)
 	}
 	audit := s.audit
 	s.audit = func(map[string]any) error { return errors.New("auditd down") }

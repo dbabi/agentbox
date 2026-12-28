@@ -358,7 +358,7 @@ func (d *diff) pack(g *pkg) error {
 		why = depreport.InstalledZip
 	}
 	switch {
-	case y == nil && g.isTools():
+	case g.isTools():
 	case y == nil && had || len(now) == 0 && !had && d.stray(g):
 		class, why = depreport.Drift, depreport.NoLockfile
 	case same && had:
@@ -391,20 +391,21 @@ func (d *diff) pack(g *pkg) error {
 	return nil
 }
 
-// isTools is whether g is what a tool keeps in a node_modules/ under a name with a dot, such as .vite/. That is no package, and has other code
-// on each normal day. But npm runs what is in .bin/, and git what a config in .git/ says.
-func (g *pkg) isTools() bool {
-	_, name := folder(g.dir)
-	return g.eco == "npm" && strings.HasPrefix(name, ".") && name != ".bin" && name != ".git"
+// isTools is whether i is what a tool keeps in a node_modules/ under a name with a dot, such as .vite/. That is no package: npm takes no such
+// name. It has other code on each normal day. But npm runs what is in .bin/, pnpm what is in .hooks/, and git what a config in .git/ says.
+func (i id) isTools() bool {
+	_, name := folder(i.dir)
+	return strings.HasPrefix(name, ".") && name != ".bin" && name != ".hooks" && name != ".git"
 }
 
 // stray is whether g, which no list of S names and of which the base has no code, isn't just a new package: a list names others beside it, the
 // base has code in its place that a list gives to another one, or it is a file right in a node_modules/ that the base has, where npm puts none.
 func (d *diff) stray(g *pkg) bool {
-	if !d.inBase(g.at()) && !d.tracked[g.in()] && !(g.eco == "npm" && g.file && d.inBase(g.in())) {
+	loose := g.eco == "npm" && g.file && path.Base(g.dir) != "node_modules" // no link in the place of a node_modules/
+	if !d.inBase(g.at()) && !d.tracked[g.in()] && !(loose && d.inBase(g.in())) {
 		return false
 	}
-	return slices.ContainsFunc(g.files, func(c change) bool { return c.verb != deleted && !d.shared(c.path) })
+	return slices.ContainsFunc(g.files, func(c change) bool { return !d.shared(c.path) })
 }
 
 // inBase is whether the base has something at rel, or nobody can say that it hasn't.

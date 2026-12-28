@@ -4,7 +4,7 @@
 # them, #35) and git, so it builds in a few minutes and loads fast.
 # Every input is pinned (§10 Supply chain): the base by digest, apt by image/task's snapshot, mise by SHA-256, and Go and uv by
 # image/task's mise.lock. TestGateImagePins checks each pin.
-# shortcut: the three older suites run the box's own image in milestone 8, as the ones on the stub do (internal/task HostUsr)
+# shortcut: the three older suites run the box's own image with #970, as the ones on the stub do (internal/task HostUsr)
 FROM docker.io/library/ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
 # apt checks the archive's signature and every file's hash itself. The base has no CA bundle yet, so the snapshot
 # host's TLS certificate goes unchecked; the base's own sources use plain http.
