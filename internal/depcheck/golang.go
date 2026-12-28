@@ -91,7 +91,7 @@ func GoVersion(b []byte) string {
 			block = s != ")"
 		case len(s) > 1 && s[len(s)-1] == '(':
 			block = true
-		case len(s) <= maxLine && strings.HasPrefix(s, "go") && len(rest) < len(s)-len("go"):
+		case len(s) <= maxLine && len(rest) < len(s)-len("go"): // the word "go", and then a blank
 			f, err := modfile.ParseLax("go.mod", []byte(s), nil)
 			if err != nil {
 				return DefaultGo

@@ -146,6 +146,9 @@ func TestParse(t *testing.T) {
 		"one added and one changed file": func(r *Report) {
 			r.Routine.Direct[0] = item("", SameZip, "go", "a.test/m", "v1.0.0", "", "vendor/a.test/m", 1, 1, 0, true)
 		},
+		"one changed file of a vendored module": func(r *Report) {
+			r.High[0].Added, r.High[0].Files, r.High[0].Paths = 0, 1, r.High[0].Paths[1:]
+		},
 		"as many files as there can be":          func(r *Report) { r.Routine.Rest[1].Deleted, r.Routine.Rest[1].Files = math.MaxInt32, math.MaxInt32 },
 		"a venv that is the workspace":           func(r *Report) { r.High[1].Dir = "." },
 		"names that start with an escape's sign": func(r *Report) { r.High[4].Name, r.High[4].Dir, r.High[4].Paths[0] = "!a", "!a", "!../a" },
