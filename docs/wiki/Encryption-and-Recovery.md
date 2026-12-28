@@ -418,7 +418,7 @@ Not in the file:
 - approvers, passkeys, push policies and approvals that wait;
 - your settings, such as policies, host lists and budgets;
 - apps and their data;
-- caches, snapshots and the homes of `agentbox attach` sessions.
+- caches, snapshots, the homes of `agentbox attach` sessions, and the kept workspaces of agents that you removed.
 
 Only the owner of a private key can open the file.
 Use the key pair of the install, or make another one [as above](#1-make-the-key-pair-before-the-install).
@@ -443,7 +443,8 @@ You need SSH to the box as its admin, and an [approver key](Approvals.md#approve
 
 Good to know:
 
-- Agents work on meanwhile. The file has everything as it was at one moment, which the first lines name. To lose nothing, let the tasks end before you start.
+- Agents work on meanwhile. The file has their work as it was at one moment, which the first lines name. To lose nothing, let the tasks end before you start.
+- The audit log in the file ends a little later than that moment: once the box has read all the rest.
 - The approval expires after 15 minutes. Closing the first terminal ends the export.
 - If the command ends with an error, its file is cut short. Delete it, and start again.
 - The box needs little room for an export. It keeps no copy.

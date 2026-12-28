@@ -17,6 +17,7 @@ import (
 
 	"agentbox/internal/approvald/wire"
 	"agentbox/internal/audit"
+	"agentbox/internal/export"
 	"agentbox/internal/rootd/attach"
 )
 
@@ -318,6 +319,60 @@ func TestReviewServe(t *testing.T) {
 	if got := start(sockAdmin, call).last(); !strings.Contains(got, `"reason":"stopping"`) {
 		t.Errorf("while rootd stops: %s", got)
 	}
+}
+
+// #117: box.export takes over its connection on rootd-admin.sock too: a client gets a whole file there, and one that closes while an
+// approver is asked leaves nothing. A peer that is no admin gets no byte, and rootd.sock has no such call.
+func TestExportServe(t *testing.T) {
+	r := newExportRig(t)
+	asIDs(t, map[string]uint32{"agentbox": uint32(os.Getuid())}, map[string]uint32{"agentbox-admin": uint32(os.Getgid())})
+	start := func(sock string) *reviewer {
+		cli, srv := pair(t)
+		v := &reviewer{t: t, c: cli, in: bufio.NewReader(cli), ended: make(chan struct{})}
+		go func() { r.s.serve(sock, srv); close(v.ended) }()
+		cli.Write(encode(reply{"op": export.Op, "key": exportKey().pub})) // fails if rootd has closed on a peer that is no admin by then
+		return v
+	}
+	over := func(name string, v *reviewer, id, state string) {
+		t.Helper()
+		select {
+		case <-v.ended:
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s: rootd still serves it", name)
+		}
+		if left := r.left(t, id); left != noneLeft+state {
+			t.Errorf("%s: %s", name, left)
+		}
+	}
+	v := start(sockAdmin)
+	id, _ := v.row()
+	ran := r.goes(t, v, id)
+	file, last := v.file()
+	in, err := export.Open(bytes.NewReader(file), []byte(exportKey().priv))
+	if err == nil {
+		_, err = io.Copy(io.Discard, in)
+	}
+	if rep := <-ran; err != nil || last != `{"ok":true}` || rep["state"] != "executed" {
+		t.Errorf("an export: %v, %s, the row %v", err, last, rep)
+	}
+	over("an export", v, id, "executed ")
+
+	v = start(sockAdmin)
+	id, _ = v.row()
+	v.c.Close() // poll tells rootd, which reads and writes nothing meanwhile
+	over("a client that goes", v, id, "denied ASK_DENIED")
+
+	v = start(sockGate)
+	if got := v.next().raw; got != `{"ok":false,"reason":"bad_request"}` {
+		t.Errorf("rootd.sock: %s", got)
+	}
+	over("rootd.sock", v, "", " ")
+	asIDs(t, nil, map[string]uint32{"agentbox-admin": uint32(os.Getgid()) + 1})
+	v = start(sockAdmin)
+	if got := v.next().raw; got != "closed" {
+		t.Errorf("no admin: %s", got)
+	}
+	over("no admin", v, "", " ")
 }
 
 // #920: one control-path check of an agent runs at a time. Whoever asked for another waits, until they hang up; a client that

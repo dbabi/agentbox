@@ -122,6 +122,7 @@ func TestExportCommand(t *testing.T) {
 		{"it fails in the middle", head + row + stream + framed(file[:9000]) + `{"error":"no room","ok":false}` + "\n", "export: no room. The file is cut short, so delete it", file[:9000]},
 		{"rootd goes in the middle", head + row + stream + framed(file[:9000])[:8000], "export: the file is cut short, so delete it: EOF", file[:7992]},
 		{"rootd goes after a frame", head + row + stream + framed(file[:7000])[:7004], "export: the file is cut short, so delete it: EOF", file[:7000]},
+		{"no such last line", head + row + stream + framed(file) + "hello\n", "export: rootd answers with a line that this agentbox doesn't know. The file is cut short, so delete it", file},
 		{"rootd goes at the end", head + row + stream + framed(file), "export: rootd has ended the call: EOF. The file is cut short, so delete it", file},
 		{"rootd goes before the row", head, "export: rootd has ended the call: EOF", nil},
 		{"no such line", "hello\n", "export: rootd answers with a line that this agentbox doesn't know", nil},
@@ -165,7 +166,7 @@ func TestExportCommand(t *testing.T) {
 	os.Stdout = null
 	err := run([]string{"export", "--to", filepath.Join(dir, "recovery.pub")})
 	os.Stdout = old
-	if err == nil || !strings.Contains(err.Error(), "a terminal here") || len(got()) > 0 {
+	if err == nil || !strings.Contains(err.Error(), "a terminal or /dev/null here") || len(got()) > 0 {
 		t.Errorf("a file to a terminal: %v, and rootd got %q", err, got())
 	}
 }
@@ -199,7 +200,7 @@ func TestExportOverSSH(t *testing.T) {
 	oldIn, oldOut := os.Stdin, os.Stdout
 	defer func() { os.Stdin, os.Stdout = oldIn, oldOut; w.Close() }()
 	os.Stdin, os.Stdout = must1(os.Open(filepath.Join(dir, "recovery.pub")))(t), w
-	if err := run([]string{"export", "--to", "-"}); err == nil || !strings.Contains(err.Error(), "rootd has ended the call") {
+	if err := run([]string{"export", "--to", "-"}); err == nil || err.Error() != "export: nobody reads the file any more, so the export has ended" {
 		t.Errorf("a client whose ssh is gone: %v", err)
 	}
 	select {
@@ -255,7 +256,7 @@ func TestExportVerify(t *testing.T) {
 		{"a part too few", dir, "export: audit/0/1: it ends too early", anExport(t, func(_ *approval.P, parts map[string]string) { parts["audit/0/1"] = "" })},
 		{"more than its parts", dir, "it doesn't end after its last part", anExport(t, func(_ *approval.P, parts map[string]string) { parts["more"] = "x" })},
 	} {
-		if out, err := verify(c.file, c.key); err == nil || !strings.HasPrefix(err.Error(), "export verify: FAILED: ") || !strings.Contains(err.Error(), c.want) || out != "" {
+		if out, err := verify(c.file, c.key); err == nil || !strings.HasPrefix(err.Error(), "export verify: FAILED: ") || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "<nil>") || out != "" {
 			t.Errorf("%s: %v\n%s", c.name, err, out)
 		}
 	}

@@ -817,7 +817,7 @@ func TestReviewLife(t *testing.T) {
 			t.Errorf("%s: %s\nwant %s\nleft %s, %q", name, got, want, left, clears)
 		}
 	}
-	stop := strings.TrimSpace(string(encode(stopped(sockAdmin, request{Op: "taint.review"}))))
+	stop := strings.TrimSpace(string(encode(cutOff)))
 	stopAll := func() { // as a stop does, but it doesn't wait for them
 		r.s.reviews.mu.Lock()
 		defer r.s.reviews.mu.Unlock()
@@ -1153,6 +1153,17 @@ func TestReviewCut(t *testing.T) {
 		if !ok || !strings.HasPrefix(whole, got) || got != "" && !strings.HasSuffix(got, "\n") || int64(len(got)) < n {
 			t.Fatalf("the end after %d bytes: %q", n, got)
 		}
+	}
+
+	// a client that is slow to take the last message, which nothing cuts, gets it too
+	lower(t, &replyTimeout, 10*time.Millisecond)
+	c, client := net.Pipe()
+	v := &openReview{c: c}
+	v.ctx, v.stop = context.WithCancelCause(t.Context())
+	go func() { v.last(reply{"last": true}); c.Close() }()
+	time.Sleep(100 * time.Millisecond)
+	if got, _ := io.ReadAll(client); string(got) != last {
+		t.Errorf("a slow client got %q", got)
 	}
 }
 
