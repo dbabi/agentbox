@@ -99,9 +99,9 @@ type Server struct {
 	// Audit sends one record on agentboxd's auditd producer socket and returns nil only on its ACK (audit.Send):
 	// task.taint_self's, and those of agentboxd's own ops (own.go). nil: none is sent.
 	Audit func(rec map[string]any) error
-	// FactHolds reports whether the fact that memory op id wrote still holds the id, so that the op did write (§9). An error
-	// says that memory.db can't be read now, and so does nil. UseMemory sets it.
-	FactHolds func(id string) (bool, error)
+	// FactOf is the fact that memory op id was the last to write or to forget, or nil: then the op wrote nothing (§9). An error
+	// says that memory.db can't be read now, and so does an unset FactOf. UseMemory sets it.
+	FactOf func(id string) (*memory.Fact, error)
 	// Budgets is budgets.toml ("" is budgets.Path): the limits of the bus and of an agent's facts, which each write reads, and
 	// how long a task's row stays, which each sweep does.
 	Budgets string
@@ -234,7 +234,7 @@ func (s *Server) Control(line []byte) map[string]any {
 	return s.control(line, func() bool { return false })
 }
 
-// control is Control for a caller of whom gone says whether it has hung up. Only a call about one fact asks that (oneFact).
+// control is Control for a caller of whom gone says whether it has hung up. Only box.import and a call about one fact (oneFact) ask that.
 func (s *Server) control(line []byte, gone func() bool) map[string]any {
 	var r struct {
 		Call, Task, Agent string
@@ -251,6 +251,7 @@ func (s *Server) control(line []byte, gone func() bool) map[string]any {
 		Reason       string // the gate's: why rootd ended the task
 		App, UID, N  int
 		Owner        string
+		Undo         bool // box.import's: only take back what an earlier call gave
 		factReq
 	}
 	d := json.NewDecoder(bytes.NewReader(line))
@@ -345,6 +346,11 @@ func (s *Server) control(line []byte, gone func() bool) map[string]any {
 			break
 		}
 		return s.factCall(r.Call, r.Agent, r.factReq, gone)
+	case "box.import":
+		if s.state == nil || s.memory == nil {
+			break
+		}
+		return s.importBox(r.Undo, gone)
 	case "list":
 		s.mu.Lock()
 		defer s.mu.Unlock()

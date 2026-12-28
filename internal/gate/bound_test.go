@@ -470,7 +470,7 @@ func TestBoundAsks(t *testing.T) {
 			}
 			return b, err
 		}
-		if rep := r.human(t, "memory.list", nil); rep["ok"] != true {
+		if rep := r.human(t, "memory.list", nil); rep["ok"] != true || rep["left"] != true {
 			t.Errorf("%s, a list: %v", name, rep)
 		}
 		asked(subjects[:2]...)
@@ -492,7 +492,9 @@ func TestBoundAsks(t *testing.T) {
 		}
 	}
 	r.s.TaintSubject = answer
-	r.human(t, "memory.list", nil)
+	if rep := r.human(t, "memory.list", nil); rep["ok"] != true || rep["left"] != nil {
+		t.Errorf("a list with auditd back: %v", rep)
+	}
 	asked(subjects[1:]...) // the first has no active fact any more
 	r.human(t, "memory.list", nil)
 	asked()
@@ -500,7 +502,7 @@ func TestBoundAsks(t *testing.T) {
 	asked(subjects...)
 	r.s.TaintSubject = nil
 	r.sql(t, `UPDATE facts SET state = 'active'`)
-	if rep := r.human(t, "memory.list", nil); rep["ok"] != true || r.fact(t, facts[ws].ID).State != memory.Active {
+	if rep := r.human(t, "memory.list", nil); rep["ok"] != true || rep["left"] != true || r.fact(t, facts[ws].ID).State != memory.Active {
 		t.Errorf("without a way to ask, a person's list gives %v, and the fact is %s", rep, r.fact(t, facts[ws].ID).State)
 	}
 	r.s.TaintSubject = answer
@@ -1013,8 +1015,8 @@ func TestBoundNot(t *testing.T) {
 				has = append(has, strings.Join(says, " "))
 			}
 			switch {
-			case c.intent == "workspace": // the RESULT goes out later, and says only whether the write took place
-				should = []string{params(epochs) + map[int]string{0: " failed", 1: " executed"}[added] + " <nil> <nil>"}
+			case c.intent == "workspace" && added == 0: // the RESULT goes out later
+				should = []string{params(epochs) + " failed DENIED_POLICY <nil>"}
 			case c.intent != "none" && added == 1:
 				should = []string{fmt.Sprint(params(epochs), " executed <nil> ", map[string]any{"id": f.ID, "state": memory.Quarantined, "bound": false})}
 			}

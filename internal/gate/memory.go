@@ -37,30 +37,32 @@ var fileMax int64 = bus.TextMax
 // UseMemory has s keep facts in m, which is memory.db. A file that can't be opened stops only the ops on memory, each of
 // which tries again.
 func (s *Server) UseMemory(m *memory.Store) {
-	s.memory, s.FactHolds = m, m.Holds
-	// a fact says whether the last op on it wrote, so none goes before that op's row in state.db says the same
-	whenSettled := func(remove func() error) error {
-		ctx, cancel := context.WithTimeout(context.Background(), factWait)
-		defer cancel()
-		unlock, err := s.lockFacts(ctx)
-		if err != nil {
-			return err
-		}
-		defer unlock()
-		if err := s.settleFacts(); err != nil {
-			return err
-		}
-		return remove()
-	}
+	s.memory, s.FactOf = m, m.OfOp
 	s.parts = append(s.parts, storePart{
 		retire: func(agent string, n int) error {
-			return whenSettled(func() error { return m.Retire(agent, executor(agent, uint32(accounts.UIDBase+n))) })
+			return s.whenSettled(func() error { return m.Retire(agent, executor(agent, uint32(accounts.UIDBase+n))) })
 		},
 		sweep: func(now time.Time) error {
 			epochs, err := s.endBindings(false, "", now) // without auditd's answer for a workspace no fact that is bound to it goes
-			return errors.Join(err, whenSettled(func() error { return m.Sweep(now, epochs) }), s.endPurges())
+			return errors.Join(err, s.whenSettled(func() error { return m.Sweep(now, epochs) }), s.endPurges())
 		},
 	})
+}
+
+// whenSettled runs remove once nothing else changes facts. A fact says whether the last op on it wrote, so none goes before that op's row
+// in state.db says the same.
+func (s *Server) whenSettled(remove func() error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), factWait)
+	defer cancel()
+	unlock, err := s.lockFacts(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := s.settleFacts(); err != nil {
+		return err
+	}
+	return remove()
 }
 
 // ownScope is the scope of t's agent, as a task names it.
@@ -130,23 +132,32 @@ func (s *Server) endBindings(active bool, id string, now time.Time) (epochs map[
 		if active && time.Since(start) > factWait {
 			return epochs, fmt.Errorf("the facts bound to %s and to those after it stay as they are: those before took over %v", w, factWait)
 		}
-		var line []byte
-		if err = errors.New("no way to ask"); s.TaintSubject != nil {
-			line, err = s.TaintSubject(w)
+		row, err := s.taintRow(w)
+		if err != nil {
+			return epochs, fmt.Errorf("the facts bound to %s and to those after it stay as they are: %w", w, err)
 		}
-		var rep struct {
-			OK      bool          `json:"ok"`
-			Subject *ops.TaintRow `json:"subject"`
-		}
-		if err != nil || json.Unmarshal(line, &rep) != nil || !rep.OK || rep.Subject == nil || rep.Subject.Subject != w {
-			return epochs, fmt.Errorf("the facts bound to %s and to those after it stay as they are: taint.subject: %v %.200s", w, err, bytes.TrimSpace(line))
-		}
-		if err := s.memory.End(w, rep.Subject.Epoch, now); err != nil {
+		if err := s.memory.End(w, row.Epoch, now); err != nil {
 			return epochs, err
 		}
-		epochs[w] = rep.Subject.Epoch
+		epochs[w] = row.Epoch
 	}
 	return epochs, nil
+}
+
+// taintRow asks auditd for the taint of subject, which no task asks for.
+func (s *Server) taintRow(subject string) (ops.TaintRow, error) {
+	line, err := []byte(nil), errors.New("no way to ask")
+	if s.TaintSubject != nil {
+		line, err = s.TaintSubject(subject)
+	}
+	var rep struct {
+		OK      bool          `json:"ok"`
+		Subject *ops.TaintRow `json:"subject"`
+	}
+	if err != nil || json.Unmarshal(line, &rep) != nil || !rep.OK || rep.Subject == nil || rep.Subject.Subject != subject {
+		return ops.TaintRow{}, fmt.Errorf("taint.subject: %v %.200s", err, bytes.TrimSpace(line))
+	}
+	return *rep.Subject, nil
 }
 
 // scopeOp is the op on memory whose resource is the scope that its args name.
@@ -319,7 +330,7 @@ func writeFact(c *ownCall) (any, *ops.Denial) {
 			d := ops.Deny(ops.CapReached, full.What, ops.Slots{Op: c.o.Name, By: "gate", Limit: &full.Limit})
 			return nil, &d, nil
 		}
-		out := map[string]any{"id": fact.ID, "state": fact.State, "bound": fact.Bound()}
+		out := stored(fact)
 		if fact.State == memory.Active {
 			return out, nil, nil
 		}
@@ -327,6 +338,11 @@ func writeFact(c *ownCall) (any, *ops.Denial) {
 		return out, &d, nil
 	})
 	return out, den
+}
+
+// stored is what memory.write says of the fact that it stored.
+func stored(f memory.Fact) map[string]any {
+	return map[string]any{"id": f.ID, "state": f.State, "bound": f.Bound()}
 }
 
 // nameBinding has the INTENT of a call that runs, on a fact that is bound to a workspace, name this workspace and its epoch alone.

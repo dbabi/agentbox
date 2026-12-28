@@ -400,8 +400,8 @@ func TestMemoryWrite(t *testing.T) {
 			if f.Meta.Task != tk.id || f.Meta.Trace != trace || !slices.Equal(f.Meta.Chain, tk.chain) || !ids.Is(ids.Op, f.Meta.OpID) {
 				t.Errorf("the fact comes from %+v", f.Meta)
 			}
-			if held, err := r.s.FactHolds(f.Meta.OpID); err != nil || !held {
-				t.Errorf("after a crash agentboxd would not see that the fact was written: %v", err)
+			if of, err := r.s.FactOf(f.Meta.OpID); err != nil || of == nil || of.ID != f.ID {
+				t.Errorf("after a crash agentboxd would not see that the fact was written: %+v, %v", of, err)
 			}
 			if c.state == memory.Active && (rep.Result["opId"] != f.Meta.OpID || fmt.Sprint(rep.Result["result"]) != fmt.Sprintf("map[bound:%v id:%s state:active]", c.taint, f.ID)) {
 				t.Errorf("the task got %v", rep.Result)
@@ -512,8 +512,8 @@ func TestMemoryForget(t *testing.T) {
 		f.Meta.Task != tk.id || r.l.record(t, f.Meta.OpID) != "1 [executed]" {
 		t.Errorf("a forget in the own scope: %s %v, the fact %+v", said(rep), rep.Result, f)
 	}
-	if held, err := r.s.FactHolds(f.Meta.OpID); err != nil || !held {
-		t.Errorf("after a crash agentboxd would not see that the fact was forgotten: %v", err)
+	if of, err := r.s.FactOf(f.Meta.OpID); err != nil || of == nil || of.ID != f.ID {
+		t.Errorf("after a crash agentboxd would not see that the fact was forgotten: %+v, %v", of, err)
 	}
 	if rep := forget(tk, mine.ID); said(rep) != "NOT_FOUND_OR_NOT_OWNED gate" {
 		t.Errorf("a second forget: %s", said(rep))
@@ -1608,7 +1608,7 @@ func TestMemoryLeaks(t *testing.T) {
 }
 
 // #34, #292: agentboxd stops once a fact is stored or forgotten, and before its row in state.db says so. The next start
-// learns it from the fact, and sends the RESULT.
+// learns it from the fact, and sends the RESULT, with the outputs that the task got (#1048).
 func TestMemoryRestart(t *testing.T) {
 	r := newMemRig(t)
 	tk := r.task(t, "claude")
@@ -1626,11 +1626,12 @@ func TestMemoryRestart(t *testing.T) {
 		if op == "memory.forget" {
 			args = map[string]any{"factId": r.newest(t).ID}
 		}
-		if rep := r.do(t, tk, op, args); said(rep) != "ok" {
+		rep := r.do(t, tk, op, args)
+		if said(rep) != "ok" {
 			t.Fatalf("%s: %s", op, said(rep))
 		}
 		id := r.newest(t).Meta.OpID
-		exec(t, r.s, `UPDATE own_ops SET done = 0`)
+		exec(t, r.s, `UPDATE own_ops SET done = 0, more = NULL`)
 		r.l.set(nil)
 		r.start(t)
 		if err := r.s.restartedOps(); err != nil {
@@ -1639,6 +1640,9 @@ func TestMemoryRestart(t *testing.T) {
 		r.s.sendResults()
 		if got := r.l.record(t, id); got != "1 [executed]" || len(opRows(t, r.s)) != 0 {
 			t.Errorf("%s after a restart: the chain has %s, and %v are left", op, got, opRows(t, r.s))
+		}
+		if out, code := r.l.says(t, id); !reflect.DeepEqual(out, rep.Result["result"]) || code != nil {
+			t.Errorf("%s after a restart: the RESULT says %v %v, and the task got %v", op, out, code, rep.Result["result"])
 		}
 	}
 
@@ -1663,12 +1667,12 @@ func TestMemoryRestart(t *testing.T) {
 		exec(t, r.s, `UPDATE own_ops SET done = 0`)
 		r.l.set(nil)
 		r.start(t)
-		holds := r.s.FactHolds
-		r.s.FactHolds = func(string) (bool, error) { return false, errors.New("the disk is slow") }
+		of := r.s.FactOf
+		r.s.FactOf = func(string) (*memory.Fact, error) { return nil, errors.New("the disk is slow") }
 		if err := r.s.restartedOps(); err != nil {
 			t.Fatal(err)
 		}
-		r.s.FactHolds = holds
+		r.s.FactOf = of
 		if clean(); len(r.facts(t)) != 0 {
 			t.Fatalf("%s leaves %d facts", what, len(r.facts(t)))
 		}

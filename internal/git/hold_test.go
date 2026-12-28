@@ -311,11 +311,11 @@ func TestHoldKeepsOut(t *testing.T) {
 				h.s.holdTime = most
 			}
 			next := commit(t, h.w, "b.txt", "b\n")
+			start := time.Now()
 			c, held := h.hold(t, h.x)
 			if r := within(t, held, "ref.hold"); !r.OK {
 				t.Fatal(r.Error)
 			}
-			start := time.Now()
 			pushed, merged := h.push(t, "app", "x"), h.merge(h.x)
 			if !hangs {
 				if err := within(t, h.push(t, "lib", "x"), "a push to another repo"); err != nil {
@@ -338,7 +338,7 @@ func TestHoldKeepsOut(t *testing.T) {
 			if err := within(t, merged, "the merge"); err != nil {
 				t.Error(err)
 			}
-			if hangs && min(took, time.Since(start)) < most-100*time.Millisecond {
+			if hangs && min(took, time.Since(start)) < most {
 				t.Errorf("a push and a merge took %v and %v, and the branch was held for %v", took, time.Since(start), most)
 			}
 			if tips, err := Tips(h.repo); err != nil || tips[claudeX] != next || tips["refs/heads/main"] != h.x {
@@ -538,7 +538,7 @@ func TestCleared(t *testing.T) {
 	check("after", left, yRef)
 
 	// without the hold: the branch may have moved since, so its own row stays
-	again := map[string]any{"call": "ref.cleared", "agent": "claude", "project": "app", "oid": y}
+	again := map[string]any{"call": "ref.cleared", "agent": "claude", "project": "app", "ref": yRef, "oid": y}
 	for i, n := range []int{1, 0} {
 		if r := h.s.Control(replyLine(again)); r["ok"] != true || r["commits"] != n {
 			t.Errorf("call %d of ref.cleared: %v, want %d commits", i, r, n)

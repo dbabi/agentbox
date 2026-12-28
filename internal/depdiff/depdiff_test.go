@@ -141,6 +141,23 @@ func cached(t testing.TB, mods ...goproxytest.Module) (cache string, sum func(..
 	}
 }
 
+// cachedBoth is a cache with the zips of two modules that have one path and version, and the go.sum lines of each.
+func cachedBoth(t testing.TB, a, b goproxytest.Module) (cache, sumA, sumB string) {
+	t.Helper()
+	cache, ofA := cached(t, a)
+	from, ofB := cached(t, b)
+	blobs, err := os.ReadDir(filepath.Join(from, "blobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range blobs {
+		if err := os.Rename(filepath.Join(from, "blobs", f.Name()), filepath.Join(cache, "blobs", f.Name())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return cache, ofA(a.Path + " " + a.Version), ofB(b.Path + " " + b.Version)
+}
+
 // vendored are the files of the packages of m as "go mod vendor" puts them, "" for the module's own directory.
 func vendored(m goproxytest.Module, packages ...string) files {
 	w := files{}
@@ -650,6 +667,17 @@ func TestGo(t *testing.T) {
 		{"a link", base, vendored(m1, "sub").with(both, files{sub: link + "more.go"}),
 			"drift, 1 added (same version, the cached zip differs): " + isM + ": " + sub + "\n" +
 				"routine, 1 added (same as the cached zip): " + isM + "\n"},
+		{"a hash that goes from go.sum", base, files{"go.sum": goMod(sum("example.com/m v1.0.0"))}, "anomaly (no hash): " + isM + "\n"},
+		{"the same of a module that only modules.txt names", base.with(req()), files{"go.sum": goMod(sum("example.com/m v1.0.0"))}, "anomaly (no hash): " + isM + "\n"},
+		{"the same with no go.sum any more", base.with(req()), noSum, "anomaly (no hash): " + isM + "\n"},
+		{"another hash of a module in a vendor/ with no modules.txt", base.with(files{"vendor/modules.txt": gone}), files{"go.sum": "example.com/m v1.0.0 h1:" + digest(1, 32) + "\n"},
+			"anomaly (same version, other hash): go example.com/m v1.0.0, go.mod\n"},
+		{"a hash that goes from the go.sum of a workspace's module", inSpace(base, "v1.0.0"), files{"app/go.sum": goMod(sum("example.com/m v1.0.0"))}, "anomaly (no hash): " + isM + "\n"},
+		{"a hash that goes with the go.sum of a workspace's module", inSpace(base, "v0.9.0"), files{"app/go.sum": gone}, "anomaly (no hash): " + isM + "\n"},
+		{"another hash in a second go.sum of a workspace", inSpace(base, "v0.9.0"), files{"x/go.sum": "example.com/m v1.0.0 h1:" + digest(1, 32) + "\n"},
+			"anomaly (same version, other hash): " + isM + "\n" + "routine (same pins): go go.sum, x/go.sum\n"},
+		{"the hash of a module without code that goes from go.sum", base.with(files{"go.sum": sum("example.com/m v1.0.0", "example.com/n v1.0.0")}, list("example.com/m v1.0.0: example.com/m", "example.com/n v1.0.0")), files{"go.sum": sum("example.com/m v1.0.0") + goMod(sum("example.com/n v1.0.0"))},
+			"routine (same pins): go go.sum, go.sum\n"},
 		{"no hash in go.sum", base.with(noSum), vendored(m1, "sub").with(both), "drift, 2 added (files changed, same version): " + isM + ": vendor/example.com/m/sub/more.go " + sub + "\n"},
 		{"a hash that go.sum didn't have", base.with(noSum), vendored(m1, "sub").with(both, files{"go.sum": sum("example.com/m v1.0.0")}),
 			"drift, 2 added (same version, new hash): " + isM + ": vendor/example.com/m/sub/more.go " + sub + "\n"},
@@ -807,10 +835,10 @@ func TestGo(t *testing.T) {
 			base.with(vendored(m1, "sub"), noted(both, older, "example.com/m v1.0.0")),
 			relisted + "anomaly, 2 added, 1 changed (same version, other hash): " + isM + ": " + m + " vendor/example.com/m/sub/more.go " + sub + "\n"},
 		{"the same with no changed file, and a new module", base.with(files{"go.sum": "example.com/m v1.0.0 h1:" + digest(1, 32) + "\n"}, noted(base, older, "example.com/m v1.0.0")), vendored(n, "").with(withN("v1.0.0"), noted(withN("v1.0.0"), older, "example.com/m v1.0.0")),
-			relisted + "anomaly (same version, other hash): go example.com/m v1.0.0, go.mod\n" +
+			relisted + "anomaly (same version, other hash): " + isM + "\n" +
 				"new, 1 added (new code, same as the cached zip): go example.com/n v1.0.0, vendor/example.com/n: vendor/example.com/n/n.go\n"},
 		{"another hash in a workspace, and a new module", inSpace(base.with(files{"go.sum": "example.com/m v1.0.0 h1:" + digest(1, 32) + "\n"}), "v0.9.0"), inSpace(base.with(vendored(n, ""), withN("v1.0.0")), "v0.9.0"),
-			"anomaly (same version, other hash): go example.com/m v1.0.0, app/go.mod\n" +
+			"anomaly (same version, other hash): " + isM + "\n" +
 				"new, 1 added (new code, same as the cached zip): go example.com/n v1.0.0, vendor/example.com/n: vendor/example.com/n/n.go\n" +
 				"routine (no code changed): go example.com/n v1.0.0, app/go.mod\n"},
 		{"another source", base, files{m: n.Files["n.go"], "go.sum": sum("example.com/m v1.0.0", "example.com/n v1.0.0")}.with(
@@ -913,6 +941,31 @@ func TestGo(t *testing.T) {
 	}
 }
 
+// #35: two modules with one source, and the zips of its two hashes for two Go versions: the package that keeps the old hash says nothing of
+// the new one's, whichever comes first.
+func TestOneSource(t *testing.T) {
+	const a, b = "vendor/example.com/a/", "vendor/example.com/b/"
+	module := func(goes string) goproxytest.Module {
+		return goproxytest.Module{Path: "example.com/m", Version: "v1.0.0", Files: map[string]string{"go.mod": "module example.com/m\n\ngo " + goes + "\n", "x.go": "package x // for " + goes + "\n", "data": "x"}}
+	}
+	old, next := module("1.25"), module("1.26")
+	cache, sum, sumNext := cachedBoth(t, old, next)
+	const inA, inB = "example.com/a v1.0.0 => example.com/m v1.0.0: example.com/a", "example.com/b v1.0.0 => example.com/m v1.0.0: example.com/b"
+	base := files{"go.mod": gomod(), "go.sum": sum, "vendor/modules.txt": modules(inA, inB), a + "x.go": old.Files["x.go"], a + "data": "x", b + "x.go": old.Files["x.go"]}
+	now := base.with(files{"go.sum": sumNext, "vendor/modules.txt": modules(inB), a + "x.go": gone, a + "data": "y", b + "x.go": next.Files["x.go"]})
+	was, is := t.TempDir(), t.TempDir()
+	base.put(t, was)
+	now.put(t, is)
+	const want = "drift, 1 changed (same version, the cached zip differs): go example.com/a v1.0.0 => example.com/m v1.0.0, vendor/example.com/a: vendor/example.com/a/data\n" +
+		"anomaly, 1 changed (same version, other hash): go example.com/b v1.0.0 => example.com/m v1.0.0, vendor/example.com/b: vendor/example.com/b/x.go\n" +
+		"routine, 1 deleted (removed): go example.com/a v1.0.0 => example.com/m v1.0.0, vendor/example.com/a\n"
+	for range 100 { // a map with two keys starts with the second one in one of eight runs
+		if got := show(report(t, was, is, cache, base, now)); got != want {
+			t.Fatalf("got\n%s\nwant\n%s", got, want)
+		}
+	}
+}
+
 // #35: a pin of go's with no changed file, where its hash comes from, and what the other lines of a go.mod and a go.sum say.
 func TestGoPins(t *testing.T) {
 	sum := func(module string, c byte) string {
@@ -954,6 +1007,22 @@ func TestGoPins(t *testing.T) {
 			"anomaly (other source): go example.com/n => ./n, go.mod\n"},
 		{"that source is gone", base.with(req("require "+m+" v1.0.0", "replace "+n+" => ./n")), req("require " + m + " v1.0.0"),
 			"routine (removed): go example.com/n => ./n, go.mod\n"},
+		{"that source is for another version now", base.with(sums(m1, m2), req("require "+m+" v1.0.0", "replace "+n+" v1.0.0 => "+m+" v1.1.0")), req("require "+m+" v1.0.0", "replace "+n+" v1.2.0 => "+m+" v1.1.0"),
+			"anomaly (other source): go example.com/n v1.2.0 => example.com/m v1.1.0, go.mod\n" +
+				"routine (removed): go example.com/n v1.0.0 => example.com/m v1.1.0, go.mod\n"},
+		{"that source has no hash any more, as after \"go mod tidy\" once nothing needs it", base.with(sums(m1, m2), req("require "+m+" v1.0.0", "replace "+n+" => "+m+" v1.1.0")), sums(m1), sameSum},
+		{"that source has its first hash", base.with(req("require "+m+" v1.0.0", "replace "+n+" => "+m+" v1.1.0")), sums(m1, m2), sameSum},
+		{"that source has the hash that it had", base.with(sums(m1, m2), req("require "+m+" v1.0.0", "replace "+n+" => "+m+" v1.1.0")), sums(m1, m2, sum(n+" v1.0.0", 3)), sameSum},
+		{"that source has another hash", base.with(sums(m1, m2), req("require "+m+" v1.0.0", "replace "+n+" => "+m+" v1.1.0")), sums(m1, sum(m+" v1.1.0", 9)),
+			"anomaly (same version, other hash): go example.com/n => example.com/m v1.1.0, go.mod\n"},
+		{"the source in a go.work has another hash, and vendor/ has its code", files{"go.work": "go 1.26\n\nuse ./app\n\nreplace " + n + " => " + m + " v1.0.0\n", "app/go.mod": gomod("require " + n + " v1.0.0"), "app/go.sum": m1, "vendor/example.com/n/n.go": "package n", "vendor/modules.txt": modules(n + " v1.0.0 => " + m + " v1.0.0: " + n)},
+			files{"app/go.sum": sum(m+" v1.0.0", 9)}, "anomaly (same version, other hash): go example.com/n v1.0.0 => example.com/m v1.0.0, vendor/example.com/n\n"},
+		{"the same source in the go.work beside it", files{"go.mod": gomod("replace " + n + " => " + m + " v1.0.0"), "go.sum": m1, "go.work": "go 1.26\n\nuse ./app\n", "app/go.mod": gomod()}, files{"go.work": "go 1.26\n\nuse ./app\n\nreplace " + n + " => " + m + " v1.0.0\n"},
+			"anomaly (other source): go example.com/n => example.com/m v1.0.0, go.work\n"},
+		{"a source for the required version that is for all of them now", base.with(req("require "+m+" v1.0.0", "replace "+m+" v1.0.0 => ./m")), req("require "+m+" v1.0.0", "replace "+m+" => ./m"),
+			"anomaly (other source): go example.com/m => ./m, go.mod\n"},
+		{"a source for a version of a module that is required twice, which is for all of them now", base.with(req("require "+m+" v1.0.0", "replace "+m+" v1.0.0 => ./m")), req("require "+m+" v1.1.0", "require "+m+" v1.0.0", "replace "+m+" => ./m"),
+			"routine (no code changed): go example.com/m v1.0.0 => ./m to v1.1.0 => ./m, go.mod\n"},
 		{"that source is there, and another line isn't", base.with(req("require "+m+" v1.0.0", "replace "+n+" => ./n")), req("require "+m+" v1.0.0", "replace "+n+" => ./n", "// a comment"), sameMod},
 		{"that source, in a go.mod that nobody can read any more", base.with(req("require "+m+" v1.0.0", "replace "+n+" => ./n")), req("!"), "anomaly (doesn't parse): go go.mod, go.mod\n"},
 		{"the source for a version goes before the one for all", sums(sum(n+" v1.0.0", 3)).with(req("require "+m+" v1.0.0", "replace "+m+" v1.0.0 => "+n+" v1.0.0")),
@@ -995,6 +1064,50 @@ func TestGoPins(t *testing.T) {
 		{"two hashes in a workspace, one of them planted", files{"go.work": "go 1.26\n\nuse ./app\n", "app/go.mod": gomod("require " + m + " v1.0.0"), "app/go.sum": m1}, files{"app/go.sum": sum(m+" v1.0.0", 9), "x/go.sum": m1},
 			"anomaly (same version, other hash): go example.com/m v1.0.0, app/go.mod\n" +
 				"routine (same pins): go go.sum, x/go.sum\n"},
+		{"another hash in the go.work.sum of a workspace", files{"go.work": "go 1.26\n\nuse ./app\n", "app/go.mod": gomod("require " + m + " v1.0.0"), "go.work.sum": m1}, files{"go.work.sum": sum(m+" v1.0.0", 9)},
+			"anomaly (same version, other hash): go example.com/m v1.0.0, app/go.mod\n"},
+		{"the same with two modules that require it", files{"go.work": "go 1.26\n\nuse .\nuse ./app\n", "app/go.mod": gomod("require " + m + " v1.0.0"), "go.work.sum": m1}.with(req("require " + m + " v1.0.0")), files{"go.work.sum": sum(m+" v1.0.0", 9)},
+			"anomaly (same version, other hash): go example.com/m v1.0.0, app/go.mod\n" +
+				"anomaly (same version, other hash): go example.com/m v1.0.0, go.mod\n"},
+		{"an upgrade with no hash in a workspace", files{"go.work": "go 1.26\n\nuse ./app\n", "app/go.mod": gomod("require " + m + " v1.0.0"), "app/go.sum": m1}.with(code),
+			files{"app/go.mod": gomod("require " + m + " v1.1.0"), "vendor/example.com/m/m.go": "package m // next", "vendor/modules.txt": modules(m + " v1.1.0: " + m)},
+			"anomaly (no hash): go example.com/m v1.0.0 to v1.1.0, app/go.mod\n" +
+				"anomaly, 1 changed (no hash): go example.com/m v1.0.0 to v1.1.0, vendor/example.com/m: vendor/example.com/m/m.go\n"},
+		{"a downgrade in a workspace to the version in vendor/, whose hash is gone", files{"go.work": "go 1.26\n\nuse ./app\n", "app/go.mod": gomod("require " + m + " v1.1.0"), "app/go.sum": m1 + m2}.with(code),
+			files{"app/go.mod": gomod("require " + m + " v1.0.0"), "app/go.sum": m2},
+			"anomaly (no hash): go example.com/m v1.1.0 to v1.0.0, app/go.mod\n" +
+				"anomaly (no hash): go example.com/m v1.0.0, vendor/example.com/m\n"},
+		{"the same with the hash of its go.mod", files{"go.work": "go 1.26\n\nuse ./app\n", "app/go.mod": gomod("require " + m + " v1.1.0"), "app/go.sum": m1 + m2}.with(code),
+			files{"app/go.mod": gomod("require " + m + " v1.0.0"), "app/go.sum": strings.SplitAfter(m1, "\n")[1]},
+			"anomaly (downgrade): go example.com/m v1.1.0 to v1.0.0, app/go.mod\n" +
+				"anomaly (no hash): go example.com/m v1.0.0, vendor/example.com/m\n"},
+		{"another hash of a vendored module, and of a package of npm with its name", files{"go.work": "go 1.26\n\nuse .\n", "go.sum": sum("a.b v1.0.0", 1), "vendor/a.b/b.go": "package b", "vendor/modules.txt": modules("a.b v1.0.0: a.b"), "package-lock.json": npm("node_modules/a.b v1.0.0 3")},
+			files{"go.sum": sum("a.b v1.0.0", 9), "package-lock.json": npm("node_modules/a.b v1.0.0 4")},
+			"anomaly (same version, other hash): npm a.b v1.0.0, package-lock.json\n" +
+				"anomaly (same version, other hash): go a.b v1.0.0, vendor/a.b\n"},
+		{"the same of a module that nothing requires", files{"go.work": "go 1.26\n\nuse .\n", "go.work.sum": sum("a.b v1.0.0", 1), "package-lock.json": npm("node_modules/a.b v1.0.0 3")}, files{"go.work.sum": sum("a.b v1.0.0", 9), "package-lock.json": npm("node_modules/a.b v1.0.0 4")},
+			"anomaly (same version, other hash): go a.b v1.0.0, go.work.sum\n" +
+				"anomaly (same version, other hash): npm a.b v1.0.0, package-lock.json\n"},
+		{"another hash in two modules of a workspace, of a version that nothing requires", files{"go.work": "go 1.26\n\nuse .\nuse ./app\n", "go.sum": m1, "app/go.sum": m1}.with(req()), files{"go.sum": sum(m+" v1.0.0", 9), "app/go.sum": sum(m+" v1.0.0", 9)},
+			"anomaly (same version, other hash): go example.com/m v1.0.0, app/go.sum\n"},
+		{"the same with two other hashes", files{"go.work": "go 1.26\n\nuse ./app\n", "go.work.sum": m1, "app/go.sum": m1}, files{"go.work.sum": sum(m+" v1.0.0", 8), "app/go.sum": sum(m+" v1.0.0", 9)},
+			"anomaly (same version, other hash): go example.com/m v1.0.0, app/go.sum\n" +
+				"anomaly (same version, other hash): go example.com/m v1.0.0, go.work.sum\n"},
+		{"the same with two other hashes of the zip and one of the go.mod", files{"go.work": "go 1.26\n\nuse ./app\n", "go.work.sum": m1, "app/go.sum": m1},
+			files{"go.work.sum": m + " v1.0.0 h1:" + digest(8, 32) + "\n" + strings.SplitAfter(sum(m+" v1.0.0", 9), "\n")[1], "app/go.sum": sum(m+" v1.0.0", 9)},
+			"anomaly (same version, other hash): go example.com/m v1.0.0, app/go.sum\n" +
+				"anomaly (same version, other hash): go example.com/m v1.0.0, go.work.sum\n"},
+		{"the same with another hash of the go.mod alone", files{"go.work": "go 1.26\n\nuse ./app\n", "go.work.sum": m1, "app/go.sum": m1},
+			files{"go.work.sum": strings.SplitAfter(m1, "\n")[0] + strings.SplitAfter(sum(m+" v1.0.0", 9), "\n")[1], "app/go.sum": strings.SplitAfter(m1, "\n")[0] + strings.SplitAfter(sum(m+" v1.0.0", 9), "\n")[1]},
+			"anomaly (same version, other hash): go example.com/m v1.0.0, app/go.sum\n"},
+		{"a hash of a vendored module that is gone, and another one of its go.mod", base.with(code), sums(m + " v1.0.0/go.mod h1:" + digest(9, 32) + "\n"),
+			"anomaly (same version, other hash): go example.com/m v1.0.0, go.sum\n" +
+				"anomaly (no hash): go example.com/m v1.0.0, vendor/example.com/m\n"},
+		{"the same in two projects", files{"a/go.sum": m1, "b/go.sum": m1}, files{"a/go.sum": sum(m+" v1.0.0", 9), "b/go.sum": sum(m+" v1.0.0", 9)},
+			"anomaly (same version, other hash): go example.com/m v1.0.0, a/go.sum\n" +
+				"anomaly (same version, other hash): go example.com/m v1.0.0, b/go.sum\n"},
+		{"another hash in both files beside a go.work, of a version that nothing requires", files{"go.work": "go 1.26\n\nuse .\n", "go.sum": m1, "go.work.sum": m1}.with(req()), files{"go.sum": sum(m+" v1.0.0", 9), "go.work.sum": sum(m+" v1.0.0", 9)},
+			"anomaly (same version, other hash): go example.com/m v1.0.0, go.sum\n"},
 		{"a module further down", files{"app/go.mod": gomod()}, files{"app/go.mod": gomod("require " + m + " v1.0.0"), "app/go.sum": m1, "app/x.go": "package app\n\nimport _ \"example.com/m\"\n"},
 			"routine, direct (no code changed): go example.com/m v1.0.0, app/go.mod\n"},
 	} {

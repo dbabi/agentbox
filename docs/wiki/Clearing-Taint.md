@@ -55,7 +55,7 @@ Pick a time when no task and no session of the agent runs. Otherwise the box ref
    It shows the approvals one after the other, and you sign each one.
    It stops at the first one that you don't sign. Those before it have run by then.
 
-At the end, the command names what is still tainted: branches of this agent, its workspace, and the workspaces of other agents.
+At the end, the command names what is still tainted: the workspaces of all agents, and the branches of each agent whose clear ran. It names five at most, and counts the rest.
 
 ```text
 done: ref:claude/website:refs/heads/agent/claude/fix is clean
@@ -65,7 +65,10 @@ still tainted:
 on the box: agentbox taint review codex
 ```
 
-If nothing is left, it ends with the `done:` lines.
+If nothing is left, it ends with the `done:` lines. A `done:` line can also end in other words than `is clean`:
+
+- **`was cleared`.** The clear ran. But the box's list isn't complete, so the command can't say if this branch or workspace is tainted again by now.
+- **`was cleared, and tainted again since: review again`.** The clear ran, and by now the branch or workspace is tainted again.
 
 **You read each file once.** The files that a task pushed are mostly in its workspace too.
 So the page of the workspace only counts the files that are the same as in a branch that you just reviewed, or cleared before:

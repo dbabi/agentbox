@@ -75,7 +75,8 @@ type Server struct {
 	sealing  bool  // close is written; the segment still needs rootd's seal and its successor's open
 	needOpen bool  // the open segment has no open record yet: nothing else may be appended first
 	torn     bool  // a failed append may have left bytes past end
-	unsynced error // an fdatasync of the segment failed: the head may name bytes that never reached the disk
+	unsynced error // read the chain again before the next record: a failed fdatasync may have lost bytes that the head names
+	unacked  bool  // the same, as taint.db lacks the INTENT at its end (checkIntent)
 	diskFull bool
 
 	// seal work Start leaves for rootd, which starts after auditd (Settle): create, no segment yet, so seg 1 waits for
@@ -236,6 +237,11 @@ func (s *Server) openChain() error {
 			s.lastWall, s.lastBoot = sc.Last.TsWall, sc.Last.TsBoot
 		}
 	}
+	if sc.Intent != nil && !sc.Closed {
+		if err := s.checkIntent(sc.Intent); err != nil {
+			return err
+		}
+	}
 	switch {
 	case sc.Closed:
 		s.sealing = true // ready asks rootd for the seal
@@ -279,6 +285,37 @@ func (s *Server) markTorn(tail []byte) error {
 		return nil // writeOpen logs the step since the last close
 	}
 	return s.logClockStep(d) // only now: the first chained record after the torn bytes must be the torn record
+}
+
+// dropCommit empties taint.db-wal after a commit that failed. If only its fsync did, the file has the whole transaction. This process
+// doesn't look at that any more, but the next one would take it for a commit, and its row for that of a confirmed INTENT (#1048).
+func (s *Server) dropCommit() {
+	var busy, frames, done int
+	err := s.db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &done)
+	if err == nil && busy != 0 {
+		err = errors.New("a reader has it")
+	}
+	if err != nil {
+		s.logf("audit: taint.db-wal can still have a commit that failed: %v", err)
+	}
+}
+
+// checkIntent appends unconfirmed{seq} if taint.db lacks in, the chain's last INTENT: the sync, the insert or the commit after
+// its write failed, or auditd ended before them (#1048). So nobody had its ACK, and no RESULT comes for it. rdb, as the caller
+// can hold db's one connection.
+func (s *Server) checkIntent(in *Record) error {
+	var b struct {
+		OpID string `json:"opId"`
+	}
+	json.Unmarshal(in.Body, &b)
+	var n int
+	if err := s.rdb.QueryRow("SELECT count(*) FROM ops WHERE op_id=? AND intent_seq=?", b.OpID, in.Seq).Scan(&n); err != nil || n > 0 {
+		return err
+	}
+	s.logf("audit: INTENT %s (record %d) was never confirmed", b.OpID, in.Seq)
+	body, _ := json.Marshal(unconfirmedBody{in.Seq})
+	_, err := s.append(TypeUnconfirmed, "auditd", uint32(os.Getuid()), 0, body)
+	return err
 }
 
 // repairTail runs after a failed append: whatever reached the file past end is declared torn before the next record.
@@ -365,7 +402,7 @@ func (s *Server) reopen() error {
 		s.f.Close()
 		s.f = nil
 	}
-	s.torn, s.sealing, s.needOpen, s.unsynced, s.reseal = false, false, false, nil, ""
+	s.torn, s.sealing, s.needOpen, s.unsynced, s.unacked, s.reseal = false, false, false, nil, false, ""
 	s.lastWall, s.lastBoot = 0, 0 // as at start: openChain takes them from the last record on disk, after any torn
 	err := s.openChain()
 	if err == nil {
@@ -378,7 +415,7 @@ func (s *Server) reopen() error {
 }
 
 // ready brings the chain to a state that can take a record: the first segment created, the head reread after a failed
-// fdatasync, a pending seal done, a torn tail declared, a full segment rotated.
+// fdatasync or an INTENT without an ACK, a pending seal done, a torn tail declared, a full segment rotated.
 func (s *Server) ready() error {
 	if s.create {
 		if err := s.Seal.Create(1); err != nil {
@@ -390,7 +427,7 @@ func (s *Server) ready() error {
 			return err
 		}
 	}
-	if s.unsynced != nil {
+	if s.unsynced != nil || s.unacked {
 		if err := s.reopen(); err != nil {
 			return err
 		}
@@ -541,7 +578,7 @@ func (s *Server) enterDiskFull(why string) {
 // rootd), the alert waits, and ready writes it before the next record; the journal line above is the fallback.
 func (s *Server) alert(reason string) {
 	s.alerts = append(s.alerts, reason)
-	if (s.unsynced != nil && s.reopen() != nil) || s.f == nil || s.sealing || s.reseal != "" || (s.torn && s.repairTail() != nil) || (s.needOpen && s.writeOpen() != nil) {
+	if ((s.unsynced != nil || s.unacked) && s.reopen() != nil) || s.f == nil || s.sealing || s.reseal != "" || (s.torn && s.repairTail() != nil) || (s.needOpen && s.writeOpen() != nil) {
 		return
 	}
 	if err := s.writeAlerts(); err != nil {
@@ -643,7 +680,7 @@ var (
 	bestEffort = map[string][]string{"DENY": nil, "DENY_FLOOD": nil, "WITNESS": {rootdProducer}, "GATE_MISMATCH": {rootdProducer},
 		"PAD_OVERRUN": {rootdProducer, "agentboxd"}, "QUOTE": {rootdProducer}, "PAUSE_PID_STALE": {rootdProducer},
 		"ALERT": {rootdProducer, "keys"}, "CACHE": {"proxy"}, "LLM": {"keys"}, "PASSKEY": {rootdProducer}, "CONNECT": {"proxy"},
-		"BUS_STRIP": {"agentboxd"}}
+		"BUS_STRIP": {"agentboxd"}, TypeImport: {rootdProducer}}
 	rootdOnly = map[string]bool{"WRITER_ADD": true, "WRITER_DEL": true, "SUBJECT_ADD": true, "op.get": true, "audit.head": true}
 	queryFrom = map[string]bool{rootdProducer: true, "agentboxd": true} // taint.get and taint.subject
 	// reApproverSigner is an approver's signer as rootd records it (#24, #25): <name>:ssh or <name>:pk:<credIdHash>;
@@ -860,11 +897,15 @@ func (s *Server) Handle(p string, uid uint32, pid int32, line []byte) Reply {
 		s.repeats[k] = &repeats{at: s.Boot()}
 	}
 	if after != nil {
-		if err := after(int64(seq)); err != nil {
-			return Reply{Code: CodeUnavailable, Detail: err.Error()}
-		}
+		err = after(int64(seq))
 	}
-	if err := tx.Commit(); err != nil { // synchronous=FULL: durable when Commit returns
+	if err == nil {
+		err = tx.Commit() // synchronous=FULL: durable when Commit returns
+	}
+	if err != nil {
+		tx.Rollback()
+		s.dropCommit()
+		s.unacked = r.Type == "INTENT"
 		s.failed(err)
 		return Reply{Code: CodeUnavailable, Detail: err.Error()}
 	}
@@ -973,6 +1014,10 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 	case "INTENT":
 		if r.OpID == "" || len(r.OpID) > 128 || r.Name == "" {
 			return bad("INTENT needs opId and name")
+		}
+		// a denial's id would send whoever looks it up to a DENY record that isn't there (#575)
+		if ids.Valid(r.OpID) && !ids.Is(ids.Op, r.OpID) && !ids.Is(ids.Pending, r.OpID) && !ids.Is(ids.Snap, r.OpID) {
+			return bad("an INTENT's opId is the id of an op, of its pending row or of its snapshot")
 		}
 		if r.Workspace != "" && r.Name != "workspace.restore" {
 			return bad("only a workspace.restore INTENT names a workspace")

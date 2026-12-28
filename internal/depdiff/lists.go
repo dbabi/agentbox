@@ -69,11 +69,11 @@ type pin struct {
 	at                       string // the lockfile, "" for the list of a dependency tree
 	noZip                    bool   // of go: the module's go.mod has a hash, its files have none
 	unsure                   bool   // a file that can have its hash can't be read
-	used                     bool   // of a replace: a require beside it has it in its own version
+	used                     bool   // of a replace: a require of its file goes by it, in S one whose pin the base doesn't have, so that it has an entry
 }
 
 // ask names a pin that no folder goes with: what the package in the folder by asks for in the lockfile of dir, or the project itself
-// if by is "".
+// if by is "". For a replace of go's by is the name of its file.
 type ask struct{ dir, by, name string }
 
 // Why depcheck's readers refuse a file, as the report says it.
@@ -328,18 +328,23 @@ func (d *diff) goPins(t int) {
 			if source != "" {
 				continue
 			}
-			for _, key := range []string{p.Name + " " + version, p.Name + " "} { // go takes the one for a version first
+			// line is the replace that it goes by. go takes the one for a version first
+			line := ""
+			for _, key := range []string{p.Name + " " + version, p.Name + " "} {
 				if to, ok := replaces[key]; ok {
 					_, source = depcheck.Split(to)
-					version, used[key] = version+" => "+source, true
+					version, line = version+" => "+source, key
 					break
 				}
 			}
-			put(dir, d.goPin(t, dir, f.path, p.Name, version))
+			q := d.goPin(t, dir, f.path, p.Name, version)
+			put(dir, q)
+			was := ofFiles(d.pins[0][id{eco: "go", dir: dir, name: p.Name}])
+			used[line] = used[line] || t == 0 || !slices.ContainsFunc(was, func(x pin) bool { return equal(x, q) })
 		}
 		for _, p := range f.pins {
 			if version, source := depcheck.Split(p.Version); source != "" {
-				a, q := ask{dir: dir, name: p.Name}, d.goPin(t, dir, f.path, p.Name, p.Version)
+				a, q := ask{dir, path.Base(f.path), p.Name}, d.goPin(t, dir, f.path, p.Name, p.Version)
 				q.used = used[p.Name+" "+version]
 				d.swaps[t][a] = append(d.swaps[t][a], q)
 			}

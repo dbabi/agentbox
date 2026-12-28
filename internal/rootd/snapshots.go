@@ -66,6 +66,8 @@ type Btrfs interface {
 	Snapshot(src, dst, q string, readOnly bool) error
 	// Send writes read-only snapshot snap to w as btrfs receive reads it, until ctx ends (#117).
 	Send(ctx context.Context, w io.Writer, snap string) error
+	// Receive makes a read-only subvolume in dir of the stream that send writes, whose error comes first (#117).
+	Receive(dir string, send func(io.Writer) error) error
 	// Delete deletes subvolume subvol, durably once it returns; a missing subvol is an os.ErrNotExist error.
 	Delete(subvol string) error
 	// Exchange swaps two paths in one step (renameat2 RENAME_EXCHANGE). btrfs keeps it over a power cut once it commits, which a

@@ -69,8 +69,8 @@ func (s *server) cleanupAgain() {
 	}
 }
 
-// cleanupRow is one row's clean-up. It holds agentOpMu for this row alone, so an agent.add or agent.remove waits for one call at
-// most. While the quota fence is up it asks nothing: the git service is frozen (#425).
+// cleanupRow is one row's clean-up. It holds agentOpMu for this row alone, so an agent.add or agent.remove waits for one clean-up
+// at most. While the quota fence is up it asks nothing: the git service is frozen (#425).
 func (s *server) cleanupRow(c cleanupRow) error {
 	s.agentOpMu.Lock()
 	defer s.agentOpMu.Unlock()

@@ -166,11 +166,13 @@ func Write(ctx context.Context, w io.Writer, name string, args ...string) error 
 }
 
 // ensureSubvol creates p as a subvolume, or checks that it is one: a plain directory can't become one in place.
-func ensureSubvol(p string) error {
+func ensureSubvol(p string, options ...string) error {
 	var st syscall.Stat_t
 	if err := syscall.Stat(p, &st); errors.Is(err, fs.ErrNotExist) {
-		_, err := run("btrfs", "subvolume", "create", p)
-		return err
+		return PastIfFull(func() error {
+			_, err := run("btrfs", append(append([]string{"subvolume", "create"}, options...), p)...)
+			return err
+		})
 	} else if err != nil {
 		return err
 	}
@@ -206,13 +208,57 @@ func Past(f func() error) error {
 		if eerr := end(); eerr != nil {
 			return errors.Join(err, eerr)
 		}
-		if !errors.Is(err, syscall.EDQUOT) || i == pastTries {
+		if !Full(err) || i == pastTries {
 			return err
 		}
 	}
 }
 
 const pastTries = 30
+
+// PastIfFull runs f, one step, and past the limits (Past) only if one of them stops it. In a full quota btrfs refuses root too any
+// change but the removal of a file or a dir, so without this whoever fills one could hold up what rootd does there (§4.1).
+func PastIfFull(f func() error) error {
+	err := f()
+	if Full(err) {
+		err = Past(f)
+	}
+	return err
+}
+
+// Full reports whether err says that a quota is full: a system call's EDQUOT, or the words of the btrfs command.
+func Full(err error) bool {
+	return errors.Is(err, syscall.EDQUOT) || err != nil && strings.Contains(err.Error(), "Disk quota exceeded")
+}
+
+// DeleteSubvol deletes the subvolume p, also from a full quota.
+func DeleteSubvol(p string) error {
+	return PastIfFull(func() error { _, err := run("btrfs", "subvolume", "delete", p); return err })
+}
+
+// Lifted runs f, which asks a service again for a step that a full 2/0 stopped, with 2/0's limit slack above what 2/0 references. Past is
+// no help to a service: it has no CAP_SYS_RESOURCE. f doesn't run if 2/0 has that room, since then no quota stopped the step. Agents can
+// use the room meanwhile too, 64 MiB at most. If rootd ends before the old limit is back, Refresh moves it once it is above Bound.
+func Lifted(f func()) error {
+	if _, err := run("btrfs", "filesystem", "sync", Agentbox); err != nil { // else the count can be 30 s old
+		return err
+	}
+	rfer, limit, err := ParentUse()
+	if err != nil || limit == 0 || limit >= rfer+slack {
+		return err
+	}
+	if err := limitParent(rfer + slack); err != nil {
+		return err
+	}
+	f()
+	return limitParent(limit)
+}
+
+// limitParent sets 2/0's limit.
+func limitParent(max uint64) error {
+	_, err := run("btrfs", "qgroup", "limit", strconv.FormatUint(max, 10), Parent, Agentbox)
+	return err
+}
 
 var override struct {
 	sync.Mutex
@@ -382,9 +428,7 @@ func Refresh() error {
 		return fmt.Errorf("quota: no qgroup %s", Parent)
 	}
 	if want := ParentLimit(size, free, q.Rfer); !keep(q.MaxRfer, want, Bound(size, free, q.Rfer)) {
-		if _, err := run("btrfs", "qgroup", "limit", strconv.FormatUint(want, 10), Parent, Agentbox); err != nil {
-			return err
-		}
+		return limitParent(want)
 	}
 	return nil
 }
@@ -679,8 +723,9 @@ func parseMode(s string) (string, error) {
 // Run runs a btrfs (or other) command with LC_ALL=C and returns its stdout; the error carries its stderr.
 func Run(name string, args ...string) ([]byte, error) { return run(name, args...) }
 
-// EnsureSubvol creates p as a subvolume, or checks that it is one.
-func EnsureSubvol(p string) error { return ensureSubvol(p) }
+// EnsureSubvol creates p as a subvolume of agent n, or checks that p is a subvolume. A new one is in 1/N, which has to exist, from the start:
+// one below data/ that 2/0 doesn't count would keep the box from starting (Verify), should the power go before an assign is on the disk.
+func EnsureSubvol(p string, n int) error { return ensureSubvol(p, "-i", AgentQgroup(n)) }
 
 // AgentMax is an agent's default 1/N exclusive limit, when agent.add gives no diskBytes: a quarter of the pool. 2/0
 // still caps all agents together. budget.set doesn't move it: the limits budget.set applies are cache.agent_max_bytes

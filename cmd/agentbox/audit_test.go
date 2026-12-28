@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -32,6 +33,60 @@ func segment(prev string, seq uint64, recs ...audit.Record) ([]byte, string, uin
 		b = append(append(b, line...), '\n')
 	}
 	return b, prev, seq
+}
+
+// #1048: `agentbox audit verify` names each INTENT that auditd wrote and never confirmed.
+func TestAuditVerifyUnconfirmed(t *testing.T) {
+	dir := t.TempDir()
+	b, _, _ := segment(audit.ZeroHash, 0, audit.Record{Type: audit.TypeOpen}, audit.Record{Type: "INTENT"},
+		audit.Record{Type: audit.TypeUnconfirmed, Body: json.RawMessage(`{"seq":2}`)})
+	if err := os.WriteFile(filepath.Join(dir, audit.SegName(1)), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := stdout(t, func() error { return cmdAudit([]string{"verify", "--dir", dir}) })
+	if first, _, _ := strings.Cut(string(out), "\n"); err != nil || first != "seg-000001.jsonl: 3 records, INTENT 2 never confirmed" {
+		t.Errorf("%v: %s", err, out)
+	}
+}
+
+// #117: audit verify also checks the logs that an import brought, each on a line of its own before the result. Without --dir they must be
+// there; a copy may lack them, and its reader hears that.
+func TestAuditVerifyPrior(t *testing.T) {
+	older, h, n := segment(audit.ZeroHash, 0, audit.Record{TsWall: 1, BootID: "a", Type: audit.TypeOpen}, audit.Record{TsWall: 2, BootID: "a", Type: "TAINT"})
+	im, _ := json.Marshal(audit.Import{Manifest: strings.Repeat("ab", 32), Release: "0.2.0", At: 1, Signer: "boxadmin:ssh", Agents: []string{"claude#1"},
+		Chains: []audit.Chain{{Seq: n, Hash: h, Segments: 1}}})
+	own, _, _ := segment(audit.ZeroHash, 0, audit.Record{TsWall: 3, BootID: "b", Type: audit.TypeOpen},
+		audit.Record{TsWall: 4, BootID: "b", Type: audit.TypeImport, Producer: "rootd", Body: im})
+	dir := t.TempDir()
+	prior := audit.PriorDir(dir, 1)
+	if err := errors.Join(os.MkdirAll(prior, 0o700), os.WriteFile(filepath.Join(prior, audit.SegName(1)), older, 0o600),
+		os.WriteFile(filepath.Join(dir, audit.SegName(1)), own, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	verify := func() (string, error) {
+		out, err := stdout(t, func() error { return run([]string{"audit", "verify", "--dir", dir}) })
+		return string(out), err
+	}
+	const seg, ok = "seg-000001.jsonl: 2 records\n", "audit verify: OK: 1 segments, 2 records\n"
+	if out, err := verify(); err != nil || out != seg+"prior/1: 1 segments, 2 records: the log of an earlier box, as it was imported\n"+ok {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(prior, audit.SegName(1)), older[:bytes.IndexByte(older, '\n')+1], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := verify(); err == nil || !strings.HasPrefix(err.Error(), "audit verify: FAILED: prior/1: it ends with record 1,") || out != seg {
+		t.Errorf("a log that lost its last record: %v\n%s", err, out)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "prior")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := verify(); err != nil || out != seg+"prior/1: not checked: this copy lacks the log of an earlier box, which has 1 segments and ends with record 2\n"+ok {
+		t.Errorf("a copy without that log: %v\n%s", err, out)
+	}
+	own1, prior1, err := audit.VerifyBox(dir, false)
+	if err := verifyReport(own1, err, prior1...); err == nil || !strings.HasPrefix(err.Error(), "audit verify: FAILED: prior/1: ") {
+		t.Errorf("a box without that log: %v", err)
+	}
 }
 
 // §9 Access: `agentbox audit denial <id>` prints each DENY record with that id, and the DENY_FLOOD of their task or app

@@ -81,9 +81,10 @@ type diff struct {
 	high, routine []depreport.Item
 	said          map[id]bool        // the packages with an item, or with an entry that they are gone
 	moved         map[string]bool    // the directories where a pin of go's changed
-	hashes        map[[2]string]bool // such a directory, and a module with another hash that an item is for
+	hashes        map[[3]string]bool // the workspace or the directory of a go.sum, a module there, and a hash of it that an item is for
+	inVendor      map[[2]string]bool // the directory of a vendor/, and a module there with another hash or none that an item is for
 
-	goes map[[2]string]string // the Go version of each module that was compared with its zip, by the directory and its "path version"
+	goes map[[3]string]string // the Go version of each module that was compared with its zip, by the directory, its "path version" and its hash
 }
 
 // maxImports is what one run reads of each Go file of the project.
@@ -97,7 +98,7 @@ var maxSource int64 = 1 << 30
 func Report(base, snapshot, cache string) (*depreport.Report, error) {
 	d := &diff{l: &wsfs.Limit{Ctx: context.Background(), Entries: wsfs.MaxEntries}, trees: [2]string{base, snapshot}, venvs: depreport.Venvs{},
 		pkgs: map[id]*pkg{}, code: [2]map[id]int{{}, {}}, given: map[id]int{}, goDirs: [2]map[string]bool{{}, {}}, named: map[string]bool{}, goCode: [2]map[id]bool{{}, {}}, locks: map[string]bool{},
-		above: map[string]bool{}, direct: map[id]bool{}, source: maxSource, said: map[id]bool{}, moved: map[string]bool{}, hashes: map[[2]string]bool{}, goes: map[[2]string]string{}}
+		above: map[string]bool{}, direct: map[id]bool{}, source: maxSource, said: map[id]bool{}, moved: map[string]bool{}, hashes: map[[3]string]bool{}, inVendor: map[[2]string]bool{}, goes: map[[3]string]string{}}
 	if cache != "" {
 		d.zips.dir = path.Join(cache, "blobs")
 	}
@@ -126,6 +127,7 @@ func Report(base, snapshot, cache string) (*depreport.Report, error) {
 	if err := d.toolLists(); err != nil {
 		return nil, err
 	}
+	d.otherSums()
 	d.pinsAlone()
 	d.requests()
 	d.replaces()
@@ -330,7 +332,7 @@ func (d *diff) compare(g *pkg, dir string, p pin) (found bool, err error) {
 		return false, err
 	}
 	defer z.Close()
-	d.goes[[2]string{g.dir, module(p)}] = goes
+	d.goes[[3]string{g.dir, module(p), p.hash}] = goes
 	entries, prefix := make(map[string]*zip.File, len(z.File)), strings.Replace(module(p), " ", "@", 1)+"/"
 	for _, f := range z.File {
 		entries[f.Name] = f
