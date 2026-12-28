@@ -364,16 +364,20 @@ check "  ... agent remove $QF moves them to data/archive/agent-$NF" 'ag remove -
   [ ! -e $D/workspaces/$QF ] && [ ! -e $D/agents/$QF ] && qg "$(qid $a/agent/storage)" parents | tr , "\n" | grep -qx 1/$NF'
 check "  ... and agent add $QF again makes it new stores, in its new 1/N alone" 'ag add --name $QF && n=$(f n) && [ $n -gt $NF ] &&
   [ "$(qg "$(qid $D/workspaces/$QF)" parents)" = 1/$n ] && [ "$(stat -c %u $D/workspaces/$QF)" = $((70000 + n)) ]'
-# the agents together can fill 2/0. Btrfs then refuses root too a new dir, a rename and the delete of a subvolume in data/.
-# It frees a deleted subvolume only later, which would make room again: so first wait for that (subvolume sync)
+# the agents together can fill 2/0. Btrfs then refuses root too a new dir, a rename and the delete of a subvolume in data/,
+# and agentbox-git, which no override helps, in git/. It frees a deleted subvolume only later, which would make room again:
+# so first wait for that (subvolume sync)
 QG=qg$X
 nomore() { e=$(mkdir $D/gate-more 2>&1) && { rmdir $D/gate-more; return 1; }; echo "$e" | grep "Disk quota exceeded"; }
-check "agent add $QG, and then 2/0 may hold no more than it does: root can make no dir in data/" 'ag add --name $QG && btrfs subvolume sync $M && sync &&
+check "agent add $QG, which gets a list and a repo dir, and then 2/0 may hold no more than it does: root can make no dir in data/" 'ag add --name $QG &&
+  printf "pypi.org:443\n" >$EG/$QG.list && install -d -o agentbox-git -g agentbox-git -m 0700 $GD/$QG $GD/$QG/app.git && btrfs subvolume sync $M && sync &&
   btrfs filesystem sync $M && btrfs qgroup limit $(qg 2/0 referenced) 2/0 $M && nomore'
 NG=$(f n)
-check "  ... agent remove $QG archives its stores all the same, and agent add $QG makes those of a new agent" 'ag remove --name $QG &&
+check "  ... agent remove $QG archives its stores and its list all the same, and agentbox-git moves its repo dir" 'ag remove --name $QG &&
   [ "$(stat -c "%i %u" $D/archive/agent-$NG/workspace $D/archive/agent-$NG/agent/storage)" = "$(printf "256 $((70000 + NG))\n256 $((70000 + NG))")" ] && [ ! -e $D/cache/$QG ] &&
-  ag add --name $QG && [ "$(stat -c "%i %u" $D/workspaces/$QG)" = "256 $((70000 + $(f n)))" ] && nomore'
+  [ ! -e $EG/$QG.list ] && grep -qx pypi.org:443 $D/archive/agent-$NG/egress/$QG.list && [ ! -e $GD/$QG ] && [ -d "$GD/.retired/$QG#$NG/app.git" ]'
+check "  ... then 2/0 is as full as before, and agent add $QG makes the stores of a new agent" 'nomore && ag add --name $QG &&
+  [ "$(stat -c "%i %u" $D/workspaces/$QG)" = "256 $((70000 + $(f n)))" ] && nomore'
 check "  ... and a quota check gives 2/0 its limit back" '$A quota check && leaves && ag remove --name $QG'
 # #209: quotas lost, then turned back on by reconcile. $QA first gets a workspace snapshot and an undo leftover, made
 # as rootd makes them (in 1/N)

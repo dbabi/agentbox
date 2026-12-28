@@ -225,10 +225,12 @@ func (s *server) archiveLists(a accounts.Agent) error {
 			continue
 		}
 		if err == nil {
-			err = os.MkdirAll(filepath.Join(dir, "egress"), 0o700)
-		}
-		if err == nil {
-			err = gens.WriteAtomic(filepath.Join(dir, "egress", f), b, 0o600)
+			err = s.overQuota(func() error {
+				if err := os.MkdirAll(filepath.Join(dir, "egress"), 0o700); err != nil {
+					return err
+				}
+				return gens.WriteAtomic(filepath.Join(dir, "egress", f), b, 0o600)
+			})
 		}
 		if err == nil {
 			err = os.Remove(p)
@@ -249,7 +251,16 @@ func (s *server) archiveLists(a accounts.Agent) error {
 // gitRetire has agentbox-git move removed agent a's repos and their rows to git/.retired/<name>#<N> (agent.retire).
 func (s *server) gitRetire(a accounts.Agent) error {
 	to := "git/" + git.RetiredName(a.Name, a.N)
-	rep, err := s.gitOK(map[string]any{"call": "agent.retire", "agent": a.Name, "n": a.N}, time.Minute)
+	var rep map[string]any
+	var err error
+	ask := func() {
+		rep, err = s.gitOK(map[string]any{"call": "agent.retire", "agent": a.Name, "n": a.N}, time.Minute)
+	}
+	if ask(); err != nil && s.lifted != nil { // git/ is in 2/0, which the agents together can have filled
+		if err := s.lifted(ask); err != nil {
+			log.Printf("quota: room in 2/0 for agentbox-git: %v", err)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("git/%s was not moved to %s: %v; rootd keeps trying, and so does the next agent add %s, which is refused while it can't", a.Name, to, err, a.Name)
 	}

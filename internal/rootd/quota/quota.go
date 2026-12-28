@@ -233,6 +233,30 @@ func DeleteSubvol(p string) error {
 	return PastIfFull(func() error { _, err := run("btrfs", "subvolume", "delete", p); return err })
 }
 
+// Lifted runs f, which asks a service again for a step that a full 2/0 stopped, with 2/0's limit slack above what 2/0 references. Past is
+// no help to a service: it has no CAP_SYS_RESOURCE. f doesn't run if 2/0 has that room, since then no quota stopped the step. Agents can
+// use the room meanwhile too, 64 MiB at most. If rootd ends before the old limit is back, Refresh moves it once it is above Bound.
+func Lifted(f func()) error {
+	if _, err := run("btrfs", "filesystem", "sync", Agentbox); err != nil { // else the count can be 30 s old
+		return err
+	}
+	rfer, limit, err := ParentUse()
+	if err != nil || limit == 0 || limit >= rfer+slack {
+		return err
+	}
+	if err := limitParent(rfer + slack); err != nil {
+		return err
+	}
+	f()
+	return limitParent(limit)
+}
+
+// limitParent sets 2/0's limit.
+func limitParent(max uint64) error {
+	_, err := run("btrfs", "qgroup", "limit", strconv.FormatUint(max, 10), Parent, Agentbox)
+	return err
+}
+
 var override struct {
 	sync.Mutex
 	path string
@@ -401,9 +425,7 @@ func Refresh() error {
 		return fmt.Errorf("quota: no qgroup %s", Parent)
 	}
 	if want := ParentLimit(size, free, q.Rfer); !keep(q.MaxRfer, want, Bound(size, free, q.Rfer)) {
-		if _, err := run("btrfs", "qgroup", "limit", strconv.FormatUint(want, 10), Parent, Agentbox); err != nil {
-			return err
-		}
+		return limitParent(want)
 	}
 	return nil
 }
