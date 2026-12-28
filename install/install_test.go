@@ -45,7 +45,7 @@ func stage(t *testing.T, stubs map[string]string) (c *exec.Cmd, box, trace strin
 	for name, body := range map[string]string{"install.sh": s, "bin/linux-arm64/agentbox": "#!/bin/sh\n[ \"$1\" = version ] && echo 1.0.0 || echo \"agentbox $*\" >> \"$TRACE\"\n",
 		"systemd/agentbox-x.service": "[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n",
 		"sysusers.d/agentbox.conf":   "u agentbox-x -\n", "tmpfiles.d/agentbox.conf": "d /run/agentbox-x 0711 root root -\n", "tmpfiles.d/agentbox-disk.conf": "w /x - - - - 1\n",
-		"gen/cedar.schema": "namespace Agentbox {}\n", "seccomp/seccomp-task.json": "{}\n", "git-hooks/pre-receive": "#!/bin/sh\n",
+		"gen/cedar.schema": "namespace Agentbox {}\n", "seccomp/seccomp-task.json": "{}\n", "git-hooks/pre-receive": "#!/bin/sh\n", "kernel/modprobe": "#!/bin/sh\n",
 		"image/linux-arm64/task.oci.tar": "oci\n", "image/task/Containerfile": "FROM x\n", "SHA256SUMS": "x  image/linux-arm64/task.oci.tar\n", "apt/apt.conf": "//\n",
 		"apt/preferences": "#\n", "apt/sources.list.arm64": "#\n", "apt/sources.list.amd64": "#\n", "apt/trusted.gpg.d/a.gpg": "k\n"} {
 		os.MkdirAll(filepath.Dir(filepath.Join(rel, name)), 0o755)
@@ -123,9 +123,66 @@ func TestSyncBeforeRename(t *testing.T) {
 	if _, err := os.Stat(r + "1.0.0/SHA256SUMS"); err != nil {
 		t.Error(err)
 	}
+	for _, f := range []string{"git-hooks/pre-receive", "kernel/modprobe"} { // git and the kernel run them by their path
+		if fi, err := os.Stat(r + "1.0.0/" + f); err != nil {
+			t.Error(err)
+		} else if fi.Mode().Perm() != 0o755 {
+			t.Errorf("%s: mode %v, want 0755", f, fi.Mode())
+		}
+	}
 	for _, u := range []string{"user/podman-auto-update.timer", "user/podman-auto-update.service", "system/debug-shell.service"} { // and #126
 		if l, err := os.Readlink(filepath.Join(box, "etc/systemd", u)); err != nil || l != "/dev/null" {
 			t.Errorf("%s: %q %v, want masked", u, l, err)
+		}
+	}
+}
+
+// TestModprobe: the script that the kernel runs in modprobe's place moves into the cgroup of agentbox-modprobe.service and
+// runs modprobe with the arguments it got, with no file open, as the kernel starts it. Without the unit it runs modprobe
+// too, and says nothing (#995).
+func TestModprobe(t *testing.T) {
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("dash not installed")
+	}
+	src, err := os.ReadFile("../kernel/modprobe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit, err := os.ReadFile("../systemd/agentbox-modprobe.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []string{"Slice=-.slice\n", " kernel.modprobe=/var/lib/agentbox/current/kernel/modprobe "} { // where the script and its cgroup are
+		if !strings.Contains(string(unit), l) {
+			t.Errorf("the unit lacks %q", l)
+		}
+	}
+	const cgroup, modprobe = "/sys/fs/cgroup/agentbox-modprobe.service/", "exec /sbin/modprobe "
+	if strings.Count(string(src), cgroup) != 1 || strings.Count(string(src), modprobe) != 1 {
+		t.Fatalf("kernel/modprobe: want %q and %q once each, or the run below uses the real ones", cgroup, modprobe)
+	}
+	d := t.TempDir()
+	script, procs := filepath.Join(d, "script"), filepath.Join(d, "unit", "cgroup.procs")
+	os.WriteFile(script, []byte(strings.NewReplacer(cgroup, d+"/unit/", modprobe, "exec "+d+"/modprobe ").Replace(string(src))), 0o755)
+	os.WriteFile(filepath.Join(d, "modprobe"), []byte("#!/bin/sh\nprintf '<%s>' \"$@\" > '"+d+"/ran'\n"), 0o755)
+	for _, running := range []bool{false, true} {
+		if running {
+			os.Mkdir(filepath.Dir(procs), 0o755)
+		}
+		for _, files := range []string{"", " <&- >&- 2>&-"} {
+			os.Remove(filepath.Join(d, "ran"))
+			os.Remove(procs)
+			out, err := exec.Command(dash, "-c", `exec "$0" "$@"`+files, script, "-q", "--", "net-pf-2-proto-200 x").CombinedOutput()
+			if err != nil || len(out) > 0 {
+				t.Errorf("unit running %v, files %q: %v %q", running, files, err, out)
+			}
+			if b, _ := os.ReadFile(filepath.Join(d, "ran")); string(b) != "<-q><--><net-pf-2-proto-200 x>" {
+				t.Errorf("unit running %v, files %q: modprobe got %q", running, files, b)
+			}
+			if b, _ := os.ReadFile(procs); running && string(b) != "0\n" {
+				t.Errorf("files %q: wrote %q to cgroup.procs", files, b)
+			}
 		}
 	}
 }

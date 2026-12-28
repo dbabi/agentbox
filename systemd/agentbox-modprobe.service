@@ -1,0 +1,24 @@
+# Limits the modprobes that the kernel starts for a process (ARCHITECTURE.md §4.2, #995). It starts them as root, in no
+# slice, so a task that caused many of them would take the CPU from the rest of the box. The task seccomp profile refuses
+# the calls that are known to start modprobe. This unit is for the ones that are not known, and for processes with no
+# profile: kernel/modprobe moves each modprobe into this unit's cgroup. The unit stands beside system.slice and
+# user.slice, and all modprobes together have a tenth of the CPU weight of either.
+# Not in /etc/sysctl.d: dracut copies that into the initrd, which doesn't have the script. No Requires= on the firewall and
+# reconcile: this unit needs neither, and each repair of the firewall would stop it for a moment.
+[Unit]
+Description=agentbox limit on the modprobes that the kernel starts
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/sysctl -qw kernel.modprobe=/var/lib/agentbox/current/kernel/modprobe
+# a shutdown unmounts /var/lib/agentbox after this, and the kernel may still need a module
+ExecStop=/usr/sbin/sysctl -qw kernel.modprobe=/sbin/modprobe
+Slice=-.slice
+CPUWeight=10
+MemoryMax=256M
+# past that limit one modprobe ends, not the unit
+OOMPolicy=continue
+
+[Install]
+WantedBy=multi-user.target

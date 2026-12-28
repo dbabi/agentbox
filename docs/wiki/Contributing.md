@@ -159,6 +159,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `install/install.sh` | The release installer. Firstboot runs it with `--from-firstboot`. |
 | `systemd/` | The units in the release: health and reconcile, accounts, the firewall, and auditd, rootd and agentboxd with their sockets. The proxy, the keys broker and the git service, with their sockets. The phone's approval page, and the relay for the phone's ntfy requests. The local LLM's two instances with their proxies, and the model fetch. The nightly maintenance timer. The agent stand-in the gates use. |
 | `git-hooks/` | The pre-receive hook of the box's local git repos. It runs `agentbox git-hook pre-receive`. |
+| `kernel/` | The script that the kernel runs in place of `modprobe`. It moves into the cgroup of `agentbox-modprobe.service` first. |
 | `keys/` | `release-minisign.pub`, the public half of the release signing key. |
 | `hack/` | Build and test tools. See the `hack/` table below. |
 | `docs/wiki/` | These wiki pages. The `wiki` workflow copies them to the GitHub wiki. |
