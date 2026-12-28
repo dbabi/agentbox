@@ -1376,6 +1376,7 @@ These three passed on 2026-12-28 at `93e391d` (`gates` run 52255541196), each on
 
 - On amd64, as above: 130 PASS, 0 FAIL (`gates` run 52168794318). `m6-asks`, `m6-floor`, `m6-pending`, `m7-workspace` and `m8-clear`, whose scripts changed with it, passed in the same run.
 - On arm64, in the Mac's VM: 0 FAIL, in two runs on one box. The first one had 70 PASS up to the end of `inbox`. It stopped in `limits`, because a stand-in server of an earlier run still held its port on the Mac. The second one had 72 PASS for `limits` and the five stages after it. It ran one commit later: the setup can now make the agents again that the first run had removed.
+- Some of its checks are stricter since then, and there is one more. On 2026-12-28 at `816c6e4`, on amd64 as above: 131 PASS, 0 FAIL (run 52336132638), and `m6-asks` and `m6-floor` passed in the same run.
 
 Five gates of older milestones check other parts on a box:
 
