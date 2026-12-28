@@ -1,7 +1,6 @@
 package rootd
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -375,7 +374,7 @@ func TestSnapshotRowAfterSubvolume(t *testing.T) {
 
 	w := log.Writer()
 	t.Cleanup(func() { log.SetOutput(w) })
-	var logs bytes.Buffer
+	var logs logBuf
 	log.SetOutput(&logs)
 	if _, err := r.db.Exec(`CREATE TRIGGER keep BEFORE DELETE ON workspace_snapshots BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`); err != nil {
 		t.Fatal(err)

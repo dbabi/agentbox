@@ -5799,7 +5799,6 @@
       "resolution": "owned",
       "codes": [
         "INVALID_ARGS",
-        "UNKNOWN_OP",
         "TASK_ENDED",
         "NOT_FOUND_OR_NOT_OWNED",
         "DENIED_POLICY",
@@ -5818,7 +5817,6 @@
       "rollback": "n/a",
       "codes": [
         "INVALID_ARGS",
-        "UNKNOWN_OP",
         "TASK_ENDED",
         "DENIED_POLICY",
         "POLICY_ERROR",
@@ -5894,7 +5892,6 @@
       ],
       "codes": [
         "INVALID_ARGS",
-        "UNKNOWN_OP",
         "TASK_ENDED",
         "NOT_FOUND_OR_NOT_OWNED",
         "DENIED_POLICY",
@@ -5917,7 +5914,6 @@
       "resolution": "shared",
       "codes": [
         "INVALID_ARGS",
-        "UNKNOWN_OP",
         "TASK_ENDED",
         "NOT_FOUND_OR_NOT_OWNED",
         "DENIED_POLICY",
@@ -5965,7 +5961,6 @@
       "resolution": "shared",
       "codes": [
         "INVALID_ARGS",
-        "UNKNOWN_OP",
         "TASK_ENDED",
         "NOT_FOUND_OR_NOT_OWNED",
         "DENIED_POLICY",
@@ -6021,7 +6016,6 @@
       "resolution": "shared",
       "codes": [
         "INVALID_ARGS",
-        "UNKNOWN_OP",
         "TASK_ENDED",
         "NOT_FOUND_OR_NOT_OWNED",
         "DENIED_POLICY",
@@ -6597,7 +6591,6 @@
       "resolution": "owned",
       "codes": [
         "INVALID_ARGS",
-        "UNKNOWN_OP",
         "TASK_ENDED",
         "NOT_FOUND_OR_NOT_OWNED",
         "DENIED_POLICY",
@@ -6659,7 +6652,6 @@
       ],
       "codes": [
         "INVALID_ARGS",
-        "UNKNOWN_OP",
         "TASK_ENDED",
         "NOT_FOUND_OR_NOT_OWNED",
         "DENIED_POLICY",
@@ -6760,7 +6752,6 @@
       ],
       "codes": [
         "INVALID_ARGS",
-        "UNKNOWN_OP",
         "TASK_ENDED",
         "DENIED_POLICY",
         "POLICY_ERROR",

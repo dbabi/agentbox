@@ -333,6 +333,21 @@ func TestInUse(t *testing.T) {
 	}
 }
 
+// A write after Close says so. One that fails before that says something else.
+func TestWriteAfterClose(t *testing.T) {
+	d := open(t)
+	none := func(*sql.Tx) error { return nil }
+	gone, stop := context.WithCancel(context.Background())
+	stop()
+	if err := d.Write(gone, none); err == nil || errors.Is(err, ErrClosed) {
+		t.Errorf("a write whose time is over: %v", err)
+	}
+	d.Close()
+	if err := d.Write(context.Background(), none); !errors.Is(err, ErrClosed) {
+		t.Errorf("a write after Close: %v", err)
+	}
+}
+
 // #958: a call that another connection keeps from the database says that with ErrBusy: an empty log while one reads, and any
 // change while one writes. Once that has ended each works, and a Vacuum gives back the free pages.
 func TestBusy(t *testing.T) {
