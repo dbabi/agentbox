@@ -99,7 +99,7 @@ func (s *Server) factCall(call, agent string, n int, r factReq, gone func() bool
 		if !agentRe.MatchString(agent) || n < 1 || n > accounts.MaxN || call == "memory.bound" && r.Epoch < 1 || r.After != "" && !ids.Is(ids.Fact, r.After) {
 			return badCall
 		}
-		rep, err := s.notes(call, accounts.WorkspaceSubject(agent, accounts.UIDBase+n), r)
+		rep, err := s.notes(call, accounts.WorkspaceSubject(agent, accounts.UIDBase+n), r, now)
 		if err != nil {
 			return factRefusal(call, "", err)
 		}
@@ -148,9 +148,9 @@ func (s *Server) listFacts(agent string, r factReq, now time.Time) (map[string]a
 // notes is memory.bound, the notes of one epoch of workspace and how many facts of an import are bound to it beside them (#117),
 // and memory.digest, how many notes are new since a fact and the newest of them (#963). Neither is an operation of the agent, so
 // neither ends an epoch's notes: rootd has asked auditd by itself.
-func (s *Server) notes(call, workspace string, r factReq) (map[string]any, error) {
+func (s *Server) notes(call, workspace string, r factReq, now time.Time) (map[string]any, error) {
 	if call == "memory.bound" {
-		all, imports, err := s.memory.Notes(workspace, r.Epoch)
+		all, imports, err := s.memory.Notes(workspace, r.Epoch, now)
 		rep := map[string]any{"ok": true, "facts": all}
 		if imports > 0 {
 			rep["imported"] = imports

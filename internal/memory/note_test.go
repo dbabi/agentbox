@@ -47,13 +47,13 @@ func byImport(t *testing.T, s *Store, f Fact) {
 
 // #963 (B-G6.1): the notes of an epoch are the facts that count for it, active or forgotten, also once they have expired. The
 // newest comes first, whatever its times say. Those of an older epoch, of another workspace, in quarantine or without a
-// binding aren't among them, nor are those that came with an import: of these the active ones are counted.
+// binding aren't among them, nor are those that came with an import: of these the active ones that haven't expired are counted.
 func TestNotes(t *testing.T) {
 	s := open(t)
-	if got, imports, err := s.Notes(ws, 7); err != nil || len(got) != 0 || imports != 0 {
+	if got, imports, err := s.Notes(ws, 7, t0); err != nil || len(got) != 0 || imports != 0 {
 		t.Errorf("an empty file: %+v, %d, %v", got, imports, err)
 	}
-	for _, set := range [][]func(*Fact){{bound(7)}, {bound(7), forgotten}, {bound(7), quarantined}, {bound(6)}, {bound(7), elsewhereBound}, {}, {bound(7)}} {
+	for _, set := range [][]func(*Fact){{bound(7)}, {bound(7), forgotten}, {bound(7), quarantined}, {bound(6)}, {bound(7), elsewhereBound}, {}, {bound(7), until(t0)}, {bound(7), until(t0.Add(time.Millisecond))}} {
 		byImport(t, s, put(t, s, a(append(set, says("of an import", "b"))...)))
 	}
 	put(t, s, a(says("older epoch", "b"), bound(6)))
@@ -63,7 +63,7 @@ func TestNotes(t *testing.T) {
 	put(t, s, a(says("ended", "b"), bound(7), quarantined))
 	put(t, s, a(says("no binding", "b")))
 	third := put(t, s, a(says("", ""), bound(7), until(t0)))
-	got, imports, err := s.Notes(ws, 7)
+	got, imports, err := s.Notes(ws, 7, t0)
 	if want := notesOf(third, second, first); err != nil || !slices.Equal(got, want) || imports != 2 {
 		t.Errorf("%+v, %d of an import, %v\nwant %+v and 2", got, imports, err, want)
 	}
@@ -167,7 +167,7 @@ func TestCountsEnd(t *testing.T) {
 	if err := exec(t, s, `UPDATE facts SET state = 'active', meta = '{"imported":true}'`); err != nil {
 		t.Fatal(err)
 	}
-	if all, imports, err := s.Notes(ws, 1); err != nil || len(all) != 0 || imports != maxCount {
+	if all, imports, err := s.Notes(ws, 1, t0); err != nil || len(all) != 0 || imports != maxCount {
 		t.Errorf("%d facts came with an import: %d, and %d notes, %v", more, imports, len(all), err)
 	}
 }

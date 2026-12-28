@@ -163,19 +163,20 @@ const maxCount = 20_000
 
 const (
 	epochNotes   = `SELECT 0, id, title, body, state, created_at FROM facts WHERE ` + ofEpoch + ` ORDER BY n DESC`
-	epochImports = `SELECT min(count(*), :most) FROM facts WHERE ws_subject = :ws AND ws_epoch = :epoch AND state = 'active' AND ` + imported
+	epochImports = `SELECT min(count(*), :most) FROM facts WHERE ws_subject = :ws AND ws_epoch = :epoch AND state = 'active' AND (expires_at IS NULL OR expires_at > :now_ms)
+		AND ` + imported
 )
 
-// Notes are the facts that count for epoch of workspace (Used), the newest first. imports is how many active ones are bound to it
-// beside them, because they came with an import (Import).
-func (s *Store) Notes(workspace string, epoch int64) (all []Note, imports int64, err error) {
+// Notes are the facts that count for epoch of workspace (Used), the newest first. imports is how many are bound to it beside them
+// because they came with an import (Import): those that wait for a person once the epoch ends, so active ones whose time isn't over at now.
+func (s *Store) Notes(workspace string, epoch int64, now time.Time) (all []Note, imports int64, err error) {
 	db, done, err := s.use()
 	if err != nil {
 		return nil, 0, err
 	}
 	defer done()
 	ws, at := sql.Named("ws", workspace), sql.Named("epoch", epoch)
-	if err := db.Read().QueryRow(epochImports, ws, at, sql.Named("most", maxCount)).Scan(&imports); err != nil {
+	if err := db.Read().QueryRow(epochImports, ws, at, sql.Named("now_ms", now.UnixMilli()), sql.Named("most", maxCount)).Scan(&imports); err != nil {
 		return nil, 0, err
 	}
 	_, all, err = noted(db, epochNotes, ws, at)

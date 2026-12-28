@@ -463,11 +463,9 @@ func TestMemoryBoundTexts(t *testing.T) {
 		}
 		return string(encodeLine(refuse("gate_unavailable", ops.MemoryRefusals["gate_unavailable"])))
 	})
-	s := unwrap(seen(t, "agentbox memory review --bound --text"))
-	for _, f := range notes[:2] {
-		if !strings.Contains(s, "\n"+f.ID+" can't be shown: memory review: refused: gate_unavailable: "+ops.MemoryRefusals["gate_unavailable"]+"\n") {
-			t.Errorf("without agentboxd, the note %s:\n%s", f.ID, s)
-		}
+	if s := unwrap(seen(t, "agentbox memory review --bound --text")); !strings.Contains(s, "\n"+notes[1].ID+" can't be shown: memory review: refused: gate_unavailable: "+ops.MemoryRefusals["gate_unavailable"]+"\n"+
+		notes[0].ID+" can't be shown: not asked for: the ones before it took too long\n") || !strings.HasSuffix(s, "(exit 1)\n\n") {
+		t.Errorf("without agentboxd:\n%s", s)
 	}
 	if asked := got(); len(asked) != 2 {
 		t.Errorf("rootd got %q", asked)

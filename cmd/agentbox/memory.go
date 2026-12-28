@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -242,9 +243,8 @@ func memoryBound(agent string, text bool) error {
 			has = true
 			shows := n.String()
 			if text {
-				began := time.Now()
-				var f fact
-				if lost < lostWait { // else err is still that of the last question
+				f, err, began := fact{}, errors.New("not asked for: the ones before it took too long"), time.Now()
+				if lost < lostWait {
 					f, err = memoryFact(n.ID)
 				}
 				if err == nil {
