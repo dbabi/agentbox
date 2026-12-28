@@ -229,7 +229,8 @@ type task struct {
 // task.result{task} answers what the task's row keeps of its end, what it said on the bus and which tasks it sent;
 // cache.purge{agent} goes to Purge; policy.reload, after a policy.set, loads custom.cedar again and answers the new set's
 // policyDigest, or its error with the old set kept; decide answers what is known of this box's speed (Speed); memory.list,
-// memory.get, memory.counts, memory.release, memory.reject and memory.purge are what a person does with facts (review.go).
+// memory.get, memory.counts, memory.release, memory.reject and memory.purge are what a person does with facts, and memory.bound
+// and memory.digest what one sees of the notes of a tainted workspace (review.go).
 func (s *Server) Control(line []byte) map[string]any {
 	return s.control(line, func() bool { return false })
 }
@@ -340,11 +341,11 @@ func (s *Server) control(line []byte, gone func() bool) map[string]any {
 		}
 		v := s.Speed()
 		return map[string]any{"ok": true, "known": v.Known, "slow": v.Slow, "tookMs": v.Took.Milliseconds()}
-	case "memory.list", "memory.get", "memory.counts", "memory.release", "memory.reject", "memory.purge":
+	case "memory.list", "memory.get", "memory.counts", "memory.bound", "memory.digest", "memory.release", "memory.reject", "memory.purge":
 		if s.memory == nil {
 			break
 		}
-		return s.factCall(r.Call, r.Agent, r.factReq, gone)
+		return s.factCall(r.Call, r.Agent, r.N, r.factReq, gone)
 	case "list":
 		s.mu.Lock()
 		defer s.mu.Unlock()

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"agentbox/internal/memory"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
+	"agentbox/internal/rootd/accounts"
 )
 
 // What a person does with the facts of shared memory (ARCHITECTURE.md §8, #958). rootd asks for it on svc-gate.sock: it has the
@@ -32,6 +34,7 @@ var (
 type factReq struct {
 	FactID, BodyHash, ApprovedBy, After string
 	All                                 bool
+	Epoch                               int64
 }
 
 // factRow is a fact in a list, and factPage is one alone. The scope has no agent's number, and the author has.
@@ -67,8 +70,8 @@ var signerRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}:ssh$`)
 
 var badCall = map[string]any{"ok": false, "error": "bad request"}
 
-// factCall answers each of rootd's calls about facts.
-func (s *Server) factCall(call, agent string, r factReq, gone func() bool) map[string]any {
+// factCall answers each of rootd's calls about facts. n is agent's number, which only the calls about its workspace need.
+func (s *Server) factCall(call, agent string, n int, r factReq, gone func() bool) map[string]any {
 	switch now := time.Now(); call {
 	case "memory.list":
 		if agent != "" && !agentRe.MatchString(agent) || r.After != "" && !ids.Is(ids.Fact, r.After) {
@@ -88,6 +91,15 @@ func (s *Server) factCall(call, agent string, r factReq, gone func() bool) map[s
 			return factRefusal(call, "", err)
 		}
 		return map[string]any{"ok": true, "authors": authors}
+	case "memory.bound", "memory.digest":
+		if !agentRe.MatchString(agent) || n < 1 || n > accounts.MaxN || call == "memory.bound" && r.Epoch < 1 || r.After != "" && !ids.Is(ids.Fact, r.After) {
+			return badCall
+		}
+		rep, err := s.notes(call, accounts.WorkspaceSubject(agent, accounts.UIDBase+n), r)
+		if err != nil {
+			return factRefusal(call, "", err)
+		}
+		return rep
 	default:
 		return s.oneFact(call, r, now, gone)
 	}
@@ -127,6 +139,25 @@ func (s *Server) listFacts(agent string, r factReq, now time.Time) (map[string]a
 		rep["ended"] = ended
 	}
 	return rep, errors.Join(err, bad)
+}
+
+// notes is memory.bound, the notes of one epoch of workspace, and memory.digest, how many are new since a fact and the newest of
+// them (#963). Neither is an operation of the agent, so neither ends an epoch's notes: rootd has asked auditd by itself.
+func (s *Server) notes(call, workspace string, r factReq) (map[string]any, error) {
+	if call == "memory.bound" {
+		all, err := s.memory.Notes(workspace, r.Epoch)
+		return map[string]any{"ok": true, "facts": all}, err
+	}
+	n, newest, err := s.memory.NewNotes(workspace, r.After)
+	facts := []map[string]any{}
+	for _, f := range newest {
+		facts = append(facts, map[string]any{"hash": f.BodySHA256[:8], "len": f.BodyLen})
+	}
+	rep := map[string]any{"ok": true, "count": n, "facts": facts}
+	if len(newest) > 0 {
+		rep["last"] = newest[0].ID
+	}
+	return rep, err
 }
 
 // oneFact answers a call about one fact. It waits until nothing else changes facts, and memory.get does too: when a call of
@@ -218,7 +249,7 @@ func factRefusal(call, id string, err error) map[string]any {
 		word, detail = "purge_incomplete", begun.Why
 	case errors.As(err, &no):
 		word = no.word
-	case errors.Is(err, memory.ErrNoUse), call == "memory.list", call == "memory.get", call == "memory.counts":
+	case errors.Is(err, memory.ErrNoUse), slices.Contains([]string{"memory.list", "memory.get", "memory.counts", "memory.bound", "memory.digest"}, call):
 		word = "gate_unavailable"
 	}
 	log.Printf("%s %s: %s: %v", call, id, word, err)

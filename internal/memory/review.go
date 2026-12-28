@@ -52,8 +52,10 @@ func (f Fact) Shown(now time.Time) string {
 }
 
 // BodyHash is the SHA-256 of f's body, by which a person's decision names what they saw.
-func (f Fact) BodyHash() string {
-	h := sha256.Sum256([]byte(f.Body))
+func (f Fact) BodyHash() string { return hashOf(f.Body) }
+
+func hashOf(text string) string {
+	h := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(h[:])
 }
 
@@ -135,6 +137,68 @@ func get(q bus.Row, id string) (Fact, error) {
 	return Fact{}, ErrNoFact
 }
 
+// Note is a fact with a binding as a person's page or phone has it (#963): the hashes and the lengths of its title and its body,
+// and no word of them, because a task wrote those.
+type Note struct {
+	ID          string `json:"id"`
+	BodySHA256  string `json:"bodySha256"`
+	BodyLen     int    `json:"bodyLen"`
+	TitleSHA256 string `json:"titleSha256"`
+	TitleLen    int    `json:"titleLen"`
+	State       string `json:"state"`
+	CreatedAt   int64  `json:"createdAt"`
+}
+
+const epochNotes = `SELECT 0, id, title, body, state, created_at FROM facts WHERE ` + ofEpoch + ` ORDER BY n DESC`
+
+// Notes are the facts that count for epoch of workspace (Used), the newest first.
+func (s *Store) Notes(workspace string, epoch int64) ([]Note, error) {
+	_, all, err := s.noted(epochNotes, sql.Named("ws", workspace), sql.Named("epoch", epoch))
+	return all, err
+}
+
+// maxCount is the highest number of facts that an answer to rootd gives, and the most that memory.agent_max_rows can be.
+const maxCount = 20_000
+
+// since is the condition of a fact with a binding to a workspace that was stored after the fact :after. If that one is gone, the
+// times in the ids say it, to the millisecond: an id is made as its fact is stored, and created_at is from before that.
+const since = `ws_subject = :ws AND ws_epoch IS NOT NULL AND CASE WHEN EXISTS(SELECT 1 FROM facts WHERE id = :after)
+	THEN n > (SELECT n FROM facts WHERE id = :after) ELSE substr(id, 1, 15) >= substr(:after, 1, 15) END`
+
+const newNotes = `SELECT (SELECT min(count(*), :most) FROM facts WHERE ` + since + `), id, title, body, state, created_at FROM facts
+	WHERE n IN (SELECT n FROM facts WHERE ` + since + ` ORDER BY n DESC LIMIT 20) ORDER BY n DESC`
+
+// NewNotes counts the notes of workspace that were stored after the fact after, or all if that is empty: in every state and of
+// every epoch, but without those that a person has released. newest are the last 20 of them, the newest first.
+func (s *Store) NewNotes(workspace, after string) (n int64, newest []Note, err error) {
+	return s.noted(newNotes, sql.Named("ws", workspace), sql.Named("after", after), sql.Named("most", maxCount))
+}
+
+// noted are the rows of query: a number that all have, and what a Note is made of.
+func (s *Store) noted(query string, args ...any) (n int64, all []Note, err error) {
+	db, done, err := s.use()
+	if err != nil {
+		return 0, nil, err
+	}
+	defer done()
+	rows, err := db.Read().Query(query, args...)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer rows.Close()
+	all = []Note{} // JSON has [] for none
+	for rows.Next() {
+		var x Note
+		var title, body string
+		if err := rows.Scan(&n, &x.ID, &title, &body, &x.State, &x.CreatedAt); err != nil {
+			return 0, nil, err
+		}
+		x.BodySHA256, x.BodyLen, x.TitleSHA256, x.TitleLen = hashOf(body), len(body), hashOf(title), len(title)
+		all = append(all, x)
+	}
+	return n, all, rows.Err()
+}
+
 // Count is what one author, <name>#<N>, has in the file. Rows and Bytes are what its limits count, so those of its own tasks
 // (Limits).
 type Count struct {
@@ -151,8 +215,8 @@ func (s *Store) Counts(now time.Time) (map[string]Count, error) {
 	}
 	defer done()
 	const own = `(author = first || substr(author, instr(author, '#')))` // no other agent's task sent the work
-	rows, err := db.Read().Query(`SELECT author, sum(`+waits+`), sum(`+own+`), sum(`+own+` * (octet_length(title) + octet_length(body)))
-		FROM facts GROUP BY author`, sql.Named("now_ms", now.UnixMilli()))
+	rows, err := db.Read().Query(`SELECT author, min(sum(`+waits+`), :most), sum(`+own+`), sum(`+own+` * (octet_length(title) + octet_length(body)))
+		FROM facts GROUP BY author`, sql.Named("now_ms", now.UnixMilli()), sql.Named("most", maxCount))
 	if err != nil {
 		return nil, err
 	}

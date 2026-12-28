@@ -352,10 +352,29 @@ func TestPutBesideReads(t *testing.T) {
 }
 
 // #34: a read, a count and a search for one id each go through an index, so none takes longer for the facts of others. A start
-// after a crash has one too: it asks for each op that was cut short. So do the count of an epoch's facts and its end (#961).
+// after a crash has one too: it asks for each op that was cut short. So do the count of an epoch's facts and its end (#961), and
+// the notes of an epoch and the new ones (#963).
 func TestPlans(t *testing.T) {
 	s := open(t)
 	r := Reader{Now: clock(t0)}
+	plan := func(query string) (steps []string) {
+		t.Helper()
+		rows, err := s.db.Read().Query(`EXPLAIN QUERY PLAN `+query, r.args(sql.Named("scope", own), sql.Named("op", "op_1"), sql.Named("epoch", 1),
+			sql.Named("after", ""), sql.Named("most", 1))...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, parent, x int
+			var detail string
+			if err := rows.Scan(&id, &parent, &x, &detail); err != nil {
+				t.Fatal(err)
+			}
+			steps = append(steps, detail)
+		}
+		return steps
+	}
 	for _, c := range []struct{ name, query, index string }{
 		{"a read", `SELECT n FROM facts WHERE scope = :scope AND ` + readable + ` ORDER BY n`, "facts_scope (scope=? AND state=?)"},
 		{"a count", `SELECT count(*) FROM facts WHERE author = :scope AND first = :scope`, "facts_author (author=? AND first=?)"},
@@ -363,24 +382,21 @@ func TestPlans(t *testing.T) {
 		{"a start", `SELECT n FROM facts WHERE ` + ofOp, "facts_op (<expr>=?)"},
 		{"a count of an epoch's facts", `SELECT count(*) FROM facts WHERE ` + ofEpoch, "facts_ws (ws_subject=? AND ws_epoch=?)"},
 		{"the end of an epoch", `SELECT n FROM facts WHERE ` + over, "facts_ws (ws_subject=? AND ws_epoch<?)"},
+		{"the notes of an epoch", epochNotes, "facts_ws (ws_subject=? AND ws_epoch=?)"},
 	} {
-		rows, err := s.db.Read().Query(`EXPLAIN QUERY PLAN `+c.query, r.args(sql.Named("scope", own), sql.Named("op", "op_1"), sql.Named("epoch", 1))...)
-		if err != nil {
-			t.Fatal(err)
+		if got := plan(c.query); len(got) != 1 || !strings.HasPrefix(got[0], "SEARCH facts USING ") || !strings.HasSuffix(got[0], c.index) {
+			t.Errorf("%s: %q", c.name, got)
 		}
-		var plan []string
-		for rows.Next() {
-			var id, parent, x int
-			var detail string
-			if err := rows.Scan(&id, &parent, &x, &detail); err != nil {
-				t.Fatal(err)
-			}
-			plan = append(plan, detail)
+	}
+	got := plan(newNotes)
+	of := 0
+	for _, step := range got {
+		if strings.HasSuffix(step, "facts_ws (ws_subject=? AND ws_epoch>?)") {
+			of++
 		}
-		rows.Close()
-		if len(plan) != 1 || !strings.HasPrefix(plan[0], "SEARCH facts USING ") || !strings.HasSuffix(plan[0], c.index) {
-			t.Errorf("%s: %q", c.name, plan)
-		}
+	}
+	if of != 2 || slices.ContainsFunc(got, func(step string) bool { return strings.HasPrefix(step, "SCAN") }) {
+		t.Errorf("the new notes: %q", got)
 	}
 }
 
