@@ -140,7 +140,7 @@ var hostiles = []struct {
 	{"modules.txt", "all its pins", filled("", "# e.co/%0*d v1.0.0\n", "", 200_000), "200000 pins"},
 	{"modules.txt", "more pins", numbered("", "# e.co/%d v1.0.0\n", "", all), "too_many at line 200001"},
 	{"modules.txt", "packages", numbered("# m v1.0.0\n", "m/%d\n", "", all), "1 pins"},
-	{"modules.txt", "packages in the path of another module", numbered("# m/a v1.0.0\nm/a\n# m v1.0.0\n", "m/a/%x\n", "", all), "too_many at line 200004"},
+	{"modules.txt", "packages in the path of another module", numbered("# m/a v1.0.0\nm/a\n# m v1.0.0\n", "m/a/%x\n", "", all), "too_many"},
 	{"modules.txt", "deep ones", numbered("# m/a v1.0.0\nm/a\n# m v1.0.0\n", "m/a/"+strings.Repeat("a/", 500)+"%x\n", "", all), "16633 pins"},
 	{"modules.txt by package", "packages", numbered("# m v1.0.0\n", "m/%x\n", "", all), "0 pins"},
 	{"modules.txt by package", "modules with a package each", numbered("", "# %[1]x v1.0.0\n%[1]x\n", "", 200_000), "0 pins"},

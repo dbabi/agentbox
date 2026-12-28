@@ -244,6 +244,10 @@ l.m/n|=> ../n
 		{"one that its own module has further down", "a.b/c/x\n", "a.b/c/x\na.b/c/d/y\n", "", ""},
 		{"one that its own module has further up", "e.f/g/h\n", "e.f/g/h\n# a.b/c v1.0.0\na.b/c/d/y\n", "=> ../g||vendor/e.f/g/\ni.j/k|v1.0.0\nl.m/n|=> ../n\n",
 			"=> ../g||vendor/e.f/g/\na.b/c|v1.0.0||vendor/a.b/c/\ni.j/k|v1.0.0\nl.m/n|=> ../n\na.b/c|v1.0.0||vendor/a.b/c/d/y/\n"},
+		{"one of that module below it", "a.b/c/x\n# a.b/c/d v1.1.0\n", "a.b/c/x\na.b/c/d/x\n# a.b/c/d v1.1.0\na.b/c/d/x/z\n", "=> ../n\n",
+			"=> ../n\na.b/c|v1.0.0||vendor/a.b/c/d/x/\na.b/c/d|v1.1.0||vendor/a.b/c/d/x/z/\n"},
+		{"one right at the path of that module", "a.b/c/x\n# a.b/c/d v1.1.0\n", "a.b/c/x\na.b/c/d\n# a.b/c/d v1.1.0\n", "=> ../n\n",
+			"=> ../n\na.b/c|v1.0.0||vendor/a.b/c/d/\na.b/c/d|v1.1.0||vendor/a.b/c/d/y/\n"},
 		{"one in the path of a module with no package", "e.f/g/h\n", "e.f/g/h\n# i.j v1.0.0\ni.j/k/x\n", "i.j/k|v1.0.0", "i.j|v1.0.0||vendor/i.j/\ni.j/k|v1.0.0"},
 		{"one with a path of 1,017 bytes", "a.b/c/x\n", "a.b/c/x\na.b/c/d/" + long(1009) + "\n", "", "syntax"},
 		{"a note of 1,024 bytes", "## explicit; go 1.26\n", "## explicit; go " + long(1008) + "\n", "", ""},
@@ -333,6 +337,8 @@ func TestGoVersion(t *testing.T) {
 		"module a.b/c\ngo\ngo 1.21\n":                                                                "1.16",
 		"module a.b/c\ngo" + strings.Repeat(" ", maxLine) + "1.21\n":                                 "1.21",
 		"module a.b/c\n\u00a0go 1.20\ngo 1.21\n":                                                     "1.21",
+		"module a.b/c\ngo 1." + strings.Repeat("1", maxLine-2) + "\n":                                "1." + strings.Repeat("1", maxLine-2),
+		"module a.b/c\ngo 1." + strings.Repeat("1", maxLine-1) + "\n":                                "1.16",
 	} {
 		if got := GoVersion([]byte(b)); got != want {
 			t.Errorf("%.40q: %q, not %q", b, got, want)

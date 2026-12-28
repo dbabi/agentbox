@@ -242,7 +242,9 @@ func FuzzGoSum(f *testing.F) {
 		{"modules.txt", "# a.b/c v1.0.0\n## go 1.26\na.b/c\na.b/c/d\n# a.b/c/d v1.0.0\n## go 1.20;x\na.b/c/d\n# a.b/c v1.0.0\n## x; go 1.21 \n",
 			"a.b/c|v1.0.0||vendor/a.b/c/\na.b/c/d|v1.0.0||vendor/a.b/c/d/\na.b/c|v1.0.0\n"},
 		{"modules.txt", "# a.b/c/d v1.0.0\na.b/c/d/x\n# a.b/c v1.0.0\na.b/c/d\na.b/c/d/y\n",
-			"a.b/c/d|v1.0.0||vendor/a.b/c/d/\na.b/c|v1.0.0||vendor/a.b/c/\na.b/c|v1.0.0||vendor/a.b/c/d/\na.b/c|v1.0.0||vendor/a.b/c/d/y/\n"},
+			"a.b/c/d|v1.0.0||vendor/a.b/c/d/\na.b/c|v1.0.0||vendor/a.b/c/\na.b/c|v1.0.0||vendor/a.b/c/d/\na.b/c/d|v1.0.0||vendor/a.b/c/d/x/\na.b/c|v1.0.0||vendor/a.b/c/d/y/\n"},
+		{"modules.txt", "# a.b/c v1.0.0\na.b/c/d/x\n# a.b/c/d v1.1.0\na.b/c/d\na.b/c/d/x/z\n",
+			"a.b/c|v1.0.0||vendor/a.b/c/\na.b/c/d|v1.1.0||vendor/a.b/c/d/\na.b/c|v1.0.0||vendor/a.b/c/d/x/\na.b/c/d|v1.1.0||vendor/a.b/c/d/x/z/\n"},
 		{"x.go", "package p\n\nimport (\n\t\"fmt\"\n\tx \"a.b/c/d\"\n)\nimport \"C\"\nvar _ = 1\n", "fmt||||direct\na.b/c/d||||direct\n"},
 		{"x.go", "package p; import (`a`; . \"\\x62\"); import _ \"a\" // x\nfunc f() {}\n", "a||||direct\nb||||direct\na||||direct\n"},
 	})
@@ -283,7 +285,8 @@ func FuzzGoSum(f *testing.F) {
 }
 
 // vendorList checks GoPackages, and the owner of each package's files by the pins ps, against what cmd/go reads in a modules.txt: this is
-// its readVendorList (go 1.26.12) without what isn't about a package. A package can have no owner.
+// its readVendorList (go 1.26.12) without what isn't about a package. A package has no owner if its module has packages in two versions, or if
+// it has the path of another module.
 func vendorList(t *testing.T, b []byte, ps []Pin) {
 	t.Helper()
 	var mod module.Version
@@ -318,6 +321,12 @@ func vendorList(t *testing.T, b []byte, ps []Pin) {
 		}
 	}
 	got, owner := GoPackages(b), Owners(ps)
+	lists := map[string][]Pin{} // of each module, its pins with a package
+	for _, p := range ps {
+		if p.File == "vendor/"+p.Name+"/" && !slices.Contains(lists[p.Name], p) {
+			lists[p.Name] = append(lists[p.Name], p)
+		}
+	}
 	if len(got) != len(of) {
 		t.Fatalf("%d packages, and go reads %d", len(got), len(of))
 	}
@@ -329,7 +338,8 @@ func vendorList(t *testing.T, b []byte, ps []Pin) {
 		if v, _ := Split(g.Version); g.Name != m.Path || v != m.Version || g.Go != cmp.Or(versions[m], "1.16") {
 			t.Fatalf("%s is of %+v, and go reads %v for go %q", p, *g, m, versions[m])
 		}
-		if o, ok := owner("vendor/" + p + "/x.go"); ok && (o.Name != g.Name || o.Version != g.Version) {
+		none := len(lists[m.Path]) > 1 || p != m.Path && len(lists[p]) > 0
+		if o, ok := owner("vendor/" + p + "/x.go"); ok && (o.Name != g.Name || o.Version != g.Version) || !ok && !none {
 			t.Fatalf("a file of %s is of %+v, and go reads %v", p, o, m)
 		}
 	}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"go/scanner"
 	"go/token"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -243,8 +242,7 @@ func (l *list) modulesTxt(b []byte) error {
 	return l.elsewhere(b)
 }
 
-// elsewhere adds the pins of the packages in b that lie in the path of another module than their own. l has one for each
-// module's line.
+// elsewhere adds a pin for each package in b whose files Owners would give to another module than its own. l has one for each module's line.
 func (l *list) elsewhere(b []byte) error {
 	lists := map[string]bool{} // the modules with a package
 	for _, p := range l.pins {
@@ -252,30 +250,34 @@ func (l *list) elsewhere(b []byte) error {
 			lists[p.Name] = true
 		}
 	}
-	pins, at := map[string]Pin{}, -1 // by the package, of which go takes the last line; and the module of the line
-	for n, s := range lines(b) {
-		switch {
-		case strings.HasPrefix(s, "# "):
-			at++
-			continue
-		case s == "" || strings.HasPrefix(s, "## "):
-			continue
-		}
-		near := s
-		for !lists[near] {
-			near = near[:strings.LastIndexByte(near, '/')] // it ends at the module of s
-		}
-		delete(pins, s)
-		if p := l.pins[at]; p.Name != near {
-			if len(pins) == MaxPins {
-				return &Error{tooMany, n}
+	packages := GoPackages(b)
+	// owner is the module of what lies in a folder: that of the nearest package, or else the nearest one of lists. "" is for a package right
+	// at the path of another module
+	owner := func(at string) string {
+		for ; ; at = at[:strings.LastIndexByte(at, '/')] {
+			switch m := packages[at]; {
+			case m != nil && lists[at] && m.Name != at:
+				return ""
+			case m != nil:
+				return m.Name
+			case lists[at]:
+				return at
 			}
-			p.File = "vendor/" + s + "/"
-			pins[s] = p
 		}
 	}
-	for _, s := range slices.Sorted(maps.Keys(pins)) {
-		if err := l.add(0, pins[s]); err != nil {
+	var others []string
+	for s, m := range packages {
+		near := s
+		if !lists[s] {
+			near = owner(s[:strings.LastIndexByte(s, '/')]) // its own module is above it
+		}
+		if near != m.Name {
+			others = append(others, s)
+		}
+	}
+	slices.Sort(others)
+	for _, s := range others {
+		if err := l.add(0, Pin{Name: packages[s].Name, Version: packages[s].Version, File: "vendor/" + s + "/"}); err != nil {
 			return err
 		}
 	}
