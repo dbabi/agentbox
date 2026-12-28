@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
 	"agentbox/internal/rootd/gens"
@@ -50,7 +51,7 @@ func (s *server) policySet(r request) reply {
 	if err != nil {
 		return reply{"ok": false, "errors": policy.Problems(err), "error": "the policy does not load, so nothing changed"}
 	}
-	id := newDenyID()
+	id := ids.New(ids.Op)
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": "policy.set", "origin": "admin",
 		"args": map[string]any{"policy": ops.Hashed(*r.Policy)}}); err != nil {
 		return reply{"ok": false, "error": "audit: the INTENT was not ACKed, nothing changed: " + err.Error()}

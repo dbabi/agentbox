@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"agentbox/internal/audit"
+	"agentbox/internal/ids"
 	"agentbox/internal/llm"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
@@ -232,6 +233,41 @@ func TestAgentRemoveTeardownHint(t *testing.T) {
 	}
 	if rep := call("agent.remove"); rep["ok"] != false || rep["error"] != accounts.ErrNotFound.Error() {
 		t.Fatalf("a second remove: %v", rep)
+	}
+}
+
+// #575: the INTENT of an admin op has an op's id. With a denial's, an admin who looks it up finds no DENY record.
+func TestAdminIntentIDs(t *testing.T) {
+	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := accounts.Add(db, "a", accounts.MinDisk, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	task := ids.New(ids.Task)
+	if _, err := db.Exec(`INSERT INTO task_registry(task, agent, uid, chain, origin, trace, deadline, asks_budget) VALUES(?,'a',70001,'[]','admin','t',0,3)`, task); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	s := &server{db: db, nested: func(string) ([]string, error) { return nil, nil }, audit: func(rec map[string]any) error {
+		got = append(got, fmt.Sprintf("%v %v: %v", rec["type"], rec["name"], ids.Is(ids.Op, rec["opId"].(string))))
+		return errors.New("down") // with no ACK, each op ends here
+	}}
+	text, patterns, asks := "", "example.com/*", 5
+	for _, r := range []request{{Op: "agent.add", Args: json.RawMessage(`{"name":"b"}`)}, {Op: "agent.remove", Args: json.RawMessage(`{"name":"a"}`)},
+		{Op: "go.private.set", Agent: "a", Patterns: &patterns}, {Op: "cache.purge", Agent: "a"}, {Op: "budget.set", Budgets: &text},
+		{Op: "budget.set", Task: task, Asks: &asks}, {Op: "policy.set", Policy: &text}} {
+		if rep := s.admin(r, peer{}); rep["ok"] != false {
+			t.Errorf("%s with no ACK: %v", r.Op, rep)
+		}
+	}
+	s.audited("a", false, nil) // attach.rescan's
+	want := "INTENT agent.add: true, INTENT agent.remove: true, INTENT go.private.set: true, INTENT cache.purge: true, INTENT budget.set: true, " +
+		"INTENT budget.set: true, INTENT policy.set: true, INTENT attach.rescan: true"
+	if s := strings.Join(got, ", "); s != want {
+		t.Errorf("an op's id in\n%s\nwant\n%s", s, want)
 	}
 }
 
