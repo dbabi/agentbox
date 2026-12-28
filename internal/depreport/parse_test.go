@@ -105,6 +105,7 @@ func TestParse(t *testing.T) {
 		"what turns a line around":         func(r *Report) { r.High[1].Name = "a\u202eb" },
 		"an escape without its sign":       func(r *Report) { r.High[4].Name = `a\u{000A}b` },
 		"an escape of what needs none":     func(r *Report) { r.High[4].Name = `!a\u{0041}b` },
+		"an escape of one past a byte":     func(r *Report) { r.High[4].Name = `!a\u{0141}b` },
 		"an escape in another form":        func(r *Report) { r.High[4].Name = `!a\u{00000A}b` },
 		"an escape that is none":           func(r *Report) { r.High[4].Name = `!a\u{110000}b` },
 		"a token in a name":                func(r *Report) { r.High[1].Name = "ghp_" + strings.Repeat("aB3dE6gH9k", 3) + "mN0pQr" },
