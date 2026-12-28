@@ -151,14 +151,14 @@ for f in sorted(glob.glob(sys.argv[1] + "/seg-*.jsonl")):
 print(n)
 PY
 }
-# idforms KIND...: each task, pending and snapshot id in rootd.db, each task and message id in state.db and each denial id in the
-# audit log is <kind>_<ULID>, as internal/ids mints it (C-G1), and there is at least one id of each KIND named (task, msg, pnd,
-# snap, dn). The denial of an ask that waits for a signature has its pending op's id, not one of its own
-idforms() { recs "$DB" "$M/state/state.db" "$@" <<'PY'
+# idforms KIND...: each task, pending and snapshot id in rootd.db, each task and message id in state.db, each fact id in memory.db and
+# each denial id in the audit log is <kind>_<ULID>, as internal/ids mints it (C-G1), and there is at least one id of each KIND named
+# (task, msg, fact, pnd, snap, dn). The denial of an ask that waits for a signature has its pending op's id, not one of its own
+idforms() { recs "$DB" "$M/state/state.db" "$M/memory/memory.db" "$@" <<'PY'
 import glob, json, re, sqlite3, sys
-db, state = (sqlite3.connect("file:" + f + "?mode=ro", uri=True) for f in sys.argv[2:4])
+db, state, memory = (sqlite3.connect("file:" + f + "?mode=ro", uri=True) for f in sys.argv[2:5])
 ids = {k: [r[0] for r in d.execute(q)] for k, d, q in (("task", db, "select task from task_registry"), ("msg", state, "select id from messages"),
-    ("pnd", db, "select id from pending"), ("snap", db, "select id from workspace_snapshots"))}
+    ("fact", memory, "select id from facts"), ("pnd", db, "select id from pending"), ("snap", db, "select id from workspace_snapshots"))}
 ids["task"] += [r[0] for r in state.execute("select id from tasks")]
 recs = [json.loads(l) for f in sorted(glob.glob(sys.argv[1] + "/seg-*.jsonl")) for l in open(f, encoding="utf-8")]
 denies = [r["body"] for r in recs if r["type"] == "DENY"]
@@ -166,7 +166,7 @@ ids["dn"] = [b.get("id") for b in denies if b.get("code") != "NEEDS_SIGNATURE"]
 ids["pnd"] += [b.get("id") for b in denies if b.get("code") == "NEEDS_SIGNATURE"]
 print(", ".join("%s: %d" % (k, len(v)) for k, v in ids.items()))
 bad = ["not a %s id: %r" % (k, i) for k, v in ids.items() for i in v if not re.fullmatch(k + "_[0-7][0-9A-HJKMNP-TV-Z]{25}", str(i))]
-bad += ["no %s id" % k for k in sys.argv[4:] if not ids.get(k)]
+bad += ["no %s id" % k for k in sys.argv[5:] if not ids.get(k)]
 print("\n".join(bad))
 sys.exit(1 if bad else 0)
 PY
