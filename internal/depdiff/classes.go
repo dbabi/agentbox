@@ -353,7 +353,7 @@ func (d *diff) pack(g *pkg) error {
 		why = depreport.InstalledZip
 	}
 	switch {
-	case y == nil && (had || d.there[g.at()]): // a file that no list names is no new package where the base has code, whoever owns that by a list
+	case y == nil && had || len(now) == 0 && !had && d.stray(g):
 		class, why = depreport.Drift, depreport.NoLockfile
 	case same && had:
 		class, why = depreport.Drift, depreport.SameVersion
@@ -383,6 +383,18 @@ func (d *diff) pack(g *pkg) error {
 	d.item(class, why, g.id, x, y, files)
 	d.said[g.id] = true
 	return nil
+}
+
+// stray is whether g, which no list of S names and of which the base has no code, isn't just a new package: a list names others beside it, the
+// base has code in its place that a list gives to another one, or it is a file right in a node_modules/ that the base has, where npm puts none.
+// What tools keep in a node_modules/ under a name with a dot, such as .vite/, is no package, and new on some days.
+func (d *diff) stray(g *pkg) bool {
+	_, name := folder(g.dir)
+	tool := g.eco == "npm" && strings.HasPrefix(name, ".") && name != ".bin"
+	if !d.there[g.at()] && (tool || !d.tracked[g.in()] && !(g.eco == "npm" && g.file && d.there[g.in()])) {
+		return false
+	}
+	return slices.ContainsFunc(g.files, func(c change) bool { return c.verb != deleted && !d.shared(c.path) })
 }
 
 // sole is whether these pins of a package have one from the list of its dependency tree, and only one. Those come first.
