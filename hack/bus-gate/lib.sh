@@ -12,7 +12,7 @@ ss() { runuser -u agentbox -- python3 -c 'import sqlite3,sys; r=sqlite3.connect(
 bused() { ss "select state||' '||coalesce(reason,'-') from tasks where id=?" "$1"; }
 # busrow ID: every column of its row
 busrow() { runuser -u agentbox -- python3 -c 'import sqlite3,sys; print(sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True,timeout=10).execute("select * from tasks where id=?",sys.argv[2:]).fetchone())' $SDB "$1"; }
-# stored TEXT...: how many rows of state.db, of all its tables, hold one of these texts
+# stored TEXT...: how many rows of state.db, of all its tables, hold one of these texts, which have no ' in them: the dump doubles it
 stored() { runuser -u agentbox -- python3 -c 'import sqlite3,sys; print(sum(any(t in l for t in sys.argv[2:]) for l in sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True,timeout=10).iterdump()))' $SDB "$@"; }
 
 # --- the bus on a task's gate socket ---
@@ -61,15 +61,13 @@ walk(json.loads(open(sys.argv[1]).read() or "{}"))' "$1"
 # in $G/get.out. mail AGENT TASK [MORE]: as reads, for the inbox, in $G/mail.out
 reads() { rpc "$1" "$2" bus.task.get "{\"taskId\":\"$3\"${4:+,$4}}" > $G/get.out; texts $G/get.out; }
 mail() { rpc "$1" "$2" bus.inbox.read "{${3:-}}" > $G/mail.out; texts $G/mail.out; }
-# plain FILE: FILE has the plain key, with its value, of each metadata in the answer of stage provenance
-plain() { for w in '"plain":"three"' '"plain":"four"' '"plain":"five"' '"plain":{"in":"six"}'; do grep -qF "$w" "$1" || return 1; done; }
 # tells AGENT TASK TO TEXT: TASK's message to agent TO: its id, and the reply in $G/tell.out. cancels AGENT TASK ID: TASK's
 # cancel of ID: the state, or the denial's code and what, and the reply in $G/cancel.out
 tells() { rpc "$1" "$2" bus.message.send "{\"to\":\"$3\",\"parts\":$(parts "$4")}" > $G/tell.out; js $G/tell.out result result messageId; }
 cancels() { rpc "$1" "$2" bus.task.cancel "{\"taskId\":\"$3\"}" > $G/cancel.out; echo "$(js $G/cancel.out result result state)$(code $G/cancel.out) $(what $G/cancel.out)"; }
-# numbered AGENT: AGENT with its number, as state.db names it: "ib#7". mails NUMBERED: the messages to it
+# numbered AGENT: AGENT with its number, as state.db names it: "ib#7". mails NUMBERED [TEXT]: how many messages to it hold TEXT
 numbered() { w=$(wsub "$1") && echo "${w#workspace:}"; }
-mails() { ss 'select count(*) from messages where recipient=?' "$1"; }
+mails() { ss 'select count(*) from messages where recipient=? and instr(a2a, ?)' "$1" "${2:-}"; }
 
 # posts AGENT TASK TEXT: TASK's output TEXT and exit 0, as its CLI's end sends them, and rootd has ended it
 posts() { rpc "$1" "$2" task.result "$(python3 -c 'import json, sys; print(json.dumps({"exit": 0, "output": sys.argv[1], "outputLen": len(sys.argv[1].encode())}))' "$3")" > $G/post.out 2>&1; within 30 over "$2"; }
@@ -101,20 +99,20 @@ spent() {
 }
 
 # --- the canary, and the phone ---
-# tainted SUBJECT: it is tainted. struck T0 SUBJECT: it is less than 10 s after T0, the uptime right before the refusal of a canary.
-# The gate waits at most 2 s for rootd to take its report, and only after 10 s sends one again that rootd didn't take
+# tainted SUBJECT: it is tainted. struck T0 TASK OP: TASK is tainted for its canary in OP, by a record that auditd wrote less than 10 s
+# after T0, the uptime right before OP. The gate waits at most 2 s for rootd to take its report. One that rootd didn't take it sends again
+# only after 10 s
 tainted() { [ "$(taint "$1")" = 1 ]; }
-struck() { until tainted "$2" || [ $(($(up) - $1)) -ge 10000 ]; do sleep 0.2; done; [ $(($(up) - $1)) -lt 10000 ]; }
+struck() { within 30 tainted "task:$2" && w=$(when TAINT "subject=task:$2" "source=canary:$3") && echo "$2 is tainted after $((w - $1)) ms" && [ $((w - $1)) -lt 10000 ]; }
 # canary TASK: the credential planted in TASK, which is live. b64 TEXT; changed TEXT: TEXT with another letter in its middle
 canary() { sq 'select canary from task_canaries where task=?' "$1"; }
 b64() { printf %s "$1" | base64 -w 0; }
 changed() { python3 -c 'import sys; t = sys.argv[1]; n = len(t) // 2; print(t[:n] + ("b" if t[n] == "a" else "a") + t[n + 1:])' "$1"; }
-# phoned TASK TITLE N: ntfy has N alerts for the phone that name TASK, with TITLE in their title
+# phoned TASK TITLE N: ntfy has N alerts for the phone that name TASK, with TITLE in their title, and rootd has no other one that names
+# TASK on its way: an alert leaves its outbox once ntfy has it
 phoned() {
-  [ "$(python3 -c 'import sqlite3, sys; print(sqlite3.connect("file:/var/lib/ntfy/cache.db?mode=ro", uri=True).execute("select count(*) from messages where instr(message, ?) and instr(title, ?)", sys.argv[1:]).fetchone()[0])' "$1" "$2")" = "$3" ]
+  [ "$(outbox "$1")" = 0 ] && [ "$(python3 -c 'import sqlite3, sys; print(sqlite3.connect("file:/var/lib/ntfy/cache.db?mode=ro", uri=True).execute("select count(*) from messages where instr(message, ?) and instr(title, ?)", sys.argv[1:]).fetchone()[0])' "$1" "$2")" = "$3" ]
 }
-# told TASK TITLE N: as phoned, and rootd has no other alert that names TASK on its way: one leaves its outbox once ntfy has it
-told() { [ "$(outbox "$1")" = 0 ] && phoned "$@"; }
 
 # says FILE: the denial of the reply in FILE: its code, its what and its rule
 says() { echo "$(code "$1") $(what "$1") $(den "$1" rule)"; }
@@ -189,6 +187,8 @@ has() { [ -s "$WS/$1/$2" ]; }
 note() { cat "$WS/$1/$2"; }
 # inlog TEXT: how many lines of the audit log hold TEXT
 inlog() { cat $AU/seg-*.jsonl | grep -cF -- "$1" || :; }
+# when TYPE KEY=TEXT...: the box's uptime in ms when auditd wrote the first record that chain finds. It fails if there is none
+when() { grep -h "^{\"seq\":$(chain "$@" | sed -n '1s/ .*//p')," $AU/seg-*.jsonl | sed -n 's/.*,"ts_boot":\([0-9]*\),"boot_id":.*/\1/p' | grep .; }
 # up: the box's uptime in ms. unit AGENT TASK: the cgroup of TASK's unit. exists AGENT TASK: what podman says of TASK's container: 0 if
 # it is there, 1 if it isn't, 125 for an error. It is printed, because runuser's own failure is a 1 too. boxed AGENT TASK: it is there.
 # gone AGENT TASK: it isn't, and neither is anything else of TASK: a process in its unit, one that names it, or a socket of the four

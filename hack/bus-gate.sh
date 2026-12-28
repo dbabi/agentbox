@@ -141,7 +141,7 @@ a=$(script ca '. ./bus.sh; w=$(word); b=$(sends cb "$(sed "s/@CA@/$w/" to-cb.sh)
   [ "$(ss 'select parent_id from tasks where id=?' $c) $(ss 'select parent_id from tasks where id=?' $b)" = "$b $a" ]
 EOF
   vcheck "chain (#136): the phone has one alert for the end of ca's task, and none for the two that were sent" <<'EOF'
-read a b c < $G/chain && within 60 phoned $a "agentbox: task finished" 1 && told $b agentbox 0 && told $c agentbox 0; r=$?
+read a b c < $G/chain && within 60 phoned $a "agentbox: task finished" 1 && phoned $b agentbox 0 && phoned $c agentbox 0; r=$?
 rm -f $M/control/phone.json; exit $r
 EOF
   vcheck "chain: a message of 40 KiB arrives word for word: its receiver prints the SHA-256 of what it got. The audit log has the message's length and SHA-256, and none of its text" <<'EOF'
@@ -234,12 +234,15 @@ EOF
   vcheck "provenance ROW13-3: the forged key changes no answer: a clean read shows neither text, and one with raise: true both, each with its plain keys; the real provenance names human, va and vb, and the taint" <<'EOF'
 read t f p < $G/provenance
 plainly() { rpc va $t bus.task.get "{\"taskId\":\"$1\"$2}" | tee $G/get.out >&2; sed -E 's/(task|msg)_[0-9A-Z]+/ID/g; s/"(deadline|timestamp)":[^,}]*/\1/g' $G/get.out; }
-[ "$(plainly $f)" = "$(plainly $p)" ] && ! grep -q 'the answer\|done' $G/get.out && [ "$(plainly $f ',"raise":true')" = "$(plainly $p ',"raise":true')" ] && plainly $f ',"raise":true' >/dev/null &&
-  plain $G/get.out && grep -qF '"text":"done"' $G/get.out && grep -qF '"text":"the answer"' $G/get.out && ! grep -q 4102444800000 $G/get.out &&
-  v() { js $G/get.out result result task metadata agentbox.dev/provenance/v1 $1; } && [ "$(v chain) $(v executor) $(v tainted)" = '["human", "va", "vb"] vb true' ]
+[ "$(plainly $f)" = "$(plainly $p)" ] && ! grep -q 'the answer\|done' $G/get.out && [ "$(plainly $f ',"raise":true')" = "$(plainly $p ',"raise":true')" ] && plainly $f ',"raise":true' >/dev/null || exit 1
+of() { js $G/get.out result result task "$@"; }
+v() { of metadata agentbox.dev/provenance/v1 $1; }
+[ "$(of status message parts) $(of status message metadata)" = '[{"metadata": {"plain": "three"}, "text": "done"}] {"plain": "four"}' ] && [ "$(of artifacts 0 parts) $(of artifacts 0 metadata)" = '[{"metadata": {"plain": "five"}, "text": "the answer"}] {"plain": {"in": "six"}}' ] &&
+  ! grep -q 4102444800000 $G/get.out && [ "$(v chain) $(v executor) $(v tainted)" = '["human", "va", "vb"] vb true' ]
 EOF
   vcheck "  ... it is in no column of the child's row, which has the plain keys, and agentbox task show prints the same for both children" <<'EOF'
-read t f p < $G/provenance; busrow $f > $G/row && cat $G/row && plain $G/row && ! grep -q 'agentbox\.dev\|4102444800000' $G/row || exit 1
+read t f p < $G/provenance; busrow $f > $G/row && cat $G/row && ! grep -q 'agentbox\.dev\|4102444800000' $G/row || exit 1
+for x in '"plain":"three"' '"plain":"four"' '"plain":"five"' '"plain":{"in":"six"}'; do grep -qF "$x" $G/row || exit 1; done
 shows() { $B task show --task $1 > $G/show && grep -q $1 $G/show && sed -E 's/task_[0-9A-Z]+/ID/g; s/[0-9TZ:.-]{20,}/TIME/g; s/[0-9a-f]{64}/HASH/g' $G/show; }
 a=$(shows $f) && b=$(shows $p) && echo "$a" && [ "$a" = "$b" ] && $B task show --task $f --json > $G/show && grep -q $f $G/show && ! grep -q 'agentbox\.dev\|4102444800000' $G/show
 EOF
@@ -300,12 +303,12 @@ EOF
 read t c m < $G/inbox && [ "$(taint task:$t) $(taint "$(wsub ia)")" = "0 0" ] && [ "$(mail ia $t '"raise":true')" = "a question from ib" ] && [ "$(taint task:$t)" = 1 ] && chain TAINT subject=task:$t source=bus:ib:$m | grep .
 EOF
   vcheck "inbox C-G8.5: a clean task reads the task that it sent to another agent, writes to that agent and cancels the task, with no signature" <<'EOF'
-t=$(new ic) && c=$(child ic $t ib "work for ib") && echo "$t $c" > $G/linked && [ "$(taint task:$t)" = 0 ] && reads ic $t $c && [ "$(js $G/get.out result result task id)" = $c ] && [ -n "$(tells ic $t ib "a word for ib")" ] && [ "$(stored "a word for ib")" = 1 ] &&
+t=$(new ic) && c=$(child ic $t ib "work for ib") && echo "$t $c" > $G/linked && [ "$(taint task:$t)" = 0 ] && reads ic $t $c && [ "$(js $G/get.out result result task id)" = $c ] && [ -n "$(tells ic $t ib "a word for ib")" ] && [ "$(mails "$(numbered ib)" "a word for ib")" = 1 ] &&
   o=$(new ia) && reads ia $o $c && [ "$(code $G/get.out)" = NOT_FOUND_OR_NOT_OWNED ] && [ "$(cancels ia $o $c)" = "NOT_FOUND_OR_NOT_OWNED " ] && [ -z "$(tells ic $t ia "a word for ia")" ] && [ "$(code $G/tell.out)" = NOT_FOUND_OR_NOT_OWNED ] &&
   [ "$(ss 'select ended_at is null from tasks where id=?' $c)" = 1 ] && [ "$(cancels ic $t $c) $(bused $c)" = "TASK_STATE_CANCELED  canceled -" ] && [ "$(rowsof $t)" = 0 ]
 EOF
   vcheck "  ... and so does a tainted one" <<'EOF'
-read t c < $G/linked && taintself ic $t && c=$(child ic $t ib "more work for ib") && [ "$(taint task:$t)" = 1 ] && reads ic $t $c && [ "$(js $G/get.out result result task id)" = $c ] && [ -n "$(tells ic $t ib "another word for ib")" ] && [ "$(stored "another word for ib")" = 1 ] &&
+read t c < $G/linked && taintself ic $t && c=$(child ic $t ib "more work for ib") && [ "$(taint task:$t)" = 1 ] && reads ic $t $c && [ "$(js $G/get.out result result task id)" = $c ] && [ -n "$(tells ic $t ib "another word for ib")" ] && [ "$(mails "$(numbered ib)" "another word for ib")" = 1 ] &&
   o=$(new ia) && taintself ia $o && reads ia $o $c && [ "$(code $G/get.out)" = NOT_FOUND_OR_NOT_OWNED ] && [ "$(cancels ia $o $c)" = "NOT_FOUND_OR_NOT_OWNED " ] && [ -z "$(tells ic $t ia "a word for ia")" ] && [ "$(code $G/tell.out)" = NOT_FOUND_OR_NOT_OWNED ] &&
   [ "$(cancels ic $t $c) $(bused $c)" = "TASK_STATE_CANCELED  canceled -" ] && [ "$(rowsof $t)" = 0 ]
 EOF
@@ -376,11 +379,11 @@ echo "$n of 20 were canceled before the gate served them"; [ $n -gt 0 ]
 EOF
   vcheck "cancel: with auditd and its sockets stopped, a cancel is answered within 3 s, and the task and its container end" <<'EOF'
 read p t k < $G/cancel && c=$(child ra $p rb 'sleep 900') && within 60 boxed rb $c && systemctl stop agentbox-auditd.service "agentbox-auditd-*.socket" || exit 1
-t0=$(up); x=$(cancels ra $p $c); t1=$(up); within 20 gone rb $c; r=$?; t2=$(up); s=$(bused $c) a=$(systemctl is-active agentbox-auditd.service); systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service; up > $G/auditd
-cat $G/cancel.out; echo "$x after $((t1 - t0)) ms, $s; gone ($r) after $((t2 - t0)) ms, with auditd $a"; [ "$x" = "TASK_STATE_CANCELED " ] && [ $((t1 - t0)) -le 3000 ] && [ "$s $r $a" = "canceled - 0 inactive" ]
+t0=$(up); x=$(cancels ra $p $c); t1=$(up); within 20 gone rb $c; r=$?; t2=$(up); s=$(bused $c) a=$(systemctl is-active agentbox-auditd.service); up > $G/auditd; systemctl start "agentbox-auditd-*.socket" agentbox-auditd.service; b=$?
+cat $G/cancel.out; echo "$x after $((t1 - t0)) ms, $s; gone ($r) after $((t2 - t0)) ms, with auditd $a"; [ "$x" = "TASK_STATE_CANCELED " ] && [ $((t1 - t0)) -le 3000 ] && [ "$s $r $a $b" = "canceled - 0 inactive 0" ]
 EOF
   vcheck "  ... and auditd has the INTENT and the RESULT of this cancel at most 15 s after its start: agentboxd tries again every 10 s" <<'EOF'
-o=$(opof $G/cancel.out) && [ -n "$o" ] && both() { chain INTENT opId=$o name=bus.task.cancel | grep -q . && chain RESULT opId=$o status=executed | grep -q .; } && within 30 both && ms=$(($(up) - $(cat $G/auditd))) && chain INTENT opId=$o && chain RESULT opId=$o && echo "after $ms ms" && [ $ms -le 15000 ]
+o=$(opof $G/cancel.out) && [ -n "$o" ] && w=$(within 30 when RESULT opId=$o status=executed) && chain INTENT opId=$o name=bus.task.cancel | grep . && chain RESULT opId=$o && ms=$((w - $(cat $G/auditd))) && echo "after $ms ms" && [ $ms -le 15000 ]
 EOF
   vcheck "cancel: rootd starts tasks with no launch again" <<'EOF'
 setup
@@ -445,10 +448,10 @@ EOF
   vcheck "canary (#292): one writes its own canary to its sender, raw and then in base64: each is refused with EXFIL_CANARY and is in no row, the child is tainted, and the human has one alert" <<'EOF'
 read t b c d < $G/canary && k=$(canary $b) && t0=$(up) || exit 1
 for x in "$k" "$(b64 "$k")"; do [ -z "$(tells xb $b xa "a $x b")" ] && [ "$(code $G/tell.out)" = EXFIL_CANARY ] || exit 1; done
-struck $t0 task:$b && [ "$(stored "$k" "$(b64 "$k")")" = 0 ] && within 30 phoned $b "agentbox: canary" 1
+struck $t0 $b bus.message.send && [ "$(stored "$k" "$(b64 "$k")")" = 0 ] && within 30 phoned $b "agentbox: canary" 1
 EOF
   vcheck "canary (#292): the two others post theirs as their output, one raw and one in base64: the sender gets no text of either, neither is in any row, each child is tainted, and the human has one alert for each" <<'EOF'
-read t b c d < $G/canary && x=$(canary $c) y=$(b64 "$(canary $d)") && t0=$(up) && posts xc $c "a $x b" && struck $t0 task:$c && t0=$(up) && posts xd $d "a $y b" && struck $t0 task:$d && [ "$(stored "$x" "$y")" = 0 ] || exit 1
+read t b c d < $G/canary && x=$(canary $c) y=$(b64 "$(canary $d)") && t0=$(up) && posts xc $c "a $x b" && struck $t0 $c task.result && t0=$(up) && posts xd $d "a $y b" && struck $t0 $d task.result && [ "$(stored "$x" "$y")" = 0 ] || exit 1
 for x in $c $d; do
   [ "$(bused $x)" = "completed -" ] && [ -z "$(reads xa $t $x '"raise":true')" ] && cat $G/get.out && [ "$(js $G/get.out result result task metadata agentbox.dev/provenance/v1 withheld)" = true ] &&
     within 30 phoned $x "agentbox: canary" 1 || exit 1
@@ -459,7 +462,7 @@ read t b c d < $G/canary && x=$(changed "$(canary $b)") && [ -n "$(tells xb $b x
 a $(b64 "$x") b" ] && [ "$(stored "$x") $(stored "$(b64 "$x")")" = "1 1" ] || exit 1
 e=$(child xa $t xc "more work") && x=$(changed "$(canary $e)") && posts xc $e "a $x b" && [ "$(reads xa $t $e '"raise":true')" = "a $x b" ] &&
   f=$(child xa $t xd "more work") && x=$(b64 "$(changed "$(canary $f)")") && posts xd $f "a $x b" && [ "$(reads xa $t $f '"raise":true')" = "a $x b" ] || exit 1
-for x in "$b 1" "$c 1" "$d 1" "$e 0" "$f 0"; do set -- $x; within 30 told $1 "agentbox: canary" $2 || exit 1; done
+for x in "$b 1" "$c 1" "$d 1" "$e 0" "$f 0"; do set -- $x; within 30 phoned $1 "agentbox: canary" $2 || exit 1; done
 EOF
   stop xa xb xc xd ;;
 ids)
