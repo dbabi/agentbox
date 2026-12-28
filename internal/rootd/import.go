@@ -246,6 +246,12 @@ func (s *server) importRows(m *export.Manifest, rec map[string]any, commit bool)
 			return fmt.Errorf("agent %s: %w", a.Name, err)
 		}
 	}
+	// the other box may still have had to delete a removed agent's facts and messages, and they came along (#1076). It had done that before a
+	// later agent got the name, so only the newest of a name counts
+	if _, err := tx.Exec(`INSERT INTO agent_cleanup SELECT n, 'gate' FROM ids i WHERE kind='agent' AND state='retired'
+		AND n=(SELECT max(n) FROM ids WHERE kind='agent' AND name=i.name)`); err != nil {
+		return err
+	}
 	for _, r := range m.Remotes {
 		if _, err := tx.Exec(`INSERT INTO remotes(id, project, owner, remote_url, gh_node_id, visibility, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			r.ID, r.Project, r.Agent, r.URL, r.NodeID, r.Visibility, s.clock().UnixMilli()); err != nil {
@@ -650,6 +656,10 @@ func (s *server) finishImport(m *export.Manifest) error {
 		}
 	}
 	go s.tasks.drainAudit()
+	select {
+	case s.removed <- struct{}{}: // or cleanupLoop could take a day until it asks
+	default:
+	}
 	return nil
 }
 

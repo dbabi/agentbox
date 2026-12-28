@@ -15,16 +15,17 @@
 #            ends without a file.
 #            Then a new export runs.
 # import     Two agents work: tasks in containers push a clean and a tainted branch, write facts of each kind, and send each other a task
-#            and a message. A task waits for the signature of a merge. One agent holds more than its disk limit. Then the box is exported
-#            and installed again, in tpm2 mode with a new recovery key. The new box refuses the file while it is encrypted, with a changed
-#            manifest, with a changed audit record and cut by a byte, and it has nothing of it after each of these, after a kill of rootd
-#            in the middle, after an import without agentboxd, and after a power cut right after such a one. Then it takes the file, also
-#            with a limit on all agents' data that the file is too large for. All is there as it was: the files with their modes, owners,
-#            times and hashes, the branches, the tasks, messages and facts, the agents' numbers, users and limits. All of it is tainted.
-#            The old approval is unknown. The audit log verifies, with the old box's in it. After a reboot the agent that is over its limit
-#            gets a higher one, a review shows the one commit that nobody had reviewed on the old box, and the note of a tainted task,
-#            of which the phone got one message. The laptop's clears work, and a new task goes on from that branch and stays clean. It
-#            must be the last stage: the new box lacks what the others set up.
+#            and a message. A task waits for the signature of a merge. One agent holds more than its disk limit. A third one is removed
+#            while agentboxd can't delete the fact that it wrote. Then the box is exported and installed again, in tpm2 mode with a new
+#            recovery key. The new box refuses the file while it is encrypted, with a changed manifest, with a changed audit record and cut
+#            by a byte, and it has nothing of it after each of these, after a kill of rootd in the middle, after an import without
+#            agentboxd, and after a power cut right after such a one. Then it takes the file, also with a limit on all agents' data that the
+#            file is too large for. All is there as it was: the files with their modes, owners, times and hashes, the branches, the tasks,
+#            messages and facts, the agents' numbers, users and limits. All of it is tainted. Then rootd has agentboxd delete what the
+#            removed agent knew. The old approval is unknown. The audit log verifies, with the old box's in it. After a reboot the agent
+#            that is over its limit gets a higher one, a review shows the one commit that nobody had reviewed on the old box, and the note
+#            of a tainted task, of which the phone got one message. The laptop's clears work, and a new task goes on from that branch and
+#            stays clean. It must be the last stage: the new box lacks what the others set up.
 # Not covered: the import of a box with more than one earlier box in its past.
 # The export stage's tasks have no container (AGENTBOX_TEST_NO_LAUNCH). Both stages share the clear gate's set-up, so the git gate's
 # GitHub stand-in (hack/git-gate/stub) runs on the host's loopback, port 7900+ID. The image of the import's tasks is built on the VM, online.
@@ -220,11 +221,15 @@ EOF
 import)
   # --- the old box, with work of each kind ---
   begin ia ib
+  vcheck "import: a third agent, ix, writes a fact. It is removed while agentboxd can't delete that, and agentbox status says so (#1076)" <<'EOF'
+renew ix && t=$(tnew ix) && [ -n "$t" ] && rpc ix "$t" memory.write '{"scope":"agent/ix","title":"gone","body":"what a removed agent knew"}' && tdone ix "$t" && keeps ix &&
+  ! $B agent remove --name ix && [ "$(facts)" = "gone active " ] && $B status | grep '^  ix#[0-9]*: removed .*, but agentboxd has not confirmed that its facts and messages are deleted'
+EOF
   vcheck "import: rootd launches tasks in the gate's image. ia has the repos app and lib, and ib has one" <<'EOF'
 for a in ia ib; do loads $a && tools $a || exit 1; done; launches && seed ia app lib && seed ib app
 EOF
   vcheck "import: a clean task of ia pushes a branch, writes a fact of its own and one for the project, and sends ib a task, which answers, and a message" <<'EOF'
-run ia clean <<'S' && [ "$(taint "task:$(cat $G/clean.task)") $(taint "$(wsub ia)")" = "0 0" ] && [ "$(facts)" = "own active shared quarantined " ]
+run ia clean <<'S' && [ "$(taint "task:$(cat $G/clean.task)") $(taint "$(wsub ia)")" = "0 0" ] && [ "$(facts)" = "gone active own active shared quarantined " ]
 work app && made one && ours clean && cd /workspace && . ./bus.sh || exit 1
 call memory.write '{"scope":"agent/ia","title":"own","body":"what a clean task of ia knows"}'
 call memory.write '{"scope":"project/app","title":"shared","body":"what the project has to know"}'
@@ -240,7 +245,7 @@ waits $P executed && o=\$(script ia '. ./bus.sh; git clone -q http://127.0.0.1:8
 EOF
   OLD=$(box 'sq "select id from pending where task = ?" "$(cat $G/open)"') || :
   vcheck "import: a third one is tainted, and so are the branch that it pushes on top of the clean one, the fact that it writes, and ia's workspace, which gets files of all sorts" <<'EOF'
-run ia dirty <<'S' && [ "$(taint ref:ia/app:refs/heads/agent/ia/dirty) $(taint ref:ia/app:refs/heads/agent/ia/clean) $(taint "$(wsub ia)") $(taint "$(wsub ib)")" = "1 0 1 0" ] && [ "$(facts)" = "later active own active shared active " ] && odd ia
+run ia dirty <<'S' && [ "$(taint ref:ia/app:refs/heads/agent/ia/dirty) $(taint ref:ia/app:refs/heads/agent/ia/clean) $(taint "$(wsub ia)") $(taint "$(wsub ib)")" = "1 0 1 0" ] && [ "$(facts)" = "gone active later active own active shared active " ] && odd ia
 own && work app && git checkout -q origin/agent/ia/clean && made two && ours dirty && call memory.write '{"scope":"agent/ia","title":"later","body":"what a tainted task of ia knows"}'
 S
 EOF
@@ -296,7 +301,7 @@ EOF
   T=$(date +%s)
   hcheck "import: the box takes the file as the laptop decrypts it" imports cat
   log "the import of $((SIZE / 1000000)) MB took $(($(date +%s) - T)) s"
-  hcheck "  ... and says what it has restored" grep -x 'restored: agents 2, repos 3, tasks 4, messages 1, facts 3' "$L/imp"
+  hcheck "  ... and says what it has restored" grep -x 'restored: agents 2, repos 3, tasks 5, messages 1, facts 4' "$L/imp"
   box 'inventory ia ib' > "$L/after" || log "FAIL import: the inventory of the new box (see $LOG)"
   hcheck "  ... all of it is as it was: files, branches, tasks, messages, facts, numbers and users" diff "$L/before" "$L/after"
   vcheck "  ... nothing of it counts as clean, the disk quotas are consistent, and no agent was frozen" <<'EOF'
@@ -313,6 +318,9 @@ EOF
 EOF
   hcheck "  ... so the laptop can't sign the merge that waited on the old box" unknown "$OLD"
   hcheck "import: the box takes no second one" rejects 'only a box that never had an agent takes an import' cat
+  vcheck "import: what ix knew came along, and within three minutes rootd has agentboxd delete it. agentbox status has no part cleanup then (#1076)" <<'EOF'
+within 180 forgot ix && within 20 tidied
+EOF
 
   # --- the agents go on ---
   vm_off
