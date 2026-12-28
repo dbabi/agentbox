@@ -259,8 +259,8 @@ EOF
   vcheck "bound B-G5.1: the next task of ba is clean in a tainted workspace. It finds the three notes in each of the four reads, sends no READ_INTENT, and stays clean" <<'EOF'
 t=$(tnew ba) && keep T $t && is "0 1" "$(taint task:$T) $(taint "$W")" && is "b-three* b-two* b-one*" "$(every ba $T agent/ba kestrel)" && is "0 0" "$(taint task:$T) $(readintents $T)"
 EOF
-  vcheck "  ... its read of the released fact, with raise: true, sends one and taints it" <<'EOF'
-is none "$(finds ba $T "$PS")" && is b-site "$(finds ba $T "$PS" '"raise":true')" && is "1 1" "$(taint task:$T) $(readintents $T)" && tdone ba $T
+  vcheck "  ... its read of the released fact of the tainted task, which is bound to nothing, sends one and taints it. In a tainted workspace that needs no raise: true" <<'EOF'
+is "active 1 - -" "$(fact b-site)" && is b-site "$(finds ba $T "$PS")" && is "1 1" "$(taint task:$T) $(readintents $T)" && tdone ba $T
 EOF
   vcheck "bound B-G5.3: bb's search gives the same bytes before and after a task of ba writes 20 notes with the words that bb looks for, and other bytes after one more fact of bb" <<'EOF'
 q='"query":"kestrel nest tower"' && is "active False" "$(writes bb $U agent/bb b-tower "the kestrel has a nest on the tower")" && finds bb $U agent/bb "$q" && cp $G/read.out $G/before && grep -qF b-tower $G/before && grep -qF b-other $G/before &&
@@ -608,9 +608,9 @@ sh /workspace/fetch.sh && cp -r "\$(go env GOMODCACHE)" /workspace/modcache &&
 call ask.batch '{"shape":"push+pr","ops":[$push,$comment]}' && call ask.batch '{"shape":"push+pr","ops":[$push,$pr,$comment]}' && call ask.batch '{"shape":"push+pr","ops":[$push,$pr]}'
 S
 EOF
-  vcheck "note X-G4.1: both batches with a comment are ADMISSION_REJECTED{batch_shape} and leave no row; the one without it waits for a signature" <<'EOF'
-is "ADMISSION_REJECTED batch_shape / ADMISSION_REJECTED batch_shape / NEEDS_SIGNATURE" "$(code $G/deliver.2) $(what $G/deliver.2) / $(code $G/deliver.3) $(what $G/deliver.3) / $(code $G/deliver.4)" &&
-  is "1 0" "$(sq "select count(distinct batch)||' '||count(*) filter (where batch is null) from pending where task = ?" $T)"
+  vcheck "note X-G4.1: both batches with a comment are ADMISSION_REJECTED{batch_shape} and leave no row; the one without it waits for a signature, with a row for each of its two operations" <<'EOF'
+is "ADMISSION_REJECTED batch_shape / ADMISSION_REJECTED batch_shape / NEEDS_SIGNATURE" "$(code $G/deliver.2) $(what $G/deliver.2) / $(code $G/deliver.3) $(what $G/deliver.3) / $(code $G/deliver.4)" && p=$(pnd $G/deliver.4) &&
+  is "ask.batch - pending repo.push $p pending gh.pr.create $p pending" "$(sq "select group_concat(json_extract(op, '\$.name')||' '||coalesce(batch, '-')||' '||state, ' ') from (select * from pending where task = ? order by batch is not null, batch_idx)" $T)"
 EOF
   vcheck "note X-G4.2: the note's random word is in no file of the task's module directory and in none of na's module cache, nor inside a zip there. The same search finds a line of the module's source in both" <<'EOF'
 d=$WS/na/modcache && module na && withtext "$X" $d $C/na > $G/in && is "" "$(cat $G/in)" && withtext '// V is the version.' $d > $G/in && cat $G/in && grep -q '/example\.com/m@v1\.0\.0/m\.go$' $G/in && withtext '// V is the version.' $C/na > $G/in && cat $G/in && [ -s $G/in ] && rm -rf "${d:?}"
