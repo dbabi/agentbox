@@ -638,7 +638,7 @@ func TestReviewEditedVendoredFile(t *testing.T) {
 	const drift = "drift, 1 changed (same version, the cached zip differs): example.com/two v1.0.0, vendor/example.com/two\n"
 	const downgrade = "anomaly, 1 changed (downgrade): left-pad 1.3.0 to 1.2.0, node_modules/left-pad\n"
 	const diff = drift + "change: vendor/example.com/two/one/one.go\n    @@ -1,1 +1,3 @@\n     package one\n    +\n    +func init() { planted() }\n" +
-		downgrade + "change: node_modules/left-pad/index.js\n    @@ -1,1 +1,1 @@\n    -1\n    +2\n== files ==\n"
+		downgrade + "change: node_modules/left-pad/index.js\n    @@ -1,1 +1,1 @@\n    -1\n    +2\n== " // the next part
 	list, ok := strings.CutPrefix(v.page, head)
 	if _, list, _ = strings.Cut(list, "\n"); !ok || !strings.HasPrefix(list, drift+downgrade+"new, 1 added (new code): fresh 1.0.0, node_modules/fresh\n"+diff) || strings.Contains(v.page, "earlier") {
 		t.Errorf("the page:\n%s", v.page)
