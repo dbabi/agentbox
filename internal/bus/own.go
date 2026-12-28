@@ -7,24 +7,32 @@ import (
 )
 
 // OwnOp is one row of own_ops: an operation that agentboxd runs itself, from before its INTENT until auditd has its RESULT
-// or takes none (ARCHITECTURE.md §9). Done says that the operation wrote, so its RESULT is executed. Intent is the INTENT
-// record of an operation that ran before auditd had one, until auditd has it.
+// or takes none (ARCHITECTURE.md §9). Done says that the operation wrote, so its RESULT is executed. More is an object with the
+// other keys of that RESULT: the outputs, or why the operation wrote nothing. Intent is the INTENT record of an operation that ran
+// before auditd had one, until auditd has it.
 type OwnOp struct {
 	ID, Name, Task string
 	Done           bool
-	Intent         json.RawMessage
+	More, Intent   json.RawMessage
 }
 
 // PutOp stores a new row.
 func PutOp(tx *sql.Tx, o OwnOp) error {
-	_, err := tx.Exec(`INSERT INTO own_ops(op_id, name, task, at, done, intent) VALUES(?,?,?,?,?,nullif(?,''))`,
-		o.ID, o.Name, o.Task, time.Now().UnixMilli(), o.Done, string(o.Intent))
+	_, err := tx.Exec(`INSERT INTO own_ops(op_id, name, task, at, done, more, intent) VALUES(?,?,?,?,?,nullif(?,''),nullif(?,''))`,
+		o.ID, o.Name, o.Task, time.Now().UnixMilli(), o.Done, string(o.More), string(o.Intent))
 	return err
 }
 
-// OpDone says that the operation wrote. One that writes state.db says so in the transaction of that write.
-func OpDone(tx *sql.Tx, id string) error {
-	_, err := tx.Exec(`UPDATE own_ops SET done = 1 WHERE op_id = ? AND done = 0`, id)
+// OpDone says that the operation wrote, and what more its RESULT has. One that writes state.db says so in the transaction of that
+// write.
+func OpDone(tx *sql.Tx, id string, more json.RawMessage) error {
+	_, err := tx.Exec(`UPDATE own_ops SET done = 1, more = nullif(?,'') WHERE op_id = ? AND done = 0`, string(more), id)
+	return err
+}
+
+// OpFailed says why the operation wrote nothing, as far as its row knows.
+func OpFailed(tx *sql.Tx, id string, more json.RawMessage) error {
+	_, err := tx.Exec(`UPDATE own_ops SET more = ? WHERE op_id = ? AND done = 0`, string(more), id)
 	return err
 }
 
@@ -42,11 +50,9 @@ func DropOp(tx *sql.Tx, id string) error {
 
 // GetOp reads one row; sql.ErrNoRows if there is none.
 func GetOp(q Row, id string) (OwnOp, error) {
-	o, intent := OwnOp{ID: id}, ""
-	err := q.QueryRow(`SELECT name, task, done, coalesce(intent,'') FROM own_ops WHERE op_id = ?`, id).Scan(&o.Name, &o.Task, &o.Done, &intent)
-	if intent != "" {
-		o.Intent = json.RawMessage(intent)
-	}
+	o := OwnOp{ID: id}
+	err := q.QueryRow(`SELECT name, task, done, more, intent FROM own_ops WHERE op_id = ?`, id).
+		Scan(&o.Name, &o.Task, &o.Done, (*[]byte)(&o.More), (*[]byte)(&o.Intent))
 	return o, err
 }
 

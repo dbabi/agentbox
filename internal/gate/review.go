@@ -193,9 +193,6 @@ func (s *Server) oneFact(call string, r factReq, now time.Time, gone func() bool
 	case call == "memory.purge" && (hash || r.BodyHash == ""):
 		wait = purgeWait
 		do = func(ctx context.Context) (map[string]any, error) {
-			if err := s.settleFacts(); err != nil {
-				return nil, err
-			}
 			return map[string]any{"ok": true}, s.memory.Purge(ctx, r.FactID, r.BodyHash, now)
 		}
 	}
@@ -215,6 +212,11 @@ func (s *Server) oneFact(call string, r factReq, now time.Time, gone func() bool
 	defer unlock()
 	if gone() {
 		return factRefusal(call, r.FactID, errors.New("rootd hung up before its turn came"))
+	}
+	if call != "memory.get" { // it changes what a late RESULT of the op that wrote the fact is made from (#1048)
+		if err := s.settleFacts(); err != nil {
+			return factRefusal(call, r.FactID, err)
+		}
 	}
 	rep, err := do(ctx)
 	if err != nil {

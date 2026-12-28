@@ -60,7 +60,7 @@ func TestOwnCanary(t *testing.T) {
 			res, d := effect(c, c.args, func(id string, _ bool) (map[string]any, *ops.Denial, error) {
 				return out, nil, c.s.state.Write(c.ctx, func(tx *sql.Tx) error {
 					_, err := tx.Exec(`INSERT INTO wrote VALUES(?)`, id)
-					return errors.Join(err, bus.OpDone(tx, id))
+					return errors.Join(err, bus.OpDone(tx, id, outputs(c.o, out)))
 				})
 			})
 			if d != nil {

@@ -368,6 +368,7 @@ func busUpdate(c *ownCall) (any, *ops.Denial) {
 		return nil, d
 	}
 	var stop func()
+	moved := map[string]any{"state": asked}
 	out, d := effect(c, args.(map[string]any), func(opID string, _ bool) (map[string]any, *ops.Denial, error) {
 		var d *ops.Denial
 		err := s.write(func(tx *sql.Tx) (err error) {
@@ -400,7 +401,7 @@ func busUpdate(c *ownCall) (any, *ops.Denial) {
 				d = c.deny(ops.TaskEnded)
 				return errRefused
 			}
-			return bus.OpDone(tx, opID)
+			return bus.OpDone(tx, opID, outputs(c.o, moved))
 		})
 		if d != nil || err != nil {
 			return nil, d, ignore(err, errRefused)
@@ -410,7 +411,7 @@ func busUpdate(c *ownCall) (any, *ops.Denial) {
 			stop = sync.OnceFunc(func() { s.stopTask(t.id, state) })
 			time.AfterFunc(s.replyWait, stop) // for an auditd that is slow, or a client that doesn't read its reply
 		}
-		return map[string]any{"state": asked}, nil, nil
+		return moved, nil, nil
 	})
 	if d != nil {
 		return nil, d

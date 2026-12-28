@@ -35,6 +35,20 @@ func segment(prev string, seq uint64, recs ...audit.Record) ([]byte, string, uin
 	return b, prev, seq
 }
 
+// #1048: `agentbox audit verify` names each INTENT that auditd wrote and never confirmed.
+func TestAuditVerifyUnconfirmed(t *testing.T) {
+	dir := t.TempDir()
+	b, _, _ := segment(audit.ZeroHash, 0, audit.Record{Type: audit.TypeOpen}, audit.Record{Type: "INTENT"},
+		audit.Record{Type: audit.TypeUnconfirmed, Body: json.RawMessage(`{"seq":2}`)})
+	if err := os.WriteFile(filepath.Join(dir, audit.SegName(1)), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := stdout(t, func() error { return cmdAudit([]string{"verify", "--dir", dir}) })
+	if first, _, _ := strings.Cut(string(out), "\n"); err != nil || first != "seg-000001.jsonl: 3 records, INTENT 2 never confirmed" {
+		t.Errorf("%v: %s", err, out)
+	}
+}
+
 // #117: audit verify also checks the logs that an import brought, each on a line of its own before the result. Without --dir they must be
 // there; a copy may lack them, and its reader hears that.
 func TestAuditVerifyPrior(t *testing.T) {
