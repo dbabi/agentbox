@@ -569,6 +569,7 @@ func TestMilestone8Commands(t *testing.T) {
 	}{
 		{`agentbox taint review AGENT\|SUBJECT `, []string{"taint", "review", "workspace:claude#1"}, `{"op":"taint.review","subject":"workspace:claude#1"}`},
 		{`agentbox memory review \[--agent A\] \[--all\] `, []string{"memory", "review"}, `{"agent":"","all":false,"op":"memory.list"}`},
+		{`agentbox memory review --bound \[--agent A\] \[--text\] `, []string{"memory", "review", "--bound"}, `{"op":"memory.bound"}`},
 		{`agentbox memory .*\| purge --id FACT `, []string{"memory", "purge", "--id", fact}, `{"factId":"` + fact + `","op":"memory.purge"}`},
 		{`agentbox procedural set --file F `, []string{"procedural", "set", "--file", text}, `{"body":"Answer in German.","op":"procedural.set"}`},
 		{`agentbox task result --task T `, []string{"task", "result", "--task", task}, `{"id":"` + task + `","op":"task.result"}`},
