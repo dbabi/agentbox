@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -748,7 +749,7 @@ func TestReviewLeavesNothingOut(t *testing.T) {
 			if lines < least {
 				t.Fatalf("%d lines were enough, and the page needs %d\n%.3000s", lines, least, page)
 			}
-			if err != nil || !slices.Equal(got.items, all.items) || got.digest != all.digest || got.diff != all.diff || got.added != all.added || got.changed != all.changed || got.deleted != all.deleted {
+			if err != nil || !reflect.DeepEqual(got.items, all.items) || got.digest != all.digest || got.diff != all.diff || got.added != all.added || got.changed != all.changed || got.deleted != all.deleted {
 				t.Fatalf("with %d of %d lines: %v\n%.3000s\nwant\n%.3000s", lines, used, err, page, whole)
 			}
 			if took := taken(got); took != lines-l.Lines {
