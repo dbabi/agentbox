@@ -303,7 +303,8 @@ run ia after <<'S' && [ "$(taint "task:$(cat $G/after.task)") $(taint ref:ia/app
 work app && git checkout -q origin/agent/ia/dirty && [ -e one ] && [ -e two ] && made three && ours more
 S
 EOF
-  vcheck "  ... what ia knew waits for a person, the project's fact doesn't, and ib is still tainted" <<'EOF'
+  vcheck "  ... agentbox memory review names what ia knew, and only counts the note of its tainted task. The project's fact stays, and ib is still tainted" <<'EOF'
+$B memory review --agent ia > $G/list; cat $G/list; grep -q ' bytes own$' $G/list && grep -q '^1 fact by ia waits: ' $G/list && grep -q '^1 note of an ended epoch needs nothing' $G/list || exit 1
 [ "$(facts)" = "later quarantined own quarantined shared active " ] && [ "$(taint "$(wsub ib)")" = 1 ]
 EOF
   vcheck "import: agentbox task result has the answer that a task gave on the old box" <<EOF

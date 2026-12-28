@@ -195,8 +195,9 @@ func (u Used) Cap(size int, l *Limits) *Cap {
 	return nil
 }
 
-// ofEpoch is the condition of a fact that counts for the epoch :epoch of a workspace.
-const ofEpoch = `ws_subject = :ws AND ws_epoch = :epoch AND state <> 'quarantined'`
+// ofEpoch is the condition of a fact that counts for the epoch :epoch of a workspace. No tainted task wrote the imported ones, and an agent
+// may have thousands of them: they would leave its tasks no place for a new one.
+const ofEpoch = `ws_subject = :ws AND ws_epoch = :epoch AND state <> 'quarantined' AND NOT (` + imported + `)`
 
 // Used counts for a write by task, one of author with the first agent first in its chain, that would be bound to workspace at
 // epoch, or to nothing.

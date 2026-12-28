@@ -77,7 +77,7 @@ inventory() {
   dbrows agentbox $SDB "select 'task', id, trace_id, chain, parent_id, hop, executor, skill, originator_kind, originator_id, cli, prompt, a2a, result, deadline, created_at,
     iif(ended_at is null, 'failed agentboxd_restart', state || ' ' || coalesce(reason, '-')) from tasks order by id"
   dbrows agentbox $SDB "select 'message', id, task_id, sender, recipient, a2a, created_at, acked_at from messages order by n"
-  dbrows agentbox $MDB "select 'fact', id, scope, state, author, first, approved_by, title, body, meta, created_at, expires_at from facts order by n"
+  dbrows agentbox $MDB "select 'fact', id, scope, state, author, first, approved_by, title, body, json_remove(meta, '\$.imported'), created_at, expires_at from facts order by n"
 }
 # clean AGENT...: which of the agents' workspaces, branches, answers, messages and facts are not tainted, a line each
 clean() {

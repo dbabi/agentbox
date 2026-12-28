@@ -31,7 +31,8 @@ func otherBox(t *testing.T, s *Store) (old *Store, snap func()) {
 }
 
 // #117: every fact of another box comes back tainted, and auditd hears of each before. What a person released stays active. What an agent
-// kept for itself is bound to its workspace, which is tainted too, or waits for a person. Nothing else changes, and a second call starts over.
+// kept for itself is bound to its workspace, which is tainted too, or waits for a person, who has 30 days for all that waits. Nothing else
+// changes, and a second call starts over.
 func TestImport(t *testing.T) {
 	s, now := open(t), t0.Add(30*day)
 	old, snap := otherBox(t, s)
@@ -65,13 +66,14 @@ func TestImport(t *testing.T) {
 	want := map[string]row{
 		"own": {Active, ws, 3, stay}, "own, bound": {Active, ws, 3, stay}, "own, expires": {Active, ws, 3, 4}, "bulk": {Active, ws, 3, 1},
 		"released": {Active, "", 0, stay}, "released, tainted": {Active, "", 0, stay},
-		"waits": {Quarantined, "", 0, stay}, "waits, bound": {Quarantined, "", 0, stay}, "forgotten": {Forgotten, "", 0, stay},
+		"waits": {Quarantined, "", 0, now.UnixMilli()}, "waits, bound": {Quarantined, ws, 0, stay}, "forgotten": {Forgotten, "", 0, stay},
 		"another's": {Quarantined, "", 0, now.UnixMilli()}, "of a removed agent": {Quarantined, "", 0, now.UnixMilli()},
 	}
 	epoch := func(w string) (int64, bool, error) {
 		return map[string]int64{ws: 3, "workspace:codex#2": 8}[w], w == ws, nil
 	}
-	const same = `SELECT json_array(n, id, scope, author, first, approved_by, expires_at, title, body, meta, created_at) FROM facts WHERE title <> 'purged' ORDER BY n`
+	const same = `SELECT json_array(n, id, scope, author, first, approved_by, expires_at, title, body, json_remove(meta, '$.imported'), created_at)
+		FROM facts WHERE title <> 'purged' ORDER BY n`
 	list := func(s *Store, query string) (out []string) {
 		t.Helper()
 		got, err := s.db.Read().Query(query)
@@ -113,7 +115,11 @@ func TestImport(t *testing.T) {
 		}
 	}
 
-	// a task of the tainted workspace reads what its agent kept, and once a person has cleared that, none does
+	// a task of the tainted workspace has its places for notes still, less the one that it had filled on the other box
+	if u, err := s.Used(mine, "claude", "", ws, 3); err != nil || u.Bound != 1 {
+		t.Errorf("%d notes count for the epoch (%v), want 1", u.Bound, err)
+	}
+	// it reads what its agent kept, and once a person has cleared the workspace, none does
 	r := Reader{Agent: mine, Now: clock(now), Workspace: ws, Tainted: true, Epoch: 3}
 	if got := reads(t, s, own, r, "own"); !slices.Contains(got, "own") {
 		t.Errorf("a task of the workspace reads %q", got)
@@ -123,6 +129,28 @@ func TestImport(t *testing.T) {
 	}
 	if r := rows(t, s)["own"]; r.State != Quarantined {
 		t.Errorf("after the clear of the workspace: %+v", r)
+	}
+	// then the person hears of it, but not of what was a note for tainted tasks on the other box already
+	var titles []string
+	_, notes, err := s.List("claude", false, "", now, func(f Fact, _ int64) bool {
+		if f.Title != "bulk" {
+			titles = append(titles, f.Title)
+		}
+		return true
+	})
+	if want := []string{"own", "waits"}; err != nil || !slices.Equal(titles, want) || notes != 2 {
+		t.Errorf("%q wait, and %d need nothing (%v), want %q and 2", titles, notes, err, want)
+	}
+	for _, at := range []time.Duration{29 * day, 30 * day} { // the first sweep of a file deletes nothing
+		if err := s.Sweep(now.Add(at), map[string]int64{ws: 4}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := rows(t, s)
+	for title, stays := range map[string]bool{"own": true, "waits": true, "waits, bound": false, "forgotten": false} {
+		if _, is := left[title]; is != stays {
+			t.Errorf("30 days after the import %q is there: %v, want %v", title, is, stays)
+		}
 	}
 
 	put(t, s, a(says("new", "new")))
