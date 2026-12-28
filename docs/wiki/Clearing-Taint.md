@@ -126,7 +126,7 @@ A task that read tainted content stays tainted, also after the clear, because it
 
 **Clear once a week, when no task is due.** Then each page stays short. `agentbox status` reminds you when an agent's workspace has been tainted for seven days.
 The cost is one slow Go build: clearing a workspace also empties the agent's Go module cache.
-It also hides the [notes that tainted tasks left](Architecture.md#notes-of-a-tainted-task) for the agent's later tasks. They need nothing from you, and the box deletes them about 30 days later.
+It also hides the [notes that tainted tasks left](Architecture.md#notes-of-a-tainted-task) for the agent's later tasks. The page of the workspace [lists them](Approvals.md#look-at-the-notes-of-a-tainted-workspace) first. They need nothing from you, and the box deletes them about 30 days later.
 
 **Clear agents that work together in one sitting,** and not while one still works for another. A message from a tainted agent taints the agent that reads it.
 

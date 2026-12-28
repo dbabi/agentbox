@@ -23,6 +23,7 @@ import (
 	"agentbox/internal/jcs"
 	"agentbox/internal/ops"
 	"agentbox/internal/render"
+	"agentbox/internal/rootd"
 	"agentbox/internal/sshsig"
 )
 
@@ -635,6 +636,57 @@ func TestLaptopCleared(t *testing.T) {
 	out, _, _, err := r.run("yes\n", laptopArgv...)
 	if want := ": no answer in time; ssh box " + boxCLI + " pending get --id " + pendingID + " shows how it ends\n"; !strings.HasSuffix(out, want) || exitStatusOf(err) != 1 {
 		t.Errorf("a clear that doesn't end: %v, it says\n%s\nwant\n%s", err, out, want)
+	}
+}
+
+// #963: the review of a workspace lists its notes, and its end says that the clear ends them and how to read them. That is for information:
+// with no changed control path, the only thing that a person types for the review and its approval together is one yes, also with three
+// notes, and the page that the approver signs is the one of a workspace with none.
+func TestReviewNotesApprove(t *testing.T) {
+	r := newRig(t)
+	const rule, sums = "\n----------------------------------------\n", "changed control paths: 0; high-risk items: 0; content not shown: 0\ntainted branches: 0\n"
+	const how = ": agentbox memory review --bound --agent claude --text\n"
+	note := func(n int, state string) string {
+		return fmt.Sprintf("fact_01JF%022d %s body %s 312 bytes title %s 24 bytes\n", n, state, strings.Repeat("4f", 32), strings.Repeat("9c", 32))
+	}
+	three := note(3, "active") + note(2, "forgotten") + note(1, "active")
+	p, plain := clearP("0", "0")
+	p.Args = map[string]any{"subject": "workspace:claude#3", "contentId": "snap_01KFMRX0000000000000000000"}
+	p.Bound["controlPaths"], p.Bound["controlDigest"] = json.Number("0"), ""
+	doc, d := shown(t, p, plain)
+	if len(d.Prompts) != 1 || strings.Contains(doc, "note") || strings.Contains(doc, "fact") {
+		t.Errorf("the approval asks %+v:\n%s", d.Prompts, doc)
+	}
+	for _, c := range []struct{ part, foot string }{
+		{"== facts bound to this epoch: 0 ==\n", ""},
+		{"== facts bound to this epoch: unknown: agentboxd doesn't answer ==\n", ""},
+		{"== facts bound to this epoch: 1 ==\n" + note(1, "forgotten"), "this clear ends this note; to read it" + how},
+		{"== facts bound to this epoch: 3 ==\n" + three, "this clear ends these 3 notes; to read them" + how},
+	} {
+		got := reviewBox(t, `{"added":1,"changed":0,"deleted":0,"notShown":0,"controlPaths":0,"controlDigest":"","highRisk":0}`,
+			[]render.Part{{Name: rootd.NotesPart, Text: c.part}, {Name: "files", Text: "== files ==\nadd mode 0644, 0 bytes: x\nfact_1\n"}})
+		out, _, _, err := r.run("", "taint", "review", "claude")
+		want := "workspace:claude#3 is tainted since 2026-12-24T08:00:00Z (source: registry.npmjs.org:443), epoch 7\n" +
+			"reviewed snapshot snap_01KFMRX0000000000000000000, base snap_01KF4DS0000000000000000000 (cleared 2026-12-17T09:12:44Z)\n" +
+			"changed: 1 added, 0 changed, 0 deleted; content not shown: 0\ntainted branches: 0\n" + c.part + "== files ==\nadd mode 0644, 0 bytes: x\nfact_1" +
+			rule + "workspace:claude#3, snapshot snap_01KFMRX0000000000000000000, epoch 7\n" + sums + c.foot +
+			"pending " + reviewPending + ", expires 2026-12-24T10:15:00Z\n" + reviewPending + " waits for an approver's signature: on the laptop, run agentbox approve " + reviewPending + "\n"
+		if unwrap(out) != want || err != nil {
+			t.Errorf("the review: %v\n%s\nwant\n%s", err, unwrap(out), want)
+		}
+		if sent := got(); !slices.Equal(sent, []string{askLeft, `{"op":"taint.review","subject":"claude"}`, `{"pend":true}`}) {
+			t.Errorf("rootd got %q", sent)
+		}
+
+		r.set("get", getLine(t, p, plain, nil))
+		r.after(endedRow(t, p, "executed", ""))
+		out, _, _, err = r.run("yes\n", laptopArgv...)
+		if want := doc + d.Prompts[0].Label + ": done: workspace:claude#3 is clean\n"; out != want || err != nil {
+			t.Errorf("the approval: %v\n%s\nwant\n%s", err, out, want)
+		}
+		if i, err := sshsig.Verify(r.read("sig"), approval.Namespace, []byte(hOf(t, p)), []ssh.PublicKey{r.pub}); err != nil || i != 0 {
+			t.Errorf("the signature is not over H: %d, %v", i, err)
+		}
 	}
 }
 

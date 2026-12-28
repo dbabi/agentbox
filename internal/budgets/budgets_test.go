@@ -193,6 +193,11 @@ func TestMilestone8Keys(t *testing.T) {
 		}
 	}
 	reads("memory.digest_interval_ms", 0) // no digest
+	for _, v := range []string{"-1", "1"} {
+		if _, err := Parse("memory.digest_interval_ms = " + v); err == nil {
+			t.Errorf("memory.digest_interval_ms = %s parsed", v)
+		}
+	}
 	if _, err := Parse("memory.bound_stale_ms = 0"); err == nil {
 		t.Error("memory.bound_stale_ms = 0 parsed")
 	}
