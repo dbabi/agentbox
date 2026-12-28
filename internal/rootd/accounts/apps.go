@@ -314,10 +314,7 @@ func EnsureAppStore(a App, limit uint64) error {
 		return err
 	}
 	for _, p := range []string{a.Srv(), a.Storage()} {
-		if err := os.Lchown(p, a.UID(), a.UID()); err != nil {
-			return err
-		}
-		if err := os.Chmod(p, 0o700); err != nil {
+		if err := own(p, a.UID(), a.UID(), 0o700); err != nil {
 			return err
 		}
 	}
