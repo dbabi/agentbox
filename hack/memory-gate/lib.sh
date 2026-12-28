@@ -198,11 +198,13 @@ cd /opt/agentbox/exports && for f in INSTRUCTIONS.md CLAUDE.md AGENTS.md; do ech
 call memory.read '{"scope":"$2","raise":true}'
 S
 }
-# opnames TASK: the names of the operations with an INTENT of TASK, or of its start snapshot, in order. world M: what the calls of a package
+# opnames TASK: the name in each INTENT of TASK and of its start snapshot, in order. world M: what the calls of a package
 # could change: the files of the app with the number M, what GitHub's stand-in holds and how many posts it took, and the hosts that tasks may reach
-opnames() { { chain INTENT "task=$1"; chain INTENT "opId=$(startsnap "$1")"; } | sed 's/.*"name": "\([^"]*\)".*/\1/' | sort -u | tr '\n' ' '; }
+opnames() {
+  s=$(startsnap "$1") && [ -n "$s" ] && chain INTENT > $G/chain.out && grep -F -e "\"task\": \"$1\"" -e "\"opId\": \"$s\"" $G/chain.out | sed 's/.*"name": "\([^"]*\)".*/\1/' | sort | tr '\n' ' '
+}
 world() {
-  find "/srv/app-$1" -printf '%y %m %U:%G %s %C@ %P\n' | sort -k 6 && stub state > $G/stub.now && python3 -c 'import json, sys
+  find "/srv/app-$1" -printf '%y %m %U:%G %s %C@ %P\n' > $G/app.now && sort -k 6 $G/app.now && stub state > $G/stub.now && python3 -c 'import json, sys
 s = json.load(open(sys.argv[1])); print(json.dumps({k: s[k] for k in ("prs", "refs", "comments", "posts")}, sort_keys=True))' $G/stub.now && cat $M/control/egress/*.list
 }
 
