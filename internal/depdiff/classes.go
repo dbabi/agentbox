@@ -211,7 +211,7 @@ func (d *diff) otherSums() {
 	}
 }
 
-// space is the directory of the vendor/ that go takes for the go.mod in dir: that of the workspace around it in S, or its own.
+// space is the directory of the vendor/ that go takes for the go.mod or go.sum in dir: that of the workspace around it in S, or its own.
 func (d *diff) space(dir string) string {
 	for up := range parents(dir + "/go.mod") {
 		if d.files[1][path.Join(up, "go.work")] != nil {
@@ -436,15 +436,11 @@ func (d *diff) item(class, why string, i id, x, y *pin, files []change) {
 			dir = y.at
 		}
 		if i.eco == "go" && (why == depreport.OtherHash || why == depreport.NoHash) {
-			m := module(*y)
-			mod := m + "/go.mod"
-			for _, f := range d.sumFiles(1, i.dir) {
-				if f.hashes[m] != "" || f.hashes[mod] != "" { // a workspace can have many files, and each many versions
-					d.hashes[[2]string{f.path, m}] = true
-				}
+			for _, h := range strings.Fields(y.hash) {
+				d.hashes[[3]string{d.space(i.dir), module(*y), h}] = true
 			}
 			if y.at == "" {
-				d.inVendor[[2]string{i.dir, m}] = true
+				d.inVendor[[2]string{i.dir, module(*y)}] = true
 			}
 		}
 	}
@@ -488,11 +484,11 @@ func (d *diff) isDirect(i id) bool {
 // alone adds the entry of a new or changed pin y with no changed file. base and now are the pins of the same package in the two trees.
 func (d *diff) alone(i id, base, now []pin, y pin) {
 	x := before(base, now, y)
-	class, why := depreport.Anomaly, fault(x, y, false)
-	if i.eco == "go" && (why == depreport.NoHash || x != nil && x.version == y.version) && d.inVendor[[2]string{d.space(i.dir), module(y)}] {
+	if i.eco == "go" && x != nil && x.version == y.version && d.inVendor[[2]string{d.space(i.dir), module(y)}] {
 		d.moved[i.dir] = true
 		return // the item of its code says it
 	}
+	class, why := depreport.Anomaly, fault(x, y, false)
 	if _, source := depcheck.Split(y.version); why == "" && source == "bundled" {
 		class, why = depreport.NewPin, depreport.Bundled // that it comes with another package is only the lockfile's word (#993)
 	} else if why == "" {
@@ -654,17 +650,24 @@ func (d *diff) lockfiles() {
 }
 
 // otherHashes adds each version in the go.sum f of S that has another hash than in the base, whether something requires it or not, unless
-// an item says it already.
+// its workspace has an item for this very hash already.
 func (d *diff) otherHashes(dir string, f *file) {
-	for line := range f.hashes {
-		m := strings.TrimSuffix(line, "/go.mod")
-		if old, _ := d.goHash(0, dir, line); old == "" || slices.Contains(strings.Fields(old), f.hashes[line]) {
+	other := func(line string) bool {
+		old, _ := d.goHash(0, dir, line)
+		return old != "" && f.hashes[line] != "" && !slices.Contains(strings.Fields(old), f.hashes[line])
+	}
+	space := d.space(dir)
+	for line, hash := range f.hashes {
+		if !other(line) {
 			continue
 		}
 		d.moved[dir] = true
-		if name, version, _ := strings.Cut(m, " "); !d.hashes[[2]string{f.path, m}] {
-			d.item(depreport.Anomaly, depreport.OtherHash, id{eco: "go", dir: dir, name: name}, nil, &pin{name: name, version: version, at: f.path}, nil)
+		m, ofMod := strings.CutSuffix(line, "/go.mod")
+		if ofMod && other(m) || d.hashes[[3]string{space, m, hash}] {
+			continue // the hash of the zip says it for both lines
 		}
+		name, version, _ := strings.Cut(m, " ")
+		d.item(depreport.Anomaly, depreport.OtherHash, id{eco: "go", dir: dir, name: name}, nil, &pin{name: name, version: version, hash: hash, at: f.path}, nil)
 	}
 }
 
