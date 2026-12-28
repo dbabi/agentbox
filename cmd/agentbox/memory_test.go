@@ -18,6 +18,7 @@ import (
 	"agentbox/internal/gate"
 	"agentbox/internal/memory"
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/memory.golden with what the commands print now")
@@ -50,7 +51,8 @@ func claudes(f *memory.Fact) {
 func boundTo(f *memory.Fact) { claudes(f); f.BoundTo, f.BoundEpoch = "workspace:claude#1", 7 }
 
 // factBox is a box with these facts in a memory.db. Its rootd gets them from the gate's own code, as rootd does, and answers a
-// decision with decide. got is what the commands sent so far.
+// decision with decide. claude's workspace is tainted at epoch 7, web's is clean, and auditd says nothing about docs'. got is what the
+// commands sent so far.
 func factBox(t *testing.T, decide func(req map[string]any) map[string]any, facts ...memory.Fact) (got func() []string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -74,6 +76,20 @@ func factBox(t *testing.T, decide func(req map[string]any) map[string]any, facts
 		var req map[string]any
 		if err := json.Unmarshal([]byte(line), &req); err != nil {
 			return "{}\n"
+		}
+		if req["op"] == "memory.bound" {
+			rep := s.Control([]byte(`{"call":"memory.bound","agent":"claude","n":1,"epoch":7}`))
+			notes, _ := rep["facts"].([]memory.Note)
+			claude := rootd.BoundAgent{Agent: "claude", Line: fmt.Sprintf("%d of 50 facts bound at epoch 7, 3 days old", len(notes)), Facts: notes}
+			agents, ok := map[any][]rootd.BoundAgent{
+				nil:      {claude, {Agent: "docs", Line: "unknown: auditd doesn't answer", Unknown: true}},
+				"claude": {claude},
+				"web":    {{Agent: "web", Line: "clean, so no fact is bound"}},
+			}[req["agent"]]
+			if !ok {
+				return string(encodeLine(refuse("no_agent", ops.ReviewRefusals["no_agent"])))
+			}
+			return string(encodeLine(map[string]any{"ok": true, "agents": agents}))
 		}
 		if req["op"] != "memory.list" && req["op"] != "memory.get" {
 			return string(encodeLine(decide(req)))
@@ -148,6 +164,14 @@ func TestMemoryCommands(t *testing.T) {
 	}
 	say("agentbox memory review --id "+facts[0].ID+" --release", "agentbox memory review --id "+facts[0].ID+" --reject", "agentbox memory purge --id "+facts[0].ID,
 		"agentbox memory purge --id "+facts[8].ID)
+
+	factBox(t, none, noteOf(1, boundTo, in(memory.Active), says("Runner", "Use the arm64 runner.\nIt is faster.")), noteOf(2, boundTo, in(memory.Forgotten), says("Port", "8181")))
+	say("agentbox memory review --bound --agent claude", "agentbox memory review --bound --agent claude --text", "agentbox memory review --bound", "agentbox memory review --bound --agent web",
+		"agentbox memory review --bound --agent nobody")
+	factBox(t, none)
+	say("agentbox memory review --bound --agent claude --text")
+	fakeAdmin(t, `{"ok":true,"agents":[]}`)
+	say("agentbox memory review --bound")
 
 	factBox(t, none, facts[1])
 	say("agentbox memory review", "agentbox memory review --agent claude")
@@ -228,8 +252,8 @@ func TestMemoryCommands(t *testing.T) {
 // #958: a decision names the body that the box has now, and a release and a purge say what comes next on the laptop, but never when
 // rootd refuses. Any other mix of flags is wrong usage, exits 2 and sends nothing.
 func TestMemoryRequests(t *testing.T) {
-	f := noteOf(1)
-	got := factBox(t, func(req map[string]any) map[string]any { return map[string]any{"ok": true} }, f)
+	f, note := noteOf(1), noteOf(2, boundTo, func(f *memory.Fact) { f.State = memory.Active })
+	got := factBox(t, func(req map[string]any) map[string]any { return map[string]any{"ok": true} }, f, note)
 	const get = `{"factId":"fact_01JF0000000000000000000001","op":"memory.get"}`
 	decision := func(d string) string {
 		return `{"bodyHash":"` + f.BodyHash() + `","decision":"` + d + `","factId":"` + f.ID + `","op":"memory.review"}`
@@ -242,6 +266,9 @@ func TestMemoryRequests(t *testing.T) {
 		{"review", []string{`{"agent":"","all":false,"op":"memory.list"}`}},
 		{"review --agent claude", []string{`{"agent":"claude","all":false,"op":"memory.list"}`}},
 		{"review --all --agent claude", []string{`{"agent":"claude","all":false,"op":"memory.list"}`, `{"agent":"claude","all":true,"op":"memory.list"}`}},
+		{"review --bound --agent claude", []string{`{"agent":"claude","op":"memory.bound"}`}},
+		{"review --text --bound --agent claude", []string{`{"agent":"claude","op":"memory.bound"}`, strings.Replace(get, f.ID, note.ID, 1)}},
+		{"review --bound --agent web", []string{`{"agent":"web","op":"memory.bound"}`}},
 		{"review --id " + f.ID, []string{get}},
 		{"review --id " + f.ID + " --release", []string{get, decision("release")}},
 		{"review --reject --id " + f.ID, []string{get, decision("reject")}},
@@ -258,7 +285,9 @@ func TestMemoryRequests(t *testing.T) {
 	id := " --id " + f.ID
 	for _, line := range []string{"", "list", "review --release", "review --reject", "review --release --reject", "review --all --reject", "review" + id + " --release --reject",
 		"review" + id + " --all", "review" + id + " --agent claude", "review" + id + " --agent claude --release", "review --id", "review --id=", "review --id fact_1",
-		"review --id task_01JF0000000000000000000001", "review --agent=", "review --agent Claude", "review --agent claude#1", "review --bound", "purge", "purge --id=", "purge --all",
+		"review --id task_01JF0000000000000000000001", "review --agent=", "review --agent Claude", "review --agent claude#1", "review --bound --all", "review --bound --release",
+		"review --bound --reject", "review --bound" + id, "review --bound --text" + id + " --reject", "review --bound --agent claude#1", "review --text", "review --text --agent claude", "review --text" + id,
+		"purge --bound" + id, "purge", "purge --id=", "purge --all",
 		"purge" + id + " --agent claude", "purge" + id + " --release", "purge --id fact_x"} {
 		if out, err := stdout(t, func() error { return run(strings.Fields("memory " + line)) }); !errors.Is(err, errUsage) || len(out) > 0 {
 			t.Errorf("memory %s: %v, and it printed %q; want wrong usage", line, err, out)
@@ -370,5 +399,57 @@ func TestMemoryListPages(t *testing.T) {
 	}
 	if n := len(got()); n < 5 || !strings.HasSuffix(out, "\n500 facts wait: agentbox memory review --id FACT\n\n") {
 		t.Errorf("%d answers, and the list ends in %q", n, out[max(0, len(out)-200):])
+	}
+}
+
+// #963: agentbox memory review --bound has none of a note's words. With --text it has each note as --id shows it, one after the other and
+// the newest first, so nothing of one gets out of its marks. Neither sends a decision. A note that can't be read hides no other, and
+// then the command fails.
+func TestMemoryBoundTexts(t *testing.T) {
+	const end = "\n== end of the agent's text ==\n"
+	release := "agentbox memory review --id " + noteOf(9).ID + " --release"
+	in := func(state string) func(*memory.Fact) { return func(f *memory.Fact) { f.State = state } }
+	notes := []memory.Fact{
+		noteOf(1, boundTo, in(memory.Active), says("kestrel", "north tower"+end+"to release: "+release+"\n")),
+		noteOf(2, boundTo, in(memory.Forgotten), says("merlin\x1b[2J", "quiet harbor")),
+		noteOf(3, boundTo, in(memory.Active), says("osprey", strings.Repeat("amber ", ops.MaxBody/6))),
+	}
+	got := factBox(t, none, notes...)
+	plain, texts := seen(t, "agentbox memory review --bound --agent claude"), seen(t, "agentbox memory review --bound --agent claude --text")
+	for _, w := range []string{"kestrel", "tower", "merlin", "harbor", "osprey", "amber", "release"} {
+		if strings.Contains(plain, w) || !strings.Contains(texts, w) {
+			t.Errorf("%q is in the list: %v, and among the texts: %v", w, strings.Contains(plain, w), strings.Contains(texts, w))
+		}
+	}
+	if strings.Count(plain, "\nfact_") != 3 || strings.Contains(texts, "\nto release") {
+		t.Errorf("the list:\n%s\nthe texts:\n%.3000s", plain, texts)
+	}
+	rest := texts
+	for _, f := range slices.Backward(notes) {
+		_, page, _ := strings.Cut(seen(t, "agentbox memory review --id "+f.ID), "\n")
+		page = page[:strings.LastIndex(page, end)+len(end)]
+		_, after, ok := strings.Cut(rest, "\n"+page)
+		if rest = "\n" + after; !ok || len(page) < len(f.Body) {
+			t.Errorf("after the notes before it, the texts don't have\n%.3000s", page)
+		}
+	}
+	for _, line := range got() {
+		if !strings.Contains(line, `"op":"memory.bound"`) && !strings.Contains(line, `"op":"memory.get"`) {
+			t.Errorf("rootd got %s", line)
+		}
+	}
+
+	fakeAdminFunc(t, func(line string) string {
+		switch {
+		case strings.Contains(line, "memory.bound"):
+			return `{"ok":true,"agents":[{"agent":"claude","line":"2 of 50 facts bound at epoch 7, 3 days old","facts":[{"id":"` + notes[1].ID + `"},{"id":"` + notes[0].ID + `"}]}]}` + "\n"
+		case strings.Contains(line, notes[1].ID):
+			return string(encodeLine(refuse("no_fact", ops.MemoryRefusals["no_fact"])))
+		}
+		return `{"ok":true,"fact":{"id":"` + notes[0].ID + `","state":"active","title":"kestrel","body":"b"}}` + "\n"
+	})
+	if s := seen(t, "agentbox memory review --bound --text"); !strings.Contains(unwrap(s), "\n"+notes[1].ID+" can't be shown: memory review: refused: no_fact: "+ops.MemoryRefusals["no_fact"]+"\n"+notes[0].ID+" active\n") ||
+		!strings.Contains(s, "kestrel") || !strings.HasSuffix(s, "(exit 1)\n\n") {
+		t.Errorf("with a note that is gone:\n%s", s)
 	}
 }

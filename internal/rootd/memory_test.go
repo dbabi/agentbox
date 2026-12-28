@@ -101,7 +101,7 @@ func (x *factRig) svc(svc string, req map[string]any) (map[string]any, error) {
 		return nil, ErrNoSvc
 	}
 	send := func() (map[string]any, error) {
-		if call := str(req, "call"); call != "memory.get" && call != "memory.list" {
+		if call := str(req, "call"); !slices.Contains([]string{"memory.get", "memory.list", "memory.bound", "memory.digest", "memory.counts"}, call) {
 			x.mu.Lock()
 			x.sent = append(x.sent, call+" "+str(req, "factId"))
 			x.mu.Unlock()

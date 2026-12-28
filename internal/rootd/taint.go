@@ -90,18 +90,27 @@ func (s *server) agentRows(agents []accounts.Agent) []agentRow {
 // clearEvery is how long an agent stays tainted before agentbox status asks for a clear (#959).
 const clearEvery = 7 * 24 * time.Hour
 
-// taintStatus is agentbox status's taint section (#951): a line for each active agent, or nil on a box with none.
-func (s *server) taintStatus() map[string]string {
+// activeRows are the rows of the active agents, or with a name that agent's alone. With none it asks auditd nothing.
+func (s *server) activeRows(name string) ([]agentRow, error) {
 	all, err := accounts.List(s.db)
+	all = slices.DeleteFunc(all, func(a accounts.Agent) bool { return !a.Active || name != "" && a.Name != name })
+	if err != nil || len(all) == 0 {
+		return nil, err
+	}
+	return s.agentRows(all), nil
+}
+
+// taintStatus is agentbox status's taint section (#951): a line for each active agent, or nil on a box with none. rows and err are
+// activeRows', which the section memory has too: one answer of auditd's for both.
+func (s *server) taintStatus(rows []agentRow, err error) map[string]string {
 	if err != nil {
 		return map[string]string{"error": err.Error()}
 	}
-	all = slices.DeleteFunc(all, func(a accounts.Agent) bool { return !a.Active })
-	if len(all) == 0 {
+	if len(rows) == 0 {
 		return nil
 	}
 	st := map[string]string{}
-	for _, r := range s.agentRows(all) {
+	for _, r := range rows {
 		switch t := r.Taint; t.State {
 		case "tainted":
 			st[r.Name] = fmt.Sprintf("tainted since %s, source %s; review: agentbox taint review %s",
@@ -112,7 +121,7 @@ func (s *server) taintStatus() map[string]string {
 		case "clean":
 			st[r.Name] = "clean"
 		default:
-			st[r.Name] = "unknown: auditd doesn't answer"
+			st[r.Name] = noAuditd
 		}
 	}
 	return st

@@ -289,10 +289,14 @@ func (r *reviewRig) did(do func()) (calls, records []string) {
 	return calls, records
 }
 
-// noPackages is what a page says of the packages when none changed, for the ids of the base and of S. The report is written by hand.
+// noNotes is what a page says of a workspace's notes when agentboxd has none, as the fake one of these tests.
+const noNotes = "== facts bound to this epoch: 0 ==\n"
+
+// noPackages is what a page says of the packages when none changed, for the ids of the base and of S, and of the notes, which come next.
+// The report is written by hand.
 func noPackages(base, snap string) (part, report string) {
 	report = sumHex(`{"base":"` + base + `","by":"count","high":[],"routine":{"count":0,"direct":[]},"snapshot":"` + snap + `","v":"agentbox-depreport/v1"}`)
-	return "== dependency packages: 0 ==\nreport " + report + "\n", report
+	return "== dependency packages: 0 ==\nreport " + report + "\n" + noNotes, report
 }
 
 func pendingID(t *testing.T, last string) string {

@@ -265,7 +265,7 @@ func TestTaintStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.now = func() time.Time { return time.Date(2026, 12, 31, 7, 59, 0, 0, time.UTC) }
-	got := s.taintStatus()
+	got := s.taintStatus(s.activeRows(""))
 	for n, w := range want {
 		if got[n] != w {
 			t.Errorf("%s: %q\nwant %q", n, got[n], w)
@@ -274,11 +274,12 @@ func TestTaintStatus(t *testing.T) {
 	if n := asked(); len(got) != len(want) || len(n) != 1 || strings.Contains(fmt.Sprint(n), "gone") {
 		t.Errorf("status has %d lines, want %d; rootd asked %q", len(got), len(want), n)
 	}
-	if st := withAgents(t, sock).taintStatus(); st != nil {
-		t.Errorf("a box with no agent has the section %v", st)
+	none := withAgents(t, sock)
+	if st := none.taintStatus(none.activeRows("")); st != nil || len(asked()) != 1 {
+		t.Errorf("a box with no agent has the section %v, and rootd asked %q", st, asked())
 	}
 	s.db.Close()
-	if st := s.taintStatus(); len(st) != 1 || st["error"] == "" {
+	if st := s.taintStatus(s.activeRows("")); len(st) != 1 || st["error"] == "" {
 		t.Errorf("a rootd.db that can't be read: %v", st)
 	}
 }

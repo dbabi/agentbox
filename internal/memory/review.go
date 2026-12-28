@@ -149,6 +149,11 @@ type Note struct {
 	CreatedAt   int64  `json:"createdAt"`
 }
 
+// String is n's line on a page.
+func (n Note) String() string {
+	return fmt.Sprintf("%s %s body %s %d bytes title %s %d bytes", n.ID, n.State, n.BodySHA256, n.BodyLen, n.TitleSHA256, n.TitleLen)
+}
+
 const epochNotes = `SELECT 0, id, title, body, state, created_at FROM facts WHERE ` + ofEpoch + ` ORDER BY n DESC`
 
 // Notes are the facts that count for epoch of workspace (Used), the newest first.

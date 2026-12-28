@@ -1333,6 +1333,8 @@ func svcWait(req map[string]any) time.Duration {
 		return 90 * time.Second
 	case "memory.purge": // agentboxd waits a minute for its turn, and writes up to 128 MiB of facts anew (#958)
 		return 4 * time.Minute
+	case "memory.bound", "memory.digest", "memory.counts": // nobody waits longer for their answers (askNotes)
+		return notesWait
 	}
 	return 60 * time.Second
 }
