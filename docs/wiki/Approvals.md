@@ -379,6 +379,8 @@ If you do nothing, the box deletes a fact 30 days after it went into quarantine.
 
 The [notes of a tainted task](Architecture.md#notes-of-a-tainted-task) for its own agent don't wait for you, and you can't release one while tasks can read it. They go into quarantine once you clear or restore the workspace. They need nothing from you then, so the list only counts them. You can still release such a note until it expires or the box deletes it.
 
+After an [import](Encryption-and-Recovery.md#import-it-on-the-new-box), the agents' own notes from the old box are bound to the workspace too. These do wait for you: once you clear the workspace, the list has them.
+
 ### Look at a fact
 
 On the box, list the facts that wait for you, the oldest first:

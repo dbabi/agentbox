@@ -38,7 +38,7 @@ import (
 // bytes, manifest} once the row waits, {ok, stream} before the file, which comes in frames of a 4-byte length and that many bytes, up
 // to a length of 0, and {ok} at the end. {ok: false, reason, error} can come in place of each of them, and after the frames.
 
-// boxExport is the one that runs.
+// boxExport is the one that runs. An import that runs is one with no row.
 type boxExport struct {
 	*openReview
 	id   string        // of its pending row
@@ -81,7 +81,7 @@ func (s *server) runExport(v *openReview, p peer, key string) (rep reply, err er
 	}
 	x := &boxExport{openReview: v, id: ids.New(ids.Pending), run: make(chan struct{}), over: make(chan error, 1)}
 	if !s.exporting.CompareAndSwap(nil, x) {
-		return nil, &reviewRefusal{"busy", "another export runs"}
+		return nil, &reviewRefusal{"busy", "another export or an import runs"}
 	}
 	defer func() {
 		if err := s.dropCopies(); err != nil {
@@ -90,9 +90,16 @@ func (s *server) runExport(v *openReview, p peer, key string) (rep reply, err er
 		s.exporting.Store(nil)
 	}()
 
+	// a clear or a restore leaves the facts whose epoch it ended to agentboxd, which ends them at the next look at them (§8). In the copy they
+	// would still count as an agent's own. If it can't, the export goes on, since it may be all that a person can save, and says so
+	facts, no, _ := s.askFacts("memory.list", map[string]any{})
 	m, parts, tasks, err := s.exportCopies(v)
 	if err == nil {
-		err = v.tell(reply{"ok": true, "copied": m.At, "tasks": tasks})
+		rep := reply{"ok": true, "copied": m.At, "tasks": tasks}
+		if no != nil || facts["left"] == true {
+			rep["oldNotes"] = true
+		}
+		err = v.tell(rep)
 	}
 	if err == nil {
 		err = s.measureExport(v, m, &parts)
@@ -281,12 +288,12 @@ func (s *server) measureExport(v *openReview, m *export.Manifest, parts *[]expor
 	for i := 0; ; i++ {
 		dir := s.cfg.AuditDir
 		if i > 0 {
-			dir = filepath.Join(dir, "prior", strconv.Itoa(i))
+			dir = audit.PriorDir(dir, i)
 			if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
 		}
-		var c export.Chain
+		var c audit.Chain
 		var bytesIn int64
 		var err error
 		c.Seq, c.Hash, err = audit.ReadChain(dir, func(n uint64, data []byte) error {

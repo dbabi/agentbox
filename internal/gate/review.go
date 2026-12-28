@@ -77,12 +77,16 @@ func (s *Server) factCall(call, agent string, n int, r factReq, gone func() bool
 		if agent != "" && !agentRe.MatchString(agent) || r.After != "" && !ids.Is(ids.Fact, r.After) {
 			return badCall
 		}
-		if err := s.endForPerson("", now); err != nil {
+		left, err := s.endForPerson("", now)
+		if err != nil {
 			return factRefusal(call, r.After, err)
 		}
 		rep, err := s.listFacts(agent, r, now)
 		if err != nil {
 			return factRefusal(call, r.After, err)
+		}
+		if left {
+			rep["left"] = true
 		}
 		return rep
 	case "memory.counts":
@@ -106,17 +110,17 @@ func (s *Server) factCall(call, agent string, n int, r factReq, gone func() bool
 }
 
 // endForPerson runs endBindings before a person sees facts, or with an id sees or decides about that one, so a fact whose epoch has
-// ended is one that waits. Without auditd the call goes on with the facts as they are. An error says that a purge has the store, or
-// that it doesn't open.
-func (s *Server) endForPerson(id string, now time.Time) error {
+// ended is one that waits. Without auditd the call goes on with the facts as they are, and left says so. An error says that a purge has
+// the store, or that it doesn't open.
+func (s *Server) endForPerson(id string, now time.Time) (left bool, _ error) {
 	_, err := s.endBindings(true, id, now)
 	if errors.Is(err, memory.ErrNoUse) {
-		return err
+		return false, err
 	}
 	if err != nil {
 		log.Print(err)
 	}
-	return nil
+	return err != nil, nil
 }
 
 // listFacts is memory.list: as many facts as fit in maxList, the oldest first, and whether there are more.
@@ -194,7 +198,7 @@ func (s *Server) oneFact(call string, r factReq, now time.Time, gone func() bool
 		return badCall
 	}
 	// before the lock: it may wait for auditd. A purge waits longer for the store, and deletes the fact in any state.
-	if err := s.endForPerson(r.FactID, now); err != nil && call != "memory.purge" {
+	if _, err := s.endForPerson(r.FactID, now); err != nil && call != "memory.purge" {
 		return factRefusal(call, r.FactID, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), wait)

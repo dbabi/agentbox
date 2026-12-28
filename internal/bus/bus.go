@@ -138,7 +138,17 @@ func (d *DB) Close() error {
 
 // Write runs f in one BEGIN IMMEDIATE transaction, and commits it unless f fails.
 func (d *DB) Write(ctx context.Context, f func(*sql.Tx) error) error {
-	tx, err := d.w.BeginTx(ctx, nil)
+	return d.write(ctx, d.w, d.path, f)
+}
+
+// beginner is a *sql.DB or a *sql.Conn.
+type beginner interface {
+	BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
+}
+
+// write is Write on c. What SQLite can't do is about the file at path.
+func (d *DB) write(ctx context.Context, c beginner, path string, f func(*sql.Tx) error) error {
+	tx, err := c.BeginTx(ctx, nil)
 	if err == nil {
 		defer tx.Rollback()
 		if err = f(tx); err == nil {
@@ -152,7 +162,7 @@ func (d *DB) Write(ctx context.Context, f func(*sql.Tx) error) error {
 		d.mu.Unlock()
 	}
 	if e := (*sqlite.Error)(nil); errors.As(err, &e) {
-		return explain(d.path, err)
+		return explain(path, err)
 	}
 	return err
 }

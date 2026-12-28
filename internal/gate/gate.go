@@ -235,7 +235,7 @@ func (s *Server) Control(line []byte) map[string]any {
 	return s.control(line, func() bool { return false })
 }
 
-// control is Control for a caller of whom gone says whether it has hung up. Only a call about one fact asks that (oneFact).
+// control is Control for a caller of whom gone says whether it has hung up. Only box.import and a call about one fact (oneFact) ask that.
 func (s *Server) control(line []byte, gone func() bool) map[string]any {
 	var r struct {
 		Call, Task, Agent string
@@ -252,6 +252,7 @@ func (s *Server) control(line []byte, gone func() bool) map[string]any {
 		Reason       string // the gate's: why rootd ended the task
 		App, UID, N  int
 		Owner        string
+		Undo         bool // box.import's: only take back what an earlier call gave
 		factReq
 	}
 	d := json.NewDecoder(bytes.NewReader(line))
@@ -346,6 +347,11 @@ func (s *Server) control(line []byte, gone func() bool) map[string]any {
 			break
 		}
 		return s.factCall(r.Call, r.Agent, r.N, r.factReq, gone)
+	case "box.import":
+		if s.state == nil || s.memory == nil {
+			break
+		}
+		return s.importBox(r.Undo, gone)
 	case "list":
 		s.mu.Lock()
 		defer s.mu.Unlock()

@@ -1335,6 +1335,8 @@ func svcWait(req map[string]any) time.Duration {
 		return 4 * time.Minute
 	case "memory.bound", "memory.digest", "memory.counts": // nobody waits longer for their answers (askNotes)
 		return notesWait
+	case opImport: // agentboxd sends a record to auditd for each fact, and copies up to 1 GiB
+		return 30 * time.Minute
 	}
 	return 60 * time.Second
 }

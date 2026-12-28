@@ -407,7 +407,8 @@ func Run(cfg Config) error {
 	if err != nil {
 		return err
 	}
-	s := &server{cfg: cfg, db: db, svc: svc, seal: &audit.Files{Dir: cfg.AuditDir, UID: int(auid), GID: int(agid), Crash: cfg.SealCrash},
+	files := &audit.Files{Dir: cfg.AuditDir, UID: int(auid), GID: int(agid), Crash: cfg.SealCrash}
+	s := &server{cfg: cfg, db: db, svc: svc, seal: files, imports: boxImport(files),
 		rdb:      rdb,
 		denyHour: da, denyTask: dt, removed: make(chan struct{}, 1),
 		store: accounts.EnsureStore, storeApp: accounts.EnsureAppStore, nested: nestedIn,
@@ -508,6 +509,7 @@ func Run(cfg Config) error {
 	go s.modelLoop(ctx)            // the pinned local LLM model, and decide's socket and speed: ALERT model_missing, decide_off, decide_slow (#287, #31, #983)
 	go s.sweepAside()              // the trees whose removal an earlier rootd did not finish, however large
 	go s.cleanupLoop(ctx)          // what agentbox-git and agentboxd still have of a removed agent (#1014)
+	go s.settleLoop(ctx)           // what an import left that a stop or a crash cut off (#117)
 	go s.watchKernel()             // the kernel floor's alerts: a boot no agent may run on, a kernel or lists too old (#116)
 	s.refresh(ctx)                 // ntfy_dst at start, then on the timer
 	s.agentMu.Lock()
@@ -621,8 +623,9 @@ type server struct {
 	agentMu sync.Mutex // one agent.add, agent.remove, budget.set or cache.purge at a time, and the day shares each writes
 	// agentOpMu is taken before agentMu: one agent.add or agent.remove at a time also while stopRemoved lets go of agentMu
 	agentOpMu sync.Mutex
-	exporting atomic.Pointer[boxExport] // the box.export that runs, nil for none (#117)
-	removed   chan struct{}             // cap 1: agent.remove tells cleanupLoop; nil: no loop (tests)
+	exporting atomic.Pointer[boxExport] // the box.export or box.import that runs, nil for none (#117)
+	imports   importSteps
+	removed   chan struct{} // cap 1: agent.remove tells cleanupLoop; nil: no loop (tests)
 
 	store func(accounts.Agent, uint64) error
 	// storeApp makes an app's stores in its owner's 1/N (accounts.EnsureAppStore, #746); nil: none (tests)

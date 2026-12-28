@@ -124,6 +124,48 @@ func (c *copyBtrfs) Send(ctx context.Context, w io.Writer, snap string) error {
 	return tw.Close()
 }
 
+// Receive makes dir/received of what a Send wrote.
+func (c *copyBtrfs) Receive(dir string, send func(io.Writer) error) error {
+	if err := c.log("receive " + filepath.Base(dir)); err != nil {
+		return err
+	}
+	r, w := io.Pipe()
+	made := make(chan error, 1)
+	go func() {
+		err := untar(r, filepath.Join(dir, "received"))
+		io.Copy(io.Discard, r)
+		made <- err
+	}()
+	err := send(w)
+	w.CloseWithError(err)
+	return cmp.Or(<-made, err)
+}
+
+func untar(r io.Reader, to string) error {
+	err := os.Mkdir(to, 0o700)
+	for tr := tar.NewReader(r); err == nil; {
+		var h *tar.Header
+		if h, err = tr.Next(); err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		p := filepath.Join(to, h.Name)
+		switch h.Typeflag {
+		case tar.TypeDir:
+			err = os.Mkdir(p, h.FileInfo().Mode().Perm())
+		case tar.TypeSymlink:
+			err = os.Symlink(h.Linkname, p)
+		default:
+			var b []byte
+			if b, err = io.ReadAll(tr); err == nil {
+				err = os.WriteFile(p, b, h.FileInfo().Mode().Perm())
+			}
+		}
+	}
+	return err
+}
+
 func (c *copyBtrfs) Delete(p string) error {
 	if err := c.log("delete " + filepath.Base(p)); err != nil {
 		return err

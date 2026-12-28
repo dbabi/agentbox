@@ -21,7 +21,7 @@ If clevis cannot unlock, an offline recovery key opens the disk by hand.
 | A cleared TPM or a replaced mainboard | The disk unlock is not tested. A VM gate tests the alert for the stored keys and token, and setting them again, on a running box whose TPM it clears. |
 | Changing the mode, the Tang server or the recovery key after the install | Not built. There is no command for it. |
 | [Export of the agents' work](#export-the-agents-work) to an encrypted file | Built. Proven in a VM gate. |
-| Import of that file on a new box | Not built yet. |
+| [Import of that file](#import-it-on-the-new-box) on a new box | Built. Proven in a VM gate, which installs the same machine again. |
 
 ## Choose a mode
 
@@ -396,14 +396,18 @@ A dummy value set with `secret set` also clears it, but then the broker sends th
 - If clevis can no longer unlock and `recovery.key` is gone, the data is gone too.
 - agentbox has no command to give an installed box a new recovery key. A new key pair takes effect only at the next install, and an install wipes the disk.
 
-To get a recovery key again: copy your data off the box, make a new key pair, and reinstall.
+To get a recovery key again:
+
+1. Make a new key pair, [as before the install](#1-make-the-key-pair-before-the-install).
+2. [Export the agents' work](#export-the-agents-work) with its `recovery.pub`.
+3. Copy off the box whatever else you need. The export says what it leaves out.
+4. Install the box again with the new `recovery.pub`, then [import the file](#import-it-on-the-new-box).
 
 ## Export the agents' work
 
 An install wipes the disk, and a new agentbox release needs one.
 `agentbox export` first writes what the agents made to one encrypted file.
-
-> No command puts that file on a new box yet. That part is being built. For now, the file is a backup that you can check, but not use.
+[`agentbox import`](#import-it-on-the-new-box) then restores it on the new box.
 
 In the file:
 
@@ -448,7 +452,69 @@ Good to know:
 - The approval expires after 15 minutes. Closing the first terminal ends the export.
 - If the command ends with an error, its file is cut short. Delete it, and start again.
 - The box needs little room for an export. It keeps no copy.
+- If the export says that notes couldn't be put away, look at each agent's notes after the import: `agentbox memory review --all --agent <agent>`.
 - The file is as private as the key. Anyone with both can read every agent's work.
+
+## Import it on the new box
+
+`agentbox import` restores an export on a box that never had an agent. So import before you add one.
+The new box needs the same agentbox release as the old one, or a newer one.
+
+1. Install the box again, with the [approver key](Approvals.md#approver-keys) that signed the export in the seed. The box takes only an export that one of its own approvers signed.
+2. On your operator machine, send the file. Replace `<box>` with the box's SSH name:
+
+   ```sh
+   ./bin/agentbox export decrypt --key /path/to/recovery.key --in box.export | ssh <box> agentbox import
+   ```
+
+   The key is the private half of the `recovery.pub` that you gave the export. That needn't be the new box's. It stays on your machine, and the decrypted file is on no disk there.
+3. Wait for the line that starts with `restored:`. It looks like this:
+
+   ```text
+   all of it is here, as the approver signed it
+   restored claude/app, branches: 3
+   restored: agents 1, repos 1, tasks 12, messages 3, facts 8
+   ```
+
+4. Set again what [the file doesn't have](#export-the-agents-work), such as API keys, logins, policies and apps.
+5. [Review what came back](#review-what-came-back).
+
+The box first checks the whole file: the signature, each hash in the signed manifest, and the old audit log. If anything is wrong, it restores nothing and says why.
+
+Good to know:
+
+- The agents keep their names, numbers and disk limits. No new agent ever gets the number of a removed one.
+- Without a limit of its own, an agent may use a quarter of the disk, and the new disk can be smaller. An agent that holds more than its limit is restored all the same, but can't write. Give it a higher limit on the box: `agentbox agent add --name <agent> --disk-bytes <bytes>`.
+- A task that was open at the export shows as failed. `agentbox task result` still prints the answers of old tasks, but `agentbox task show` doesn't know them.
+- No approval comes back. An operation that waited for your signature on the old box can't run on the new one.
+- The old box's audit log stays on the new one, beside its own. On the box, `agentbox audit verify` checks both. `agentbox audit export` writes only the new one.
+- The box needs free space for the file, for a second copy of the git repositories, and for a reserve. If there is too little, it says so and restores nothing.
+
+If the import ends with an error, the box takes back all that it had restored.
+If the connection broke, `agentbox agent list` shows whether the import was done. If it lists no agent, wait a minute and run the import again.
+If you give up and add an agent under an old name, it can start tainted. Then [clear it](Clearing-Taint.md) as usual.
+
+### Review what came back
+
+The new box can't know what happened on the old one, so it marks everything that it restores as [tainted](Clearing-Taint.md).
+The agents can work with it at once. What they send off the box needs your signature until you have reviewed their work.
+
+1. On the box, review and clear each agent's branches and workspace, [as usual](Clearing-Taint.md#clear-everything-of-one-agent):
+
+   ```sh
+   agentbox taint review <agent>
+   ```
+
+2. Then look at the [notes that wait](Approvals.md#review-the-facts-in-shared-memory):
+
+   ```sh
+   agentbox memory review
+   ```
+
+- For a branch, the review shows only the commits that nobody had reviewed on the old box. A branch that was clean there shows none, and needs only your signature.
+- That list comes from the old box. If you reinstalled because you no longer trust that box, don't rely on it. Read the whole branch in a clone, or start the repository again from your own copy.
+- An agent's own notes work for its tasks until you clear its workspace. After that, they wait for you in the list for 30 days, and then the box deletes them.
+- A restored note stays tainted after you release it. A task that reads it is tainted by it.
 
 ## Test it in a VM
 

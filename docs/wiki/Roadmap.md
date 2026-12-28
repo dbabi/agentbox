@@ -188,7 +188,7 @@ One suite didn't pass there. While an agent wrote a lot at once, an audit record
 | Rootful Docker publishes ports past the host firewall. | Not in the plan. Use rootless podman. |
 | No task has reached a real model with a real API key yet. | Milestone 5: a real-key run of the keys broker |
 | The git service has never pushed to GitHub itself, or used a real GitHub token. | Milestone 5: a run against a test repo |
-| No way to update the agentbox release on an installed box. A new release means a reinstall. | Out of scope for the first release |
+| No way to update the agentbox release on an installed box. A new release means a reinstall. [An export](Encryption-and-Recovery.md#export-the-agents-work) carries the agents' work over. | Out of scope for the first release |
 
 ## Features that span milestones
 
