@@ -2,11 +2,15 @@ package depdiff
 
 import (
 	"bytes"
+	"errors"
 	goversion "go/version"
+	"io/fs"
 	"maps"
 	"path"
 	"slices"
 	"strings"
+
+	"golang.org/x/sys/unix"
 
 	"agentbox/internal/depcheck"
 	"agentbox/internal/depreport"
@@ -323,13 +327,14 @@ func (d *diff) pack(g *pkg) error {
 	}
 
 	// what is routine: a file that a cached zip vouches for, of a module that the modules.txt of both trees has in this version and no other
-	// and that the base has code of, so that a human has seen it, and what went whole: S's lists alone can't say that, because a task can
-	// take a package off them. A Go file needs its package in S's modules.txt: go can compile another one for a newer Go version
+	// and that the base has code of, so that a human has seen it, what a tool took from its own files, and what went whole: S's lists alone
+	// can't say that, because a task can take a package off them. A Go file needs its package in S's modules.txt: go can compile another one for
+	// a newer Go version
 	verified := d.goCode[0][g.id] && kept(base, now)
 	gone := d.code[1][g.id] == 0 && lost == d.code[0][g.id]
 	var files, ok []change
 	for _, c := range g.files {
-		if verified && c.zip == sameZip && (path.Ext(c.path) != ".go" || d.named[path.Dir(c.path)]) || c.verb == deleted && (gone || g.eco == "go" && same && d.dropped(g, c.path)) {
+		if verified && c.zip == sameZip && (path.Ext(c.path) != ".go" || d.named[path.Dir(c.path)]) || c.verb == deleted && (gone || g.isTools() || g.eco == "go" && same && d.dropped(g, c.path)) {
 			ok = append(ok, c)
 		} else {
 			files = append(files, c)
@@ -353,6 +358,7 @@ func (d *diff) pack(g *pkg) error {
 		why = depreport.InstalledZip
 	}
 	switch {
+	case y == nil && g.isTools():
 	case y == nil && had || len(now) == 0 && !had && d.stray(g):
 		class, why = depreport.Drift, depreport.NoLockfile
 	case same && had:
@@ -385,16 +391,26 @@ func (d *diff) pack(g *pkg) error {
 	return nil
 }
 
+// isTools is whether g is what a tool keeps in a node_modules/ under a name with a dot, such as .vite/. That is no package, and has other code
+// on each normal day. But npm runs what is in .bin/, and git what a config in .git/ says.
+func (g *pkg) isTools() bool {
+	_, name := folder(g.dir)
+	return g.eco == "npm" && strings.HasPrefix(name, ".") && name != ".bin" && name != ".git"
+}
+
 // stray is whether g, which no list of S names and of which the base has no code, isn't just a new package: a list names others beside it, the
 // base has code in its place that a list gives to another one, or it is a file right in a node_modules/ that the base has, where npm puts none.
-// What tools keep in a node_modules/ under a name with a dot, such as .vite/, is no package, and new on some days.
 func (d *diff) stray(g *pkg) bool {
-	_, name := folder(g.dir)
-	tool := g.eco == "npm" && strings.HasPrefix(name, ".") && name != ".bin"
-	if !d.there[g.at()] && (tool || !d.tracked[g.in()] && !(g.eco == "npm" && g.file && d.there[g.in()])) {
+	if !d.inBase(g.at()) && !d.tracked[g.in()] && !(g.eco == "npm" && g.file && d.inBase(g.in())) {
 		return false
 	}
 	return slices.ContainsFunc(g.files, func(c change) bool { return c.verb != deleted && !d.shared(c.path) })
+}
+
+// inBase is whether the base has something at rel, or nobody can say that it hasn't.
+func (d *diff) inBase(rel string) bool {
+	_, err := wsfs.Lstat(d.trees[0], rel)
+	return !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, unix.ENOTDIR) && !errors.Is(err, unix.ELOOP) // a file or a link above it
 }
 
 // sole is whether these pins of a package have one from the list of its dependency tree, and only one. Those come first.

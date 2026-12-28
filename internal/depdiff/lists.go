@@ -436,6 +436,11 @@ func (d *diff) pythonPins(t int) {
 		if path.Base(f.path) == "RECORD" {
 			i.name, all[tree] = p.Name, append(all[tree], f.pins...)
 			d.tracked[path.Dir(path.Dir(f.path))] = true
+			for _, p := range f.pins {
+				if strings.Contains(p.File, "/node_modules/") {
+					d.tracked[id{eco: "npm", dir: path.Join(tree, p.File)}.in()] = true
+				}
+			}
 		}
 		d.pins[t][i] = append(d.pins[t][i], pin{eco: "python", name: p.Name, version: p.Version})
 	}
@@ -444,42 +449,58 @@ func (d *diff) pythonPins(t int) {
 	}
 }
 
+// records is what the RECORD files of a Python environment of tree t say of the files in the dependency tree at the directory tree, and where that
+// environment is. It is nil if they say nothing. A Python package can come with a node_modules/, as nodejs-wheel-binaries does with npm's: that
+// is part of the package. But no RECORD says anything of the project's own node_modules/.
+func (d *diff) records(t int, eco, tree string) (own func(string) (depcheck.Pin, bool), venv string) {
+	switch {
+	case eco == "python":
+		return d.owners[t][id{eco: eco, dir: tree}], tree
+	case eco == "npm" && strings.Contains(tree, "/site-packages/"):
+		for dir := range parents(tree) {
+			if own := d.owners[t][id{eco: "python", dir: dir}]; own != nil {
+				return own, dir
+			}
+		}
+	}
+	return nil, ""
+}
+
 // shared is whether two packages of a Python environment of S have the file at rel, as the __init__.py of a namespace can be in two RECORD
 // files. Then it has no owner.
 func (d *diff) shared(rel string) bool {
-	_, tree, _ := d.venvs.Of(d.roots[1], rel, false, false)
-	own := d.owners[1][id{eco: "python", dir: tree}]
+	p, tree, _ := d.venvs.Of(d.roots[1], rel, false, false)
+	own, venv := d.records(1, p.Eco, tree)
 	if own == nil {
 		return false
 	}
-	p, _ := own(below(tree, rel))
-	return p.File != ""
+	q, ok := own(below(venv, rel))
+	return !ok && q.File != ""
 }
 
 // listed is the package that has the file at rel in the dependency tree at the directory tree, by the lists of tree t: npm's lockfile
 // that is the nearest one to name it, go's modules.txt, and python's RECORD files.
 func (d *diff) listed(t int, eco, tree, rel string) (id, bool) {
-	own := func(dir string) (depcheck.Pin, bool) {
-		if o := d.owners[t][id{eco: eco, dir: dir}]; o != nil {
-			return o(below(dir, rel))
-		}
-		return depcheck.Pin{}, false
-	}
 	switch eco {
 	case "npm":
 		for dir := range parents(tree) {
-			if p, ok := own(dir); ok {
-				return id{eco: eco, dir: path.Join(dir, p.File)}, true
+			if own := d.owners[t][id{eco: eco, dir: dir}]; own != nil {
+				if p, ok := own(below(dir, rel)); ok {
+					return id{eco: eco, dir: path.Join(dir, p.File)}, true
+				}
 			}
 		}
 	case "go":
 		dir := path.Dir(tree)
-		if p, ok := own(dir); ok {
-			return id{eco: eco, dir: dir, name: p.Name}, true
+		if own := d.owners[t][id{eco: eco, dir: dir}]; own != nil {
+			if p, ok := own(below(dir, rel)); ok {
+				return id{eco: eco, dir: dir, name: p.Name}, true
+			}
 		}
-	case "python":
-		if p, ok := own(tree); ok {
-			return id{eco: eco, dir: tree, name: p.Name}, true
+	}
+	if own, venv := d.records(t, eco, tree); own != nil {
+		if p, ok := own(below(venv, rel)); ok {
+			return id{eco: "python", dir: venv, name: p.Name}, true
 		}
 	}
 	return id{}, false
