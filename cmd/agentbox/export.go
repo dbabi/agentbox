@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -39,7 +40,7 @@ func cmdExport(args []string) error {
 		return errors.New("export: --to is required, as in: ssh BOX agentbox export --to - < recovery.pub > box.export")
 	}
 	if isTerminal(os.Stdout) {
-		return errors.New("export: the file goes to standard output, and that is a terminal here: add > box.export")
+		return errors.New("export: the file goes to standard output, and that is a terminal or /dev/null here: add > box.export")
 	}
 	in := os.Stdin
 	if *to != "-" {
@@ -67,7 +68,7 @@ func cmdExport(args []string) error {
 }
 
 // exportTo asks rootd for an export to key, and writes the file to out (internal/rootd/export.go has the protocol).
-func exportTo(out *os.File, key string) error {
+func exportTo(out *os.File, key string) (err error) {
 	c, err := net.Dial("unix", AdminSocket)
 	if err != nil {
 		return err
@@ -77,6 +78,12 @@ func exportTo(out *os.File, key string) error {
 	// anybody still reads what it writes. A poll for a hang-up alone finds only that nobody does: Linux says so as an error.
 	over, fd := make(chan struct{}), int32(out.Fd())
 	defer close(over)
+	var unread atomic.Bool
+	defer func() {
+		if err != nil && unread.Load() {
+			err = errors.New("export: nobody reads the file any more, so the export has ended")
+		}
+	}()
 	go func() {
 		for look := time.Tick(500 * time.Millisecond); ; {
 			select {
@@ -84,6 +91,7 @@ func exportTo(out *os.File, key string) error {
 				return
 			case <-look:
 				if n, _ := unix.Poll([]unix.PollFd{{Fd: fd, Events: unix.POLLHUP}}, 0); n > 0 {
+					unread.Store(true)
 					c.Close()
 					return
 				}
@@ -118,7 +126,7 @@ func exportTo(out *os.File, key string) error {
 		}
 		switch {
 		case m.Copied > 0:
-			say("the file will hold the box as it is now, %s. What changes from now on isn't in it. Running tasks: %d", utcMs(m.Copied), m.Tasks)
+			say("the file will hold the agents' work as it is now, %s. What they change from now on isn't in it. Running tasks: %d", utcMs(m.Copied), m.Tasks)
 		case m.Part != "":
 			say("read %s: %s", m.Part, megabytes(m.Bytes))
 		case m.Pending != "":
@@ -216,8 +224,10 @@ func exportVerify(args []string) error {
 			return fmt.Errorf("export verify: FAILED: %w", err)
 		}
 	}
-	if n, err := in.Read(make([]byte, 1)); n > 0 || err != io.EOF {
-		return fmt.Errorf("export verify: FAILED: it doesn't end after its last part: %v", err)
+	if n, err := in.Read(make([]byte, 1)); n > 0 {
+		return errors.New("export verify: FAILED: it doesn't end after its last part")
+	} else if err != io.EOF {
+		return fmt.Errorf("export verify: FAILED: after its last part: %w", err)
 	}
 	var names []string
 	for _, a := range m.Active() {

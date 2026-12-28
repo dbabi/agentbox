@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -52,7 +53,7 @@ func TestManifest(t *testing.T) {
 		"a number twice":              func(m *Manifest) { m.Agents[1].N = 1 },
 		"a number that goes back":     func(m *Manifest) { m.Agents[2].N = 1 },
 		"no number":                   func(m *Manifest) { m.Agents[0].N = 0 },
-		"a name twice":                func(m *Manifest) { m.Agents[0].Name = "codex" },
+		"a name twice":                func(m *Manifest) { m.Agents[0].Name, m.Parts[0].Name = "codex", "workspace/codex" },
 		"a remote of a removed agent": func(m *Manifest) { m.Agents[2].Name, m.Parts[1].Name = "other", "workspace/other" },
 		"a remote twice":              func(m *Manifest) { m.Remotes = append(m.Remotes, m.Remotes[0]) },
 		"no workspace":                func(m *Manifest) { m.Parts = m.Parts[1:] },
@@ -73,6 +74,8 @@ func TestManifest(t *testing.T) {
 		"a size below 0":              func(m *Manifest) { m.Parts[3].Bytes = -1 },
 		"the largest size":            func(m *Manifest) { m.Parts[0].Bytes = 1<<63 - 1 },
 		"a piece that is no hash":     func(m *Manifest) { m.Parts[0].Pieces[0] = strings.Repeat("G", 64) },
+		"a hash that is too short":    func(m *Manifest) { m.Parts[0].Pieces[0] = m.Parts[0].Pieces[0][:63] },
+		"a hash that is too long":     func(m *Manifest) { m.Parts[0].Pieces[0] += "0" },
 		"a hash in capitals":          func(m *Manifest) { m.Parts[0].Pieces[0] = strings.ToUpper(m.Parts[0].Pieces[0]) },
 		"an audit head with no hash":  func(m *Manifest) { m.Audit[0].Hash = "" },
 	} {
@@ -81,6 +84,12 @@ func TestManifest(t *testing.T) {
 		if _, err := m.Encode(); err == nil {
 			t.Errorf("%s: no error", what)
 		}
+	}
+	// ReadHead takes no longer manifest, so none is written
+	m.Parts[0].Pieces = slices.Repeat(m.Parts[0].Pieces, maxManifest/67)
+	m.Parts[0].Bytes = piece * int64(len(m.Parts[0].Pieces))
+	if _, err := m.Encode(); err == nil || !strings.Contains(err.Error(), "more than one export can") {
+		t.Errorf("a manifest that is too long: %v", err)
 	}
 	for what, b := range map[string][]byte{
 		"a member that nobody knows": bytes.Replace(b, []byte(`"v":1`), []byte(`"v":1,"x":1`), 1),

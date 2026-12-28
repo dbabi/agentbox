@@ -17,6 +17,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -101,16 +102,22 @@ func newExportRig(t *testing.T) *exportRig {
 		"git/claude/app.git/HEAD": "ref: refs/heads/main\n", "state/state.db": "tasks", "memory/memory.db": "facts"} {
 		r.write(t, p, text)
 	}
-	prior := filepath.Join(r.log, "prior", "1")
-	must(t, os.MkdirAll(prior, 0o700))
-	a := &audit.Server{Dir: prior, Seal: plainSeal{prior}, ReserveBytes: 1 << 20, Logf: t.Logf}
+	r.prior(t, 1, "task:older")
+	lower(t, &exportLook, 5*time.Millisecond)
+	return r
+}
+
+// prior makes the audit log of the i-th box before this one, with a record that names holder.
+func (r *exportRig) prior(t *testing.T, i int, holder string) {
+	t.Helper()
+	dir := filepath.Join(r.log, "prior", strconv.Itoa(i))
+	must(t, os.MkdirAll(dir, 0o700))
+	a := &audit.Server{Dir: dir, Seal: plainSeal{dir}, ReserveBytes: 1 << 20, Logf: t.Logf}
 	must(t, a.Start())
-	if rep := a.Handle("rootd", 0, 1, []byte(`{"type":"WRITER_DEL","holder":"task:older"}`)); !rep.OK {
+	if rep := a.Handle("rootd", 0, 1, []byte(`{"type":"WRITER_DEL","holder":"`+holder+`"}`)); !rep.OK {
 		t.Fatal(rep)
 	}
 	a.Close()
-	lower(t, &exportLook, 5*time.Millisecond)
-	return r
 }
 
 func (r *exportRig) write(t *testing.T, rel, text string) {
@@ -127,17 +134,54 @@ func (r *exportRig) startTo(t *testing.T, key string) *reviewer {
 	return keepsConn(t, peer{uid: uint32(os.Getuid())}, func(c net.Conn, p peer) { r.s.exportBox(c, p, request{Op: export.Op, Key: key}) })
 }
 
+// stopAll ends the open calls as a stop of rootd does, but it doesn't wait for them.
+func (r *exportRig) stopAll() {
+	r.s.reviews.mu.Lock()
+	defer r.s.reviews.mu.Unlock()
+	for v := range r.s.reviews.open {
+		v.end(errStopping)
+	}
+}
+
+// stopsAt is a connection on which rootd has to stop in the middle of a message: right before at.
+type stopsAt struct {
+	net.Conn
+	at   string
+	stop func()
+}
+
+func (c stopsAt) Write(b []byte) (int, error) {
+	i := bytes.Index(b, []byte(c.at))
+	if i < 0 {
+		return c.Conn.Write(b)
+	}
+	n, err := c.Conn.Write(b[:i])
+	c.stop()
+	if err == nil {
+		i, err = c.Conn.Write(b[n:])
+		n += i
+	}
+	return n, err
+}
+
 // waits is an export up to its pending row, with the lines that came before that.
 func (r *exportRig) waits(t *testing.T) (v *reviewer, id string, lines []string) {
 	t.Helper()
 	v = r.start(t)
+	id, lines = v.row()
+	return v, id, lines
+}
+
+// row reads up to the pending row.
+func (v *reviewer) row() (id string, lines []string) {
+	v.t.Helper()
 	for {
 		m := v.next()
 		if strings.Contains(m.raw, `"pending"`) {
-			return v, pendingID(t, m.raw), lines
+			return pendingID(v.t, m.raw), lines
 		}
 		if !strings.Contains(m.raw, `"ok":true`) {
-			t.Fatalf("the export: %s, after %q", m.raw, lines)
+			v.t.Fatalf("the export: %s, after %q", m.raw, lines)
 		}
 		lines = append(lines, m.raw)
 	}
@@ -206,11 +250,12 @@ func filesIn(t *testing.T, b []byte) map[string]string {
 }
 
 // #117: an export holds each agent's workspace, git/, state/ and memory/ as they were when it began, the audit log as it was before the
-// row, and the log of the box before this one. Only the key that the approver saw opens it, and in front stands what they signed, over
+// row, and the logs of the boxes before this one. Only the key that the approver saw opens it, and in front stands what they signed, over
 // the hash of the manifest, which lists every byte. Nothing goes out before the approval, and nothing stays behind.
 func TestExport(t *testing.T) {
 	lower(t, &exportFrame, 30_000)
 	r := newExportRig(t)
+	r.prior(t, 2, "task:oldest")
 	r.write(t, "data/workspaces/claude/big", strings.Repeat("0123456789", 2000))
 	r.s.agentOpMu.Lock() // while an agent is added or removed, no copy is taken
 	early := make(chan int, 1)
@@ -237,7 +282,7 @@ func TestExport(t *testing.T) {
 		names = append(names, size.ReplaceAllString(l, `"bytes":N`))
 	}
 	want := []string{fmt.Sprintf(`{"copied":%d,"ok":true,"tasks":1}`, r.clk.at())}
-	for _, p := range []string{"workspace/claude", "workspace/codex", "git", "state", "memory", "audit/0", "audit/1"} {
+	for _, p := range []string{"workspace/claude", "workspace/codex", "git", "state", "memory", "audit/0", "audit/1", "audit/2"} {
 		want = append(want, `{"bytes":N,"ok":true,"part":"`+p+`"}`)
 	}
 	if !slices.Equal(names, want) {
@@ -301,10 +346,10 @@ func TestExport(t *testing.T) {
 	if want := []export.Remote{{ID: "origin", Project: "app", Agent: "claude", URL: "https://github.com/acme/app", NodeID: "R_1", Visibility: "private"}}; !reflect.DeepEqual(m.Remotes, want) {
 		t.Errorf("remotes %+v", m.Remotes)
 	}
-	if m.Release != "0.6.0" || m.At != r.clk.at() || bound.Agents != 2 || bound.Bytes != m.Bytes() || len(m.Audit) != 2 {
+	if m.Release != "0.6.0" || m.At != r.clk.at() || bound.Agents != 2 || bound.Bytes != m.Bytes() || len(m.Audit) != 3 {
 		t.Errorf("the manifest: release %s, at %d, %d chains; the row binds %+v, and the parts have %d bytes", m.Release, m.At, len(m.Audit), bound, m.Bytes())
 	}
-	files, chains := map[string]map[string]string{}, []string{t.TempDir(), t.TempDir()}
+	files, chains := map[string]map[string]string{}, []string{t.TempDir(), t.TempDir(), t.TempDir()}
 	for _, part := range m.Parts {
 		var b bytes.Buffer
 		must(t, part.Copy(&b, in))
@@ -328,13 +373,26 @@ func TestExport(t *testing.T) {
 		if _, err := audit.WalkDir(dir, func(_ uint64, rec audit.Record, hash string) { fmt.Fprintln(&text, string(rec.Body)); end = hash }); err != nil || end != m.Audit[i].Hash {
 			t.Errorf("audit log %d: %v, and it ends with %s, want %s", i, err, end, m.Audit[i].Hash)
 		}
-		if want := []string{"task:none", "task:older"}[i]; !strings.Contains(text.String(), want) || strings.Contains(text.String(), "task:later") || strings.Contains(text.String(), id) {
+		if want := []string{"task:none", "task:older", "task:oldest"}[i]; !strings.Contains(text.String(), want) || strings.Contains(text.String(), "task:later") || strings.Contains(text.String(), id) {
 			t.Errorf("audit log %d lacks %s, or has later records:\n%s", i, want, text.String())
 		}
 	}
 	if _, err := os.Stat(filepath.Join(r.root, "data/workspaces/claude/src/a.txt")); err != nil {
 		t.Errorf("the box's own workspace: %v", err)
 	}
+
+	// once its client has the last line, the copies are gone and the next export can begin
+	r.fb.before = func(call string) {
+		if strings.HasPrefix(call, "delete ") {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	v, id, _ = r.waits(t)
+	ran = r.goes(t, v, id)
+	v.file()
+	next, _, _ := r.waits(t)
+	next.hangUp()
+	<-ran
 }
 
 // #117: whatever ends an export before the approval, the client hears why, the row can't be approved any more, and the copies go.
@@ -363,6 +421,16 @@ func TestExportRefusals(t *testing.T) {
 	v := r.startTo(t, "none")
 	ended("no key", v.last(), refusal("bad_key", `recovery public key: expected a PEM "PUBLIC KEY" block`), "", " ")
 	broken("the quota fence", refusal("quota_fence", ""), func() { r.s.tasks.fenced = func() bool { return true } }, func() { r.s.tasks.fenced = nil })
+	sql := func(qs ...string) func() {
+		return func() {
+			for _, q := range qs {
+				_, err := r.s.db.Exec(q)
+				must(t, err)
+			}
+		}
+	}
+	broken("no agents", refusal("no_agents", "this box never had an agent, so there is nothing to export"),
+		sql(`ALTER TABLE ids RENAME TO was`, `CREATE TABLE ids AS SELECT * FROM was WHERE 0`), sql(`DROP TABLE ids`, `ALTER TABLE was RENAME TO ids`))
 	nested := r.s.tasks.nested
 	broken("a nested subvolume", refusal("nested_subvolume", `claude: NESTED_SUBVOLUME: the workspace holds nested subvolumes ["x"]; remove them by hand first`),
 		func() { r.s.tasks.nested = func(string) ([]string, error) { return []string{"x"}, nil } }, func() { r.s.tasks.nested = nested })
@@ -386,7 +454,7 @@ func TestExportRefusals(t *testing.T) {
 		func() { must(t, os.WriteFile(prior, was, 0o600)) })
 
 	v, id, _ := r.waits(t)
-	if got := r.start(t).last(); got != refusal("busy", "another export runs") {
+	if got := r.start(t).last(); got != refusal("busy", "another export or an import runs") {
 		t.Errorf("a second export: %s", got)
 	}
 	if got := r.left(t, id); got != "6 dirs, 1 calls, runs true, pending " {
@@ -397,6 +465,77 @@ func TestExportRefusals(t *testing.T) {
 	if rep := r.approveOnly(t, r.key, id); rep["ok"] == true {
 		t.Errorf("the approval of an export whose client is gone: %v", rep)
 	}
+
+	// the client goes, or rootd stops, before the row: in the middle of a copy, of a read, and while an agent is removed, which can take
+	// minutes. Nothing more is copied then
+	stop := strings.TrimSpace(string(encode(cutOff)))
+	for at, snaps := range map[string]int{"snapshot git git ro=true": 3, "send workspace-codex": 5, "send memory": 5, "": 0} {
+		for _, stops := range []bool{true, false} {
+			was, want := r.fb.count("snapshot "), "closed"
+			var v *reviewer
+			begun := make(chan struct{})
+			ends := func() {
+				if stops {
+					want = stop
+					r.stopAll()
+					return
+				}
+				<-begun
+				close(v.gone)
+				<-r.s.exporting.Load().ctx.Done()
+			}
+			r.fb.before = func(call string) {
+				if call == at {
+					ends()
+				}
+			}
+			if at == "" {
+				r.s.agentOpMu.Lock()
+			}
+			v = r.start(t)
+			close(begun)
+			if at == "" {
+				waitFor(t, func() bool { return r.s.exporting.Load() != nil })
+				ends()
+			}
+			m := v.next()
+			for strings.Contains(m.raw, `"ok":true`) {
+				m = v.next()
+			}
+			<-v.ended
+			if at == "" {
+				r.s.agentOpMu.Unlock()
+			}
+			r.fb.before = nil
+			ended(fmt.Sprintf("at %q, a stop %v", at, stops), m.raw, want, "", " ")
+			if n := r.fb.count("snapshot ") - was; n != snaps {
+				t.Errorf("at %q, a stop %v: %d snapshots, want %d", at, stops, n, snaps)
+			}
+		}
+	}
+
+	// copies that stay, since btrfs fails, go with the next export, which needs that
+	v, id, _ = r.waits(t)
+	r.fb.fail = func(c string) error {
+		if c == "delete git" {
+			return errors.New("no room")
+		}
+		return nil
+	}
+	v.hangUp()
+	if got := r.left(t, id); got != "2 dirs, 0 calls, runs false, denied ASK_DENIED" {
+		t.Errorf("with a delete that fails: %s", got)
+	}
+	if got := r.start(t).last(); got != `{"error":"no room","ok":false}` {
+		t.Errorf("the next one, while it still fails: %s", got)
+	}
+	r.fb.fail = nil
+	v, id, _ = r.waits(t)
+	ack := r.s.audit
+	r.s.audit = func(map[string]any) error { return errors.New("auditd is down") } // and then the row can't be approved either
+	v.hangUp()
+	r.s.audit = ack
+	ended("a client that goes while auditd is down", "", "", id, "denied ASK_DENIED")
 
 	no := func(id, state, word string) string {
 		return refusal(word, "the approval "+id+" is "+state+", so there is no file")
@@ -437,14 +576,13 @@ func TestExportRefusals(t *testing.T) {
 	must(t, os.MkdirAll(filepath.Join(r.root, ".export/git/x"), 0o700), r.s.dropCopies())
 	ended("its copies", "", "", id, "refused export_ended")
 
-	stop := strings.TrimSpace(string(encode(stopped(sockAdmin, request{Op: export.Op}))))
 	v, id, _ = r.waits(t)
 	if !r.s.drain(10 * time.Second) {
 		t.Error("the stop waited for the export")
 	}
 	r.s.reqs.Unlock()
 	ended("a stop", v.last(), stop, id, "denied ASK_DENIED")
-	ended("a rootd that stops", r.start(t).last(), stop, "", " ")
+	ended("a rootd that stops", r.start(t).last(), strings.TrimSpace(string(encode(stopped(sockAdmin, request{Op: export.Op})))), "", " ")
 	if _, rep := (exportExec{}).Bind(r.s, nil, nil); !strings.Contains(fmt.Sprint(rep), "never_available") {
 		t.Errorf("an agent's own export: %v", rep)
 	}
@@ -497,17 +635,14 @@ func TestExportFails(t *testing.T) {
 	v, id, _ = r.waits(t)
 	r.fb.before = func(call string) { // in the middle of the file, and what btrfs says then isn't the reason
 		if call == "send git" {
-			r.s.reviews.mu.Lock()
-			defer r.s.reviews.mu.Unlock()
-			for o := range r.s.reviews.open {
-				o.end(errStopping)
-			}
+			r.stopAll()
 		}
 	}
 	ran = r.goes(t, v, id)
 	file, last = v.file()
 	r.fb.before = nil
-	ended("a stop", file, last, strings.TrimSpace(string(encode(stopped(sockAdmin, request{Op: export.Op})))), id, ran)
+	stop := strings.TrimSpace(string(encode(cutOff)))
+	ended("a stop", file, last, stop, id, ran)
 
 	t.Run("a client that takes nothing", func(t *testing.T) {
 		short(t, &reviewSend, 200*time.Millisecond)
@@ -530,6 +665,71 @@ func TestExportFails(t *testing.T) {
 			t.Errorf("its row: %v", rep)
 		}
 	})
+
+	// a stop cuts a message, and the client gets the rest of it: the line before the file, or the one after it, and then it has a whole file
+	for at, whole := range map[string]bool{`"stream"`: false, "\x00\x00\x00\x00{": true} {
+		v := keepsConn(t, peer{uid: uint32(os.Getuid())}, func(c net.Conn, p peer) {
+			r.s.exportBox(stopsAt{c, at, r.stopAll}, p, request{Op: export.Op, Key: exportKey().pub})
+		})
+		id, _ := v.row()
+		ran := r.goes(t, v, id)
+		file, last := v.file()
+		if !whole {
+			ended("a stop at "+at, file, last, stop, id, ran)
+			continue
+		}
+		in, err := export.Open(bytes.NewReader(file), []byte(exportKey().priv))
+		if err == nil {
+			_, err = io.Copy(io.Discard, in)
+		}
+		if rep := <-ran; err != nil || last != `{"ok":true}` || rep["state"] != "executed" {
+			t.Errorf("a stop at the end: %v, %s, the row %v", err, last, rep)
+		}
+	}
+
+	// auditd takes no RESULT: once it does again, the row ends as the export did
+	ack := r.s.audit
+	for _, whole := range []bool{true, false} {
+		v, id, _ := r.waits(t)
+		if !whole {
+			r.write(t, ".export/state/state.db", "taskz")
+		}
+		r.s.audit = func(m map[string]any) error {
+			if m["type"] == "RESULT" {
+				return errors.New("auditd is down")
+			}
+			return ack(m)
+		}
+		ran := r.goes(t, v, id)
+		_, last := v.file()
+		<-ran
+		if state, _ := r.state(id); state != "executing" {
+			t.Errorf("without its RESULT: %s", state)
+		}
+		r.s.audit = ack
+		r.s.sweep()
+		state, _ := r.state(id)
+		if got := fmt.Sprintf("%s %v %v", state, r.body("RESULT", id)["status"], r.s.pendingGet(id)["error"]); whole && (last != `{"ok":true}` || got != "executed executed <nil>") ||
+			!whole && (last != changed || got != "failed failed export: state: its bytes are not the ones that the manifest has") {
+			t.Errorf("a whole file %v, without its RESULT: the client heard %s, and the row says %s", whole, last, got)
+		}
+	}
+	// nor an INTENT, and nobody can say whether it got that: then there is no file
+	v, id, _ = r.waits(t)
+	ask := r.s.auditQ
+	r.s.audit = func(m map[string]any) error {
+		if m["type"] != "INTENT" {
+			return ack(m)
+		}
+		r.s.auditQ = func(map[string]any) (map[string]any, error) { return nil, errors.New("auditd is down") }
+		return errors.Join(ack(m), errors.New("i/o timeout"))
+	}
+	r.approve(t, id)
+	r.s.audit, r.s.auditQ = ack, ask
+	r.s.sweep()
+	if got, why := v.last(), fmt.Sprint(r.s.pendingGet(id)["error"]); got != refusal("EFFECT_FAILED", "the approval "+id+" is failed, so there is no file") || why != "the file was never finished: run agentbox export again" {
+		t.Errorf("without its INTENT: %s, and the row says %s", got, why)
+	}
 
 	// rootd dies between the INTENT and the RESULT
 	v, id, _ = r.waits(t)
@@ -566,8 +766,8 @@ func TestExportFails(t *testing.T) {
 	}
 	r.s.exporting.Store(was)
 	v.hangUp()
-	if n := r.fb.count("snapshot "); n != 8*5 {
-		t.Errorf("%d snapshots of 8 exports", n)
+	if n := r.fb.count("snapshot "); n != 13*5 {
+		t.Errorf("%d snapshots of 13 exports", n)
 	}
 }
 

@@ -59,34 +59,36 @@ var (
 )
 
 func (s *server) exportBox(c net.Conn, p peer, r request) {
-	s.keepsConn(c, p, r, func(v *openReview) (reply, func(), error) { return s.runExport(v, p, r.Key) })
+	s.keepsConn(c, p, r, func(v *openReview) (reply, func(), error) {
+		rep, err := s.runExport(v, p, r.Key)
+		return rep, func() {}, err
+	})
 }
 
-// runExport runs v up to its last message, or the reason for one. drop deletes the snapshots.
-func (s *server) runExport(v *openReview, p peer, key string) (rep reply, drop func(), err error) {
-	drop = func() {}
+// runExport runs v up to its last message, or the reason for one. The snapshots are gone then, and another export can begin.
+func (s *server) runExport(v *openReview, p peer, key string) (rep reply, err error) {
 	human, err := user.LookupId(strconv.Itoa(int(p.uid)))
 	if err != nil {
-		return nil, drop, fmt.Errorf("uid %d names no user on this box, so the approval can't name the human: %v", p.uid, err)
+		return nil, fmt.Errorf("uid %d names no user on this box, so the approval can't name the human: %v", p.uid, err)
 	}
 	pub, err := recovery.ParsePublic([]byte(key))
 	if err != nil {
-		return nil, drop, &reviewRefusal{"bad_key", err.Error()}
+		return nil, &reviewRefusal{"bad_key", err.Error()}
 	}
 	sum, err := recovery.SHA256(pub)
 	if err != nil {
-		return nil, drop, err
+		return nil, err
 	}
 	x := &boxExport{openReview: v, id: ids.New(ids.Pending), run: make(chan struct{}), over: make(chan error, 1)}
 	if !s.exporting.CompareAndSwap(nil, x) {
-		return nil, drop, &reviewRefusal{"busy", "another export or an import runs"}
+		return nil, &reviewRefusal{"busy", "another export or an import runs"}
 	}
-	drop = func() {
+	defer func() {
 		if err := s.dropCopies(); err != nil {
 			log.Printf("box.export: its copies: %v; the next export or start deletes them", err)
 		}
 		s.exporting.Store(nil)
-	}
+	}()
 
 	m, parts, tasks, err := s.exportCopies(v)
 	if err == nil {
@@ -96,18 +98,18 @@ func (s *server) runExport(v *openReview, p peer, key string) (rep reply, drop f
 		err = s.measureExport(v, m, &parts)
 	}
 	if err != nil {
-		return nil, drop, err
+		return nil, err
 	}
 	manifest, err := m.Encode()
 	if err != nil {
-		return nil, drop, err
+		return nil, err
 	}
 	digest, agents := export.Head{Manifest: manifest}.Digest(), int64(len(m.Active()))
 	o, _ := ops.Lookup(export.Op)
 	st, exp, err := s.humanRow(x.id, "ask", "pending", runner{}, nil, o, human.Username, "", map[string]any{"recoveryPub": sum},
 		map[string]any{"recoveryPub": sum, "manifest": digest, "agents": agents, "bytes": m.Bytes()}, nil, 0)
 	if err != nil {
-		return nil, drop, fmt.Errorf("nothing waits for a signature: %w", err)
+		return nil, fmt.Errorf("nothing waits for a signature: %w", err)
 	}
 	log.Printf("pending %s: box.export of %d agents and %d bytes by human %s waits for an approver's signature, expires %s", x.id, agents, m.Bytes(),
 		human.Username, time.UnixMilli(exp).UTC().Format(time.RFC3339))
@@ -119,11 +121,11 @@ func (s *server) runExport(v *openReview, p peer, key string) (rep reply, drop f
 		if d := s.pendingDeny(request{ID: x.id}, human.Username); d["ok"] != true {
 			s.denyOpen(x.id, nil, false)
 		}
-		return nil, drop, err
+		return nil, err
 	}
 	err = s.writeExport(x, pub, manifest, m, parts)
 	x.over <- err
-	return reply{"ok": true}, drop, err
+	return reply{"ok": true}, err
 }
 
 // tell sends r within reviewSend.
@@ -157,7 +159,9 @@ func (s *server) exportCopies(v *openReview) (m *export.Manifest, parts []export
 	if !s.snapshots() {
 		return nil, nil, 0, errors.New("this rootd takes no snapshots")
 	}
-	s.agentOpMu.Lock()
+	if err := s.lockAgents(v.ctx); err != nil {
+		return nil, nil, 0, err
+	}
 	defer s.agentOpMu.Unlock()
 	if s.tasks.fenced != nil && s.tasks.fenced() {
 		return nil, nil, 0, &reviewRefusal{word: "quota_fence"}
@@ -166,10 +170,16 @@ func (s *server) exportCopies(v *openReview) (m *export.Manifest, parts []export
 	if err := s.exportRows(m, &tasks); err != nil {
 		return nil, nil, 0, err
 	}
+	if len(m.Agents) == 0 {
+		return nil, nil, 0, &reviewRefusal{"no_agents", "this box never had an agent, so there is nothing to export"}
+	}
 	if err := cmp.Or(s.dropCopies(), os.Mkdir(s.exportDir(), 0o700)); err != nil {
 		return nil, nil, 0, err
 	}
 	take := func(name, from, qgroup string) error {
+		if v.ctx.Err() != nil {
+			return context.Cause(v.ctx)
+		}
 		snap := filepath.Join(s.exportDir(), strings.ReplaceAll(name, "/", "-"))
 		if err := s.overQuota(func() error { return s.tasks.cfg.Btrfs.Snapshot(from, snap, qgroup, true) }); err != nil {
 			return fmt.Errorf("the copy of %s: %w", name, err)
@@ -198,6 +208,18 @@ func (s *server) exportCopies(v *openReview) (m *export.Manifest, parts []export
 		}
 	}
 	return m, parts, tasks, nil
+}
+
+// lockAgents takes agentOpMu, unless ctx ends before it can: an agent.remove holds it for minutes when the agent's processes don't end.
+func (s *server) lockAgents(ctx context.Context) error {
+	for !s.agentOpMu.TryLock() {
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return nil
 }
 
 // exportRows fills in what m has of rootd.db: every agent that the box ever had, whose number no other may get, and the remotes of the
@@ -330,8 +352,8 @@ func (s *server) approvedExport(x *boxExport) error {
 	}
 }
 
-// writeExport writes the file to x's client. An error after the first frame leaves the client with a file that doesn't open, and it
-// still gets the end of the frames.
+// writeExport writes the file to x's client, up to the end of the frames, which goes out with the last message, also after an error: the
+// client then has a file that doesn't open.
 func (s *server) writeExport(x *boxExport, pub *rsa.PublicKey, manifest []byte, m *export.Manifest, parts []exportPart) (err error) {
 	var p, sig string
 	if err := s.reader().QueryRow(`SELECT op, coalesce(sig, '') FROM pending WHERE id=?`, x.id).Scan(&p, &sig); err != nil {
@@ -343,13 +365,12 @@ func (s *server) writeExport(x *boxExport, pub *rsa.PublicKey, manifest []byte, 
 	}
 	said := x.tell(reply{"ok": true, "stream": true})
 	defer func() {
-		if err == nil {
-			return
-		}
 		if said == nil || len(x.cut) > 0 { // the client has that line, or gets the rest of it, and then reads frames
 			x.cut = append(x.cut, 0, 0, 0, 0)
 		}
-		err = cmp.Or(context.Cause(x.ctx), err)
+		if err != nil {
+			err = cmp.Or(context.Cause(x.ctx), err)
+		}
 	}()
 	if said != nil {
 		return said
@@ -367,10 +388,7 @@ func (s *server) writeExport(x *boxExport, pub *rsa.PublicKey, manifest []byte, 
 			return err
 		}
 	}
-	if err := cmp.Or(out.Close(), w.Flush()); err != nil {
-		return err
-	}
-	return x.frame(nil)
+	return cmp.Or(out.Close(), w.Flush())
 }
 
 // frames writes each piece as a frame.
@@ -413,13 +431,18 @@ func (exportExec) Effect(s *server, id string, p pendingP, _ json.RawMessage) ef
 		}
 	}
 	if err == nil {
-		return effectOut{}
+		return effectOut{out: map[string]any{}} // which the row keeps, for Reconcile
 	}
 	return effectOut{d: floor(ops.EffectFailed, "", p.Name), detail: escaped(masked(err.Error())), err: err, word: ops.EffectFailed.String()}
 }
 
-// Reconcile of an export that a rootd which ended had begun: its client got a part of the file at most, or didn't hear that it was whole.
+// Reconcile settles an export whose RESULT auditd doesn't have. The row says how it ended, unless rootd ended before it.
 func (exportExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
-	return s.result(row.ID, p, "failed", floor(ops.EffectFailed, "", p.Name), nil, "rootd ended while it wrote the file: run agentbox export again",
-		ops.EffectFailed.String())
+	if string(row.Result) == "{}" {
+		return s.result(row.ID, p, "executed", ops.Denial{}, map[string]any{}, "")
+	}
+	var kept struct{ Error string }
+	json.Unmarshal(row.Result, &kept)
+	return s.result(row.ID, p, "failed", floor(ops.EffectFailed, "", p.Name), nil,
+		cmp.Or(kept.Error, "the file was never finished: run agentbox export again"), ops.EffectFailed.String())
 }

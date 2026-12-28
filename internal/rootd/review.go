@@ -161,14 +161,21 @@ func (v *openReview) write(b []byte) error {
 	return nil
 }
 
-// last sends the review's last message, after what the end cut off, so the client gets whole ones. It ends the review first, so
-// nothing cuts this one.
+// last sends the review's last message, after what the end cut off, so the client gets whole ones. A slow client has as long for it as
+// for the ones before, but the end doesn't wait for that: what it cuts off here has replyTimeout, and nothing cuts that.
 func (v *openReview) last(r reply) {
+	b := append(v.cut, encode(r)...)
+	if v.cut = nil; v.within(v.c.SetWriteDeadline, reviewSend) == nil {
+		if v.write(b) == nil {
+			return
+		}
+		b = v.cut
+	}
 	v.mu.Lock()
 	v.stop(nil)
 	v.c.SetWriteDeadline(time.Now().Add(replyTimeout))
 	v.mu.Unlock()
-	v.c.Write(append(v.cut, encode(r)...))
+	v.c.Write(b)
 }
 
 // reviews are the open ones.
@@ -216,6 +223,9 @@ func (s *server) review(c net.Conn, p peer, r request, rest []byte) {
 	s.keepsConn(c, p, r, func(v *openReview) (reply, func(), error) { return s.runReview(v, p, r.Subject, rest) })
 }
 
+// cutOff is the last message of a call that rootd's stop ends: unlike one that stopped answers, it has done something.
+var cutOff = reply{"ok": false, "reason": "stopping", "error": "rootd is stopping, and that ended the call: run it again once rootd is back"}
+
 // keepsConn answers r, a call that keeps its connection c to its end. run does the work and sends all messages but the last, which it
 // returns, or the reason why there is none. drop then cleans up. The client's hang-up and rootd's stop end v.
 func (s *server) keepsConn(c net.Conn, p peer, r request, run func(v *openReview) (rep reply, drop func(), err error)) {
@@ -260,7 +270,7 @@ func (s *server) keepsConn(c net.Conn, p peer, r request, run func(v *openReview
 	case errors.Is(err, errHungUp):
 		log.Printf("%s: the client is gone", r.Op)
 	case errors.Is(err, errStopping):
-		v.last(stopped(sockAdmin, r))
+		v.last(cutOff)
 	default:
 		text := escaped(masked(err.Error()))
 		log.Printf("%s: %s", r.Op, text)

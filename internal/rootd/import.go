@@ -93,7 +93,8 @@ func (s *server) importDir() string { return filepath.Join(s.attachRoot(), ".imp
 
 func (s *server) importBox(c net.Conn, p peer, r request, rest []byte) {
 	s.keepsConn(c, p, r, func(v *openReview) (reply, func(), error) {
-		return s.runImport(v, io.MultiReader(bytes.NewReader(rest), fromClient{v}))
+		rep, err := s.runImport(v, io.MultiReader(bytes.NewReader(rest), fromClient{v}))
+		return rep, func() {}, err
 	})
 }
 
@@ -111,23 +112,23 @@ func (f fromClient) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// runImport runs v up to its last message, or the reason for one.
-func (s *server) runImport(v *openReview, in io.Reader) (rep reply, drop func(), err error) {
+// runImport runs v up to its last message, or the reason for one. The next export or import can begin by then.
+func (s *server) runImport(v *openReview, in io.Reader) (rep reply, err error) {
 	if !s.exporting.CompareAndSwap(nil, &boxExport{openReview: v}) {
-		return nil, func() {}, &reviewRefusal{"busy", "an export or another import runs"}
+		return nil, &reviewRefusal{"busy", "an export or another import runs"}
 	}
-	drop = func() { s.exporting.Store(nil) }
+	defer s.exporting.Store(nil)
 	if err := s.settleImport(); err != nil {
-		return nil, drop, fmt.Errorf("what an earlier import left: %w", err)
+		return nil, fmt.Errorf("what an earlier import left: %w", err)
 	}
 	if err := s.importable(); err != nil { // before the client has sent much
-		return nil, drop, err
+		return nil, err
 	}
 	head, m, rec, err := s.importHead(v, in)
 	if err != nil {
-		return nil, drop, err
+		return nil, err
 	}
-	if err = s.beginImport(head, m, rec); err == nil {
+	if err = s.beginImport(v, head, m, rec); err == nil {
 		err = s.receiveImport(v, m, in)
 	}
 	if err == nil {
@@ -143,7 +144,7 @@ func (s *server) runImport(v *openReview, in io.Reader) (rep reply, drop func(),
 			rep["left"] = escaped(masked(left.Error()))
 		}
 	}
-	return rep, drop, err
+	return rep, err
 }
 
 // importable is an error on a box that has or had an agent: its number stands in the box's own records, and an import brings such numbers.
@@ -252,8 +253,10 @@ func (s *server) importRows(m *export.Manifest, rec map[string]any, commit bool)
 
 // beginImport makes importDir. While it is there no agent can be added (agentOp), so the box stays one that takes an import. undoImport
 // deletes all that stands where m's agents get theirs, so nothing may stand there now.
-func (s *server) beginImport(head export.Head, m *export.Manifest, rec map[string]any) error {
-	s.agentOpMu.Lock()
+func (s *server) beginImport(v *openReview, head export.Head, m *export.Manifest, rec map[string]any) error {
+	if err := s.lockAgents(v.ctx); err != nil {
+		return err
+	}
 	defer s.agentOpMu.Unlock()
 	if s.fenced.Load() {
 		return &reviewRefusal{word: "quota_fence"}

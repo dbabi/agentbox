@@ -89,6 +89,7 @@ func (x *anExport) file(t *testing.T, k ssh.Signer) []byte {
 // they look for them, and that is there also when their step fails.
 type bareRig struct {
 	*undoRig
+	copies    groupedBtrfs
 	root, log string
 	steps     []string
 	at        func(step string) error
@@ -108,6 +109,8 @@ func newBareRig(t *testing.T) *bareRig {
 		must(t, os.Mkdir(filepath.Join(r.root, d), 0o700))
 	}
 	r.fb.fail = r.step
+	r.copies = groupedBtrfs{r.fb, map[string]string{}}
+	r.s.tasks.cfg.Btrfs = r.copies
 	r.s.tasks.cfg.Accounts = idsAccounts{r.s.db}
 	r.s.tasks.cfg.SecretScan = func(Account, []byte, []string) ([]secrets.Hit, int, error) { return nil, 0, nil }
 	files := &audit.Files{Dir: r.log, UID: os.Getuid(), GID: os.Getgid()}
@@ -292,6 +295,10 @@ func TestImport(t *testing.T) {
 	}; !slices.Equal(r.steps, want) {
 		t.Errorf("the steps, each with the number of rows:\n%s\nwant\n%s", strings.Join(r.steps, "\n"), strings.Join(want, "\n"))
 	}
+	// a writable copy counts for whoever owns it. agentboxd's two have a limit each, which their own subvolumes have, and no group
+	if got, want := fmt.Sprint(r.copies.got), `map[claude:"1/1" false codex:"1/3" false git:"2/0" false memory:"" false state:"" false]`; got != want {
+		t.Errorf("the qgroups of the writable copies: %s", got)
+	}
 	a, seg := x.m.Agents, func(i int) string { return fmt.Sprintf("%.40q", x.parts[i]) }
 	if got, want := r.box(t), fmt.Sprintf(`agent 1 claude active %d  
 agent 2 gone retired %d %d 
@@ -460,7 +467,21 @@ func TestImportTakesNothing(t *testing.T) {
 	}
 	must(t, os.Remove(prior))
 
-	v := keepsConn(t, peer{uid: uint32(os.Getuid())}, func(c net.Conn, p peer) { r.s.importBox(c, p, request{Op: opImport}, nil) })
+	r.s.agentOpMu.Lock() // as while an agent is added: an import waits for that, unless its client goes
+	v := r.start(t, file)
+	time.Sleep(50 * time.Millisecond) // it has read the manifest
+	close(v.gone)
+	select {
+	case <-v.ended:
+	case <-time.After(10 * time.Second):
+		t.Error("the client has gone, and its import still waits")
+	}
+	r.s.agentOpMu.Unlock()
+	if <-v.ended; exists(r.s.importDir()) {
+		t.Error("an import whose client went before it began has begun")
+	}
+
+	v = keepsConn(t, peer{uid: uint32(os.Getuid())}, func(c net.Conn, p peer) { r.s.importBox(c, p, request{Op: opImport}, nil) })
 	waitFor(t, func() bool { return r.s.exporting.Load() != nil })
 	time.Sleep(50 * time.Millisecond) // it has looked for agents
 	if rep := agentCall(r.s, "agent.add", "late"); rep["ok"] != true {
@@ -508,9 +529,6 @@ func TestImportSettles(t *testing.T) {
 				}
 				if rep := agentCall(r.s, "agent.add", "new"); rep["ok"] == true || !strings.Contains(fmt.Sprint(rep["error"]), "import") {
 					t.Errorf("an agent before that is settled: %v", rep)
-				}
-				if how == "dies" {
-					r.s.exporting.Store(nil) // a new rootd
 				}
 				ctx, stop := context.WithCancel(context.Background())
 				ended := make(chan struct{})
@@ -595,6 +613,9 @@ func TestImportEnds(t *testing.T) {
 			}
 			if left := exists(r.s.importDir()); left != (c.stop && c.last != wholeImport) {
 				t.Errorf("there is something to settle: %v", left)
+			}
+			if c.last == "stopping" && r.steps[len(r.steps)-1] != "0: "+c.at {
+				t.Errorf("rootd stops at %s, and goes on: %q", c.at, r.steps)
 			}
 			r.s.stopping.Store(false)
 			r.at = nil
