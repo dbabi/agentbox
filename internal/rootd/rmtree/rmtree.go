@@ -150,7 +150,7 @@ type tree struct {
 // dir becomes this process's own first, so no later session or app enters it or reads what is left in it as its own.
 func (t *tree) aside(path string) (moved bool, err error) {
 	if err = unlink(t.dir, path); full(err) {
-		err = past(func() error {
+		err = quota.PastIfFull(func() error { // else whoever fills its quota with one deep tree could keep it for good (§4.1)
 			top, err := openDir(t.dir, path)
 			if err != nil {
 				return err
@@ -235,7 +235,7 @@ func (t *tree) entry(d *os.File, name string, depth int) {
 	up := full(err) && depth == maxOpen
 	switch {
 	case up:
-		err = past(func() error { return unix.Renameat(int(d.Fd()), name, int(t.top.Fd()), rand.Text()) })
+		err = quota.PastIfFull(func() error { return unix.Renameat(int(d.Fd()), name, int(t.top.Fd()), rand.Text()) })
 	case full(err):
 		var sub *os.File
 		if sub, err = openDir(d, name); err == nil {
@@ -295,14 +295,4 @@ func opened(fd int, err error) (*os.File, error) {
 		return nil, err
 	}
 	return os.NewFile(uintptr(fd), "a dir"), nil
-}
-
-// past runs f, and once more past the quota limits if one stops it. btrfs refuses root too a rename or a chown in a full
-// quota, so whoever fills its quota with one deep tree could otherwise keep it for good (§4.1).
-func past(f func() error) error {
-	err := f()
-	if errors.Is(err, unix.EDQUOT) {
-		err = quota.Past(f)
-	}
-	return err
 }
