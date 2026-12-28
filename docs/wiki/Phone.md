@@ -1,7 +1,7 @@
 # Phone
 
 **Status:** Built (milestone 6). `agentbox phone setup`, `agentbox phone status` and the checks behind them are built.
-So are the alert when a task ends, passkey registration, the laptop's confirmation, passkey revocation, phone approvals and the approval page.
+So are the alert when a task ends, the daily message about new notes, passkey registration, the laptop's confirmation, passkey revocation, phone approvals and the approval page.
 They have passed their tests in QEMU VMs with a stand-in for the Tailscale CLI, and the approval page in headless Chrome on a Mac with a software passkey.
 No real tailnet, phone or mobile browser has run them yet (issue #661).
 A phone may approve two operations: an agent's restore of a clean workspace snapshot, and an agent's write that replaces one of its app's files. Every other approval comes from the laptop ([Approvals](Approvals.md)).
@@ -203,6 +203,33 @@ Only someone who knows the topic can work out the hash.
 `ntfy.sh` itself also sees the box's address and the time of each alert.
 Alerts for tasks add the times your tasks end, but nothing it gets says which alerts those are.
 Until you run `agentbox phone setup`, the box sends no alert when a task ends.
+
+## A message about new notes
+
+A tainted task can leave [notes for the later tasks of its agent](Architecture.md#notes-of-a-tainted-task) without asking you. If there are new ones, your phone gets one message a day for that agent. For example:
+
+```
+agentbox: new facts of claude
+New facts from its tainted tasks: 2. By body hash and size: 4f3a9c01 312 bytes, 9c1b22d0 40 bytes. Nothing to approve. On the box: agentbox memory review --bound --agent claude --text
+```
+
+- **You don't have to do anything.** The command at its end [shows the notes](Approvals.md#look-at-the-notes-of-a-tainted-workspace), on the box only. Once you have cleared the workspace, `agentbox memory review --all --agent claude` lists them instead.
+- **It counts each new note once,** also one that a task has hidden again, or that a clear has ended. It names the newest 20.
+- **No word of a note is in it,** so a task can't put its own message on your phone. A name such as `4f3a9c01` is the start of the text's SHA-256.
+- **`ntfy.sh` sees when it goes out,** but not what it is about ([above](#what-ntfysh-can-see)). The box sends this message also before you run `agentbox phone setup`, as it does with most alerts.
+
+The box looks once a day for each agent. So the message can come up to a day after the note.
+
+### Change how often it comes, or turn it off
+
+`memory.digest_interval_ms` in the box's `budgets.toml` is the time between two messages for one agent, in milliseconds. It goes from 60000, a minute, to 604800000, 7 days. 0 turns the messages off. With a short time they can use up the 250 messages a day that `ntfy.sh` takes from one address, and then a request for your approval comes late. Run this on the box. It keeps the other limits that you set:
+
+```sh
+F=/var/lib/agentbox/control/budgets.toml
+{ grep -v '^memory.digest_interval_ms' $F; echo 'memory.digest_interval_ms = 0'; } | sudo /var/lib/agentbox/current/bin/agentbox budget set
+```
+
+If you turn them on again, the next message counts every note since the last one.
 
 ## Passkeys
 

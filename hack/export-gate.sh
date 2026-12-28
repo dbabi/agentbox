@@ -22,8 +22,9 @@
 #            with a limit on all agents' data that the file is too large for. All is there as it was: the files with their modes, owners,
 #            times and hashes, the branches, the tasks, messages and facts, the agents' numbers, users and limits. All of it is tainted.
 #            The old approval is unknown. The audit log verifies, with the old box's in it. After a reboot the agent that is over its limit
-#            gets a higher one, a review shows the one commit that nobody had reviewed on the old box, the laptop's clears work, and a new
-#            task goes on from that branch and stays clean. It must be the last stage: the new box lacks what the others set up.
+#            gets a higher one, a review shows the one commit that nobody had reviewed on the old box, and the note of a tainted task,
+#            of which the phone got one message. The laptop's clears work, and a new task goes on from that branch and stays clean. It
+#            must be the last stage: the new box lacks what the others set up.
 # Not covered: the import of a box with more than one earlier box in its past.
 # The export stage's tasks have no container (AGENTBOX_TEST_NO_LAUNCH). Both stages share the clear gate's set-up, so the git gate's
 # GitHub stand-in (hack/git-gate/stub) runs on the host's loopback, port 7900+ID. The image of the import's tasks is built on the VM, online.
@@ -330,7 +331,20 @@ EOF
   vcheck "import: the review of ia shows its four branches, and then its workspace. The branch that was tainted shows the one commit that nobody had reviewed, and the others show none" <<EOF
 [ "\$(shown)" = "$RC $RD $RM $RL $W " ] && [ "\$(commits $RC) \$(commits $RD) \$(commits $RM) \$(commits $RL)" = "0 1 0 0" ] && grep -x "commit \$(tip ia/app agent/ia/dirty), which a tainted push brought in" \$RV
 EOF
+  vcheck "  ... the page of the workspace lists the note of ia's tainted task by hash and size, and counts what ia knew. agentbox status says the same (#963)" <<'EOF'
+h() { printf %s "$1" | sha256sum | cut -d ' ' -f 1; }
+grep -x '== facts bound to this epoch: 1, and 1 that came with an import ==' $RV && grep -x 'this clear ends this note; to read it: agentbox memory review --bound --agent ia --text' $RV &&
+  grep -Ex "fact_[0-9A-Z]{26} active body $(h 'what a tainted task of ia knows') 31 bytes title $(h later) 5 bytes" $RV && $B status | grep -Ex '  ia: 1 of 50 facts bound at epoch [0-9]+, [0-9]+ [a-z]+ old; 1 more came with an import'
+EOF
+  vcheck "  ... agentbox memory review --bound --text shows that note alone. The phone got one message about it, with no word of it, and none about ib (#963)" <<'EOF'
+$B memory review --bound --agent ia --text > $G/notes; r=$?; cat $G/notes; [ $r = 0 ] && grep -qx '    "what a tainted task of ia knows"' $G/notes && ! grep -q 'a clean task of ia' $G/notes || exit 1
+h=$(printf %s 'what a tainted task of ia knows' | sha256sum | cut -c 1-8) && within 60 digested && digests && [ "$(digests)" = '["agentbox: new facts of ia", "New facts from its tainted tasks: 1. By body hash and size: '"$h"' 31 bytes. Nothing to approve. On the box: agentbox memory review --bound --agent ia --text"]' ]
+EOF
   hcheck "  ... the laptop signs the clears, and all of that is clean" cleans "$RC" "$RD" "$RM" "$RL" "$W"
+  vcheck "  ... agentbox says that no fact is bound to ia's workspace any more (#963)" <<'EOF'
+$B memory review --bound --agent ia > $G/notes && $B status > $G/status; r=$?; cat $G/notes $G/status
+[ $r = 0 ] && grep -qx 'ia: clean, so no fact is bound' $G/notes && grep -qx '  ia: clean' $G/status && ! sed -n '/^memory$/,/^[^ ]/p' $G/status | grep -E '^  (ia: .*(bound|unknown)|error:)'
+EOF
   vcheck "  ... a new task goes on from that branch in a container, pushes, and stays clean" <<'EOF'
 run ia after <<'S' && [ "$(taint "task:$(cat $G/after.task)") $(taint ref:ia/app:refs/heads/agent/ia/more) $(taint "$(wsub ia)")" = "0 0 0" ]
 work app && git checkout -q origin/agent/ia/dirty && [ -e one ] && [ -e two ] && made three && ours more

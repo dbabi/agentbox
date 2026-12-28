@@ -115,6 +115,10 @@ func TestImport(t *testing.T) {
 		}
 	}
 
+	// #963: a person hears of the note that still counts, and not of the one whose epoch was over on the other box
+	if n, newest, err := s.NewNotes(ws, ""); err != nil || n != 1 || len(newest) != 1 || newest[0].BodySHA256 != hashOf("b") {
+		t.Errorf("%d notes are new (%v): %+v, want 1, the one with the body b", n, err, newest)
+	}
 	// a task of the tainted workspace has its places for notes still, less the one that it had filled on the other box
 	if u, err := s.Used(mine, "claude", "", ws, 3); err != nil || u.Bound != 1 {
 		t.Errorf("%d notes count for the epoch (%v), want 1", u.Bound, err)

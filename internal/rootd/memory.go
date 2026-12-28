@@ -99,12 +99,14 @@ type factMember struct {
 // factRow is a fact in a list, and factPage one alone. Its body is checked against its hash too (fact).
 var (
 	factRow = []factMember{{"id", ops.KindFact.Valid}, {"scope", ops.KindScope.Valid}, {"state", ops.KindFactState.Valid}, {"tainted", ops.KindBool.Valid},
-		{"author", texts(`[a-z][a-z0-9-]{0,31}#[1-9][0-9]{0,8}`)}, {"task", ops.KindTask.Valid}, {"createdAt", ops.KindTime.Valid},
+		{"author", factAuthor}, {"task", ops.KindTask.Valid}, {"createdAt", ops.KindTime.Valid},
 		{"expiresAt?", ops.KindTime.Valid}, {"bytes", ops.KindCount.Valid}, {"title", ops.KindTitle.Valid}}
 	factPage = append(slices.Clip(factRow), factMember{"chain", factChain}, factMember{"trace", func(v any) bool { t, ok := v.(string); return ok && (t == "" || ids.Is(ids.Trace, t)) }},
 		factMember{"bound", ops.KindBool.Valid}, factMember{"approvedBy?", texts(`[a-z][a-z0-9-]{0,31}:ssh`)}, factMember{"bodyHash", ops.KindDigest.Valid},
 		factMember{"body", func(v any) bool { b, ok := v.(string); return ok && len(b) <= ops.MaxBody }})
 )
+
+var factAuthor = texts(`[a-z][a-z0-9-]{0,31}#[1-9][0-9]{0,8}`)
 
 // texts checks for a string that re matches as a whole.
 func texts(re string) func(any) bool {
