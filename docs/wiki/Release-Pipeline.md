@@ -82,7 +82,7 @@ What `make release` does:
 
 1. It builds `agentbox` for linux/amd64, linux/arm64, darwin/amd64 and darwin/arm64, with the version built in. The binaries are static (`CGO_ENABLED=0`) and target baseline CPUs (`GOAMD64=v1`, `GOARM64=v8.0`).
 2. It keeps your own Go settings out of the build, such as `GOFLAGS` and values set with `go env -w`. It still uses the Go version you run.
-3. It takes `install/install.sh`, `git-hooks/pre-receive`, `LICENSE` and the files in `apt/`, `image/task/`, `systemd/`, `sysusers.d/` and `tmpfiles.d/` from git, so only committed files ship. It stops if `git status` shows anything in those paths, even an ignored file. It also stops at a symlink there, or at anything else that is not a regular file.
+3. It takes `install/install.sh`, `git-hooks/pre-receive`, `kernel/modprobe`, `LICENSE` and the files in `apt/`, `image/task/`, `systemd/`, `sysusers.d/` and `tmpfiles.d/` from git, so only committed files ship. It stops if `git status` shows anything in those paths, even an ignored file. It also stops at a symlink there, or at anything else that is not a regular file.
 4. It packs one tarball. Every entry is a regular file owned by root. The entries are sorted and share one fixed timestamp.
 5. It refuses a tarball over 64 MiB, because firstboot downloads no more than that. At the time of writing, the tarball is about 14 MB.
 6. It packs the laptop CLI: `agentbox-cli-<ver>-<os>-<arch>.tar.gz` for darwin and linux, arm64 and amd64. Each archive holds `agentbox`, `LICENSE` and a `THIRD-PARTY-NOTICES` for that binary's modules. The linux ones hold the same binary as the tarball. Each `THIRD-PARTY-NOTICES` comes from the module cache that the build used, and the build stops if a linked module ships no license file.
@@ -98,6 +98,7 @@ The tarball holds these entries:
 | `bin/linux-amd64/agentbox`, `bin/linux-arm64/agentbox` | The `agentbox` binary for each architecture |
 | `install.sh` | The installer that firstboot runs |
 | `git-hooks/pre-receive` | The hook that the box's local git repos run on every push |
+| `kernel/modprobe` | The script that the kernel runs in place of `modprobe`. See `agentbox-modprobe.service` [below](#units-on-the-box) |
 | `apt/` | The OS planner's apt config: `apt.conf`, `preferences`, a `sources.list.<arch>` for each architecture and, in `trusted.gpg.d/`, the keyrings of the Ubuntu archive and Tailscale's repository. install.sh installs the box's own `sources.list`. |
 | `systemd/` | Every file that git tracks in the repo's `systemd/`: the services, sockets and timers |
 | `sysusers.d/agentbox.conf` | The users and groups that the services run as |
@@ -205,7 +206,7 @@ The seed installs `agentbox-firstboot.service` into generation 1. The unit runs 
 6. It starts the firewall and the health timer. They need nothing from the next steps. If a later step fails, the box still has its inbound firewall, and the health timer checks it, while firstboot retries.
 7. It starts `agentbox-reconcile.service`.
 8. It runs `agentbox os mark-last-good`. This confirms generation 1 as the committed generation. The command is firstboot's only: it refuses once step 10 has run. While an OS change's trial is pending, firstboot skips this step: only rootd commits a trial, once its health checks pass.
-9. It starts the rest of the units a boot starts: rootd, then auditd, agentboxd, the keys broker, ntfy, the sockets and the timers. It also starts decide's local LLM, which systemd skips until the model is there. The boot planned its units before `install.sh` enabled these, so without steps 6 and 9 they would wait for the next reboot.
+9. It starts the rest of the units a boot starts: rootd, then the limit on the kernel's `modprobe`, auditd, agentboxd, the keys broker, ntfy, the sockets and the timers. It also starts decide's local LLM, which systemd skips until the model is there. The boot planned its units before `install.sh` enabled these, so without steps 6 and 9 they would wait for the next reboot.
 10. It writes `/var/lib/agentbox/.firstboot-done`.
 
 If the check in step 3 or step 4 fails, firstboot installs nothing. It logs one of these lines:
@@ -325,7 +326,7 @@ For release `0.0.1`, they print `releases/0.0.1` and `0.0.1`. `agentbox version`
 - Never order it `After=multi-user.target` or `After=agentbox-firstboot.service`. Firstboot starts it from inside the boot. With either ordering, firstboot waits for that start, and the start waits for firstboot. The boot hangs until systemd stops the firstboot attempt at its 45-minute `TimeoutStartSec`.
 - `systemd-analyze verify` does not catch that mistake. The install gate checks the unit's `After=` list and then boots the box for real.
 
-It runs at every boot, so whichever generation boots gets the same setup. Every agentbox unit except the firewall already requires it and starts after it.
+It runs at every boot, so whichever generation boots gets the same setup. Every agentbox unit except the firewall and `agentbox-modprobe.service` already requires it and starts after it.
 
 ## Units on the box
 
@@ -334,7 +335,8 @@ It runs at every boot, so whichever generation boots gets the same setup. Every 
 | `agentbox-firstboot.service` | the seed | Installs the release once. |
 | `agentbox-boot-deadline.service` | the seed | Reboots the box if the booted generation is still not committed after 900 seconds. See [Generations and Updates](Generations-and-Updates.md). |
 | `agentbox-reconcile.service` | the release | Runs reconcile once per boot: the state of ntfy and Tailscale after a failed change of either, quotas, the owners of `git/`, `state/` and `memory/`, agent and app accounts, the PAM `login` line, networkd's PREF64 drop-ins and ntfy's setup. |
-| `agentbox-firewall.service` | the release | Loads the `inet agentbox` nftables table, before the network comes up. Every other agentbox unit requires it. |
+| `agentbox-firewall.service` | the release | Loads the `inet agentbox` nftables table, before the network comes up. Every other agentbox unit but `agentbox-modprobe.service` requires it. |
+| `agentbox-modprobe.service` | the release | Has the kernel run each `modprobe` in this unit, with a small share of the CPU and a memory limit. See [Architecture](Architecture.md). |
 | `agentbox-health.timer` | the release | Starts `agentbox-health.service` 1 minute after the timer starts (at boot, or at firstboot's step 8), then every 50 seconds. |
 | `agentbox-health.service` | the release | Runs `agentbox fwcheck --repair`, then `agentbox os health`. See [Generations and Updates](Generations-and-Updates.md). |
 | `agentbox-auditd.service`, `agentbox-rootd.service` and their sockets | the release | The audit daemon and the root daemon skeleton. See [Architecture](Architecture.md). |

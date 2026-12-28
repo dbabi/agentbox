@@ -70,11 +70,11 @@ var ProtectedUnits = []string{
 
 // MaskedUnits are the system units the install masks, gen-1's in internal/seed/user-data.tmpl and install.sh's, and no
 // OS change may enable or unmask. debug-shell.service is a root shell on tty9 with no login, and in tpm2 mode the disk
-// unlocks unattended.
+// unlocks unattended. apport.service has the kernel run a program as root for each crash, in no slice (#995).
 var MaskedUnits = []string{
 	"apt-daily.timer", "apt-daily-upgrade.timer", "nftables.service", "snapd.socket", "snapd.service", "snapd.seeded.service",
 	"snapd.snap-repair.timer", "lxd-installer.socket", "secureboot-db.service", "grub2-common.service", "grub-initrd-fallback.service",
-	"llama-server.service", "debug-shell.service",
+	"llama-server.service", "debug-shell.service", "apport.service",
 }
 
 // MaskedUserUnits are the units install.sh masks for every user's own systemd (#109).

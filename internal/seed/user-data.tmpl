@@ -165,6 +165,9 @@ autoinstall:
       chroot /mnt/new systemctl mask grub2-common.service grub-initrd-fallback.service
       # debug-shell is a root shell on tty9 with no login, and in tpm2 mode the disk unlocks unattended
       chroot /mnt/new systemctl mask debug-shell.service
+      # apport has the kernel run a Python program as root for each crash, in no slice, so a task that keeps crashing would
+      # take the CPU from the other agents (#995)
+      chroot /mnt/new systemctl mask apport.service
       # kdump's grub.d snippet adds crashkernel= even when disabled, and its crash kernel can't unlock the LUKS root
       chroot /mnt/new env DEBIAN_FRONTEND=noninteractive apt-get purge -y kdump-tools
       test ! -e /mnt/new/etc/default/grub.d/kdump-tools.cfg
@@ -240,7 +243,7 @@ autoinstall:
       # rootd before the rest: its READY=1 waits for the sets that ntfy's fwcheck compares, and for the credentials
       # agentbox-keys loads
       systemctl start agentbox-rootd.service
-      systemctl start agentbox-auditd.service agentboxd.service agentbox-keys.service ntfy.service sockets.target timers.target
+      systemctl start agentbox-modprobe.service agentbox-auditd.service agentboxd.service agentbox-keys.service ntfy.service sockets.target timers.target
       # decide's local LLM: systemd skips it until its model is there, and health takes an enabled unit that nothing ever
       # started for one that is down (#741). A retry may find the model: its load must not hold up or fail this run
       systemctl start --no-block agentbox-llm@decide.service
