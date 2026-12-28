@@ -227,7 +227,7 @@ check "  ... a pattern with a space is refused" '! $B goprivate set --agent ga -
 task ga env > $G/env-ga; task gb env > $G/env-gb
 check "A-G1 ga (proxy.golang.org:443 allowlisted): GOPROXY is the Go module filter, then proxy.golang.org, then direct" 'grep -qx "GOPROXY=http://127.0.0.1:8083,https://proxy.golang.org,direct" $G/env-ga'
 check "  ... GOSUMDB=sum.golang.org, GOTOOLCHAIN=local, GOPRIVATE=corp.example/*" 'grep -qx GOSUMDB=sum.golang.org $G/env-ga && grep -qx GOTOOLCHAIN=local $G/env-ga && grep -qx "GOPRIVATE=corp.example/\*" $G/env-ga'
-check "  ... the npm and pip flags and NO_UPDATE_NOTIFIER=1" 'for v in npm_config_audit=false npm_config_fund=false npm_config_update_notifier=false NO_UPDATE_NOTIFIER=1 PIP_DISABLE_PIP_VERSION_CHECK=1; do grep -qx $v $G/env-ga && grep -qx $v $G/env-gb || exit 1; done'
+check "  ... the npm and pip flags, NO_UPDATE_NOTIFIER=1 and PYTHONPYCACHEPREFIX=/tmp/pycache" 'for v in npm_config_audit=false npm_config_fund=false npm_config_update_notifier=false NO_UPDATE_NOTIFIER=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONPYCACHEPREFIX=/tmp/pycache; do grep -qx $v $G/env-ga && grep -qx $v $G/env-gb || exit 1; done'
 check "A-G1 gb (no proxy.golang.org): GOPROXY=off, GOTOOLCHAIN=local, no GOSUMDB and no GOPRIVATE" 'grep -qx GOPROXY=off $G/env-gb && grep -qx GOTOOLCHAIN=local $G/env-gb && ! grep -q "^GOSUMDB=\|^GOPRIVATE=" $G/env-gb'
 check "A-G1 none of GOFLAGS, GONOSUMDB, GONOPROXY, GOINSECURE (nor HTTP_PROXY, ALL_PROXY), though the image sets them" '
   podman image inspect $IMG-env --format "{{.Config.Env}}" | grep -q GOFLAGS= && ! grep -qi "^\(GOFLAGS\|GONOSUMDB\|GONOPROXY\|GOINSECURE\|HTTP_PROXY\|ALL_PROXY\)=" $G/env-ga $G/env-gb'

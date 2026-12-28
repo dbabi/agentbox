@@ -14,6 +14,7 @@ import (
 
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
+	"agentbox/internal/treediff"
 	"agentbox/internal/webauthn"
 	"agentbox/internal/wsfs"
 
@@ -652,9 +653,9 @@ func TestRestoreQuote(t *testing.T) {
 	u.end(t, maker)
 	task := u.live(t)
 	var walked int
-	saved := stamp
-	stamp = func(e wsfs.Entry) (string, error) { walked++; return saved(e) }
-	t.Cleanup(func() { stamp = saved })
+	saved := treediff.Stamp
+	treediff.Stamp = func(e wsfs.Entry) (string, error) { walked++; return saved(e) }
+	t.Cleanup(func() { treediff.Stamp = saved })
 	quote := func(name, task, snap, cost, reason string) {
 		t.Helper()
 		walked = 0
@@ -728,9 +729,9 @@ func (g *gitRig) withSnapshots(t *testing.T) dirAccounts {
 	tk := g.s.tasks
 	tk.cfg.Accounts, tk.cfg.Btrfs, tk.audit = d, &copyBtrfs{}, g.s.audit
 	tk.nested = func(string) ([]string, error) { return nil, nil }
-	saved := stamp
-	stamp = contentStamp
-	t.Cleanup(func() { stamp = saved })
+	saved := treediff.Stamp
+	treediff.Stamp = contentStamp
+	t.Cleanup(func() { treediff.Stamp = saved })
 	return d
 }
 

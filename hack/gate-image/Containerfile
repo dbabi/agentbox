@@ -1,8 +1,8 @@
 # The task image of three suites older than the one the box builds itself (#757), and of hack/clear-gate.sh (#910), which needs npm
 # but no agent CLI: hack/taskenv-gate.sh, hack/gocache-gate.sh, hack/proxy-gate.sh and that one build this file on the VM, online,
-# with image/task as its context, and the first three put their own env or CA on top. It has Go, the package managers and git, so
-# it builds in a few minutes and loads fast.
-# Every input is pinned (§10 Supply chain): the base by digest, apt by image/task's snapshot, mise by SHA-256 and Go by
+# with image/task as its context, and the first three put their own env or CA on top. It has Go, the package managers (uv among
+# them, #35) and git, so it builds in a few minutes and loads fast.
+# Every input is pinned (§10 Supply chain): the base by digest, apt by image/task's snapshot, mise by SHA-256, and Go and uv by
 # image/task's mise.lock. TestGateImagePins checks each pin.
 # shortcut: the three older suites run the box's own image with #970, as the ones on the stub do (internal/task HostUsr)
 FROM docker.io/library/ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
@@ -26,7 +26,7 @@ COPY mise.toml /etc/mise/config.toml
 COPY mise.lock /etc/mise/mise.lock
 # Tools live in the read-only image, never in the task's tmpfs HOME.
 ENV MISE_DATA_DIR=/opt/mise MISE_CACHE_DIR=/tmp/mise-cache
-RUN mise install --yes go && ln -s "$(mise where go)/bin/go" "$(mise where go)/bin/gofmt" /usr/local/bin/ && rm -rf /tmp/mise-cache
+RUN mise install --yes go uv && ln -s "$(mise where go)/bin/go" "$(mise where go)/bin/gofmt" "$(mise which uv)" /usr/local/bin/ && rm -rf /tmp/mise-cache
 # No DNS in a task (§4.2): nothing listens on 127.0.0.1:53, so a direct lookup fails in under 1 s. Tasks run with
 # --network=none, so podman leaves this file as it is.
 COPY resolv.conf /etc/resolv.conf

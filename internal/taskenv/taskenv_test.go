@@ -22,6 +22,11 @@ func TestEnv(t *testing.T) {
 		}
 	}
 	off := Env(false, "")
+	for name, env := range map[string][]string{"a task": on, "an attach session": off} {
+		if !slices.Contains(env, "PYTHONPYCACHEPREFIX=/tmp/pycache") {
+			t.Errorf("Python writes its bytecode into the workspace in %s: %q", name, env)
+		}
+	}
 	if s := strings.Join(off, " "); strings.Contains(s, ":8083") {
 		t.Errorf("without proxy.golang.org, an env entry names the Go module filter: %s", s)
 	}

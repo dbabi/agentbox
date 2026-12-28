@@ -1,17 +1,18 @@
 #!/bin/sh
-# The box half of the stage clear of hack/gocache-gate.sh: helpers it sources, as root on the VM, before each of its calls, after
-# the clear gate's. The host sets GOP and GOS, the ports of the fake proxy.golang.org and sum.golang.org, and GOT, the token of
-# their control path. Test VMs only.
+# The box half of the stage clear of hack/gocache-gate.sh, and of the stage deps of hack/clear-gate.sh: helpers they source, as root on
+# the VM, before each of their calls, after the clear gate's. The host sets GOP and GOS, the ports of the fake proxy.golang.org and
+# sum.golang.org, and GOT, the token of their control path. Test VMs only.
 . /run/cg/lib.sh
 GC=/run/gc C=$M/data/cache
-# golang: the two Go hosts are the fakes, and the proxy takes the fakes' CA and checksum key
+# golang [NAME=ADDR=PORT...]: the two Go hosts are the fakes, and the proxy takes the fakes' CA and checksum key; and what reaches takes
 golang() {
-  reaches "proxy.golang.org=192.88.96.60=$GOP" "sum.golang.org=192.88.96.61=$GOS" && mkdir -p $RS/agentbox-proxy.service.d &&
+  reaches "proxy.golang.org=192.88.96.60=$GOP" "sum.golang.org=192.88.96.61=$GOS" "$@" && mkdir -p $RS/agentbox-proxy.service.d &&
     printf '[Service]\nEnvironment=SSL_CERT_FILE=%s/ca.pem "AGENTBOX_TEST_SUMDB=%s"\n' $GC "$(cat $GC/vkey)" > $RS/agentbox-proxy.service.d/50-gocache.conf &&
     systemctl daemon-reload && systemctl try-restart agentbox-proxy.service
 }
-# gopher NAME [OPTION...]: a new agent NAME with both Go hosts on its list
-gopher() { renew "$@" && printf 'proxy.golang.org:443\nsum.golang.org:443\n' > "$M/control/egress/$1.list" && chmod 0644 "$M/control/egress/$1.list"; }
+# gopher NAME [OPTION...]: a new agent NAME with both Go hosts on its list. gohosts NAME: that list alone
+gopher() { renew "$@" && gohosts "$1"; }
+gohosts() { printf 'proxy.golang.org:443\nsum.golang.org:443\n' > "$M/control/egress/$1.list" && chmod 0644 "$M/control/egress/$1.list"; }
 # gets AGENT TASK: TASK asks the cache for the same 30 modules, on its proxy socket as AGENT, and gets each. Prints how many of them
 # the fake proxy.golang.org was asked for meanwhile
 gets() {
