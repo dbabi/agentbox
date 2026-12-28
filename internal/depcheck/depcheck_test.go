@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -239,6 +240,18 @@ l.m/n|=> ../n
 		{"one module twice", "=> ../n\n", "=> ../n\n# l.m/n => ../n\n", "=> ../n\n", "=> ../n\nl.m/n|=> ../n\n"},
 		{"another target for one version", "=> ../n\n", "=> ../n\n# l.m/n v1.0.0 => ../o\n", "=> ../n\n", "=> ../n\nl.m/n|v1.0.0 => ../o\n"},
 		{"a package of 1,024 bytes", "a.b/c/x\n", "a.b/c/" + long(1018) + "\n", "", ""},
+		{"a package below another one of its module", "a.b/c/x\n", "a.b/c/x\na.b/c/x/y\n", "", ""},
+		{"a package in the path of another module", "a.b/c/x\n", "a.b/c/x\na.b/c/d/x\n", "=> ../n\n", "=> ../n\na.b/c|v1.0.0||vendor/a.b/c/d/x/\n"},
+		{"one that its own module has further down", "a.b/c/x\n", "a.b/c/x\na.b/c/d/y\n", "", ""},
+		{"one that its own module has further up", "e.f/g/h\n", "e.f/g/h\n# a.b/c v1.0.0\na.b/c/d/y\n", "=> ../g||vendor/e.f/g/\ni.j/k|v1.0.0\nl.m/n|=> ../n\n",
+			"=> ../g||vendor/e.f/g/\na.b/c|v1.0.0||vendor/a.b/c/\ni.j/k|v1.0.0\nl.m/n|=> ../n\na.b/c|v1.0.0||vendor/a.b/c/d/y/\n"},
+		{"one of that module below it", "a.b/c/x\n# a.b/c/d v1.1.0\n", "a.b/c/x\na.b/c/d/x\n# a.b/c/d v1.1.0\na.b/c/d/x/z\n", "=> ../n\n",
+			"=> ../n\na.b/c|v1.0.0||vendor/a.b/c/d/x/\na.b/c/d|v1.1.0||vendor/a.b/c/d/x/z/\n"},
+		{"one right at the path of that module", "a.b/c/x\n# a.b/c/d v1.1.0\n", "a.b/c/x\na.b/c/d\n# a.b/c/d v1.1.0\n", "=> ../n\n",
+			"=> ../n\na.b/c|v1.0.0||vendor/a.b/c/d/\na.b/c/d|v1.1.0||vendor/a.b/c/d/y/\n"},
+		{"one in the path of a module with no package", "e.f/g/h\n", "e.f/g/h\n# i.j v1.0.0\ni.j/k/x\n", "i.j/k|v1.0.0", "i.j|v1.0.0||vendor/i.j/\ni.j/k|v1.0.0"},
+		{"one with a path of 1,017 bytes", "a.b/c/x\n", "a.b/c/x\na.b/c/d/" + long(1009) + "\n", "", "syntax"},
+		{"a note of 1,024 bytes", "## explicit; go 1.26\n", "## explicit; go " + long(1008) + "\n", "", ""},
 		{"a version of 1,024 bytes", "k v1.0.0", "k v1.0.0-" + long(1017), "k|v1.0.0", "k|v1.0.0-" + long(1017)},
 		{"a path of 1,016 bytes, 1,024 with its folder", "# i.j/k v1.0.0\n", "# i.j/" + long(1012) + " v1.0.0\ni.j/" + long(1012) + "\n",
 			"i.j/k|v1.0.0", "i.j/" + long(1012) + "|v1.0.0||vendor/i.j/" + long(1012) + "/"},
@@ -253,6 +266,7 @@ l.m/n|=> ../n
 		{"a replaced version with two parts", "g v1.0.0 =>", "g v1.0 =>", "", "syntax at line 8"},
 		{"no version", "c v1.0.0", "c", "", "syntax at line 2"},
 		{"a package of 1,025 bytes", "a.b/c/x\n", "a.b/c/" + long(1019) + "\n", "", "syntax at line 5"},
+		{"a note of 1,025 bytes", "## explicit; go 1.26\n", "## explicit; go " + long(1009) + "\n", "", "syntax at line 3"},
 		{"a version of 1,025 bytes", "k v1.0.0", "k v1.0.0-" + long(1018), "", "syntax at line 11"},
 		{"two versions", "c v1.0.0", "c v1.0.0 v1.0.1", "", "syntax at line 2"},
 		{"two targets for one module", "=> ../n\n", "=> ../n\n# l.m/n => ../o\n", "", "syntax at line 14"},
@@ -264,6 +278,73 @@ l.m/n|=> ../n
 		{"a path of 1,017 bytes, 1,025 with its folder", "# i.j/k v1.0.0\n", "# i.j/" + long(1013) + " v1.0.0\ni.j/" + long(1013) + "\n",
 			"", "syntax at line 12"},
 	})
+}
+
+// TestGoPackages: go takes the last line of a package and the last Go version of a module's version, wherever they are (#35).
+func TestGoPackages(t *testing.T) {
+	got := GoPackages([]byte(`## workspace; go 1.1
+# a.b/c v1.0.0
+## explicit; go 1.26
+a.b/c
+a.b/c/d
+a.b/c/e
+
+# a.b/c/d v1.1.0
+## go 1.20.1
+a.b/c/d
+# a.b/c v0.9.0
+a.b/c/f
+# e.f/g v1.0.0 => ../g
+## explicit
+e.f/g
+# a.b/c v1.0.0
+## x;go 1.21; y
+# i.j/k => l.m/n v1.2.0
+## go 1.9
+i.j/k
+# i.j/k  => l.m/n v1.2.0
+## go 1.10
+`))
+	var b strings.Builder
+	for _, p := range slices.Sorted(maps.Keys(got)) {
+		fmt.Fprintf(&b, "%s: %s %s, go %q\n", p, got[p].Name, got[p].Version, got[p].Go)
+	}
+	const want = `a.b/c: a.b/c v1.0.0, go "1.21"
+a.b/c/d: a.b/c/d v1.1.0, go "1.20.1"
+a.b/c/e: a.b/c v1.0.0, go "1.21"
+a.b/c/f: a.b/c v0.9.0, go "1.16"
+e.f/g: e.f/g v1.0.0 => ../g, go "1.16"
+i.j/k: i.j/k => l.m/n v1.2.0, go "1.10"
+`
+	if b.String() != want {
+		t.Errorf("got\n%s\nwant\n%s", b.String(), want)
+	}
+}
+
+// TestGoVersion: the one line of a go.mod counts, whatever the others hold. Without it the module has the Go version that go takes then (#35).
+func TestGoVersion(t *testing.T) {
+	for b, want := range map[string]string{
+		"module a.b/c\n\n\tgo\t1.26.1 // or later\r\n":                                               "1.26.1",
+		"module a.b/c\n\n// go 1.20\ngodebug default=go1.21\nreplace go => ./go\n":                   "1.16",
+		"module gopkg.in/c\n\nreplace (\n\tgo v1.2.3 => \"./a//b\"\n\tgo.d/e => ../e\n)\n\ngo 1.9\n": "1.9",
+		"module a.b/c // " + long(maxLine) + "\n\ngo 1.12.x\n":                                       "1.12",
+		"module a.b/c\n\ngo 1.26 // " + long(maxLine) + "\n":                                         "1.26",
+		"module a.b/c\nexclude (\n\tgo v1.2.3\n\tgo v1.2.4\n) // go 1.4\ngo 1.21\n":                  "1.21",
+		"module a.b/c\nx(\ngo 1.4\n)\ngo 1.21\n":                                                     "1.21",
+		"module a.b/c\nreplace a.b/d => \"./a//b\"\ngo 1.9\n":                                        "1.9",
+		"module a.b/c\ngo ()\ngo 1.21\n":                                                             "1.21",
+		"module a.b/c\n(\ngo 1.21\n":                                                                 "1.21",
+		"module a.b/c\ngo1.20\ngo x\ngo 1.21\n":                                                      "1.16",
+		"module a.b/c\ngo\ngo 1.21\n":                                                                "1.16",
+		"module a.b/c\ngo" + strings.Repeat(" ", maxLine) + "1.21\n":                                 "1.21",
+		"module a.b/c\n\u00a0go 1.20\ngo 1.21\n":                                                     "1.21",
+		"module a.b/c\ngo 1." + strings.Repeat("1", maxLine-2) + "\n":                                "1." + strings.Repeat("1", maxLine-2),
+		"module a.b/c\ngo 1." + strings.Repeat("1", maxLine-1) + "\n":                                "1.16",
+	} {
+		if got := GoVersion([]byte(b)); got != want {
+			t.Errorf("%.40q: %q, not %q", b, got, want)
+		}
+	}
 }
 
 // TestGoImports: a Go file names each path that it imports. After the imports only one word is read (#952).
@@ -526,11 +607,11 @@ func TestLimits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		// lines of 4,000 bytes at most, which is below the limit of a line
+		// lines of 1,000 bytes at most, which is below the limit of a line and that of a note in a modules.txt
 		var b strings.Builder
 		b.WriteString(c.head)
 		for left := MaxFile - len(c.head) - len(c.tail); left > 0; {
-			n := min(left, 4000)
+			n := min(left, 1000)
 			if rest := left - n; rest > 0 && rest < 100 {
 				n -= 100
 			}
@@ -714,6 +795,26 @@ func TestCompare(t *testing.T) {
 			if order != want {
 				t.Errorf("%s: %q and %q: %d, want %d", c.eco, a, b, order, want)
 			}
+		}
+	}
+}
+
+// #35: only a package that comes from elsewhere is odd without a hash.
+func TestNeedsHash(t *testing.T) {
+	for _, c := range []struct {
+		eco, version string
+		want         bool
+	}{
+		{"go", "v1.0.0", true}, {"go", "v1.0.0 => example.com/fork v1.0.1", true}, {"go", "=> example.com/fork v1.0.1", true},
+		{"go", "v1.0.0 => ../fork", false}, {"go", "=> ./fork", false}, {"go", "v1.0.0 => /fork", false},
+		{"npm", "1.0.0", true}, {"npm", "", true}, {"npm", "1.0.0 => https://e.example/a.tgz", true}, {"npm", "=> git+ssh://git@github.com/x/a.git#0123", true},
+		{"npm", "=> file:lib", false}, {"npm", "1.0.0 => file:lib", false}, {"npm", "=> file:a.tgz", true}, {"npm", "1.0.0 => file:a.tar.gz", true},
+		{"npm", "1.0.0 => bundled", false}, {"npm", "=> bundled", false}, {"npm", "=> bundled for node_modules/a", true}, {"npm", "1.0.0 => file:bundled.tgz", true},
+		{"npm", "=> file:lib for node_modules/a", false}, {"npm", "=> file:a.tgz for node_modules/a", true}, {"npm", "=> file:x for y.tgz", true}, {"npm", "=> * for node_modules/a", true},
+		{"python", "1.0", false}, {"python", "3.14.4 => /usr/bin", false},
+	} {
+		if got := NeedsHash(Pin{Eco: c.eco, Name: "a", Version: c.version}); got != c.want {
+			t.Errorf("%s, %q: %v", c.eco, c.version, got)
 		}
 	}
 }

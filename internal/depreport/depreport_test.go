@@ -4,10 +4,14 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"agentbox/internal/controlpaths"
 )
 
 // #955: which package a path belongs to, by its names, by whether a link is there, and by which directories are venvs.
@@ -196,5 +200,75 @@ func TestReport(t *testing.T) {
 	want = `{"base":"","by":"count","high":[],"routine":{"count":0,"direct":[]},"snapshot":"snap_2","v":"agentbox-depreport/v1"}`
 	if got, err := New("", "snap_2", nil).Digest(); err != nil || got != fmt.Sprintf("%x", sha256.Sum256([]byte(want))) {
 		t.Errorf("an empty one: %s, %v is not the SHA-256 of\n%s", got, err, want)
+	}
+}
+
+// #35: the one rule by which rootd and depcheck say what is in a dependency tree: a directory is where its files would be, and what
+// git keeps is where the git dir is, so a branch named vendor/x is no package.
+func TestOf(t *testing.T) {
+	ws := t.TempDir()
+	for _, f := range []string{
+		"bare/HEAD", "bare/objects/x", "bare/refs/heads/vendor/x", "bare/vendor/hook.go", "bare/node_modules/a/index.js",
+		".git/HEAD", ".git/refs/heads/node_modules/x", ".git/hooks/node_modules/a/index.js",
+		"node_modules/a/index.js", "node_modules/a/repo/HEAD", "node_modules/a/repo/objects/x", "node_modules/a/repo/refs/heads/node_modules/x",
+		"env/pyvenv.cfg", "env/lib/site-packages/p/x.py",
+		"site/node_modules/HEAD", "site/node_modules/objects/x", "site/node_modules/refs/heads/x",
+	} {
+		if err := os.MkdirAll(filepath.Join(ws, path.Dir(f)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, f), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	roots, err := controlpaths.FindRoots(ws, func(string, int) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	venvs := Venvs{"env": true}
+	for _, c := range []struct {
+		path string // ends in "/" for a directory, in "@" for a link
+		want string // the package's directory and its tree's
+	}{
+		{"src/", ""},
+		{"node_modules/", "node_modules in node_modules"},
+		{"node_modules/a/", "node_modules/a in node_modules"},
+		{"node_modules/@s/", "node_modules in node_modules"},
+		{"node_modules/@s/a/", "node_modules/@s/a in node_modules"},
+		{"node_modules/a/index.js", "node_modules/a in node_modules"},
+		{"node_modules/local@", "node_modules/local in node_modules"},
+		{"web/node_modules/a/lib/x.js", "web/node_modules/a in web/node_modules"},
+		{"vendor/", "vendor in vendor"},
+		{"vendor/github.com/a/b/c/d.go", "vendor/github.com/a/b in vendor"},
+		{"vendor@", "vendor in vendor"},
+		{"env/", "env in env"},
+		{"env/lib/site-packages/p/", "env/lib/site-packages/p in env"},
+		{"env/lib/site-packages/p/x.py", "env/lib/site-packages/p in env"},
+		{"env/bin/python@", "env in env"},
+
+		{".git/refs/heads/node_modules/x", ""},
+		{".git/hooks/node_modules/a/index.js", ""}, // below .git/ nothing is a tree
+		{"bare/refs/heads/vendor/x", ""},
+		{"bare/refs/heads/vendor/", ""},
+		{"bare/vendor/hook.go", "bare/vendor in bare/vendor"}, // git keeps nothing there
+		{"bare/node_modules/a/index.js", "bare/node_modules/a in bare/node_modules"},
+		{"node_modules/a/repo/refs/heads/node_modules/x", "node_modules/a in node_modules"},
+		{"node_modules/a/repo/refs/heads/node_modules/", "node_modules/a in node_modules"},
+		{"node_modules/a/repo/HEAD@", "node_modules/a in node_modules"},
+		{"site/node_modules/refs/heads/x", "site/node_modules in site/node_modules"}, // a git dir in a tree's place
+	} {
+		rel, dir := strings.CutSuffix(c.path, "/")
+		rel, link := strings.CutSuffix(rel, "@")
+		p, tree, in := venvs.Of(roots, rel, dir, link)
+		got := ""
+		if in {
+			got = p.Dir + " in " + tree
+		}
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", c.path, got, c.want)
+		}
+	}
+	if _, tree, in := (Venvs{".": true}).Of(controlpaths.Roots{}, "src/x.py", false, false); !in || tree != "." {
+		t.Errorf("in a workspace that is a venv: %q, %v", tree, in)
 	}
 }

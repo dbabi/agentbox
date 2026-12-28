@@ -21,6 +21,18 @@ var readers = map[string]func([]byte) ([]Pin, error){
 	"RECORD in a long folder": func(b []byte) ([]Pin, error) {
 		return Record("d/"+strings.Repeat("d", 988)+"/a-1.0.dist-info/RECORD", b)
 	},
+	"go.mod by its Go version": func(b []byte) ([]Pin, error) {
+		GoVersion(b)
+		return nil, nil
+	},
+	"modules.txt by package": func(b []byte) ([]Pin, error) {
+		GoPackages(b)
+		return nil, nil
+	},
+	"package-lock.json beside its pins": func(b []byte) ([]Pin, error) {
+		_, err := NPMRest(b)
+		return nil, err
+	},
 }
 
 // repeated is head, then unit as often as it fits in 16 MiB, then tail.
@@ -112,6 +124,10 @@ var hostiles = []struct {
 
 	{"go.work", "all its pins", filled("go 1.26\n", "replace e.co/%0*d => ../x\n", "", 199_999), "199999 pins"},
 	{"go.work", "uses", filled("go 1.26\n", "use ./%0*d\n", "", 199_999), "0 pins"},
+	{"go.mod by its Go version", "lines without one", repeated("module m\n", "x\n", ""), "0 pins"},
+	{"go.mod by its Go version", "a long way to it", repeated("module m\ngo", " ", "1.26\n"), "0 pins"},
+	{"go.mod by its Go version", "empty blocks", repeated("module m\n", "go ()\n", ""), "0 pins"},
+	{"go.mod by its Go version", "one line of commas", repeated("module m\ngo ", ",", "\n"), "0 pins"},
 	{"go.work", "lines of commas", repeated("go 1.26\n", "x "+strings.Repeat(",", 4094)+"\n", ""), "syntax at line 2"},
 
 	{"go.sum", "all its pins", filled("", "e.co/%0*d v1.0.0 h1:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=\n", "", 200_000), "200000 pins"},
@@ -124,6 +140,12 @@ var hostiles = []struct {
 	{"modules.txt", "all its pins", filled("", "# e.co/%0*d v1.0.0\n", "", 200_000), "200000 pins"},
 	{"modules.txt", "more pins", numbered("", "# e.co/%d v1.0.0\n", "", all), "too_many at line 200001"},
 	{"modules.txt", "packages", numbered("# m v1.0.0\n", "m/%d\n", "", all), "1 pins"},
+	{"modules.txt", "packages in the path of another module", numbered("# m/a v1.0.0\nm/a\n# m v1.0.0\n", "m/a/%x\n", "", all), "too_many"},
+	{"modules.txt", "deep ones", numbered("# m/a v1.0.0\nm/a\n# m v1.0.0\n", "m/a/"+strings.Repeat("a/", 500)+"%x\n", "", all), "16633 pins"},
+	{"modules.txt by package", "packages", numbered("# m v1.0.0\n", "m/%x\n", "", all), "0 pins"},
+	{"modules.txt by package", "modules with a package each", numbered("", "# %[1]x v1.0.0\n%[1]x\n", "", 200_000), "0 pins"},
+	{"modules.txt by package", "Go versions", repeated("# m v1.0.0\nm\n", "## go 1;go 1\n", ""), "0 pins"},
+	{"modules.txt", "one long note", repeated("# m v1.0.0\n## ", "go 1;", "\nm\n"), "syntax at line 2"},
 	{"modules.txt", "one line of words", repeated("# ", "x ", ""), "syntax at line 1"},
 	{"modules.txt", "one long path", repeated("# ", "x", " v1.0.0"), "syntax at line 1"},
 	{"modules.txt", "one long target", repeated("# x v1.0.0 => ./", "x", ""), "syntax at line 1"},
@@ -197,6 +219,13 @@ var hostiles = []struct {
 	{"package-lock.json", "one long source", repeated(lock3+`"node_modules/a":{"resolved":"https://e.co/`, "/.", `"}}}`), "syntax"},
 	{"package-lock.json", "one long integrity", numbered(lock3+`"node_modules/a":{"resolved":"https://e.co/","integrity":"`, "sha1-%027d= ", `"}}}`, all), "1 pins"},
 	{"package-lock.json", "one integrity of short words", repeated(lock3+`"node_modules/a":{"integrity":"`, "a ", `"}}}`), "1 pins"},
+
+	{"package-lock.json beside its pins", "one entry with many names that nobody reads", numbered(lock3+`"node_modules/a":{`, `"%x":0,`, `"z":0}}}`, all), "0 pins"},
+	{"package-lock.json beside its pins", "one package that asks for many", numbered(lock3+`"":{"dependencies":{`, `"%x":"1",`, `"z":"1"}}}}`, all), "0 pins"},
+	{"package-lock.json beside its pins", "many packages that ask for one", numbered(lock3, `"%d":{"dependencies":{"a":"1"}},`, `"":{}}}`, 399_000), "0 pins"},
+	{"package-lock.json beside its pins", "names that nobody reads", numbered(other+"{", `"%x":0,`, `"z":0}}`, all), "0 pins"},
+	{"package-lock.json beside its pins", "packages below 60 packages", nested(60, "a", `"%d":{"bundled":true},`, 70_000), "0 pins"},
+	{"package-lock.json beside its pins", "a long list below 67 packages", nested(67, "a", `"%d":{"x":[`+strings.Repeat("0,", 8_380_000)+`0]},`, 1), "0 pins"},
 
 	{"package.json", "all its pins", filled(`{"dependencies":{`, `"%0*d":"",`, `"z":""}}`, 199_999), "200000 pins"},
 	{"package.json", "more pins", numbered(`{"dependencies":{`, `"%x":0,`, `"z":0}}`, all), "too_many"},

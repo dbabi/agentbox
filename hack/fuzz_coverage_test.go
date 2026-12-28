@@ -123,6 +123,7 @@ var m8Fuzz = []string{
 	"agentbox/internal/depcheck FuzzGoSum",
 	"agentbox/internal/depcheck FuzzLockfile",
 	"agentbox/internal/depcheck FuzzRecord",
+	"agentbox/internal/depreport FuzzReport",
 	"agentbox/internal/dial FuzzParseReply",
 	"agentbox/internal/escape FuzzEscape",
 	"agentbox/internal/gate FuzzAppControl",
