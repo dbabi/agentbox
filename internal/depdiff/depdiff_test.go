@@ -650,6 +650,10 @@ func TestGo(t *testing.T) {
 		{"a link", base, vendored(m1, "sub").with(both, files{sub: link + "more.go"}),
 			"drift, 1 added (same version, the cached zip differs): " + isM + ": " + sub + "\n" +
 				"routine, 1 added (same as the cached zip): " + isM + "\n"},
+		{"a hash that goes from go.sum", base, files{"go.sum": goMod(sum("example.com/m v1.0.0"))}, "anomaly (no hash): " + isM + "\n"},
+		{"the same with no go.sum any more, in a module that only modules.txt names", base.with(req()), noSum, "anomaly (no hash): " + isM + "\n"},
+		{"the hash of a module without code that goes from go.sum", base.with(files{"go.sum": sum("example.com/m v1.0.0", "example.com/n v1.0.0")}, list("example.com/m v1.0.0: example.com/m", "example.com/n v1.0.0")), files{"go.sum": sum("example.com/m v1.0.0") + goMod(sum("example.com/n v1.0.0"))},
+			"routine (same pins): go go.sum, go.sum\n"},
 		{"no hash in go.sum", base.with(noSum), vendored(m1, "sub").with(both), "drift, 2 added (files changed, same version): " + isM + ": vendor/example.com/m/sub/more.go " + sub + "\n"},
 		{"a hash that go.sum didn't have", base.with(noSum), vendored(m1, "sub").with(both, files{"go.sum": sum("example.com/m v1.0.0")}),
 			"drift, 2 added (same version, new hash): " + isM + ": vendor/example.com/m/sub/more.go " + sub + "\n"},

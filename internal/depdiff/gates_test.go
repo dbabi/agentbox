@@ -160,6 +160,68 @@ func TestNobodyAsked(t *testing.T) {
 	t.Logf("%d of %d trees without an item", len(from), len(dirs))
 }
 
+// #35: the hash of that version too. One clear can take it out of the go.sum and a later one bring that of another zip, so this goes every way
+// of clears without an item as well, and looks for a go.sum with the hash of the other zip.
+func TestNobodyAskedForHash(t *testing.T) {
+	module := func(text string) goproxytest.Module {
+		return goproxytest.Module{Path: "example.com/m", Version: "v1.0.0", Files: map[string]string{"go.mod": "module example.com/m\n\ngo 1.26\n", "m.go": "package m\n", "sub/sub.go": text}}
+	}
+	first, other := module("package sub\n"), module("package sub // of the other zip\n")
+	cache, sum := cached(t, first)
+	from, ofOther := cached(t, other)
+	blobs, err := os.ReadDir(filepath.Join(from, "blobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range blobs { // both zips in one cache
+		if err := os.Rename(filepath.Join(from, "blobs", b.Name()), filepath.Join(cache, "blobs", b.Name())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := strings.SplitAfter(sum("example.com/m v1.0.0"), "\n") // the hash of the zip and that of its go.mod
+	sums := []string{lines[0] + lines[1], lines[1], "", ofOther("example.com/m v1.0.0")}
+
+	type tree struct{ sum, mod, sub int } // the go.sum, whether the go.mod requires the module, and whose second package it has, 0 for none
+	dirs := map[tree]string{}
+	for at, text := range sums {
+		for mod, line := range []string{"", "require example.com/m v1.0.0"} {
+			for sub, m := range []goproxytest.Module{{}, first, other} {
+				w := files{"go.mod": gomod(line), "go.sum": text, "vendor/modules.txt": modules("example.com/m v1.0.0: example.com/m")}.with(vendored(first, ""))
+				if sub > 0 {
+					w = w.with(vendored(m, "sub"), files{"vendor/modules.txt": modules("example.com/m v1.0.0: example.com/m example.com/m/sub")})
+				}
+				dir := t.TempDir()
+				w.put(t, dir)
+				dirs[tree{at, mod, sub}] = dir
+			}
+		}
+	}
+	for _, start := range []tree{{0, 0, 0}, {0, 1, 0}} {
+		seen := map[tree]bool{start: true}
+		for next := []tree{start}; len(next) > 0; next = next[1:] {
+			for now, dir := range dirs {
+				if seen[now] {
+					continue
+				}
+				r, err := Report(dirs[next[0]], dir, cache)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(r.High) > 0 {
+					continue
+				}
+				seen[now], next = true, append(next, now)
+				if now.sum == 3 || now.sub == 2 {
+					t.Errorf("nobody is asked about the other zip on the way from %v to %v, the last step from %v", start, now, next[0])
+				}
+			}
+		}
+		if !seen[tree{0, start.mod, 1}] {
+			t.Errorf("from %v the second package of the first zip isn't routine", start)
+		}
+	}
+}
+
 // flip changes one byte of the file name in the zip at blob.
 func flip(t *testing.T, blob, name string) {
 	t.Helper()

@@ -126,6 +126,7 @@ func Report(base, snapshot, cache string) (*depreport.Report, error) {
 	if err := d.toolLists(); err != nil {
 		return nil, err
 	}
+	d.lostHashes()
 	d.pinsAlone()
 	d.requests()
 	d.replaces()
