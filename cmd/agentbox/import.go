@@ -63,9 +63,9 @@ func cmdImport(args []string) error {
 				fmt.Println("all of it is here, as the approver signed it")
 				restores = true
 			}
-			fmt.Printf("restored %s: %d branches\n", m.Repo, m.Branches)
+			fmt.Printf("restored %s, branches: %d\n", m.Repo, m.Branches)
 		default:
-			fmt.Printf("restored: %d agents, %d repos, %d tasks, %d messages, %d facts\n", m.Agents, m.Repos, m.Tasks, m.Messages, m.Facts)
+			fmt.Printf("restored: agents %d, repos %d, tasks %d, messages %d, facts %d\n", m.Agents, m.Repos, m.Tasks, m.Messages, m.Facts)
 			if m.Left != "" {
 				fmt.Printf("rootd still has some steps to do, and tries again until they work: %s\n", m.Left)
 			}

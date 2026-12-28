@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -102,6 +103,9 @@ func TestImportRepo(t *testing.T) {
 	if _, err := os.Stat(ran); err == nil {
 		t.Error("a command of the copy ran")
 	}
+	if _, err := os.Stat(filepath.Join(repo, "FETCH_HEAD")); err == nil {
+		t.Error("the repo names the copy")
+	}
 
 	// what an earlier call left goes
 	gitIn(t, repo, "update-ref", "refs/heads/agent/claude/more", first)
@@ -147,7 +151,7 @@ func TestImportRepoFails(t *testing.T) {
 	from := filepath.Join(b.s.Root, ImportName)
 	testRepo(t, from, "claude", "lib")
 	w := work(t, "a", strings.Repeat("a line\n", 200))
-	gitIn(t, w, "push", "-q", Repo(from, "claude", "lib"), "HEAD:refs/heads/main")
+	gitIn(t, w, "push", "-q", Repo(from, "claude", "lib"), "HEAD:refs/heads/main", "HEAD:refs/heads/agent/claude/x")
 	const line = `{"call":"repo.import","agent":"claude","project":"lib"}`
 	fails := func(what string, rep map[string]any, want string) {
 		t.Helper()
@@ -160,8 +164,11 @@ func TestImportRepoFails(t *testing.T) {
 	}
 	b.audit.set(func(map[string]any) map[string]any { return map[string]any{"ok": false, "code": "UNAVAILABLE"} }, 0)
 	fails("no auditd", b.s.Control([]byte(line)), "")
-	b.audit.set(ack, 0)
+	ctx, hangUp := context.WithCancel(t.Context())
+	b.audit.set(func(m map[string]any) map[string]any { hangUp(); return ack(m) }, 0)
 	var k ctlConn
+	fails("rootd hangs up at the first branch", b.s.control(ctx, []byte(line), &k), "context canceled")
+	b.audit.set(ack, 0)
 	fails("rootd has hung up", b.s.control(endedCtx(t), []byte(line), &k), "")
 	blob := gitIn(t, w, "rev-parse", "HEAD:a")
 	if err := os.Remove(filepath.Join(Repo(from, "claude", "lib"), "objects", blob[:2], blob[2:])); err != nil {

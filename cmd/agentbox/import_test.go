@@ -35,9 +35,9 @@ func TestImportCommand(t *testing.T) {
 	const said = `reading the export from standard input
 received workspace/claude: 1.5 MB
 all of it is here, as the approver signed it
-restored claude/app: 3 branches
-restored claude/lib: 0 branches
-restored: 2 agents, 2 repos, 3 tasks, 4 messages, 5 facts
+restored claude/app, branches: 3
+restored claude/lib, branches: 0
+restored: agents 2, repos 2, tasks 3, messages 4, facts 5
 `
 	const next = `All of it is tainted until a person reviews it: agentbox taint review AGENT, and agentbox memory review.
 An export has no keys, logins, settings or apps. Set them again before the agents work.

@@ -73,7 +73,7 @@ Not built yet:
 
 - A board for work that any agent with a certain skill may take. A task can send work to one agent and exchange messages with it, but only Go tests have run that.
 - A run with a real API key, a real GitHub token, the real Go module proxy, a real tailnet with a phone, or a hardware security key. The tests use stand-ins for them.
-- Updating agentbox itself on an installed box. This is out of scope for the first release. A new release means a reinstall.
+- Updating agentbox itself on an installed box. This is out of scope for the first release. A new release means a reinstall. [An export](Encryption-and-Recovery.md#export-the-agents-work) carries the agents' work over.
 
 Where it has run: QEMU VMs on an Apple Silicon Mac, and under KVM on GitHub's amd64 Linux runners.
 Every gate ran on an amd64 UEFI VM with Secure Boot on.

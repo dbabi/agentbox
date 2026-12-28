@@ -390,7 +390,7 @@ func (r roomy) Write(b []byte) (int, error) {
 // files the unit has only dir.
 func (btrfsCmd) Receive(dir string, send func(io.Writer) error) error {
 	args := []string{"--quiet", "--wait", "--pipe", "--collect", "--service-type=exec", "--unit=" + receiveUnit, "--setenv=LC_ALL=C"}
-	for _, p := range []string{"ProtectSystem=strict", "TemporaryFileSystem=" + quota.Agentbox, "BindPaths=" + dir, "ProtectHome=yes", "PrivateTmp=yes",
+	for _, p := range []string{"ProtectSystem=strict", "TemporaryFileSystem=" + quota.Agentbox, "BindPaths=" + dir, "ProtectHome=yes", "PrivateTmp=disconnected",
 		"PrivateNetwork=yes", "NoNewPrivileges=yes",
 		"CapabilityBoundingSet=CAP_SYS_ADMIN CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_FSETID CAP_MKNOD CAP_SETFCAP"} {
 		args = append(args, "-p", p)

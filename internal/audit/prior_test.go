@@ -144,6 +144,9 @@ func TestVerifyBox(t *testing.T) {
 	gone := func(p string) func(string) error {
 		return func(d string) error { return os.RemoveAll(filepath.Join(d, p)) }
 	}
+	made := func(p string) func(string) error {
+		return func(d string) error { return os.Mkdir(filepath.Join(d, p), 0o750) }
+	}
 	for _, c := range []struct {
 		name   string
 		from   string
@@ -181,6 +184,8 @@ func TestVerifyBox(t *testing.T) {
 			return os.CopyFS(filepath.Join(d, "prior/3"), os.DirFS(filepath.Join(d, "prior/1")))
 		},
 			"prior/3: no IMPORT record", false},
+		{"a log 0", twice, made("prior/0"), "prior/0: no IMPORT record", false},
+		{"a number written another way", twice, made("prior/01"), "prior/01: no IMPORT record", false},
 		{"a file beside the logs", twice, func(d string) error { return os.WriteFile(filepath.Join(d, "prior/x"), nil, 0o600) }, "prior/x: no IMPORT record", false},
 		{"before the record", before, nil, "no IMPORT record of this chain names it", false},
 		{"two records that differ", dir, nil, "two IMPORT records that differ", false},

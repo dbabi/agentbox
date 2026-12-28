@@ -269,7 +269,7 @@ EOF
   T=$(date +%s)
   hcheck "import: the box takes the file as the laptop decrypts it" imports cat
   log "the import of $((SIZE / 1000000)) MB took $(($(date +%s) - T)) s"
-  hcheck "  ... and says what it has restored" grep -x 'restored: 2 agents, 3 repos, 4 tasks, 1 messages, 3 facts' "$L/imp"
+  hcheck "  ... and says what it has restored" grep -x 'restored: agents 2, repos 3, tasks 4, messages 1, facts 3' "$L/imp"
   box 'inventory ia ib' > "$L/after" || log "FAIL import: the inventory of the new box (see $LOG)"
   hcheck "  ... all of it is as it was: files, branches, tasks, messages, facts, numbers and users" diff "$L/before" "$L/after"
   vcheck "  ... nothing of it counts as clean, the disk quotas are consistent, and no agent was frozen" <<'EOF'
@@ -277,6 +277,9 @@ clean ia ib > $G/clean; cat $G/clean; [ ! -s $G/clean ] && calm
 EOF
   vcheck "  ... agentbox audit verify reads the old box's log too, which ends as the laptop saw it, and one record names the signed manifest" <<EOF
 \$B audit verify > \$G/verify; r=\$?; cat \$G/verify; [ \$r = 0 ] && grep -q '^prior/1: ' \$G/verify && ends "$SEQ" "$LAST" && within 30 imported "$MAN"
+EOF
+  vcheck "  ... and fails while that log is away" <<'EOF'
+mv $AU/prior $M/away; $B audit verify > $G/verify 2>&1; r=$?; mv $M/away $AU/prior; cat $G/verify; [ $r = 1 ] && grep -q 'prior/1: ' $G/verify && $B audit verify
 EOF
   vcheck "  ... no approval came with it" <<'EOF'
 [ "$(sq 'select count(*) from pending')" = 0 ]
