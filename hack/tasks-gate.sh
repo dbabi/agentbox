@@ -769,8 +769,14 @@ back() { i=0; until systemctl is-active -q user@$U.service && systemctl is-activ
 # healed: the next task completes, the pause process is in the user manager, and no container is left, a dead one's neither
 healed() { rm -f $W/tp.done; t=$(new 2m < /tmp/tg-p) && wait_end $t 60 && [ "$(field $t end_reason)" = completed ] && [ -f $W/tp.done ] && pause_ok || return 1
   i=0; until c=$(upod ps -aq) && [ -z "$c" ]; do i=$((i+1)); [ $i -lt 20 ] || return 1; sleep 0.5; done; }
-# ats OUT [FLAG]: a bash session of gt's, typed 3 s in, as in attach-gate.sh
-ats() { nofence /dev/null $1 sh -c "{ sleep 3; echo 'touch /workspace/ta.ran; exit'; } | timeout 180 $B attach --agent gt --cli bash $2"; }
+# started: 3 s after rootd started a session: what is typed before its terminal is set up is lost. rootd's checks can take seconds before
+# that, and an attach that they refuse is gone without one
+started() { t0=$(date +%s) i=0
+  until journalctl -u agentbox-rootd -o cat --since "@$t0" | grep -q "agent\.attach [a-z]*: session ses_[0-9A-Z]* on "; do
+    i=$((i+1)); [ $i -lt 300 ] && { [ $i -lt 10 ] || pgrep -f "bin/agentbox attach --agent" >/dev/null; } || return 0; sleep 0.5; done; sleep 3; }
+# ats OUT [FLAG]: a bash session of gt's, typed as in attach-gate.sh
+ats() { nofence /dev/null $1 typed $2; }
+typed() { { started; echo 'touch /workspace/ta.ran; exit'; } | timeout 180 $B attach --agent gt --cli bash "$@"; }
 check "#851: gt's user manager gets SIGKILL under a task, which ends failed; with the manager started again, every podman call of gt fails (the control)" '
   killum && systemctl start user@$U.service && ! upod ps >/tmp/tg-stuck 2>&1; cat /tmp/tg-stuck; grep -q "invalid internal status" /tmp/tg-stuck'
 check "  ... the next task completes: rootd cleared podman's state as a reboot would, the dead task's container with it" '

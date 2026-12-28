@@ -501,9 +501,13 @@ func TestAttachSnapshotGone(t *testing.T) {
 		lose func(dir string) error
 	}{
 		{"none, as after an upgrade", func(string) error {
-			_, err := r.s.db.Exec(`UPDATE attach_baseline SET snapshot=''`)
+			var file string
+			_, err := r.s.db.Exec(`ALTER TABLE attach_baseline DROP COLUMN snapshot`)
+			must(t, err, r.s.db.QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&file))
+			db, err := OpenDB(file)
+			must(t, err, db.Close())
 			r.s.tasks.sweepSnapshots()
-			return err
+			return nil
 		}},
 		{"one that is gone", os.RemoveAll},
 		{"one that is no directory any more", func(dir string) error { return cmp.Or(os.RemoveAll(dir), os.WriteFile(dir, nil, 0o600)) }},
