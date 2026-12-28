@@ -512,7 +512,9 @@ func (s *server) lend(part, as, qgroup string) error {
 // in their directories by a path.
 func (s *server) takeBack() error {
 	for _, d := range lent {
-		err := os.Rename(filepath.Join(s.attachRoot(), d.part, d.as), filepath.Join(s.importDir(), "live", d.part))
+		err := s.overQuota(func() error {
+			return os.Rename(filepath.Join(s.attachRoot(), d.part, d.as), filepath.Join(s.importDir(), "live", d.part))
+		})
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}

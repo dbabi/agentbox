@@ -249,6 +249,28 @@ func filesIn(t *testing.T, b []byte) map[string]string {
 	}
 }
 
+// #117: an export says when agentboxd couldn't end the bindings of facts whose epoch is over, since the file then has them as they were.
+func TestExportOldNotes(t *testing.T) {
+	r := newExportRig(t)
+	for _, c := range []struct {
+		rep reply
+		err error
+		old string
+	}{
+		{reply{"ok": true, "facts": []any{}, "more": false}, nil, ""},
+		{reply{"ok": true, "facts": []any{}, "more": false, "left": true}, nil, `"oldNotes":true,`},
+		{reply{"ok": false, "reason": "gate_unavailable", "error": "agentboxd doesn't answer; try again"}, nil, `"oldNotes":true,`},
+		{nil, errors.New("connect: connection refused"), `"oldNotes":true,`},
+	} {
+		r.s.tasks.cfg.Svc = func(string, map[string]any) (map[string]any, error) { return maps.Clone(c.rep), c.err }
+		v := r.start(t)
+		if got, want := v.next().raw, fmt.Sprintf(`{"copied":%d,"ok":true,%s"tasks":1}`, r.clk.at(), c.old); got != want {
+			t.Errorf("agentboxd says %v, %v: the export begins with\n%s\nwant\n%s", c.rep, c.err, got, want)
+		}
+		v.hangUp()
+	}
+}
+
 // #117: an export holds each agent's workspace, git/, state/ and memory/ as they were when it began, the audit log as it was before the
 // row, and the logs of the boxes before this one. Only the key that the approver saw opens it, and in front stands what they signed, over
 // the hash of the manifest, which lists every byte. Nothing goes out before the approval, and nothing stays behind.
@@ -290,7 +312,7 @@ func TestExport(t *testing.T) {
 	for _, l := range lines {
 		names = append(names, size.ReplaceAllString(l, `"bytes":N`))
 	}
-	want := []string{fmt.Sprintf(`{"copied":%d,"ok":true,"tasks":1}`, r.clk.at())}
+	want := []string{fmt.Sprintf(`{"copied":%d,"ok":true,"oldNotes":true,"tasks":1}`, r.clk.at())}
 	for _, p := range []string{"workspace/claude", "workspace/codex", "git", "state", "memory", "audit/0", "audit/1", "audit/2"} {
 		want = append(want, `{"bytes":N,"ok":true,"part":"`+p+`"}`)
 	}

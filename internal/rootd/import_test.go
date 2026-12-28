@@ -567,6 +567,28 @@ func TestImportSettles(t *testing.T) {
 	}
 }
 
+// #117: what comes in can fill 2/0, and git/ is in it. The import still takes back the copy that it had lent agentbox-git, and is done.
+func TestImportFullQuota(t *testing.T) {
+	x, r := exported(t), newBareRig(t)
+	repos := filepath.Join(r.root, "git")
+	r.at = func(step string) error {
+		if strings.HasPrefix(step, "sync ") { // the last step before the rows; from now on rootd can change nothing in git/
+			return os.Chmod(repos, 0o500)
+		}
+		return nil
+	}
+	t.Cleanup(func() { os.Chmod(repos, 0o700) })
+	r.s.past = func(step func() error) error {
+		was, err := os.Stat(repos)
+		must(t, err, os.Chmod(repos, 0o700))
+		defer os.Chmod(repos, was.Mode())
+		return step()
+	}
+	if last, _ := r.ends(t, x.file(t, r.key)); last != wholeImport || exists(r.s.importDir()) {
+		t.Errorf("it ends with %s, and something is left: %v", last, exists(r.s.importDir()))
+	}
+}
+
 // #117: an import whose client goes while it still sends leaves nothing. Once rootd has all of it, it needs no client. A rootd that stops
 // does no more steps than the one it is at, and the next one settles the import, before it does another one.
 func TestImportEnds(t *testing.T) {

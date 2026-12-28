@@ -1536,7 +1536,7 @@ Almost everything that a tainted task asks for needs your signature. A note for 
 - A clear or a restore of the workspace ends that at once and for good. The note goes into quarantine.
 - At most 50 notes can be bound to a workspace at a time, also counting those that a task has hidden. A workspace that has been tainted for over 7 days takes no more.
   Any further note goes into quarantine, as every other one does. You can change the two limits in the box's `budgets.toml`: `memory.bound_max_per_epoch` and `memory.bound_stale_ms`.
-  The agent's own notes that came with an [import](Encryption-and-Recovery.md#import-it-on-the-new-box) are bound too. They don't count here, unless they were bound on the old box already.
+  The agent's own notes that came with an [import](Encryption-and-Recovery.md#import-it-on-the-new-box) are bound too. Of those, only the ones that a tainted task had written count here.
 - A task whose own workspace is clean can't leave such a note, also if another agent's tainted task sent it.
 
 `ask.status` shows a task `workspaceBound: true` while its own workspace is tainted, also when a limit is reached. A planted note could mislead the agent's next tasks until you clear the workspace. If you want to see each note first, [one line in your policy](Approvals.md#look-at-each-note-of-a-tainted-task-first) does that.

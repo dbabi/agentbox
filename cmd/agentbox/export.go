@@ -103,7 +103,7 @@ func exportTo(out *os.File, key string) (err error) {
 	}
 	in := bufio.NewReaderSize(c, 1<<20)
 	var m struct {
-		OK, Stream                              bool
+		OK, Stream, OldNotes                    bool
 		Reason, Error, Part, Pending, Manifest  string
 		Copied, Tasks, Agents, Bytes, ExpiresAt int64
 	}
@@ -127,6 +127,9 @@ func exportTo(out *os.File, key string) (err error) {
 		switch {
 		case m.Copied > 0:
 			say("the file will hold the agents' work as it is now, %s. What they change from now on isn't in it. Running tasks: %d", utcMs(m.Copied), m.Tasks)
+			if m.OldNotes {
+				say("agentboxd couldn't put away the notes that a clear or a restore had ended. So after an import, agents may use some of them again")
+			}
 		case m.Part != "":
 			say("read %s: %s", m.Part, megabytes(m.Bytes))
 		case m.Pending != "":

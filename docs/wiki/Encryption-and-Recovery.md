@@ -452,6 +452,7 @@ Good to know:
 - The approval expires after 15 minutes. Closing the first terminal ends the export.
 - If the command ends with an error, its file is cut short. Delete it, and start again.
 - The box needs little room for an export. It keeps no copy.
+- If the export says that notes couldn't be put away, look at each agent's notes after the import: `agentbox memory review --all --agent <agent>`.
 - The file is as private as the key. Anyone with both can read every agent's work.
 
 ## Import it on the new box

@@ -117,6 +117,7 @@ func TestExportCommand(t *testing.T) {
 		out              []byte
 	}{
 		{"a whole one", head + row + stream + framed(file) + `{"ok":true}` + "\n", "", file},
+		{"one with old notes", strings.Replace(head, `"ok":true`, `"ok":true,"oldNotes":true`, 1) + row + stream + framed(file) + `{"ok":true}` + "\n", "", file},
 		{"another one runs", `{"error":"another export runs","ok":false,"reason":"busy"}` + "\n", "export: another export runs", nil},
 		{"nobody signs", head + row + `{"error":"the approval pnd_1 is expired, so there is no file","ok":false,"reason":"ASK_EXPIRED"}` + "\n", "export: the approval pnd_1 is expired, so there is no file", nil},
 		{"a reason alone", `{"ok":false,"reason":"busy"}` + "\n", "export: busy", nil},
@@ -144,6 +145,9 @@ func TestExportCommand(t *testing.T) {
 			if c.err == "" && !strings.Contains(string(said), want) {
 				t.Errorf("%s: it doesn't say %q:\n%s", c.name, want, said)
 			}
+		}
+		if strings.Contains(string(said), "agents may use some of them again") != (c.name == "one with old notes") {
+			t.Errorf("%s: of old notes it says\n%s", c.name, said)
 		}
 		if c.err != "" && strings.Contains(string(said), "whole") {
 			t.Errorf("%s: it says\n%s", c.name, said)

@@ -90,9 +90,16 @@ func (s *server) runExport(v *openReview, p peer, key string) (rep reply, err er
 		s.exporting.Store(nil)
 	}()
 
+	// a clear or a restore leaves the facts whose epoch it ended to agentboxd, which ends them at the next look at them (§8). In the copy they
+	// would still count as an agent's own. If it can't, the export goes on, since it may be all that a person can save, and says so
+	facts, no, _ := s.askFacts("memory.list", map[string]any{})
 	m, parts, tasks, err := s.exportCopies(v)
 	if err == nil {
-		err = v.tell(reply{"ok": true, "copied": m.At, "tasks": tasks})
+		rep := reply{"ok": true, "copied": m.At, "tasks": tasks}
+		if no != nil || facts["left"] == true {
+			rep["oldNotes"] = true
+		}
+		err = v.tell(rep)
 	}
 	if err == nil {
 		err = s.measureExport(v, m, &parts)
@@ -176,9 +183,6 @@ func (s *server) exportCopies(v *openReview) (m *export.Manifest, parts []export
 	if err := cmp.Or(s.dropCopies(), os.Mkdir(s.exportDir(), 0o700)); err != nil {
 		return nil, nil, 0, err
 	}
-	// a clear or a restore leaves the facts whose epoch it ended to agentboxd, which ends them at the next look at them (§8). In the copy they
-	// would still count as an agent's own. Without agentboxd's answer the export goes on: it may be all that a person can save
-	s.askFacts("memory.list", map[string]any{})
 	take := func(name, from, qgroup string) error {
 		if v.ctx.Err() != nil {
 			return context.Cause(v.ctx)

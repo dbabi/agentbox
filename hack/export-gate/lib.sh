@@ -98,6 +98,7 @@ clean() {
 }
 # blank: this box has no agent, and nothing of an import, whether that is done, has failed or still runs
 blank() {
+  [ -s $AU/seg-000001.jsonl ] || { echo "there is no audit log to look at"; return 1; }
   for thing in $M/.import $GIT/.import $M/state/.import $M/memory/.import $AU/prior $GIT/[a-z]* $WS/* $AG/*; do [ ! -e "$thing" ] || { echo "there is $thing"; return 1; }; done
   thing=$(dbrows root $DB "select name from ids union all select id from remotes"; dbrows agentbox $SDB 'select id from tasks union all select id from messages'
     dbrows agentbox $MDB 'select id from facts'; dbrows agentbox-git $GIT/.state.db 'select repo from tainted_refs union all select repo from tainted_commits'; chain IMPORT)
