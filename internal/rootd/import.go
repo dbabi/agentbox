@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"golang.org/x/mod/semver"
+	"modernc.org/sqlite"
 
 	"agentbox/internal/approval"
 	"agentbox/internal/audit"
@@ -58,11 +59,17 @@ type importSteps struct {
 // boxImport are the steps on a box, whose audit log is files'.
 func boxImport(files *audit.Files) importSteps {
 	return importSteps{keep: files.Keep, seal: files.SealKept, unstore: accounts.DropStore,
-		group: func(n int, disk uint64, p string) error {
+		group: func(n int, disk uint64, p string) (err error) {
 			if n == 0 {
-				return quota.EnsureParent(p)
+				err = quota.EnsureParent(p)
+			} else {
+				err = quota.EnsureAgent(n, disk, p)
 			}
-			return quota.EnsureAgent(n, disk, p)
+			if err != nil {
+				return err
+			}
+			// p came in outside 2/0, and rootd's timer may have lowered the limit of 2/0 by that. Now p counts in it
+			return quota.Refresh()
 		},
 		space: func() (size, free uint64, err error) {
 			if size, _, err = quota.Space(); err == nil {
@@ -265,7 +272,11 @@ func (s *server) beginImport(v *openReview, head export.Head, m *export.Manifest
 		return err
 	}
 	if err := s.importRows(m, rec, false); err != nil {
-		return &reviewRefusal{"bad_file", err.Error()}
+		const constraint = 19 // sqlite.org/rescode.html
+		if e := (*sqlite.Error)(nil); errors.As(err, &e) && e.Code()&0xff == constraint {
+			return &reviewRefusal{"bad_file", err.Error()}
+		}
+		return err
 	}
 	places := []string{filepath.Join(s.cfg.AuditDir, "prior")}
 	for _, a := range m.Active() {
@@ -520,7 +531,8 @@ func (r importedRepo) request(undo bool) map[string]any {
 	return map[string]any{"call": "repo.import", "agent": r.agent, "project": r.project, "undo": undo}
 }
 
-// importedRepos are the repos of m's agents. The copy can have others, such as those of a removed agent, and they stay out.
+// importedRepos are the repos of m's agents. What else the copy has stays out, such as the repos of a removed agent, or a directory that
+// agentbox-git takes for no repo.
 func (s *server) importedRepos(m *export.Manifest) (repos []importedRepo, err error) {
 	from, err := s.importedCopy(export.Git)
 	if err != nil {
@@ -532,7 +544,7 @@ func (s *server) importedRepos(m *export.Manifest) (repos []importedRepo, err er
 			return nil, err
 		}
 		for _, e := range es {
-			if p, ok := strings.CutSuffix(e.Name(), ".git"); ok && e.IsDir() && git.ValidProject(p) {
+			if p, ok := strings.CutSuffix(e.Name(), ".git"); ok && git.Exists(from, a.Name, p) {
 				repos = append(repos, importedRepo{a.Name, p})
 			}
 		}
@@ -554,7 +566,8 @@ func (s *server) importWorkspace(a export.Agent) error {
 		return err
 	}
 	ag := agentOf(a)
-	if err := s.store(ag, a.Disk); err != nil {
+	// on a smaller disk than the other box had, the workspace can be over the agent's limit
+	if err := s.overQuota(func() error { return s.store(ag, a.Disk) }); err != nil {
 		return err
 	}
 	return s.audit(map[string]any{"type": "TAINT", "subject": accounts.WorkspaceSubject(a.Name, ag.UID()), "source": "import"})

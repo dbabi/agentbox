@@ -46,6 +46,11 @@ An export has no keys, logins, settings or apps. Set them again before the agent
 		name, early, reply, out, err string
 	}{
 		{name: "a whole one", reply: parts + repos + end + "}\n", out: said + next},
+		{name: "no repo", reply: parts + `{"agents":1,"facts":0,"messages":0,"ok":true,"repos":0,"tasks":0}` + "\n", out: `reading the export from standard input
+received workspace/claude: 1.5 MB
+all of it is here, as the approver signed it
+restored: agents 1, repos 0, tasks 0, messages 0, facts 0
+` + next},
 		{name: "a last step is left", reply: parts + repos + end + `,"left":"systemctl: no"}` + "\n", out: said + "rootd still has some steps to do, and tries again until they work: systemctl: no\n" + next},
 		{name: "rootd refuses the file", reply: parts + `{"error":"git: its bytes are not the ones","ok":false,"reason":"bad_file"}` + "\n", err: "import: git: its bytes are not the ones"},
 		{name: "rootd refuses at once", early: `{"error":"only a box that never had an agent","ok":false,"reason":"not_empty"}` + "\n", err: "import: only a box that never had an agent"},
@@ -79,7 +84,7 @@ An export has no keys, logins, settings or apps. Set them again before the agent
 		t.Errorf("a file as an argument: %v", err)
 	}
 	os.Stdin = must1(os.Open(os.DevNull))(t)
-	if err := run([]string{"import"}); err == nil || !strings.Contains(err.Error(), "a terminal here") {
+	if err := run([]string{"import"}); err == nil || !strings.Contains(err.Error(), "a terminal or /dev/null here") {
 		t.Errorf("a terminal: %v", err)
 	}
 	if l := got(); len(l) > 0 {
@@ -126,7 +131,7 @@ func TestExportDecrypt(t *testing.T) {
 	os.Stdout = must1(os.OpenFile(os.DevNull, os.O_WRONLY, 0))(t)
 	err = run([]string{"export", "decrypt", "--key", filepath.Join(dir, "recovery.key"), "--in", "x"})
 	os.Stdout = old
-	if err == nil || !strings.Contains(err.Error(), "a terminal here") {
+	if err == nil || !strings.Contains(err.Error(), "a terminal or /dev/null here") {
 		t.Errorf("to a terminal: %v", err)
 	}
 }

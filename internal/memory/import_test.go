@@ -167,6 +167,31 @@ func TestImport(t *testing.T) {
 	}
 }
 
+// #117: what an agent had kept for itself on a box before the last one waits for a person from the first clear on. If the box is exported
+// and imported again by then, it still waits, for 30 days more, and doesn't go without a word as a note for tainted tasks.
+func TestImportTwice(t *testing.T) {
+	s, now := open(t), t0.Add(40*day)
+	last, snap := otherBox(t, s)
+	first, snapFirst := otherBox(t, last)
+	put(t, first, a(says("own", "own")))
+	snapFirst()
+	yes := func(string) (int64, bool, error) { return 1, true, nil }
+	ok := func(string) error { return nil }
+	if n, err := last.Import(t.Context(), false, t0, yes, ok); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if err := last.End(ws, 2, t0); err != nil {
+		t.Fatal(err)
+	}
+	snap()
+	if n, err := s.Import(t.Context(), false, now, yes, ok); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if got, want := rows(t, s)["own"], (row{Quarantined, "", 0, now.UnixMilli()}); got != want {
+		t.Errorf("after the second import: %+v, want %+v", got, want)
+	}
+}
+
 // #117: an import that fails leaves no fact that auditd doesn't know, and an undo looks at no file where there is nothing to take back.
 func TestImportFails(t *testing.T) {
 	s, down := open(t), errors.New("auditd is down")

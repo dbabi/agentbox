@@ -13,6 +13,22 @@ import (
 	"time"
 )
 
+// #117: a new subvolume is in the qgroup of its agent from the start, so no power cut can come between the two.
+func TestEnsureSubvol(t *testing.T) {
+	bin, p := t.TempDir(), filepath.Join(t.TempDir(), "store")
+	log := filepath.Join(bin, "log")
+	if err := os.WriteFile(filepath.Join(bin, "btrfs"), []byte("#!/bin/sh\necho \"$@\" >> "+log+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := EnsureSubvol(p, 7); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(log); err != nil || string(b) != "subvolume create -i 1/7 "+p+"\n" {
+		t.Errorf("btrfs %s(%v)", b, err)
+	}
+}
+
 // Past's step runs with the override on, and again if another caller's end stopped it, but not for good; then it is off.
 func TestPast(t *testing.T) {
 	override.path = filepath.Join(t.TempDir(), "quota_override")

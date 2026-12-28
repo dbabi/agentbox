@@ -22,7 +22,7 @@ func cmdImport(args []string) error {
 	}
 	const how = "On the laptop, run\n  agentbox export decrypt --key recovery.key --in box.export | ssh BOX agentbox import"
 	if isTerminal(os.Stdin) {
-		return errors.New("import: the export comes on standard input, and that is a terminal here. " + how)
+		return errors.New("import: the export comes on standard input, and that is a terminal or /dev/null here. " + how)
 	}
 	fmt.Println("reading the export from standard input")
 	in := bufio.NewReaderSize(os.Stdin, 1<<20)
@@ -41,7 +41,7 @@ func cmdImport(args []string) error {
 		io.Copy(c, in)                 // if it fails, rootd's answer says why
 		c.(*net.UnixConn).CloseWrite() // the end, whether of the whole file or not
 	}()
-	restores := false
+	whole := false
 	for out := bufio.NewReader(c); ; {
 		line, err := out.ReadBytes('\n')
 		if err != nil {
@@ -53,16 +53,17 @@ func cmdImport(args []string) error {
 			Bytes, Branches                       int64
 			Agents, Repos, Tasks, Messages, Facts int64
 		}
-		switch err := json.Unmarshal(line, &m); {
-		case err != nil || !m.OK:
+		if err := json.Unmarshal(line, &m); err != nil || !m.OK {
 			return fmt.Errorf("import: %s", cmp.Or(m.Error, m.Reason, "rootd answers with a line that this agentbox doesn't know"))
+		}
+		if m.Part == "" && !whole {
+			fmt.Println("all of it is here, as the approver signed it")
+			whole = true
+		}
+		switch {
 		case m.Part != "":
 			fmt.Printf("received %s: %s\n", m.Part, megabytes(m.Bytes))
 		case m.Repo != "":
-			if !restores {
-				fmt.Println("all of it is here, as the approver signed it")
-				restores = true
-			}
 			fmt.Printf("restored %s, branches: %d\n", m.Repo, m.Branches)
 		default:
 			fmt.Printf("restored: agents %d, repos %d, tasks %d, messages %d, facts %d\n", m.Agents, m.Repos, m.Tasks, m.Messages, m.Facts)

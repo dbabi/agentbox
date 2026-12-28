@@ -42,11 +42,15 @@ with open("odd/holes", "wb") as f:
 write("big", os.urandom(200000000))
 PY
 }
+# unread WHAT: the line for what can't be read. No two are the same, so it passes neither for nothing nor for the same as on the other box
+unread() { echo "$1 can't be read: $(cat /proc/sys/kernel/random/uuid)"; }
 # dbrows USER DB SQL: what SQL gives in the database DB, read-only, as USER, whose file it is: a line of JSON for each row
-dbrows() { runuser -u "$1" -- python3 -c 'import json,sqlite3,sys; [print(json.dumps(r)) for r in sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True,timeout=10).execute(sys.argv[2])]' "$2" "$3"; }
+dbrows() { runuser -u "$1" -- python3 -c 'import json,sqlite3,sys; [print(json.dumps(r)) for r in sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True,timeout=10).execute(sys.argv[2])]' "$2" "$3" || unread "$2"; }
+# quotaof AGENT FIELD: what btrfs says in that field of AGENT's qgroup
+quotaof() { qg "1/$(($(id -u "ag-$1") - 70000))" "$2"; }
 # files DIR: what is in DIR, a line each: type and mode, owner, links, size, time, extended attributes, and what it holds or points to
 files() {
-  python3 - "$1" <<'PY'
+  python3 - "$1" <<'PY' || unread "$1"
 import hashlib, os, stat, sys
 top = sys.argv[1]
 names = [top] + [os.path.join(d, n) for d, ds, fs in os.walk(top) for n in ds + fs]
@@ -66,11 +70,10 @@ inventory() {
   dbrows root $DB "select 'agent', n, name, state, created_at, retired_at, (select bytes from agent_disk d where d.n = ids.n) from ids where kind = 'agent' order by n"
   dbrows root $DB "select 'remote', id, project, owner, remote_url, gh_node_id, visibility from remotes order by id"
   for one; do
-    echo "$one has uid $(id -u "ag-$one"), the sub-ids $(grep "^ag-$one:" /etc/subuid) and the limit $(qg "1/$(($(id -u "ag-$one") - 70000))" max_referenced)"
+    echo "$one has uid $(id -u "ag-$one"), the sub-ids $(grep "^ag-$one:" /etc/subuid) and the limit $(quotaof "$one" max_exclusive)"
     files "$WS/$one" | sed "s/^/$one /"
     for repo in "$GIT/$one"/*.git; do
-      git --git-dir="$repo" fsck --strict --no-dangling >&2 || echo "$repo is broken"
-      git --git-dir="$repo" for-each-ref --format="${repo#"$GIT/"} %(refname) %(objectname)"
+      git --git-dir="$repo" fsck --strict --no-dangling >&2 && git --git-dir="$repo" for-each-ref --format="${repo#"$GIT/"} %(refname) %(objectname)" || unread "$repo"
     done
   done
   dbrows agentbox-git $GIT/.state.db "select 'unreviewed', repo, oid from tainted_commits order by repo, oid"
@@ -79,7 +82,7 @@ inventory() {
   dbrows agentbox $SDB "select 'message', id, task_id, sender, recipient, a2a, created_at, acked_at from messages order by n"
   dbrows agentbox $MDB "select 'fact', id, scope, state, author, first, approved_by, title, body, json_remove(meta, '\$.imported'), created_at, expires_at from facts order by n"
 }
-# clean AGENT...: which of the agents' workspaces, branches, answers, messages and facts are not tainted, a line each
+# clean AGENT...: which of the agents' workspaces, branches, answers, messages and facts are not tainted, and which tasks are open, a line each
 clean() {
   for one; do
     [ "$(taint "$(wsub "$one")")" = 1 ] || echo "the workspace of $one"
@@ -88,7 +91,8 @@ clean() {
       git --git-dir="$repo" for-each-ref --format='%(refname)' | while read -r ref; do [ "$(taint "ref:$name:$ref")" = 1 ] || echo "$name $ref"; done
     done
   done
-  dbrows agentbox $SDB "select 'task', id from tasks where result is not null and result_taint = 0 union all select 'message', id from messages where taint = 0"
+  dbrows agentbox $SDB "select 'task', id from tasks where result is not null and result_taint = 0 union all select 'message', id from messages where taint = 0
+    union all select 'open task', id from tasks where ended_at is null"
   dbrows agentbox $MDB 'select id from facts where taint = 0'
   dbrows agentbox $MDB 'select id from facts' | tr -d '[]"' | while read -r fact; do [ "$(taint "fact:$fact")" = 1 ] || echo "auditd has $fact as clean"; done
 }

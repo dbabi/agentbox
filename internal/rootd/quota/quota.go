@@ -166,10 +166,10 @@ func Write(ctx context.Context, w io.Writer, name string, args ...string) error 
 }
 
 // ensureSubvol creates p as a subvolume, or checks that it is one: a plain directory can't become one in place.
-func ensureSubvol(p string) error {
+func ensureSubvol(p string, options ...string) error {
 	var st syscall.Stat_t
 	if err := syscall.Stat(p, &st); errors.Is(err, fs.ErrNotExist) {
-		_, err := run("btrfs", "subvolume", "create", p)
+		_, err := run("btrfs", append(append([]string{"subvolume", "create"}, options...), p)...)
 		return err
 	} else if err != nil {
 		return err
@@ -679,8 +679,9 @@ func parseMode(s string) (string, error) {
 // Run runs a btrfs (or other) command with LC_ALL=C and returns its stdout; the error carries its stderr.
 func Run(name string, args ...string) ([]byte, error) { return run(name, args...) }
 
-// EnsureSubvol creates p as a subvolume, or checks that it is one.
-func EnsureSubvol(p string) error { return ensureSubvol(p) }
+// EnsureSubvol creates p as a subvolume of agent n, or checks that p is a subvolume. A new one is in 1/N, which has to exist, from the start:
+// one below data/ that 2/0 doesn't count would keep the box from starting (Verify), should the power go before an assign is on the disk.
+func EnsureSubvol(p string, n int) error { return ensureSubvol(p, "-i", AgentQgroup(n)) }
 
 // AgentMax is an agent's default 1/N exclusive limit, when agent.add gives no diskBytes: a quarter of the pool. 2/0
 // still caps all agents together. budget.set doesn't move it: the limits budget.set applies are cache.agent_max_bytes

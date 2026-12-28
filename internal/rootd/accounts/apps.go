@@ -292,8 +292,11 @@ func EnsureAppStore(a App, limit uint64) error {
 	if err := writeIfChanged(a.XDG()+"/config/containers/storage.conf", a.StorageConf()); err != nil {
 		return err
 	}
+	if err := quota.EnsureAgent(a.OwnerN, limit); err != nil { // as for an agent's own stores
+		return err
+	}
 	for _, p := range []string{a.Srv(), a.Images()} {
-		if err := quota.EnsureSubvol(p); err != nil {
+		if err := quota.EnsureSubvol(p, a.OwnerN); err != nil {
 			return err
 		}
 	}

@@ -308,8 +308,11 @@ func EnsureStore(a Agent, limit uint64) error {
 	if err := writeIfChanged(a.XDG()+"/config/containers/storage.conf", a.StorageConf()); err != nil {
 		return err
 	}
+	if err := quota.EnsureAgent(a.N, limit); err != nil { // before the stores, which are in 1/N from the start
+		return err
+	}
 	for _, p := range stores {
-		if err := quota.EnsureSubvol(p); err != nil {
+		if err := quota.EnsureSubvol(p, a.N); err != nil {
 			return err
 		}
 	}
@@ -356,7 +359,7 @@ func ensureRootStores(a Agent) error {
 				}
 			}
 		}
-		if err := quota.EnsureSubvol(p); err != nil {
+		if err := quota.EnsureSubvol(p, a.N); err != nil {
 			return err
 		}
 	}

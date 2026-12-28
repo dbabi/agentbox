@@ -107,11 +107,23 @@ func TestImportRepo(t *testing.T) {
 		t.Error("the repo names the copy")
 	}
 
-	// what an earlier call left goes
+	// what an earlier call left goes, also of a service that ended while it made the repo
+	half := func() string {
+		t.Helper()
+		d := filepath.Join(filepath.Dir(repo), ".app.new-1")
+		if err := os.MkdirAll(filepath.Join(d, "objects"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	made := half()
 	gitIn(t, repo, "update-ref", "refs/heads/agent/claude/more", first)
 	gitIn(t, repo, "update-ref", "refs/heads/main", second)
 	taint(t, b.s, "claude/app", []string{"refs/heads/agent/claude/more"}, []string{first})
 	imported("the second import")
+	if _, err := os.Lstat(made); !os.IsNotExist(err) {
+		t.Errorf("a repo that was never whole is still there: %v", err)
+	}
 
 	for _, c := range [][2]string{{"claude", "nope"}, {"claude", "../app"}, {"other", "app"}, {".import", "app"}, {"", ""}} {
 		if rep := call(c[0], c[1], ""); rep["ok"] != false || rep["error"] != "the import has no such repo" {
@@ -124,6 +136,7 @@ func TestImportRepo(t *testing.T) {
 
 	// an undo leaves the agent's other repos and rows, and its directory goes with the last one
 	taint(t, b.s, "claude/apple", []string{"refs/heads/main"}, []string{first})
+	half()
 	if rep := call("claude", "app", `,"undo":true`); rep["ok"] != true || rep["branches"] != 0 {
 		t.Fatalf("undo: %v", rep)
 	}

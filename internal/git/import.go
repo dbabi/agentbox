@@ -29,7 +29,11 @@ func (s *Server) importRepo(ctx context.Context, agent, project string, undo boo
 	s.importMu.Lock() // an undo waits for the call whose connection has ended
 	defer s.importMu.Unlock()
 	repo, name := Repo(s.Root, agent, project), RepoName(agent, project)
-	if err := cmp.Or(os.RemoveAll(repo), forget(s.store, name)); err != nil || undo {
+	made, err := filepath.Glob(filepath.Join(filepath.Dir(repo), unmade(project)+"*"))
+	for _, d := range append(made, repo) {
+		err = cmp.Or(err, os.RemoveAll(d))
+	}
+	if err = cmp.Or(err, forget(s.store, name)); err != nil || undo {
 		os.Remove(filepath.Dir(repo)) // which works for the agent's last one
 		return 0, err
 	}

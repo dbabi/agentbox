@@ -15,14 +15,15 @@
 #            ends without a file.
 #            Then a new export runs.
 # import     Two agents work: tasks in containers push a clean and a tainted branch, write facts of each kind, and send each other a task
-#            and a message. A task waits for the signature of a merge. Then the box is exported and installed again, in tpm2 mode with a
-#            new recovery key. The new box refuses the file while it is encrypted, with a changed manifest, with a changed audit record
-#            and cut by a byte, and it has nothing of it after each of these, after a kill of rootd in the middle, and after an import
-#            without agentboxd. Then it takes the file. All is there as it was: the files with their modes, owners, times and
-#            hashes, the branches, the tasks, messages and facts, the agents' numbers and users. All of it is tainted. The old
-#            approval is unknown. The audit log verifies, with the old box's in it. After a reboot a review shows the one commit that
-#            nobody had reviewed on the old box, the laptop's clears work, and a new task goes on from that branch and stays clean.
-#            It must be the last stage: the new box lacks what the others set up.
+#            and a message. A task waits for the signature of a merge. One agent holds more than its disk limit. Then the box is exported
+#            and installed again, in tpm2 mode with a new recovery key. The new box refuses the file while it is encrypted, with a changed
+#            manifest, with a changed audit record and cut by a byte, and it has nothing of it after each of these, after a kill of rootd
+#            in the middle, after an import without agentboxd, and after a power cut right after such a one. Then it takes the file, also
+#            with a limit on all agents' data that the file is too large for. All is there as it was: the files with their modes, owners,
+#            times and hashes, the branches, the tasks, messages and facts, the agents' numbers, users and limits. All of it is tainted.
+#            The old approval is unknown. The audit log verifies, with the old box's in it. After a reboot the agent that is over its limit
+#            gets a higher one, a review shows the one commit that nobody had reviewed on the old box, the laptop's clears work, and a new
+#            task goes on from that branch and stays clean. It must be the last stage: the new box lacks what the others set up.
 # Not covered: the import of a box with more than one earlier box in its past.
 # The export stage's tasks have no container (AGENTBOX_TEST_NO_LAUNCH). Both stages share the clear gate's set-up, so the git gate's
 # GitHub stand-in (hack/git-gate/stub) runs on the host's loopback, port 7900+ID. The image of the import's tasks is built on the VM, online.
@@ -242,6 +243,10 @@ run ia dirty <<'S' && [ "$(taint ref:ia/app:refs/heads/agent/ia/dirty) $(taint r
 own && work app && git checkout -q origin/agent/ia/clean && made two && ours dirty && call memory.write '{"scope":"agent/ia","title":"later","body":"what a tainted task of ia knows"}'
 S
 EOF
+  vcheck "import: ia gets a disk limit that is below what it holds, as it would have on a smaller disk, and ib one of its own" <<'EOF'
+btrfs filesystem sync $M && $B agent add --name ia --disk-bytes 150000000 >/dev/null && $B agent add --name ib --disk-bytes 9000000000 >/dev/null &&
+  echo "$(quotaof ia max_exclusive) $(quotaof ib max_exclusive), ia holds $(quotaof ia exclusive)" && [ "$(quotaof ia max_exclusive) $(quotaof ib max_exclusive)" = "150000000 9000000000" ] && [ "$(quotaof ia exclusive)" -gt 200000000 ]
+EOF
   box 'inventory ia ib' > "$L/before" || log "FAIL import: the inventory of the old box (see $LOG)"
   exports old
   hcheck "import: an export of the old box waits for a signature" waits
@@ -272,6 +277,20 @@ EOF
   vcheck "  ... no agent can be added, as what it had restored waits for agentboxd, also when rootd dies. It goes once agentboxd is back" <<'EOF'
 test -e $M/.import && ! $B agent add --name late && p=$(rootd) && kill -9 "$p" && within 60 again "$p" && sleep 12 && test -e $M/.import && systemctl start agentboxd-svc-gate.socket agentboxd.service && within 60 blank
 EOF
+  vcheck "import: agentboxd is off once more" <<'EOF'
+systemctl stop agentboxd.service agentboxd-svc-gate.socket
+EOF
+  hcheck "  ... an import ends with an error" rejects 'import: agentboxd: ' cat
+  b=$(bootid)
+  hack/vm.sh cut >>"$LOG" 2>&1 || die "vm.sh cut failed"
+  wait_boot "$b" 900 || die "no SSH after the power cut (see $VM/boot-*.log)"
+  settle; libs
+  vcheck "  ... the power is cut right then: the box starts with no failed unit, and what had come goes" <<'EOF'
+[ "$(systemctl is-system-running)" = running ] && within 60 blank && setup && $B audit verify
+EOF
+  vcheck "import: the agents' data together may grow by 1 MB, the limit that rootd's quota check leaves while a large file comes in" <<'EOF'
+o=$(qg 2/0 referenced) && [ "$o" -gt 0 ] && btrfs qgroup limit $((o + 1000000)) 2/0 $M && echo "$o of $(qg 2/0 max_referenced)" && [ "$(qg 2/0 max_referenced)" = $((o + 1000000)) ]
+EOF
   T=$(date +%s)
   hcheck "import: the box takes the file as the laptop decrypts it" imports cat
   log "the import of $((SIZE / 1000000)) MB took $(($(date +%s) - T)) s"
@@ -298,7 +317,11 @@ EOF
   up "$GH_PORT"
   libs
   put "$L/image.tar" /var/tmp/clear-gate-image.tar 0644
-  vcheck "import: after a reboot the audit log verifies, and rootd launches tasks of both agents in the gate's image" <<'EOF'
+  vcheck "import: after a reboot ia, which holds more than its limit, can't write, until agentbox agent add gives it a higher one" <<'EOF'
+more() { runuser -u ag-ia -- sh -c 'head -c 1000000 /dev/urandom > "$1"' sh $WS/ia/more; }
+! more && $B agent add --name ia --disk-bytes 9000000000 >/dev/null && more && rm $WS/ia/more
+EOF
+  vcheck "import: the audit log verifies, and rootd launches tasks of both agents in the gate's image" <<'EOF'
 setup && $B audit verify && for a in ia ib; do loads $a || exit 1; done && launches
 EOF
   RC=ref:ia/app:refs/heads/agent/ia/clean RD=ref:ia/app:refs/heads/agent/ia/dirty RM=ref:ia/app:refs/heads/main RL=ref:ia/lib:refs/heads/main W=$(box 'wsub ia') || :

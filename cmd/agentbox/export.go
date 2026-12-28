@@ -194,7 +194,7 @@ func openExport(cmd string, args []string) (f *os.File, in io.Reader, err error)
 // of an ssh. So the key stays where it is, and the plain file is on no disk.
 func exportDecrypt(args []string) error {
 	if isTerminal(os.Stdout) {
-		return errors.New("export decrypt: the decrypted file goes to standard output, and that is a terminal here: add | ssh BOX agentbox import")
+		return errors.New("export decrypt: the decrypted file goes to standard output, and that is a terminal or /dev/null here: add | ssh BOX agentbox import")
 	}
 	f, in, err := openExport("export decrypt", args)
 	if err != nil {

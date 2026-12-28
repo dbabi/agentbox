@@ -257,6 +257,11 @@ func TestExport(t *testing.T) {
 	r := newExportRig(t)
 	r.prior(t, 2, "task:oldest")
 	r.write(t, "data/workspaces/claude/big", strings.Repeat("0123456789", 2000))
+	asked := ""
+	r.s.tasks.cfg.Svc = func(svc string, m map[string]any) (map[string]any, error) {
+		asked += fmt.Sprintf("%s: %v, after %d copies\n", svc, m["call"], r.fb.count("snapshot "))
+		return nil, errors.New("agentboxd is down")
+	}
 	r.s.agentOpMu.Lock() // while an agent is added or removed, no copy is taken
 	early := make(chan int, 1)
 	go func() {
@@ -270,6 +275,10 @@ func TestExport(t *testing.T) {
 	v, id, lines := r.waits(t)
 	if n := <-early; n != 0 {
 		t.Errorf("%d copies while an agent was added", n)
+	}
+	// which ends the facts of epochs that are over, for the copy. An export needs no agentboxd
+	if want := "gate: memory.list, after 0 copies\n"; asked != want {
+		t.Errorf("rootd asks the services\n%swant\n%s", asked, want)
 	}
 	// each stays in the group of what it is a copy of, or btrfs has to count everything again, and agents stand still meanwhile
 	if want := map[string]string{"workspace-claude": `"1/1" true`, "workspace-codex": `"1/3" true`, "git": `"2/0" true`, "state": `"" true`, "memory": `"" true`}; !maps.Equal(r.copies.got, want) {

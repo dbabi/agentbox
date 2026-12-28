@@ -42,6 +42,7 @@ func exported(t *testing.T) *anExport {
 	r.write(t, "git/gone/old.git/HEAD", "ref: refs/heads/main\n")
 	r.write(t, "git/claude/notes", "")
 	r.write(t, "git/claude/file.git", "")
+	r.write(t, "git/claude/hollow.git/objects/x", "") // agentbox-git takes it for no repo
 	r.write(t, "git/claude/Odd Name.git/HEAD", "ref: refs/heads/main\n")
 	v, id, _ := r.waits(t)
 	ran := r.goes(t, v, id)
@@ -127,7 +128,16 @@ func newBareRig(t *testing.T) *bareRig {
 			return errors.Join(r.step("unstore "+a.Name), os.RemoveAll(filepath.Join(r.root, "data/workspaces", a.Name)), os.RemoveAll(filepath.Join(r.root, "data/agents", a.Name)))
 		},
 	}
+	over := false
+	r.s.past = func(step func() error) error {
+		over = true
+		defer func() { over = false }()
+		return step()
+	}
 	r.s.store = func(a accounts.Agent, disk uint64) error {
+		if !over {
+			t.Errorf("%s gets its stores within its limit, and its workspace can be over that", a.Name)
+		}
 		if err := r.step(fmt.Sprintf("store %s#%d %d", a.Name, a.N, disk)); err != nil {
 			return err
 		}
@@ -395,6 +405,14 @@ func TestImportRefuses(t *testing.T) {
 			r.s.imports.space = func() (uint64, uint64, error) { return 100 << 30, 10<<30 + uint64(len(x.parts[0])) - 1, nil }
 			return func() { r.s.imports.space = nil }
 		}, want: `"reason":"no_room"`},
+		{name: "a rootd.db that fails", box: func(r *bareRig) func() {
+			exec := func(q string) {
+				_, err := r.s.db.Exec(q)
+				must(t, err)
+			}
+			exec(`ALTER TABLE audit_outbox RENAME TO away`)
+			return func() { exec(`ALTER TABLE away RENAME TO audit_outbox`) }
+		}, want: `no such table: audit_outbox (1)","ok":false}`},
 		{name: "two subvolumes for one", box: func(r *bareRig) func() {
 			r.at = func(step string) error {
 				if step == "receive git" {
