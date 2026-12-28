@@ -1364,13 +1364,13 @@ Its stages share one boot too, and each stage has agents of its own. On the Mac 
 
 `m7-workspace` also has a part after a clear ([Milestone 7 gates](#what-the-milestone-7-gates-prove)).
 
-These three passed on 2026-12-27, each on a fresh `none`-mode install, amd64 UEFI, Secure Boot on, under KVM on a GitHub runner. Their parts for a clear haven't run on arm64 yet. The 63 checks of the install step are not in these counts:
+These three passed on 2026-12-28 at `93e391d` (`gates` run 52255541196), each on a fresh `none`-mode install, amd64 UEFI, Secure Boot on, under KVM on a GitHub runner. Their parts for a clear haven't run on arm64 yet. The 63 checks of the install step are not in these counts:
 
-- `m8-clear`: 184 PASS, 0 FAIL, at `f1ea101` (`gates` run 52142640263).
-- `m5-gocache` with its stage `clear`: 129 PASS, 0 FAIL, in the same run.
-- `m7-workspace`: 50 PASS, 0 FAIL, at `4d13afc` (run 52110652494).
+- `m8-clear`: 227 PASS, 0 FAIL.
+- `m5-gocache` with its stage `clear`: 129 PASS, 0 FAIL.
+- `m7-workspace`: 50 PASS, 0 FAIL.
 
-`m8-bus` passed on the same day at `0db3426`:
+`m8-bus` passed on 2026-12-27 at `0db3426`:
 
 - On amd64, as above: 130 PASS, 0 FAIL (`gates` run 52168794318). `m6-asks`, `m6-floor`, `m6-pending`, `m7-workspace` and `m8-clear`, whose scripts changed with it, passed in the same run.
 - On arm64, in the Mac's VM: 0 FAIL, in two runs on one box. The first one had 70 PASS up to the end of `inbox`. It stopped in `limits`, because a stand-in server of an earlier run still held its port on the Mac. The second one had 72 PASS for `limits` and the five stages after it. It ran one commit later: the setup can now make the agents again that the first run had removed.
