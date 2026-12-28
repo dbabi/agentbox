@@ -56,7 +56,7 @@ const (
 )
 
 // ReviewHead is the first message of a review: what it is about, and its numbers. The times are Unix ms. Snapshot, GitMoves and
-// NewObjects are a workspace's, OID and Commits a branch's.
+// NewObjects are a workspace's, OID a branch's.
 type ReviewHead struct {
 	Subject       string          `json:"subject"`
 	Snapshot      string          `json:"snapshot,omitempty"`
@@ -525,14 +525,14 @@ func (s *server) showReview(v *openReview, acct Account, ws, snap, human string,
 	ctx, cancel := context.WithTimeout(v.ctx, reviewTime)
 	defer func() { cancel() }()
 	l := &wsfs.Limit{Ctx: ctx, Entries: reviewEntries, Lines: reviewLines}
-	check := func(base, at string, files []depreport.File) (*depreport.Report, error) { // for which l stands still: it has a limit of its own
+	check := func(base, at string, files []depreport.File, gits []string) (*depreport.Report, *depreport.History, error) { // for which l stands still: it has limits of its own
 		end, _ := ctx.Deadline()
 		left := time.Until(end)
 		cancel()
-		r, err := s.depReport(v.ctx, accounts.Agent{N: int(acct.UID) - accounts.UIDBase, Name: acct.Name}, snap, base, at, files)
+		r, h, err := s.depChecks(v.ctx, accounts.Agent{N: int(acct.UID) - accounts.UIDBase, Name: acct.Name}, snap, base, at, files, gits)
 		ctx, cancel = context.WithTimeout(v.ctx, left)
 		l.Ctx = ctx
-		return &r, err
+		return r, h, err
 	}
 	commits, err := s.readCommits(v, acct.Name)
 	if err != nil {
@@ -551,9 +551,10 @@ func (s *server) showReview(v *openReview, acct Account, ws, snap, human string,
 		page.branches[i].Read = read[b.Subject].oid == b.OID
 	}
 	s.notesPart(page, acct, taint.Epoch)
+	inGit := page.commits[0] + page.commits[1]
 	head := ReviewHead{Subject: ws, Snapshot: snap, Base: base.id, BaseClearedAt: base.cleared, Epoch: taint.Epoch, Since: taint.Since,
 		Source: taintSource(taint.Source), Added: page.added, Changed: page.changed, Deleted: page.deleted, NotShown: page.notShown,
-		ControlPaths: int64(len(page.control)), ControlDigest: page.controlDigest, GitMoves: &page.moves, NewObjects: &page.objects,
+		ControlPaths: int64(len(page.control)), ControlDigest: page.controlDigest, GitMoves: &page.moves, NewObjects: &page.objects, Commits: &inGit,
 		HighRisk: page.highRisk, Mismatch: page.mismatch}
 	if !page.unknown {
 		head.Branches = append([]TaintedBranch{}, page.branches...)
@@ -640,7 +641,11 @@ func (s *server) sinceRead(l *wsfs.Limit, acct Account, ws, snap, human string, 
 	if err != nil {
 		return err
 	}
-	page.since = &part{name: "changed" + at, lines: d.differences()}
+	lines := d.differences()
+	if len(page.lists[0])+len(page.lists[1]) > 0 { // to compare them too, depcheck would have to run once more
+		lines = joined(lines, slices.Values([]string{"commits and staged files: not compared with that review, so read the lists of commits below again\n"}))
+	}
+	page.since = &part{name: "changed" + at, lines: lines}
 	return nil
 }
 

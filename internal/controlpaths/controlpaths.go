@@ -28,8 +28,9 @@ var (
 	// .devcontainer, and agentbox workbench import takes them from either (#132).
 	Files = []string{".mcp.json", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md", ".envrc", "opencode.json", "opencode.jsonc",
 		".devcontainer.json"}
-	// GitInert is what in a git dir can't steer git or a CLI: objects, history and refs. Everything else there (config,
-	// hooks, info/attributes, anything unknown) is a control path.
+	// GitInert is what in a git dir starts no program and changes no setting of git or a CLI: objects, history, refs and the index.
+	// Everything else there (config, hooks, info/attributes, anything unknown) is a control path. An index can still make the next
+	// git commit take a file that nobody staged, which the review of a workspace finds (internal/githistory, #964).
 	GitInert = []string{"objects", "logs", "refs", "index", "HEAD", "ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "COMMIT_EDITMSG", "packed-refs", "description", "lfs"}
 )
 
@@ -78,10 +79,11 @@ func OpenCost(rel string) int { return 4<<10 + 8*len(rel) }
 // (a dir holding HEAD and either objects and refs or a commondir, links counted). They are workspace-relative; "." is
 // the root. Links is every symlink in the workspace (path: target), Docs every regular .md file and Configs every
 // git config (the config and config.worktree, a file or a link, of each .git dir and each of GitDirs), for the callers
-// that follow links, imports and git's includes from control paths.
+// that follow links, imports and git's includes from control paths. Leads is each .git file or link and each commondir file that leads
+// to a git dir in the workspace (path: the git dir).
 type Roots struct {
 	Venvs, GitDirs []string
-	Links          map[string]string
+	Links, Leads   map[string]string
 	Docs, Configs  []string
 
 	ws       string // the workspace dir
@@ -121,8 +123,11 @@ func innermost(p string, dirs map[string]bool) string {
 	return ""
 }
 
-// Inert reports whether p is in the objects, history or refs (GitInert) of the innermost git dir it is in, a .git dir
-// or a root: those can't steer git or a CLI, so the manifest leaves them out.
+// IsGitDir reports whether the directory p is a git dir: a .git dir or a root.
+func (r Roots) IsGitDir(p string) bool { return path.Base(p) == ".git" || r.gitDirs[p] }
+
+// Inert reports whether p is in the objects, history, refs or index (GitInert) of the innermost git dir it is in, a .git dir
+// or a root: the manifest leaves them out.
 func (r Roots) Inert(p string) bool {
 	_, rest := r.InGit(p)
 	return rest != "" && slices.Contains(GitInert, strings.SplitN(rest, "/", 2)[0])
@@ -169,7 +174,7 @@ func FindRoots(ws string, spend Spend) (Roots, error) { return FindRootsIn(nil, 
 
 // FindRootsIn is FindRoots within the limit l.
 func FindRootsIn(l *wsfs.Limit, ws string, spend Spend) (Roots, error) {
-	r := Roots{Links: map[string]string{}, ws: ws, venvs: map[string]bool{}, gitDirs: map[string]bool{}}
+	r := Roots{Links: map[string]string{}, Leads: map[string]string{}, ws: ws, venvs: map[string]bool{}, gitDirs: map[string]bool{}}
 	common := map[string]string{} // dir: the path the commondir file in it names
 	head, objects, refs := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	type gitfile struct{ g, file, dir string } // a gitdir: line g in file, in the workspace dir dir
@@ -411,7 +416,7 @@ func (r *Roots) gitDir(file, rel string) error {
 	if r.gitBytes += len(rel); r.gitBytes > maxGitDirs {
 		return &wsfs.TreeError{Root: r.ws, Path: file, Why: "leads to a git dir, and the git dirs' paths take more than the 16 MiB agentbox holds"}
 	}
-	r.gitDirs[rel] = true
+	r.gitDirs[rel], r.Leads[file] = true, rel
 	return nil
 }
 

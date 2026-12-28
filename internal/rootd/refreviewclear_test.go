@@ -21,6 +21,7 @@ import (
 
 	"agentbox/internal/git"
 	"agentbox/internal/render"
+	"agentbox/internal/shown"
 	"agentbox/internal/wsfs"
 )
 
@@ -542,12 +543,6 @@ patch against its parent <main>: no file changed
 		}
 		v.hangUp()
 	}
-	for headers, want := range map[string]bool{"": false, "gpgsig x\n encoding UTF-7\n": false, "encoding UTF-8\n": false, "encoding utf8\n": false, "encoding UTF-8": false,
-		"encoding UTF-7": true, "encoding \n": true, "encoding UTF-8 \n": true, "x y\nencoding latin1\nencoding UTF-8\n": true, "encoding UTF-8\nencoding UTF-7\n": false, "encodings a\n": false} {
-		if got := recoded(headers); got != want {
-			t.Errorf("recoded(%q) = %v", headers, got)
-		}
-	}
 }
 
 // #956: a name that has the form of a key doesn't show, and the whole of it can be a text for an agent: that is a high-risk item, like
@@ -782,7 +777,7 @@ func TestRefBlobSums(t *testing.T) {
 		if c.sum != "" {
 			left -= is
 		}
-		if want := (gitBlob{size: is, sum: c.sum}); err != nil || b != want || rd.content != left || sums != len(c.sum)/32 {
+		if want := (shown.Blob{Size: is, Sum: c.sum, Large: true}); err != nil || b != want || rd.content != left || sums != len(c.sum)/32 {
 			t.Errorf("%d bytes, %d left: %+v, %v; then %d left, %d sums; want %+v and %d left", is, c.content, b, err, rd.content, sums, want, left)
 		}
 	}

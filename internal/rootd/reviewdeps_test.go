@@ -675,7 +675,7 @@ func TestReviewHolesAddUp(t *testing.T) {
 	const hole = int64(1) << 62
 	r := &reading{l: reviewLimit(t), packages: packages{groups: map[string]*group{}, tight: true}}
 	unread := iotest.ErrReader(errors.New("it was read"))
-	if got, err := r.compare("a", &blob{hole, unread}, &blob{hole, unread}, aDiff); err != nil || !got.hidden || got.size != [2]int64{hole, hole} || r.content != 0 {
+	if got, err := r.compare("a", &blob{hole, unread}, &blob{hole, unread}, aDiff); err != nil || !got.hidden || got.Size != [2]int64{hole, hole} || r.content != 0 {
 		t.Errorf("two sides of 4 EiB: %+v, %v, and %d bytes counted as read", got, err, r.content)
 	}
 	p, _ := depreport.Venvs{}.Package("node_modules/a/0", false)
@@ -686,7 +686,7 @@ func TestReviewHolesAddUp(t *testing.T) {
 		"2 added, 2 files not shown, 9223372036854775807 bytes, 2 files not read",
 		"3 added, 3 files not shown, 9223372036854775807 bytes, 3 files not read",
 	} {
-		r.tally(&pathChange{file: &sides{size: [2]int64{-1, hole}}, inGroup: inGroup{of: g}})
+		r.tally(&pathChange{file: &sides{Size: [2]int64{-1, hole}}, inGroup: inGroup{of: g}})
 		want += ", sha256 " + sumHex("") + ": a, node_modules/a\n"
 		if got := itemLine(p.Item(int64(i+1), 0, 0), g); got != want {
 			t.Errorf("%d files of 4 EiB: %q\nwant %q", i+1, got, want)

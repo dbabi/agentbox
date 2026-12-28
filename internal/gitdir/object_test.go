@@ -514,3 +514,103 @@ func TestChangesRandom(t *testing.T) {
 		}
 	}
 }
+
+// #964: a comparison that is told to goes on after a directory that isn't there, or whose list git didn't write, and each has its name.
+// Any other one ends there.
+func TestAllChanges(t *testing.T) {
+	var b box
+	blob := b.put("blob", "hi")
+	in := func(entries ...string) string { return b.put("tree", strings.Join(entries, "")) }
+	f := rawEntry("100644", "f", blob)
+	full, twice, none := in(f), in(rawEntry("100644", "a", blob), f, f), strings.Repeat("1", 40)
+	root := in(rawEntry("40000", "a", full), rawEntry("40000", "b", twice), rawEntry("40000", "c", in(rawEntry("40000", "d", none))), rawEntry("100644", "z", blob))
+	run := func(old, new string, broken func(*Broken) error) (got []string, err error) {
+		err = b.read().AllChanges(old, new, func(c Change) error {
+			got = append(got, c.Path.Text)
+			return nil
+		}, func(b *Broken) error {
+			got = append(got, "broken "+b.Path.Text+" "+b.ID+" "+b.Error())
+			return broken(b)
+		})
+		return got, err
+	}
+	goOn := func(*Broken) error { return nil }
+	isTwice := "broken b " + twice + ` tree ` + twice + `: its entry after "f" is "f": git sorts them, and has each once`
+	isGone := "broken c/d " + none + " " + none + " is missing"
+	if got, err := run("", root, goOn); err != nil || !slices.Equal(got, []string{"a/f", "b/a", isTwice, isGone, "z"}) {
+		t.Errorf("a new tree: %v\n%q", err, got)
+	}
+	if got, err := run(root, "", goOn); err != nil || !slices.Equal(got, []string{"a/f", "b/a", isTwice, isGone, "z"}) {
+		t.Errorf("a tree that is gone: %v\n%q", err, got)
+	}
+	if got, err := run(full, none, goOn); err != nil || !slices.Equal(got, []string{"broken . " + none + " " + none + " is missing"}) {
+		t.Errorf("no tree at all: %v\n%q", err, got)
+	}
+	stop := errors.New("stop")
+	if got, err := run("", root, func(*Broken) error { return stop }); err != stop || !slices.Equal(got, []string{"a/f", "b/a", isTwice}) {
+		t.Errorf("an error of broken: %v\n%q", err, got)
+	}
+	got, err := listed(b.read(), "", root)
+	if br := (*Broken)(nil); !errors.As(err, &br) || br.Path.Text != "b" || len(got) != 2 {
+		t.Errorf("Changes: %v after %q", err, got)
+	}
+}
+
+// #964: two lists of one directory that only the zeros before a mode tell apart differ, though no file does.
+func TestChangesPadded(t *testing.T) {
+	var b box
+	blob := b.put("blob", "hi")
+	in := func(entries ...string) string { return b.put("tree", strings.Join(entries, "")) }
+	plain, padded := in(rawEntry("100644", "f", blob)), in(rawEntry("0100644", "f", blob))
+	d := func(mode, id string) string { return rawEntry(mode, "d", id) }
+	z := rawEntry("100644", "z", blob)
+	for _, c := range []struct {
+		name, old, new string
+		want           []string
+	}{
+		{"the tree itself", plain, padded, []string{`".": 40000 ` + plain[:7] + `, 40000 ` + padded[:7]}},
+		{"a directory", in(d("40000", plain)), in(d("40000", padded)), []string{`"d": 40000 ` + plain[:7] + `, 40000 ` + padded[:7]}},
+		{"and a file", in(d("40000", plain)), in(d("40000", padded), z), []string{`"d": 40000 ` + plain[:7] + `, 40000 ` + padded[:7], `"z": none, 100644 32f95c0`}},
+		{"the directory's own mode", in(d("40000", plain)), in(d("040000", plain)), []string{
+			`".": 40000 ` + in(d("40000", plain))[:7] + `, 40000 ` + in(d("040000", plain))[:7]}},
+		{"a new one", in(z), in(d("40000", padded), z), []string{`"d/f": none, 100644 32f95c0`}},
+	} {
+		if got, err := listed(b.read(), c.old, c.new); err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v\n got %q\nwant %q", c.name, err, got, c.want)
+		}
+	}
+}
+
+func TestTree(t *testing.T) {
+	var b box
+	blob := b.put("blob", "hi")
+	d := b.put("tree", "")
+	id := b.put("tree", rawEntry("100755", "a", blob)+rawEntry("40000", "d", d)+rawEntry("120000", "l", blob))
+	var got []string
+	visit := func(name string, mode uint32, id string) error {
+		got = append(got, fmt.Sprintf("%s %o %.7s", name, mode, id))
+		return nil
+	}
+	o := b.read()
+	if err := o.Tree(id, visit); err != nil || !slices.Equal(got, []string{"a 100755 32f95c0", "d 40000 4b825dc", "l 120000 32f95c0"}) {
+		t.Errorf("%q, %v", got, err)
+	}
+	stop := errors.New("stop")
+	if err := o.Tree(id, func(string, uint32, string) error { return stop }); err != stop {
+		t.Errorf("visit's error: %v", err)
+	}
+	if err := o.Tree(blob, visit); err == nil || o.Lost() != nil {
+		t.Errorf("a blob: %v, lost %v", err, o.Lost())
+	}
+	if err := o.Tree(strings.Repeat("1", 40), visit); err == nil || o.Lost() != nil {
+		t.Errorf("a missing tree: %v, lost %v", err, o.Lost())
+	}
+	o = NewObjects(io.Discard, strings.NewReader(fmt.Sprintf("%s tree %d\nx", d, maxTrees+1)))
+	if err := o.Tree(d, visit); err != TooMuch("has directories whose lists take over 64 MiB") || o.Lost() != nil {
+		t.Errorf("a list of over 64 MiB: %v, lost %v", err, o.Lost())
+	}
+	o = NewObjects(io.Discard, strings.NewReader(d+" tree 9\nx"))
+	if err := o.Tree(d, visit); err == nil || o.Lost() == nil {
+		t.Errorf("a git that ended: %v, lost %v", err, o.Lost())
+	}
+}
