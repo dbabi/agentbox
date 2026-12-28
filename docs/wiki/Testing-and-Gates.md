@@ -1376,6 +1376,8 @@ These three passed on 2026-12-27, each on a fresh `none`-mode install, amd64 UEF
 - On amd64, as above: 130 PASS, 0 FAIL (`gates` run 52168794318). `m6-asks`, `m6-floor`, `m6-pending`, `m7-workspace` and `m8-clear`, whose scripts changed with it, passed in the same run.
 - On arm64, in the Mac's VM: 0 FAIL, in two runs on one box. The first one had 70 PASS up to the end of `inbox`. It stopped in `limits`, because a stand-in server of an earlier run still held its port on the Mac. The second one had 72 PASS for `limits` and the five stages after it. It ran one commit later: the setup can now make the agents again that the first run had removed.
 
+`m8-powercut` passed on 2026-12-28 at `d1f936e`, on a fresh `none`-mode install with a virtio disk, UEFI and Secure Boot: 27 PASS, 0 FAIL, on amd64 (`gates` run 52328014875) and on arm64, in the Mac's VM. On each of them 13 disks booted.
+
 Five gates of older milestones check other parts on a box:
 
 - `w3-auditd`: who may ask about one subject's taint, and that auditd refuses a clear that nobody signed.
