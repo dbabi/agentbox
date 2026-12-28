@@ -351,7 +351,7 @@ A line starts with the kind of the change. `direct` means that your project name
 2. Run the review again. The packages that the task deleted are `routine`, or gone from the list.
 3. After the clear, let the next task install the packages again. That download taints the workspace again.
 
-**If the check fails,** the list says `check failed` and has every package that changed, and one more item for the failure. Run the review again. If it fails again, `sudo journalctl -g depcheck` on the box says why.
+**If the check fails,** the list says `check failed` and has every package that changed, and one more item for the failure. Run the review again. If it fails again, `sudo journalctl -g depcheck` on the box says why. Only `check failed: size` stays as it is: more than about 250,000 files of packages are new or changed, and the check can't list so many. You can still clear the workspace.
 
 The box looks for packages in three kinds of folder: `node_modules`, `vendor`, and a Python virtual environment, which is a folder with a `pyvenv.cfg`. It reads the lockfiles of npm and Go. For Python it goes by the lists that the installer left in the environment. Installing the same packages again adds no line, because their bytes are the same. `report` is a hash of this list, which the approval on the laptop shows too.
 
