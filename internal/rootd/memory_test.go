@@ -37,6 +37,7 @@ type factRig struct {
 	store *memory.Store
 	mem   *bus.DB  // memory.db once more, for what a test looks up and breaks
 	sent  []string // under mu: each call of rootd's that changes a fact, but for one that hand keeps
+	asked []string // under mu: each call of rootd's about facts
 	// hand is a test's hand on the socket, under mu: send is the call that rootd makes. nil: none.
 	hand func(req map[string]any, send func() (map[string]any, error)) (map[string]any, error)
 }
@@ -112,6 +113,9 @@ func (x *factRig) svc(svc string, req map[string]any) (map[string]any, error) {
 		return rep, errors.Join(err, json.Unmarshal(b, &rep))
 	}
 	x.mu.Lock()
+	if call := str(req, "call"); strings.HasPrefix(call, "memory.") {
+		x.asked = append(x.asked, call)
+	}
 	hand := x.hand
 	x.mu.Unlock()
 	if hand != nil {
