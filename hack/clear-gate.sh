@@ -63,6 +63,8 @@
 #            whole, the audit log verifies, the clear is there as a whole or not at all, and all that was answered by then is there
 #            (hack/clear-gate/cut.sh). One disk at least has the clear's INTENT and ends it failed, and one ends it executed. It comes
 #            last, since it leaves the box off. It needs 25 GiB free, and the podman machine on a Mac or sudo podman on Linux.
+#            The box needs a virtio disk: DISKBUS=virtio for its install. Only there does a flush follow each write that must be on
+#            the disk at once (hack/powercut.sh). With NVMe the last flush before an answer would miss that answer's last write.
 #            Not covered: writes that reach the disk in another order, and an answer that only a flush of another program made last.
 # Not covered: a clear from the phone, which can't make one; the clear's purge of the Go module cache (hack/gocache-gate.sh
 # clear); a phone approval of a restore after a clear (hack/workspace-gate.sh phone).
@@ -632,6 +634,7 @@ idforms task pnd snap dn
 EOF
   stop ci ;;
 cuts)
+  [ "$(cat "$VM/diskbus")" = virtio ] || die "cuts: the box needs a virtio disk: DISKBUS=virtio hack/clear-gate.sh install cuts"
   r=$(hack/powercut.sh room 2>&1) || die "cuts: $r"
   begin cu cv cw
   vcheck "cuts: tainted tasks write three files into $W" <<'EOF'
@@ -681,11 +684,13 @@ EOF
   a4=$(answered)
   # asks ARGS: the pending id that boxadmin's agentbox ARGS makes
   asks() { box "runuser -u boxadmin -- \$B $* | grep -o 'pnd_[0-9A-Z]*' | head -n 1"; }
+  # runs ID: the laptop signs row ID, and it has run: "approved" is all that the laptop says
+  runs() { laptop "$1" yes && box "waits $1 executed"; }
   RELEASE=$(asks memory review --release --id "$KEPT") || :
-  hcheck "cuts: it stores two facts, which wait in quarantine, and the laptop releases the first" laptop "$RELEASE" yes
+  hcheck "cuts: it stores two facts, which wait in quarantine, and the laptop releases the first" runs "$RELEASE"
   a5=$(answered)
   PURGE=$(asks memory purge --id "$GONE") || :
-  hcheck "cuts: the laptop purges the second" laptop "$PURGE" yes
+  hcheck "cuts: the laptop purges the second" runs "$PURGE"
   a6=$(answered)
   ! failed || die "cuts: the logged run failed; see $OUT and $LOG"
   vm_off
