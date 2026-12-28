@@ -18,7 +18,7 @@
 #          session-home subvolumes owned by the agent in qgroup 1/N under 2/0 with the requested limit. An agent at its quota gets
 #          EDQUOT, also in its storage, while system state keeps writing and 2/0's limit still leaves the reserve. With the
 #          agent over its quota, reconcile and agentbox-accounts.service still set its workspace back to 0700 (#741), and
-#          with 2/0 full an agent can still be removed and another added. With drop_subtree_threshold 1
+#          with 2/0 full an agent with a list and a repo can still be removed and another added. With drop_subtree_threshold 1
 #          a snapshot delete makes qgroups inconsistent: rootd freezes the agent's user manager, refuses file.write
 #          through the task gate and task new with BUSY and alerts; after its rescan the flag is 0, the user manager
 #          thaws and 1/N gives EDQUOT again (#79). The fence freezes the running agentbox-proxy and agentbox-git too, and
