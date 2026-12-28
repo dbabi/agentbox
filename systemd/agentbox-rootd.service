@@ -38,8 +38,9 @@ RestartSec=2s
 TimeoutStopSec=90s
 KillMode=mixed
 UMask=0077
-# a core would hold the secret.set plaintext, and apport keeps a packaged binary's core (git's, systemd-creds') in
-# /var/crash whatever LimitCORE= says (#108): a core of this unit gets ELF headers and register notes, no memory pages
+# a core would hold the secret.set plaintext, and a crash handler keeps one whatever LimitCORE= says: Ubuntu's apport,
+# which gen-1 masks, or another that someone installs (#108): a core of this unit gets ELF headers and register notes, no
+# memory pages
 CoredumpFilter=elf-headers
 # rootd bounds what it holds of the trees that agents fill (internal/wsfs, #914). This backs those bounds up: a bound that
 # misses something costs one rootd, which systemd starts again, and not the memory of the whole box. Past the limit Go gets

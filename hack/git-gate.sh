@@ -54,8 +54,8 @@
 #          the token is ciphertext at rest, and only agentbox-git reads it: not the other brokers' uids, agentbox,
 #          agentbox-audit, _ntfy or an agent's; its credentials dir is
 #          a read-only noswap tmpfs, root 0550 with agentbox-git's ACL entry; agentbox-git's coredump_filter is 0x10
-#          (ELF headers only), and a control crash shows apport keeping a packaged binary's memory in /var/crash with
-#          the default filter and none with elf-headers. A-G13: agentbox-git
+#          (ELF headers only), and a control crash shows that a core keeps the process's memory with the default filter and
+#          none with elf-headers. A-G13: agentbox-git
 #          installs the service seccomp filter. §6.3 read taint: with gt's workspace taint cleared as rootd's
 #          taint.clear does (every task of an agent mounts its one workspace), gt's next task starts clean; its fetch
 #          whose ref listing names no tainted branch leaves it clean, and its ls-remote, which lists the tainted task's
