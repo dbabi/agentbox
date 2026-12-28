@@ -6,23 +6,26 @@ the task got. Test VMs only.
                                  a LINE of @FILE is that file's one line
   probe.py rpcus LINE...         the same, with the ms to 3 decimals
   probe.py line SOCK LINE...     the same on the unix socket SOCK: root's lines to rootd (no task's)
-  probe.py mcp NAME ARGS...      one tools/call each through the real agentbox mcp (MCP 2026-07-28): its reply lines
+  probe.py mcp NAME ARGS...      one tools/call each through the real agentbox mcp (MCP 2026-07-28): its reply lines. In
+                                 ARGS @NAME:KEY is the last value of KEY in the reply that NAME got before
   probe.py mcp+log NAME ARGS...  the same, then each line of the task's own denials log, after "log "
   probe.py fetch PROJECT...      git's first request of a fetch of each project on the git socket: "<ms> <status> <body>",
                                  the body's newlines as \\n
   probe.py connect HOST:PORT...  a CONNECT for each on the egress socket: "<ms> <status line> <body>"
-  probe.py misses OUT N REMOTE ID PROJECT AGENT
-                                 C-G7's latency probes, N of each op, the three ops at once: repo.push{remote},
-                                 ask.status{id} and a git fetch, each naming B's live item (b, the REMOTE, ID or PROJECT
-                                 given) or a missing one (miss), chosen at random for each probe. Each op's probes start
-                                 1.1 s apart, as one task's ask.status calls start 1 s apart, from a random point of that
-                                 pace; to OUT, one line a probe: "<op> <b|miss> <ms> <code> <send time, us since epoch>"
+  probe.py misses OUT N REMOTE ID PROJECT AGENT FACT TASK
+                                 C-G7's latency probes, N of each op, the five ops at once: repo.push{remote},
+                                 ask.status{id}, a git fetch, memory.forget{factId} and bus.task.get{taskId}, each naming
+                                 B's live item (b, the REMOTE, ID, PROJECT, FACT or TASK given) or a missing one (miss),
+                                 chosen at random for each probe. Each op's probes start 1.1 s apart, as one task's
+                                 ask.status calls start 1 s apart, from a random point of that pace; to OUT, one line a
+                                 probe: "<op> <b|miss> <ms> <code> <send time, us since epoch>"
   probe.py appmisses OUT N APP SNAPSHOT
                                  the same for app.status{app}, app.restart{app} and workspace.restore{id}
 """
 import json
 import os
 import random
+import re
 import socket
 import subprocess
 import sys
@@ -112,31 +115,31 @@ def probes(out, n, sends):
         f.write("\n".join(lines) + "\n")
 
 
-def misses(out, n, remote, pid, project, agent):
+def one(op, arg, b, miss):
+    """The probe of op whose one argument names B's item b or the missing one."""
+    def probe(kind):
+        ms, rep = rpc(op, {arg: b if kind == "b" else miss})
+        return ms, code(rep)
+    return probe
+
+
+def misses(out, n, remote, pid, project, agent, fact, task):
     def push(kind):
         ms, rep = rpc("repo.push", {"remote": remote if kind == "b" else "nosuch-remote", "ref": "refs/heads/agent/%s/x" % agent, "oid": "a" * 40})
-        return ms, code(rep)
-
-    def status(kind):
-        ms, rep = rpc("ask.status", {"id": pid if kind == "b" else "pnd_01JF0000000000000000000000"})
         return ms, code(rep)
 
     def git(kind):
         ms, rep = fetch(project if kind == "b" else "nosuch-project")
         return ms, http_code(rep)
 
-    probes(out, n, {"repo.push": push, "ask.status": status, "fetch": git})
+    probes(out, n, {"repo.push": push, "ask.status": one("ask.status", "id", pid, "pnd_01JF0000000000000000000000"), "fetch": git,
+                    "memory.forget": one("memory.forget", "factId", fact, "fact_01JF0000000000000000000000"),
+                    "bus.task.get": one("bus.task.get", "taskId", task, "task_01JF0000000000000000000000")})
 
 
 def appmisses(out, n, app, snap):
-    def send(op, arg, b, miss):
-        def probe(kind):
-            ms, rep = rpc(op, {arg: b if kind == "b" else miss})
-            return ms, code(rep)
-        return probe
-
-    probes(out, n, {"app.status": send("app.status", "app", app, "nosuchapps"), "app.restart": send("app.restart", "app", app, "nosuchapps"),
-                    "workspace.restore": send("workspace.restore", "id", snap, "snap_01JF0000000000000000000000")})
+    probes(out, n, {"app.status": one("app.status", "app", app, "nosuchapps"), "app.restart": one("app.restart", "app", app, "nosuchapps"),
+                    "workspace.restore": one("workspace.restore", "id", snap, "snap_01JF0000000000000000000000")})
 
 
 def main(a):
@@ -150,11 +153,16 @@ def main(a):
     elif a[1] in ("mcp", "mcp+log"):
         p = subprocess.Popen([AGENTBOX, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
+        got = {}  # each op's last reply line
+        def last(m):
+            return re.findall('"%s":"([^"]*)"' % m[2], json.loads(got[m[1]])["result"]["content"][0]["text"])[-1]
         for i in range(2, len(a), 2):
-            req = {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"_meta": meta, "name": a[i], "arguments": json.loads(a[i + 1])}}
+            args = re.sub(r"@([a-z._]+):(\w+)", last, a[i + 1])
+            req = {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"_meta": meta, "name": a[i], "arguments": json.loads(args)}}
             p.stdin.write((json.dumps(req) + "\n").encode())
             p.stdin.flush()
-            print(p.stdout.readline().decode().strip(), flush=True)
+            got[a[i]] = p.stdout.readline().decode().strip()
+            print(got[a[i]], flush=True)
         p.stdin.close()
         p.wait()
         if a[1] == "mcp+log" and os.path.exists(LOG):
@@ -172,7 +180,7 @@ def main(a):
             print("%d %s %s" % (ms, rep.split(b"\r\n", 1)[0].decode("utf-8", "replace"), rep.split(b"\r\n\r\n", 1)[-1].decode("utf-8", "replace").strip()),
                   flush=True)
     elif a[1] == "misses":
-        misses(a[2], int(a[3]), a[4], a[5], a[6], a[7])
+        misses(a[2], int(a[3]), *a[4:10])
     elif a[1] == "appmisses":
         appmisses(a[2], int(a[3]), a[4], a[5])
     else:
