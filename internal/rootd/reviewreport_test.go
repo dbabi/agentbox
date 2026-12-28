@@ -341,20 +341,22 @@ func someTrees(rnd *rand.Rand, sums string) (trees [2]map[string]string) {
 		}
 		gomod, list := "module app\n\ngo 1.26\n", ""
 		for _, m := range []goproxytest.Module{two, modules[1+rnd.IntN(2)]} {
+			packages := []string{m.Path}
 			switch some("module "+m.Path, "no", "pin", "code", "code", "code", "code", "edited") {
 			case "no":
 				continue
 			case "code":
+				packages = nil
 				for _, name := range slices.Sorted(maps.Keys(m.Files)) { // in one order, so that each run has the same trees
-					if name != "go.mod" && (path.Dir(name) == "." || some("package "+name, "no", "yes") == "yes") {
-						files["vendor/"+m.Path+"/"+name] = m.Files[name]
+					if at := m.Path + "/" + name; name != "go.mod" && (path.Dir(name) == "." || some("package "+name, "no", "yes") == "yes") {
+						files["vendor/"+at], packages = m.Files[name], append(packages, path.Dir(at))
 					}
 				}
 			case "edited":
 				files["vendor/"+m.Path+"/x.go"] = pick("package x\n", "package x // edited\n")
 			}
 			gomod += "\nrequire " + m.Path + " " + m.Version + "\n"
-			list += "# " + m.Path + " " + m.Version + "\n## explicit; go 1.26\n" + m.Path + "\n"
+			list += "# " + m.Path + " " + m.Version + "\n## explicit; go 1.26\n" + strings.Join(slices.Compact(packages), "\n") + "\n"
 		}
 		files["go.mod"], files["go.sum"], files["vendor/modules.txt"] = gomod, sums, list
 		const site = "env/lib/python3/site-packages/"
