@@ -1459,6 +1459,7 @@ The Mac is the operator machine: it holds the recovery key, runs `agentbox expor
 
 - On amd64, on GitHub's runner, at `f839328`: 56 PASS, 0 FAIL, in 46 minutes with the install (`gates` run 52254483154).
 - On arm64, in the Mac's VM, at `8a8bd08`: 55 PASS, 0 FAIL for the stages `release import`, with the second install, in 16 minutes.
+- On amd64 again, at `6c7d9dc`, with three more checks on the notes of a tainted task (#963): 59 PASS, 0 FAIL, in 54 minutes (`gates` run 52283832739). These three haven't run on arm64 yet.
 - A fault planted in rootd failed it too. Without the step that computes the shared disk limit again, 13 checks fail. The first of them is that the box takes the file.
 
 ### What they do not prove
