@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -612,6 +613,32 @@ func TestInGit(t *testing.T) {
 	} {
 		if d, rest := r.InGit(p); [2]string{d, rest} != want {
 			t.Errorf("InGit(%s) = %q, %q; want %q", p, d, rest, want)
+		}
+	}
+}
+
+// #964: which .git file or link and which commondir file leads to which git dir, and that a git dir is one by its name or by what it is.
+func TestLeads(t *testing.T) {
+	ws := t.TempDir()
+	for f, b := range map[string]string{"main/.git/HEAD": "", "wt/.git": "gitdir: ../main/.git/worktrees/wt\n", "main/.git/worktrees/wt/HEAD": "",
+		"main/.git/worktrees/wt/commondir": "../..\n", "out/.git": "gitdir: /srv/x\n", "store/config": "", "bare/HEAD": "", "bare/objects/x": "", "bare/refs/x": "",
+		"stray/commondir": "../store\n"} {
+		os.MkdirAll(filepath.Join(ws, filepath.Dir(f)), 0o755)
+		if err := os.WriteFile(filepath.Join(ws, f), []byte(b), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.MkdirAll(filepath.Join(ws, "linked"), 0o755)
+	if err := os.Symlink("../store", filepath.Join(ws, "linked/.git")); err != nil {
+		t.Fatal(err)
+	}
+	r, err := FindRoots(ws, free)
+	if want := map[string]string{"wt/.git": "main/.git/worktrees/wt", "main/.git/worktrees/wt/commondir": "main/.git", "linked/.git": "store"}; err != nil || !maps.Equal(r.Leads, want) {
+		t.Errorf("leads %q, %v, want %q", r.Leads, err, want)
+	}
+	for p, want := range map[string]bool{"main/.git": true, "main/.git/worktrees/wt": true, "store": true, "bare": true, "any/.git": true, "stray": false, "main": false, ".": false} {
+		if r.IsGitDir(p) != want {
+			t.Errorf("IsGitDir(%s) is %v", p, !want)
 		}
 	}
 }

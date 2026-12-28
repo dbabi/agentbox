@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"agentbox/internal/ids"
+	"agentbox/internal/shown"
 )
 
 // sameRig is a refRig whose agent pushed the commit y of project app to a branch too, and left a clone of it in its workspace.
@@ -336,7 +337,7 @@ func TestAsRead(t *testing.T) {
 	r := &reading{owner: [2]uint32{2003, 2003}}
 	r.inCommit = map[string]sameFile{"a": {&sameTree{}, 0o644, ids.New(ids.Snap)}, "run": {&sameTree{}, 0o755, ids.New(ids.Snap)}}
 	of := func(mode fs.FileMode, change ...func(*meta)) *meta {
-		m := &meta{mode: mode, uid: 2003, gid: 2003}
+		m := &meta{Mode: mode, UID: 2003, GID: 2003}
 		for _, f := range change {
 			f(m)
 		}
@@ -354,9 +355,9 @@ func TestAsRead(t *testing.T) {
 		{"not executable", job{rel: "run"}, of(0o644), "sum"},
 		{"the group can write", job{rel: "a"}, of(0o664), "sum"},
 		{"setuid", job{rel: "run"}, of(0o755 | fs.ModeSetuid), "sum"},
-		{"another user's", job{rel: "a"}, of(0o644, func(m *meta) { m.uid = 0 }), "sum"},
-		{"another group's", job{rel: "a"}, of(0o644, func(m *meta) { m.gid = 0 }), "sum"},
-		{"an attribute", job{rel: "a"}, of(0o644, func(m *meta) { m.attrs = []attribute{{}} }), "sum"},
+		{"another user's", job{rel: "a"}, of(0o644, func(m *meta) { m.UID = 0 }), "sum"},
+		{"another group's", job{rel: "a"}, of(0o644, func(m *meta) { m.GID = 0 }), "sum"},
+		{"an attribute", job{rel: "a"}, of(0o644, func(m *meta) { m.Attrs = []shown.Attribute{{}} }), "sum"},
 		{"turned into another", job{rel: "a", turned: asBefore + 1}, of(0o644), "sum"},
 	} {
 		if r.asRead(&c.j, c.m, c.sum) != nil {

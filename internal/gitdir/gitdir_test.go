@@ -3,6 +3,7 @@ package gitdir
 import (
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -364,6 +365,117 @@ func TestCommit(t *testing.T) {
 		}
 		if r, _, _ := read(t, d); r.Commit() != want {
 			t.Errorf("%s: HEAD is at %q, want %q", c.name, r.Commit(), want)
+		}
+	}
+}
+
+// at is the git dir at dir in the tree root as a walk finds it.
+func at(t testing.TB, root, dir string) *Dir {
+	t.Helper()
+	d := &Dir{}
+	if err := wsfs.Walk(root, func(e wsfs.Entry) error {
+		if rest, in := strings.CutPrefix(e.Rel, dir+"/"); in {
+			return d.Take(e, rest)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// #964: HEAD of a git dir and of a linked worktree is what git says it is, or nothing that a page can go by.
+func TestHead(t *testing.T) {
+	d := repo(t)
+	git(t, d, "worktree", "add", "-q", "-b", "side", "wt", "old")
+	write(t, d, "wt/b.txt", "side\n")
+	git(t, filepath.Join(d, "wt"), "add", ".")
+	git(t, filepath.Join(d, "wt"), "commit", "-qm", "on the side")
+	const linked = ".git/worktrees/wt"
+	main, side, old := git(t, d, "rev-parse", "main"), git(t, d, "rev-parse", "side"), git(t, d, "rev-parse", "old")
+	if side == old || main == old {
+		t.Fatal("the branches are at one commit")
+	}
+	for _, c := range []struct {
+		name string
+		dir  string
+		do   func()
+		want string // "?" if it can't be read
+	}{
+		{"on a branch", ".git", func() {}, main},
+		{"a linked one on its branch", linked, func() {}, side},
+		{"on a packed branch", linked, func() { git(t, d, "pack-refs", "--all") }, side},
+		{"on no branch", linked, func() { write(t, d, linked+"/HEAD", old+"\n") }, old},
+		{"at a ref that each worktree has for itself", linked, func() {
+			write(t, d, linked+"/refs/worktree/x", old+"\n")
+			write(t, d, ".git/refs/worktree/x", main+"\n")
+			write(t, d, linked+"/HEAD", "ref: refs/worktree/x\n")
+		}, old},
+		{"on a branch without a commit", linked, func() { write(t, d, linked+"/HEAD", "ref: refs/heads/none\n") }, ""},
+		{"packed refs that can't be read, on a loose branch", ".git", func() {
+			write(t, d, ".git/refs/heads/main", main+"\n")
+			write(t, d, ".git/packed-refs", "junk\n")
+		}, main},
+		{"packed refs that can't be read, on another one", linked, func() {}, "?"},
+		{"on a branch that can't be read", ".git", func() { write(t, d, ".git/refs/heads/main", "junk\n") }, "?"},
+		{"junk", ".git", func() { write(t, d, ".git/HEAD", main[:20]+"\n") }, "?"},
+		{"on a circle of names", ".git", func() {
+			write(t, d, ".git/refs/heads/one", "ref: refs/heads/two\n")
+			write(t, d, ".git/refs/heads/two", "ref: refs/heads/one\n")
+			write(t, d, ".git/HEAD", "ref: refs/heads/one\n")
+		}, "?"},
+		{"gone", ".git", func() {
+			if err := os.Remove(filepath.Join(d, ".git/HEAD")); err != nil {
+				t.Fatal(err)
+			}
+		}, ""},
+		{"a reftable", ".git", func() {
+			write(t, d, ".git/HEAD", main+"\n")
+			write(t, d, ".git/reftable/tables.list", "\n")
+		}, "?"},
+	} {
+		c.do()
+		id, ok := at(t, d, c.dir).Head(at(t, d, ".git"))
+		if got := map[bool]string{true: id, false: "?"}[ok]; got != c.want || !ok && id != "" {
+			t.Errorf("%s: HEAD is at %q (%q), want %q", c.name, got, id, c.want)
+		}
+	}
+}
+
+// #964: the objects that the refs of a git dir name.
+func TestNames(t *testing.T) {
+	d := repo(t)
+	of := func(ref string) string { return git(t, d, "rev-parse", ref) }
+	before := at(t, d, ".git")
+	if got, want := before.Tips(), []string{of("main"), of("old"), of("origin/main"), of("v1")}; !slices.Equal(got, want) || of("v1") == of("v1^{}") {
+		t.Errorf("tips %q, want %q", got, want)
+	}
+	if got, want := Named(nil, before), map[string]string{"refs/heads/main": of("main"), "refs/heads/old": of("old"), "refs/remotes/origin/main": of("main"),
+		"refs/tags/v1": of("v1"), "refs/stash": of("stash")}; !maps.Equal(got, want) {
+		t.Errorf("all refs of a new git dir: %q, want %q", got, want)
+	}
+	if got := Named(before, at(t, d, ".git")); len(got) != 0 {
+		t.Errorf("the same refs: %q", got)
+	}
+	if got := Named(before, nil); len(got) != 0 {
+		t.Errorf("a git dir that is gone: %q", got)
+	}
+	was := of("old")
+	git(t, d, "branch", "-f", "old", "main")
+	git(t, d, "update-ref", "refs/x/file", was+":a.txt")
+	git(t, d, "branch", "-q", "-D", "-r", "origin/main")
+	git(t, d, "pack-refs", "--all")
+	if got, want := Named(before, at(t, d, ".git")), map[string]string{"refs/heads/old": of("main"), "refs/x/file": of(was + ":a.txt")}; !maps.Equal(got, want) {
+		t.Errorf("moved and new refs: %q, want %q", got, want)
+	}
+	if before.SHA256() {
+		t.Error("a repo with SHA-1 counts as one with SHA-256")
+	}
+	long := strings.Repeat("ab", 32)
+	for name, text := range map[string]string{"refs/heads/x": long + "\n", "packed-refs": long + " refs/heads/x\n", "logs/refs/stash": long + " " + long + " a <b> 1 +0000\tx\n"} {
+		e := &Dir{}
+		if e.put(name, text, ""); !e.SHA256() {
+			t.Errorf("%s with an id of 64 digits: not a repo with SHA-256", name)
 		}
 	}
 }

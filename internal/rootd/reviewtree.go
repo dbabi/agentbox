@@ -15,10 +15,9 @@ import (
 	"unicode/utf8"
 
 	"agentbox/internal/controlpaths"
-	"agentbox/internal/escape"
 	"agentbox/internal/gitdir"
-	"agentbox/internal/linediff"
 	"agentbox/internal/rootd/attach"
+	"agentbox/internal/shown"
 	"agentbox/internal/treediff"
 	"agentbox/internal/wsfs"
 )
@@ -31,9 +30,8 @@ var (
 )
 
 const (
-	maxAttrs = 1 << 20 // bytes of one path's extended attributes, all of which show
-	dirNamed = 20      // files of one directory that the first part names one by one
-	lineCost = 64      // what a line counts beside its bytes
+	dirNamed = 20 // files of one directory that the first part names one by one
+	lineCost = 64 // what a line counts beside its bytes
 )
 
 // job is a file to read once the walk is over: a new one, or one that was touched. A reinstall touches hundreds of thousands
@@ -104,7 +102,7 @@ func (r *reading) see(t int) func(wsfs.Entry) error {
 		if e.Rel == "." {
 			r.owner = [2]uint32{e.UID, e.GID} // S's comes last
 		}
-		if _, root := slices.BinarySearch(roots.GitDirs, e.Rel); e.IsDir() && (root || e.Name == ".git") {
+		if e.IsDir() && roots.IsGitDir(e.Rel) {
 			dirs[e.Rel] = &gitdir.Dir{}
 			if err := e.Keep(len(e.Rel) + controlpaths.EntryCost); err != nil {
 				return err
@@ -198,7 +196,7 @@ func (r *reading) differ(a, b *treediff.Node) error {
 	var err error
 	switch {
 	case a == nil && b.Rel == ".": // the root of the empty tree is as agentbox makes a workspace (accounts.EnsureStore)
-		old = &meta{mode: fs.ModeDir | 0o700, uid: b.E.UID, gid: b.E.GID}
+		old = &meta{Mode: fs.ModeDir | 0o700, UID: b.E.UID, GID: b.E.GID}
 	case a != nil && !(a.E.Mode.IsRegular() && b.E.Mode.IsRegular()):
 		if old, err = readMeta(a.E); err != nil {
 			return err
@@ -227,16 +225,13 @@ func (r *reading) differ(a, b *treediff.Node) error {
 	switch {
 	case old == nil:
 		c.verb = "add"
-	case !moved && turned != asBefore && new.target != "": // the link itself is as it was
-		c.verb, c.more = "", linkTo(new.target)
-	case !moved && (a == nil || new.target != ""):
+	case !moved && turned != asBefore && new.Target != "": // the link itself is as it was
+		c.verb, c.more = "", linkTo(new.Target)
+	case !moved && (a == nil || new.Target != ""):
 		return nil // a root as agentbox made it, or a link that was made again, to the same target
 	}
 	return r.show(c)
 }
-
-// linkTo is the line below that of a link, whose target didn't change.
-func linkTo(target string) string { return "    to: " + shownPath(target) + "\n" }
 
 // later is a file to read once the walk is over.
 func (r *reading) later(n *treediff.Node, j job) error {
@@ -376,11 +371,11 @@ func (r *reading) read(j *job) error {
 			return err
 		}
 		st := fi.Sys().(*syscall.Stat_t)
-		metas[t], blobs[t] = &meta{mode: fi.Mode(), uid: st.Uid, gid: st.Gid}, &blob{f.Size, f}
+		metas[t], blobs[t] = &meta{Mode: fi.Mode(), UID: st.Uid, GID: st.Gid}, &blob{f.Size, f}
 		if j.class == control { // a write to any other name of the file changes this one
-			metas[t].links = f.Links
+			metas[t].Links = f.Links
 		}
-		if err := f.Attrs(r.roots[t], j.rel, metas[t].attr); err != nil {
+		if err := f.Attrs(r.roots[t], j.rel, metas[t].Attr); err != nil {
 			return err
 		}
 	}
@@ -413,26 +408,26 @@ func (r *reading) read(j *job) error {
 		if r.part(dir).new(rest, j.objects); j.class == gitOwn || !got.hidden && got.text == "" {
 			return nil // it only lost lines
 		}
-		got.words = "log" // a task named the dirs that it is in, so its path can't start the line
+		got.Words = "log" // a task named the dirs that it is in, so its path can't start the line
 		return r.show(c)
 	}
 	c.verb, c.more = "change", more
 	switch {
 	case metas[0] == nil:
 		c.verb = "add"
-	case got.same && !moved && j.turned == asBefore && (metas[1].links < 2 || !r.differs[j.rel]):
+	case got.same && !moved && j.turned == asBefore && (metas[1].Links < 2 || !r.differs[j.rel]):
 		return nil // one with more names shows once it was touched: another file can have one of them now
 	case got.same:
 		if words = comma(words, "same bytes"); !moved && j.turned != asBefore {
 			c.verb = ""
 		}
-		got.size[0] = -1 // the two sides are one
-	case j.class == control && got.sum[1] == "" && !moved && !r.differs[j.rel]: // the walk had it as the same, and that is all that is known
+		got.Size[0] = -1 // the two sides are one
+	case j.class == control && got.Sum[1] == "" && !moved && !r.differs[j.rel]: // the walk had it as the same, and that is all that is known
 		c.verb, words = "", comma(words, notCompared)
-		got.size[0] = -1
+		got.Size[0] = -1
 	}
-	got.words = comma(words, j.turned.String())
-	if c.same = r.asRead(j, metas[1], got.sum[1]); c.same != nil {
+	got.Words = comma(words, j.turned.String())
+	if c.same = r.asRead(j, metas[1], got.Sum[1]); c.same != nil {
 		c.text, c.hidden = "", false
 	}
 	return r.show(c)
@@ -460,13 +455,13 @@ type compared struct {
 // compare reads the two sides of the file at rel, nil for one that isn't there. Text of at most reviewFile a side shows; of anything
 // else there are the sizes and sums, and past reviewContent the sizes alone.
 func (r *reading) compare(rel string, old, new *blob, show showing) (*compared, error) {
-	got := &compared{sides: &sides{size: [2]int64{-1, -1}}}
+	got := &compared{sides: &sides{Size: [2]int64{-1, -1}}}
 	both := [2]*blob{old, new}
 	read, short := [2]bool{show == aDiff || show == newLines, show != nothing}, true // whose text it takes
 	total, big := int64(0), false
 	for t, b := range both {
 		if b != nil {
-			got.size[t], total, big = b.size, total+b.size, big || b.size > reviewFile
+			got.Size[t], total, big = b.size, total+b.size, big || b.size > reviewFile
 			short = short && !(read[t] && b.size > reviewFile)
 		}
 	}
@@ -490,15 +485,17 @@ func (r *reading) compare(rel string, old, new *blob, show showing) (*compared, 
 		if _, err := io.CopyBuffer(to, stopping{b, func() error { return r.l.Err(r.roots[t], rel) }}, r.buf); err != nil {
 			return nil, err
 		}
-		got.sum[t], text[t] = string(h.Sum(nil)), all.String()
+		got.Sum[t], text[t] = string(h.Sum(nil)), all.String()
 	}
-	got.same = old != nil && new != nil && got.sum[0] == got.sum[1]
+	got.same = old != nil && new != nil && got.Sum[0] == got.Sum[1]
 	switch {
 	case got.same && show != allOfIt, show == nothing:
 	case !short || show != newLines && !(utf8.ValidString(text[0]) && utf8.ValidString(text[1])):
 		got.hidden = true
+	case show == newLines:
+		got.text = shown.Added(text[0], text[1])
 	default:
-		got.text = indented(linediff.Diff(text[0], text[1]), show == newLines)
+		got.text = shown.Diff(text[0], text[1])
 	}
 	return got, nil
 }
@@ -525,23 +522,6 @@ func (s stopping) Read(b []byte) (int, error) {
 	return s.Reader.Read(b)
 }
 
-// indented is a diff as a page shows it, or the lines that it adds alone.
-func indented(diff string, added bool) string {
-	var b strings.Builder
-	for line := range strings.Lines(diff) {
-		mark, line := line[:1], strings.TrimSuffix(line[1:], "\n")
-		if added && mark != "+" {
-			continue
-		}
-		if b.WriteString("    "); !added {
-			b.WriteString(mark)
-		}
-		b.WriteString(escape.Text(line))
-		b.WriteByte('\n')
-	}
-	return b.String()
-}
-
 // show takes a change into the page. The text of a file may have to go again, or make a larger one of its group go.
 func (r *reading) show(c *pathChange) error {
 	if c.of != nil {
@@ -559,11 +539,11 @@ func (r *reading) show(c *pathChange) error {
 // hide makes a file one whose content doesn't show: its line has the sizes and the sums.
 func (c *pathChange) hide() {
 	if c.class == gitLog {
-		if c.verb = "change"; c.file.size[0] < 0 {
+		if c.verb = "change"; c.file.Size[0] < 0 {
 			c.verb = "add"
 		}
 	}
-	c.words, c.text, c.hidden, c.file = comma(c.file.words, c.file.String(), notShown), "", true, nil
+	c.words, c.text, c.hidden, c.file = c.file.Line(c.verb, true), "", true, nil
 }
 
 // cost is what lines count.
@@ -631,9 +611,7 @@ func (h *heaviest) take(c *pathChange, charge func(c *pathChange, n int)) {
 	case c.hidden:
 		c.hide()
 	default:
-		if c.words = c.file.words; c.verb == "add" {
-			c.words = comma(c.words, many(c.file.size[1], "byte"))
-		}
+		c.words = c.file.Line(c.verb, false)
 		for heap.Push(h, c); h.left < 0; {
 			x := heap.Pop(h).(*pathChange)
 			n := x.cost()

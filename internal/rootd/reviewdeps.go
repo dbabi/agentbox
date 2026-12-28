@@ -248,8 +248,8 @@ func (r *reading) tally(c *pathChange) {
 		return
 	}
 	if g.files++; c.file != nil {
-		size := c.file.size[1]
-		if g.bytes = size + min(g.bytes, math.MaxInt64-size); c.file.sum[1] == "" { // holes can add up to more than that
+		size := c.file.Size[1]
+		if g.bytes = size + min(g.bytes, math.MaxInt64-size); c.file.Sum[1] == "" { // holes can add up to more than that
 			g.unread++
 		}
 	}
