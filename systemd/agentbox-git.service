@@ -23,8 +23,9 @@ RestartSec=1
 # repos and their files are the service's alone; git.sock is set 0660 after its bind, in the setgid dir, so it is
 # agentbox-git:ag-<agent> (§2.1)
 UMask=0077
-# a core would hold the secret.set plaintext, and apport keeps a packaged binary's core (git's, systemd-creds') in
-# /var/crash whatever LimitCORE= says (#108): a core of this unit gets ELF headers and register notes, no memory pages
+# a core would hold the secret.set plaintext, and a crash handler keeps one whatever LimitCORE= says: Ubuntu's apport,
+# which gen-1 masks, or another that someone installs (#108): a core of this unit gets ELF headers and register notes, no
+# memory pages
 CoredumpFilter=elf-headers
 # the bounds of every agent's git work together (#316): each POST runs git http-backend, with its own threads, and an
 # upload-pack body is read to its first 16 MiB; each task socket takes 16 connections at most

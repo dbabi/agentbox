@@ -980,18 +980,19 @@ check "#108: the credentials dir is a read-only noswap tmpfs, root:root 0550, an
   [ "$(stat -c "%U:%G %a" $CRED/github-token)" = "root:root 440" ]'
 check "#108: agentbox-git dumps no memory pages: its coredump_filter is 0x10, ELF headers only (CoredumpFilter=elf-headers)" '
   systemctl start agentbox-git.service && [ "$(cat /proc/$(systemctl show -P MainPID agentbox-git.service)/coredump_filter)" = 00000010 ]'
-# the control: as agentbox-git, apport keeps a crashed packaged binary's memory in /var/crash; with the unit's filter, it
-# keeps none (apport chmods a report 0640 once it is whole; -G unloads the crashed unit, so no failed unit stays; without
+# the control: the core of a crash as agentbox-git, with a core limit that keeps it, holds the process's memory; with the
+# unit's filter it holds none. The box has no crash handler (#995), so the kernel writes the core to the file that
+# core_pattern names, here one in a dir of its own (-G unloads the crashed unit, so no failed unit stays; without
 # --expand-environment=no, systemd would make the $$ a $ and the shell would exit 2 instead of crashing)
-check "#108: apport keeps a crashed packaged binary's memory in /var/crash, and CoredumpFilter=elf-headers keeps it out" '
-  grep -q apport /proc/sys/kernel/core_pattern && c=/var/crash/_usr_bin_dash.$(id -u agentbox-git).crash || exit 1
-  for f in default elf-headers; do
-    rm -rf $c /tmp/gg-core
-    systemd-run -q --wait -G --expand-environment=no -p User=agentbox-git -p CoredumpFilter=$f -E GG_MARK=gg108core$f /bin/sh -c "kill -SEGV \$\$"
-    i=0; until [ "$(stat -c %a $c 2>/dev/null)" = 640 ]; do i=$((i+1)); [ $i -lt 100 ] || exit 1; sleep 0.2; done; apport-unpack $c /tmp/gg-core || exit 1
-    if grep -aq gg108core$f /tmp/gg-core/CoreDump; then [ $f = default ] || exit 1; else [ $f = elf-headers ] || exit 1; fi
+check "#108: the core of a crash as agentbox-git keeps its memory, and CoredumpFilter=elf-headers keeps it out" '
+  p=$(cat /proc/sys/kernel/core_pattern); [ "$p" = core ] || { echo "core_pattern is $p"; exit 1; }
+  D=$(mktemp -d) && chown agentbox-git $D && sysctl -qw kernel.core_pattern=$D/%p || exit 1
+  r=0; for f in default elf-headers; do
+    systemd-run -q --wait -G --expand-environment=no -p User=agentbox-git -p LimitCORE=infinity -p CoredumpFilter=$f -E GG_MARK=gg108core$f /bin/sh -c "kill -SEGV \$\$"
+    ls -l $D; c=$(echo $D/*); [ -s "$c" ] || { r=1; break; }
+    if grep -aq gg108core$f $c; then [ $f = default ] || r=1; else [ $f = elf-headers ] || r=1; fi; rm -f $c
   done
-  rm -rf $c /tmp/gg-core'
+  sysctl -qw "kernel.core_pattern=$p" && rmdir $D && [ $r = 0 ]'
 
 # --- the rest of the box ---
 check "the stub's token is in no audit record and no journal line" '! grep -rqs "$TOKEN" $A && ! journalctl -b --no-pager | grep -q "$TOKEN"'
