@@ -12,6 +12,8 @@ ss() { runuser -u agentbox -- python3 -c 'import sqlite3,sys; r=sqlite3.connect(
 bused() { ss "select state||' '||coalesce(reason,'-') from tasks where id=?" "$1"; }
 # busrow ID: every column of its row
 busrow() { runuser -u agentbox -- python3 -c 'import sqlite3,sys; print(sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True,timeout=10).execute("select * from tasks where id=?",sys.argv[2:]).fetchone())' $SDB "$1"; }
+# stored TEXT...: how many rows of state.db, of all its tables, hold one of these texts
+stored() { runuser -u agentbox -- python3 -c 'import sqlite3,sys; print(sum(any(t in l for t in sys.argv[2:]) for l in sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True,timeout=10).iterdump()))' $SDB "$@"; }
 
 # --- the bus on a task's gate socket ---
 # js FILE KEY...: the value under these keys, one after another, of the reply in FILE, "" with none
@@ -59,6 +61,8 @@ walk(json.loads(open(sys.argv[1]).read() or "{}"))' "$1"
 # in $G/get.out. mail AGENT TASK [MORE]: as reads, for the inbox, in $G/mail.out
 reads() { rpc "$1" "$2" bus.task.get "{\"taskId\":\"$3\"${4:+,$4}}" > $G/get.out; texts $G/get.out; }
 mail() { rpc "$1" "$2" bus.inbox.read "{${3:-}}" > $G/mail.out; texts $G/mail.out; }
+# plain FILE: FILE has the plain key, with its value, of each metadata in the answer of stage provenance
+plain() { for w in '"plain":"three"' '"plain":"four"' '"plain":"five"' '"plain":{"in":"six"}'; do grep -qF "$w" "$1" || return 1; done; }
 # tells AGENT TASK TO TEXT: TASK's message to agent TO: its id, and the reply in $G/tell.out. cancels AGENT TASK ID: TASK's
 # cancel of ID: the state, or the denial's code and what, and the reply in $G/cancel.out
 tells() { rpc "$1" "$2" bus.message.send "{\"to\":\"$3\",\"parts\":$(parts "$4")}" > $G/tell.out; js $G/tell.out result result messageId; }
@@ -97,9 +101,10 @@ spent() {
 }
 
 # --- the canary, and the phone ---
-# tainted SUBJECT: it is tainted. A check gives it 5 s after the refusal of a canary: the gate waits at most 2 s for rootd to take
-# its report, and sends one that rootd didn't take again after 10 s
+# tainted SUBJECT: it is tainted. struck T0 SUBJECT: it is less than 10 s after T0, the uptime right before the refusal of a canary.
+# The gate waits at most 2 s for rootd to take its report, and only after 10 s sends one again that rootd didn't take
 tainted() { [ "$(taint "$1")" = 1 ]; }
+struck() { until tainted "$2" || [ $(($(up) - $1)) -ge 10000 ]; do sleep 0.2; done; [ $(($(up) - $1)) -lt 10000 ]; }
 # canary TASK: the credential planted in TASK, which is live. b64 TEXT; changed TEXT: TEXT with another letter in its middle
 canary() { sq 'select canary from task_canaries where task=?' "$1"; }
 b64() { printf %s "$1" | base64 -w 0; }
@@ -108,6 +113,8 @@ changed() { python3 -c 'import sys; t = sys.argv[1]; n = len(t) // 2; print(t[:n
 phoned() {
   [ "$(python3 -c 'import sqlite3, sys; print(sqlite3.connect("file:/var/lib/ntfy/cache.db?mode=ro", uri=True).execute("select count(*) from messages where instr(message, ?) and instr(title, ?)", sys.argv[1:]).fetchone()[0])' "$1" "$2")" = "$3" ]
 }
+# told TASK TITLE N: as phoned, and rootd has no other alert that names TASK on its way: one leaves its outbox once ntfy has it
+told() { [ "$(outbox "$1")" = 0 ] && phoned "$@"; }
 
 # says FILE: the denial of the reply in FILE: its code, its what and its rule
 says() { echo "$(code "$1") $(what "$1") $(den "$1" rule)"; }
@@ -182,18 +189,19 @@ has() { [ -s "$WS/$1/$2" ]; }
 note() { cat "$WS/$1/$2"; }
 # inlog TEXT: how many lines of the audit log hold TEXT
 inlog() { cat $AU/seg-*.jsonl | grep -cF -- "$1" || :; }
-# up: the box's uptime in ms. unit AGENT TASK: the cgroup of TASK's unit. boxed AGENT TASK: TASK's container is there. gone AGENT
-# TASK: it isn't (podman says that with 1, and 125 is an error), and neither is anything else of TASK: a process in its unit, one that
-# names it, or a socket of the four services
+# up: the box's uptime in ms. unit AGENT TASK: the cgroup of TASK's unit. exists AGENT TASK: what podman says of TASK's container: 0 if
+# it is there, 1 if it isn't, 125 for an error. It is printed, because runuser's own failure is a 1 too. boxed AGENT TASK: it is there.
+# gone AGENT TASK: it isn't, and neither is anything else of TASK: a process in its unit, one that names it, or a socket of the four
+# services
 up() { read -r u _ < /proc/uptime; echo $((${u%.*}${u#*.} * 10)); }
 unit() { u=$(id -u "ag-$1") && echo "/sys/fs/cgroup/user.slice/user-$u.slice/user@$u.service/app.slice/agentbox-task-$2.service"; }
-boxed() {
+exists() {
   runuser -u "ag-$1" -- env HOME="$AG/$1/account" XDG_RUNTIME_DIR="/run/user/$(id -u "ag-$1")" XDG_CONFIG_HOME="$M/control/xdg/$1/config" XDG_DATA_HOME="$M/control/xdg/$1/data" \
-    CONTAINERS_STORAGE_CONF="$M/control/xdg/$1/config/containers/storage.conf" podman container exists "task-$2"
+    CONTAINERS_STORAGE_CONF="$M/control/xdg/$1/config/containers/storage.conf" sh -c 'podman container exists "$1"; echo $?' sh "task-$2"
 }
+boxed() { [ "$(exists "$1" "$2")" = 0 ]; }
 gone() {
-  ev=$(unit "$1" "$2")/cgroup.events
-  boxed "$1" "$2"; [ $? = 1 ] && { [ ! -e "$ev" ] || grep -qx 'populated 0' "$ev"; } && ! pgrep -af "$2" && ! ls -d /run/agentbox-*/t/"$2" 2>/dev/null
+  ev=$(unit "$1" "$2")/cgroup.events && [ "$(exists "$1" "$2")" = 1 ] && { [ ! -e "$ev" ] || grep -qx 'populated 0' "$ev"; } && ! pgrep -af "$2" && ! ls -d /run/agentbox-*/t/"$2" 2>/dev/null
 }
 # slow: the container of each task writes the file held in its workspace, and waits for the file go there before it runs agentbox
 # taskrun, which fetches the prompt. fast: no longer; a task that has waited must have ended
