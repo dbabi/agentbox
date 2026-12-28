@@ -225,7 +225,7 @@ func TestRenderModes(t *testing.T) {
 					`minisign -Vm "$D/ab.tgz" -P "$AGENTBOX_MINISIGN_PUBKEY" || {`, `tar -xzf "$D/ab.tgz"`, `"$D/x/install.sh" --from-firstboot`,
 					"systemctl start agentbox-firewall.service agentbox-health.timer\n", "usermod -a -G agentbox-admin boxadmin\n",
 					"systemctl start agentbox-reconcile.service", "os mark-last-good", "systemctl start agentbox-rootd.service\n",
-					"systemctl start agentbox-auditd.service agentboxd.service agentbox-keys.service ntfy.service sockets.target timers.target\n",
+					"systemctl start agentbox-modprobe.service agentbox-auditd.service agentboxd.service agentbox-keys.service ntfy.service sockets.target timers.target\n",
 					"systemctl start --no-block agentbox-llm@decide.service\n",
 					"touch /var/lib/agentbox/.firstboot-done", "'AGENTBOX_RELEASE_SHA256=" + testSHA + "'"} {
 					i := strings.Index(s, step)
@@ -803,7 +803,7 @@ func TestFirstbootFirewallFirst(t *testing.T) {
 	start := []string{"install.sh --from-firstboot", "systemctl start agentbox-firewall.service agentbox-health.timer",
 		"usermod -a -G agentbox-admin boxadmin", "systemctl start agentbox-reconcile.service", "agentbox os mark-last-good",
 		"systemctl start agentbox-rootd.service",
-		"systemctl start agentbox-auditd.service agentboxd.service agentbox-keys.service ntfy.service sockets.target timers.target",
+		"systemctl start agentbox-modprobe.service agentbox-auditd.service agentboxd.service agentbox-keys.service ntfy.service sockets.target timers.target",
 		"systemctl start --no-block agentbox-llm@decide.service"}
 	for _, tc := range []struct {
 		fail    string

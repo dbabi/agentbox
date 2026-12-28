@@ -1,6 +1,6 @@
 #!/bin/sh
-# Weeks 5-6 task gate (PLAN.md row 5-6; ARCHITECTURE.md §4.2, §10, Appendix C; issues #13, #14, #103, #104, #106, #155 and
-# #950) on the local QEMU VM, UEFI, none mode, through the real rootd, agentboxd and auditd and rootless podman.
+# Weeks 5-6 task gate (PLAN.md row 5-6; ARCHITECTURE.md §4.2, §10, Appendix C; issues #13, #14, #103, #104, #106, #155,
+# #950 and #995) on the local QEMU VM, UEFI, none mode, through the real rootd, agentboxd and auditd and rootless podman.
 #   hack/tasks-gate.sh [install|checks ...]   default: both, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so podman, the units, the seccomp
 #          profile and the PAM line arrive the real way.
@@ -44,6 +44,13 @@
 #          - a task opens only AF_UNIX, AF_INET, AF_INET6 and NETLINK_ROUTE sockets, on the low 32 bits of the family,
 #            and AF_UNIX socketpairs; it can't make namespaces with clone, unshare or setns, and clone3 gets ENOSYS
 #            (#155);
+#          - of AF_INET and AF_INET6 a task opens only TCP, MPTCP, UDP and ICMP sockets, and it has no keyctl and no
+#            TCP_AO_ADD_KEY. The kernel looks for no module for what a task asks for, and it does for such calls by root
+#            outside a container. Two loops in a task, one that asks for an unknown protocol and one of a program that
+#            crashes, leave a busy unit of system.slice about half of the CPU. The first of them outside a container,
+#            which has no profile, leaves it more: each modprobe runs in agentbox-modprobe.service. A crash starts no
+#            program: apport.service is masked, and core_pattern is a file. The box still loads a module on demand, also
+#            with that unit stopped (#995);
 #          - the agent's podman reads only its root-owned storage.conf, also with storage.conf.d drop-ins planted (#124);
 #          - after its user manager restarts under a running rootd, the next 3 tasks start and stop cleanly with the
 #            pause process in the user manager (#149);
@@ -519,8 +526,8 @@ check "  ... the workspace is btrfs, and from the host (no task profile) GET_FEA
 # sys.py: raw syscalls with full 64-bit args, each printing "<label> <ret> <errno>"; a child from clone exits at once
 cat > /tmp/tg-sys.py <<'PY'
 import ctypes, os
-nr = {"aarch64": dict(socket=198, socketpair=199, clone=220, unshare=97, setns=268, clone3=435),
-      "x86_64": dict(socket=41, socketpair=53, clone=56, unshare=272, setns=308, clone3=435)}[os.uname().machine]
+nr = {"aarch64": dict(socket=198, socketpair=199, clone=220, unshare=97, setns=268, clone3=435, keyctl=219, setsockopt=208),
+      "x86_64": dict(socket=41, socketpair=53, clone=56, unshare=272, setns=308, clone3=435, keyctl=250, setsockopt=54)}[os.uname().machine]
 libc = ctypes.CDLL(None, use_errno=True)
 sv = (ctypes.c_int * 2)()
 def call(label, name, *a):
@@ -536,11 +543,23 @@ call("pair-unix", "socketpair", 1, 1, 0, sv); call("pair-inet", "socketpair", 2,
 call("clone-fork", "clone", 17, 0, 0, 0, 0); call("clone-newuser", "clone", 0x10000000 | 17, 0, 0, 0, 0)
 call("unshare-fs", "unshare", 0x200); call("unshare-newns", "unshare", 0x20000); call("unshare-newtime", "unshare", 0x80)
 call("setns", "setns", 0, 0); call("clone3", "clone3", 0, 0)
+# #995: protocol 200, SCTP, a raw and a SOCK_SEQPACKET socket, keyctl; MPTCP and ICMP; line discipline 29, which Linux lacks
+call("proto200", "socket", 2, 1, 200); call("proto200-6", "socket", 10, 0x80001, 0x1000000c8); call("sctp", "socket", 2, 1, 132)
+call("raw", "socket", 2, 3, 1); call("seqpacket", "socket", 2, 5, 0); call("keyctl", "keyctl", 0, 0xfffffffffffffffd, 0)
+call("mptcp", "socket", 2, 1, 262); call("icmp", "socket", 2, 2, 1)
+import fcntl, socket, struct
+s = socket.socket() # TCP_NODELAY, and TCP_AO_ADD_KEY with no key, which is EINVAL (22) where the kernel sees it
+call("nodelay", "setsockopt", s.fileno(), 6, 1, (ctypes.c_int * 1)(1), 4); call("ao", "setsockopt", s.fileno(), 6, 38, 0, 0)
+try:
+    fcntl.ioctl(os.openpty()[1], 0x5423, struct.pack("i", 29)); print("setd 0 0")
+except OSError as e:
+    print("setd -1", e.errno)
 PY
 { echo "cat > /tmp/sys.py <<'PY'"; cat /tmp/tg-sys.py; echo PY; echo 'python3 /tmp/sys.py > /workspace/t14.sys 2>&1'
   echo 'unshare -Ur true > /workspace/t14.unshare 2>&1; echo $? >> /workspace/t14.unshare'
   echo 'agentbox gate call --socket /run/agentbox/gate/gate.sock "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"file.delete\",\"params\":{}}" > /workspace/t14.gate 2>&1'
   echo '{ git init -q /tmp/r && git -C /tmp/r status --short && echo ok; } > /workspace/t14.go 2>&1'; } > /tmp/tg-p
+TR=/sys/kernel/tracing; echo > $TR/trace; echo 1 > $TR/events/module/module_request/enable # each module the kernel looks for (#995)
 check "a task can open AF_UNIX, AF_INET, AF_INET6 and NETLINK_ROUTE sockets and an AF_UNIX socketpair, fork, and unshare CLONE_FS" 'T14=$(new 2m < /tmp/tg-p) &&
   echo $T14 > /tmp/tg-t14 && wait_end $T14 60 && cat $W/t14.sys $W/t14.unshare &&
   for l in unix inet inet6 route pair-unix clone-fork unshare-fs; do grep -qx "$l 0 0" $W/t14.sys || exit 1; done'
@@ -550,6 +569,54 @@ check "  ... clone with CLONE_NEWUSER, unshare with CLONE_NEWNS or CLONE_NEWTIME
   for l in clone-newuser unshare-newns unshare-newtime setns; do grep -qx "$l -1 1" $W/t14.sys || exit 1; done && grep -qx "clone3 -1 38" $W/t14.sys'
 check "  ... unshare -Ur true fails" '[ "$(tail -1 $W/t14.unshare)" != 0 ] && grep -qi "operation not permitted" $W/t14.unshare'
 check "  ... the gate socket still answers, and git still runs (the toolchains: m4-taskenv)" 'cat $W/t14.go; grep -q UNKNOWN_OP $W/t14.gate && [ "$(tail -1 $W/t14.go)" = ok ]'
+
+# --- #995: the kernel starts modprobe and a crash handler as root, in no slice ---
+cp $TR/trace /tmp/tg-mr
+check "#995: an INET socket of an unknown protocol, of SCTP, a raw and a SOCK_SEQPACKET one, and keyctl get ENOSYS (38), and TCP_AO_ADD_KEY ENOPROTOOPT (92); MPTCP and ICMP sockets don't, and TCP_NODELAY works" '
+  for l in proto200 proto200-6 sctp raw seqpacket keyctl; do grep -qx "$l -1 38" $W/t14.sys || exit 1; done
+  for l in mptcp icmp; do grep -q "^$l " $W/t14.sys && ! grep -qx "$l -1 38" $W/t14.sys || exit 1; done
+  grep -qx "ao -1 92" $W/t14.sys && grep -qx "nodelay 0 0" $W/t14.sys'
+check "  ... a task can't have an unknown line discipline looked for (EPERM), and the kernel looked for no module while the task ran" '
+  grep -qx "setd -1 1" $W/t14.sys && { ! grep module_request: /tmp/tg-mr; }'
+check "  ... for the same calls by root outside a container it did: for the protocol and the line discipline; TCP_AO_ADD_KEY gets EINVAL (22) there" '
+  echo > $TR/trace; python3 /tmp/tg-sys.py > /tmp/tg-sys.out; grep module_request: $TR/trace > /tmp/tg-mr; cat /tmp/tg-sys.out; grep -qx "ao -1 22" /tmp/tg-sys.out || exit 1
+  cat /tmp/tg-mr; for m in net-pf-2-proto-200 net-pf-10-proto-200 tty-ldisc-29; do grep -q "module_request: $m" /tmp/tg-mr || exit 1; done'
+echo 0 > $TR/events/module/module_request/enable
+check "  ... a crash starts no program: apport.service is masked, and core_pattern names a file" '
+  [ "$(systemctl is-enabled apport.service)" = masked ] && cat /proc/sys/kernel/core_pattern && [ "$(cat /proc/sys/kernel/core_pattern)" = core ]'
+# 48 processes that ask for protocol 200; FILE says that they run
+cat > /tmp/tg-loop.py <<'PY'
+import ctypes, os, sys
+nr, libc = {"aarch64": 198, "x86_64": 41}[os.uname().machine], ctypes.CDLL(None)
+open(sys.argv[1], "w").close()
+for i in range(47):
+    if os.fork() == 0: break
+while True: libc.syscall(nr, 2, 1, 200)
+PY
+# used CGROUP: its CPU time in us. share NAME: beside what runs, a unit of system.slice keeps every CPU busy for 8 s; its
+# part of the CPU time goes to /tmp/tg-NAME, in percent
+used() { sed -n 's/^usage_usec //p' /sys/fs/cgroup/$1/cpu.stat; }
+share() {
+  rm -f /tmp/tg-$1; systemd-run -q --collect --unit=tg-busy sh -c 'for i in $(seq $(nproc)); do while :; do :; done & done; wait' && sleep 1 &&
+    c0=$(used system.slice/tg-busy.service) t0=$(up) && sleep 8 && c1=$(used system.slice/tg-busy.service) t1=$(up); _r=$?
+  systemctl stop tg-busy.service; [ $_r = 0 ] && echo $(( (c1 - c0) / 10 / (t1 - t0) / $(nproc) )) | tee /tmp/tg-$1; }
+# hog NAME < script: that share while a task of gt's runs the script, which makes /workspace/hog.up
+hog() { rm -f $W/hog.up /tmp/tg-$1; T=$(new 5m) && wait_file $W/hog.up 60 && share $1; _r=$?; $B task stop --task $T && wait_end $T 30 && return $_r; }
+{ echo "cat > /tmp/loop.py <<'PY'"; cat /tmp/tg-loop.py; echo PY; echo 'exec python3 /tmp/loop.py /workspace/hog.up'; } > /tmp/tg-p1
+echo 'touch /workspace/hog.up; for i in $(seq 16); do while :; do sh -c "kill -SEGV \$\$"; done 2>/dev/null & done; wait' > /tmp/tg-p2
+hog sock < /tmp/tg-p1 >> /tmp/tg-check.log 2>&1; hog crash < /tmp/tg-p2 >> /tmp/tg-check.log 2>&1
+check "  ... beside a task that asks for that protocol in a loop, or one that crashes in a loop, a busy unit of system.slice keeps 40% of the CPU or more ($(cat /tmp/tg-sock)% and $(cat /tmp/tg-crash)%)" '
+  [ "$(cat /tmp/tg-sock)" -ge 40 ] && [ "$(cat /tmp/tg-crash)" -ge 40 ]'
+rm -f /tmp/tg-up /tmp/tg-storm; m0=$(used agentbox-modprobe.service)
+systemd-run -q --collect --unit=tg-storm --slice=user-$U.slice --uid=ag-gt python3 /tmp/tg-loop.py /tmp/tg-up
+wait_file /tmp/tg-up 30 && share storm >> /tmp/tg-check.log 2>&1; systemctl stop tg-storm.service; m1=$(used agentbox-modprobe.service)
+check "  ... beside the first loop as the agent's user outside a container, which does start modprobe, it keeps 60% or more ($(cat /tmp/tg-storm)%), since modprobe runs in agentbox-modprobe.service" '
+  echo "modprobe: $m0 to $m1 us" && [ "$(cat /tmp/tg-storm)" -ge 60 ] && [ $((m1 - m0)) -gt 100000 ]'
+check "  ... the box still loads a module on demand, with that unit running and with it stopped" '
+  for a in start stop; do systemctl $a agentbox-modprobe.service && modprobe -r nlmon && [ ! -e /sys/module/nlmon ] &&
+    ip link add tgnl type nlmon && ip link del tgnl && [ -e /sys/module/nlmon ] || exit 1; done; modprobe -r nlmon
+  [ "$(cat /proc/sys/kernel/modprobe)" = /sbin/modprobe ] && systemctl start agentbox-modprobe.service &&
+  [ "$(cat /proc/sys/kernel/modprobe)" = /var/lib/agentbox/current/kernel/modprobe ]'
 
 # --- #106: the isolation probe, one broken layer at a time ---
 # A wrapper bound over /usr/bin/podman changes only a task's `podman run` while /run/tg-break exists: its line is

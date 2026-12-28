@@ -72,7 +72,8 @@ func eval(t *testing.T, p Profile, name string, args ...uint64) string {
 }
 
 // #155: only AF_UNIX, AF_INET, AF_INET6 and NETLINK_ROUTE sockets, on the low 32 bits; socketpair AF_UNIX only; no
-// namespaces from clone, unshare or setns; clone3 ENOSYS.
+// namespaces from clone, unshare or setns; clone3 ENOSYS. #995: of AF_INET and AF_INET6 only TCP, MPTCP, UDP and ICMP; no
+// keyctl; every socket option but TCP_AO_ADD_KEY.
 func TestTaskSocketsAndNamespaces(t *testing.T) {
 	p := task(t)
 	if p.DefaultAction != "SCMP_ACT_ERRNO" || p.DefaultErrnoRet == nil || *p.DefaultErrnoRet != enosys {
@@ -95,11 +96,29 @@ func TestTaskSocketsAndNamespaces(t *testing.T) {
 		want string
 	}{
 		{"socket", []uint64{1, 1, 0}, "allow"},                      // AF_UNIX: the broker sockets
+		{"socket", []uint64{1, 5, 1}, "allow"},                      // SOCK_SEQPACKET, PF_UNIX by its number
 		{"socket", []uint64{2, 1, 0}, "allow"},                      // AF_INET: the loopback forwarders
 		{"socket", []uint64{10, 2, 0}, "allow"},                     // AF_INET6
 		{"socket", []uint64{2 | 0xffffffff00000000, 1, 0}, "allow"}, // the kernel sees AF_INET
-		{"socket", []uint64{16, 3, 0}, "allow"},                     // NETLINK_ROUTE
-		{"socket", []uint64{16, 3, 9}, "default"},                   // NETLINK_AUDIT
+		{"socket", []uint64{2, 0x80801, hi | 6}, "allow"},           // SOCK_NONBLOCK, SOCK_CLOEXEC
+		{"socket", []uint64{10, hi | 0x80001, 262}, "allow"},        // MPTCP, as Go listens
+		{"socket", []uint64{2, 0x80002, 17}, "allow"},               // UDP
+		{"socket", []uint64{2, 2, 1}, "allow"},                      // ping
+		{"socket", []uint64{10, 2, 58}, "allow"},
+		{"socket", []uint64{2, 1, 200}, "default"}, // no such protocol
+		{"socket", []uint64{2, 1, hi | 200}, "default"},
+		{"socket", []uint64{2, 1, 132}, "default"}, // SCTP
+		{"socket", []uint64{2, 5, 0}, "default"},   // SOCK_SEQPACKET
+		{"socket", []uint64{2, 0, 0}, "default"},   // no type
+		{"socket", []uint64{2, 3, 1}, "default"},   // raw
+		{"socket", []uint64{2, 10, 0}, "default"},  // SOCK_PACKET: the kernel makes AF_PACKET of it
+		{"socket", []uint64{2, 2, 58}, "default"},  // each family has its own ICMP
+		{"socket", []uint64{10, 2, 1}, "default"},
+		{"socket", []uint64{2, 2, 6}, "default"},
+		{"socket", []uint64{2, 1, 17}, "default"},
+		{"keyctl", []uint64{0, 0}, "default"},
+		{"socket", []uint64{16, 3, 0}, "allow"},   // NETLINK_ROUTE
+		{"socket", []uint64{16, 3, 9}, "default"}, // NETLINK_AUDIT
 		{"socket", []uint64{16, 3, hi | 9}, "default"},
 		{"socket", []uint64{16, 3, 15}, "default"},     // NETLINK_KOBJECT_UEVENT
 		{"socket", []uint64{38, 5, 0}, "default"},      // AF_ALG
@@ -129,9 +148,21 @@ func TestTaskSocketsAndNamespaces(t *testing.T) {
 		{"socketcall", []uint64{1, 0}, "default"}, // #181: its args are in memory, out of seccomp's reach
 		{"ipc", []uint64{23, 0}, "default"},
 		{"copy_file_range", []uint64{3, 0, 4, 0, 1 << 30, 0}, "ENOSYS"}, // #205: a reflink across qgroups
+		{"setsockopt", []uint64{3, hi | 6, hi | 38}, "ENOPROTOOPT"},     // the kernel sees TCP and TCP_AO_ADD_KEY
 	} {
 		if got := eval(t, p, c.name, c.args...); got != c.want {
 			t.Errorf("%s(%#x): %s, want %s", c.name, c.args, got, c.want)
+		}
+	}
+	for level := uint64(0); level < 1<<9; level++ {
+		for option := uint64(0); option < 1<<8; option++ {
+			want := "allow"
+			if level == 6 && option == 38 {
+				want = "ENOPROTOOPT"
+			}
+			if got := eval(t, p, "setsockopt", 3, level, option); got != want {
+				t.Fatalf("setsockopt(3, %d, %d): %s, want %s", level, option, got, want)
+			}
 		}
 	}
 	// each single flag bit: EPERM for a CLONE_NEW* bit, allowed otherwise
@@ -205,9 +236,9 @@ func TestTaskIoctl(t *testing.T) {
 	// every other syscall rule stays as upstream ships it
 	var src Profile
 	json.Unmarshal(common, &src)
-	// the ioctl rules, 4 socket, 1 socketpair, 2 clone/unshare allows, 7 + 8 EPERMs, clone3 and copy_file_range, for
-	// upstream's 7 socket rules
-	if len(p.Syscalls) != len(src.Syscalls)+9+4+1+2+15+1+1-7 || p.DefaultAction != src.DefaultAction {
+	// the ioctl rules, 9 + 8 + 1 setsockopt, 14 socket, 1 socketpair, 2 clone/unshare allows, 7 + 8 EPERMs, clone3 and
+	// copy_file_range, for upstream's 7 socket rules
+	if len(p.Syscalls) != len(src.Syscalls)+9+18+14+1+2+15+1+1-7 || p.DefaultAction != src.DefaultAction {
 		t.Fatalf("%d rules from %d, default %s", len(p.Syscalls), len(src.Syscalls), p.DefaultAction)
 	}
 }
