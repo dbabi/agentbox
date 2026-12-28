@@ -814,7 +814,7 @@ func TestFenceRefusesFrozenWork(t *testing.T) {
 	}
 }
 
-// logBuf takes the log's lines in a test; String reads them while other goroutines still log.
+// logBuf takes the log's lines in a test; String reads them while other goroutines still log, an earlier test's too.
 type logBuf struct {
 	mu sync.Mutex
 	b  strings.Builder
@@ -830,6 +830,12 @@ func (l *logBuf) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.b.String()
+}
+
+func (l *logBuf) Reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.b.Reset()
 }
 
 // #512: while the quota fence is up, the admin ops it lets run log no DENY: task.list, task.stop and pending.list

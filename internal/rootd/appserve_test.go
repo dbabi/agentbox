@@ -530,7 +530,7 @@ func (x *serveRig) order() []string {
 func TestDeployServe(t *testing.T) {
 	x := newServeRig(t, "tag:agentbox")
 	const web = "app-4" // after the rig's a, claude and other
-	var logs bytes.Buffer
+	var logs logBuf
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	x.s.cfg.SealCrash = func(point string) {

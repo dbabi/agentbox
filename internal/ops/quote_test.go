@@ -36,7 +36,8 @@ func TestSubmitCost(t *testing.T) {
 		{"memory.write", `{"scope":"project/app","title":"t","body":"b"}`, string(rpc(Deny(MemoryQuarantined, "", Slots{Op: "memory.write", By: "gate"}))), "quarantine", "shared_scope"},
 		{"repo.push", push, string(rpc(Deny(NotFoundOrNotOwned, "", Slots{Op: "repo.push", By: "floor"}))), "deny", "NOT_FOUND_OR_NOT_OWNED"},
 		{"repo.push", push, string(rpc(Deny(DeniedPolicy, "", Slots{Op: "repo.push", By: "cedar", Rule: "cedar.custom"}))), "deny", "DENIED_POLICY"},
-		{"memory.write", `{"scope":"agent/claude","title":"t","body":"b"}`, string(rpc(Deny(UnknownOp, "", Slots{By: "gate"}))), "deny", "UNKNOWN_OP"},
+		{"bus.lease.release", `{"resource":"repo:app:main","epoch":1}`, string(rpc(Deny(UnknownOp, "", Slots{By: "gate"}))), "deny", "UNKNOWN_OP"},
+		{"memory.write", `{"scope":"agent/claude","title":"t","body":"b"}`, string(rpc(Deny(UnknownOp, "", Slots{By: "gate"}))), "deny", "BROKER_UNAVAILABLE"}, // the gate runs it
 		// what the task's own check refuses: another op's denial, a message that isn't the code, not a reply at all
 		{"repo.create", `{"name":"app"}`, string(rpc(Deny(NotFoundOrNotOwned, "", Slots{Op: "repo.push", By: "floor"}))), "deny", "BROKER_UNAVAILABLE"},
 		{"repo.create", `{"name":"app"}`, strings.Replace(string(rpc(Deny(Busy, "", Slots{Op: "repo.create", By: "floor"}))), `"message":"BUSY"`, `"message":"X"`, 1), "deny", "BROKER_UNAVAILABLE"},

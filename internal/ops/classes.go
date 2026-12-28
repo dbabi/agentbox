@@ -32,6 +32,10 @@ func Lookup(name string) (Op, bool) {
 // AgentCallable is false for ops no agent may submit on a gate socket: admin ops and Human-only ops (§5.6 UNKNOWN_OP).
 func (o Op) AgentCallable() bool { return o.Class != Admin && !o.Human }
 
+// Unbuilt reports whether o is an op of agentboxd's that nothing runs yet, which the gate answers with UNKNOWN_OP: a lease
+// (#972). The gate has a handler for each other op of agentboxd's (its TestOwnTables).
+func (o Op) Unbuilt() bool { return o.Hidden && !o.Rootd }
+
 // ArgError is a schema failure: Field is the JSON pointer, Expect one of the denial's INVALID_ARGS expect values
 // (§5.6). Neither holds a request value.
 type ArgError struct{ Field, Expect string }

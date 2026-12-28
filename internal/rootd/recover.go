@@ -682,7 +682,7 @@ func (s *server) repass(p pendingP, moved map[string]int64, set *policy.Set) (pI
 	c, err := ops.NewCtx(false, tainted, false, true, hop, 0, p.Agent)
 	var rs []policy.Resource
 	if err == nil {
-		rs, err = policy.ResourcesFor(p.Name, p.args, p.Agent, nil) // no agent has skills yet (milestone 8)
+		rs, err = policy.ResourcesFor(p.Name, p.args, p.Agent, nil) // no agent has skills yet (#971)
 	}
 	if err != nil {
 		return pInputs{}, "", denied(fmt.Sprintf("the input of rootd's Cedar pass: %v", err))

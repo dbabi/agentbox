@@ -887,7 +887,7 @@ func TestReviewLife(t *testing.T) {
 		}
 		return was(e)
 	}
-	var logs bytes.Buffer
+	var logs logBuf
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	ended("a file that is gone", r.refused(t, "claude"), `{"error":"openat2 (a name holding a github-pat): no such file or directory","ok":false}`)
