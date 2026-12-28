@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"agentbox/internal/git"
+	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
@@ -77,7 +78,7 @@ func (s *server) agentOp(r request) reply {
 			return rep
 		}
 	}
-	id := newDenyID()
+	id := ids.New(ids.Op)
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": r.Op, "origin": "admin", "args": ops.Classify(o.Args, args)}); err != nil {
 		return reply{"ok": false, "error": "audit: the INTENT was not ACKed, nothing changed: " + err.Error()}
 	}
