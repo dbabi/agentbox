@@ -114,11 +114,12 @@ func busMessage(c *ownCall) (any, *ops.Denial) {
 		return nil, c.noStore("", err)
 	}
 	mail := bus.Mail{ID: id, Task: link.ID, Sender: me, Recipient: to, A2A: a2a, Tainted: c.view.tainted, Created: now.UnixMilli()}
+	sent := map[string]any{"messageId": id}
 	out, d := effect(c, args.(map[string]any), func(opID string, _ bool) (map[string]any, *ops.Denial, error) {
 		var d *ops.Denial
 		err := s.write(func(tx *sql.Tx) error {
 			if d = s.countWrite(tx, t, link.Chain, int64(len(a2a))); d == nil {
-				if err := errors.Join(bus.Post(tx, mail), bus.OpDone(tx, opID)); err != nil {
+				if err := errors.Join(bus.Post(tx, mail), bus.OpDone(tx, opID, outputs(c.o, sent))); err != nil {
 					return err
 				}
 			}
@@ -141,7 +142,7 @@ func busMessage(c *ownCall) (any, *ops.Denial) {
 		if err != nil {
 			return nil, d, ignore(err, errRefused)
 		}
-		return map[string]any{"messageId": id}, nil, nil
+		return sent, nil, nil
 	})
 	if d != nil {
 		return nil, d

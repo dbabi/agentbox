@@ -1584,6 +1584,7 @@ Almost everything that a tainted task asks for needs your signature. A note for 
 - Every effect follows one order: INTENT, acknowledgement, effect, RESULT, acknowledgement.
   auditd acknowledges a record only after it is on disk.
   A disk that is busy with other data holds the record up, so the box limits how much data can wait for it ([A slow disk](#a-slow-disk)).
+- If auditd writes an INTENT but can't confirm it, the effect doesn't run. The next record names that INTENT, so its missing RESULT is explained. `agentbox audit verify` reports it.
 - If auditd is down, no effect runs and no tainted data is delivered.
   The exceptions only remove capability: `task.stop`, and the stop of a session that outlived a rootd restart, which rootd's start and `agentbox attach rescan` run.
 - Each field has an audit class.

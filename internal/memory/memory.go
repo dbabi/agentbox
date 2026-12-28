@@ -20,7 +20,7 @@ import (
 
 // schema is memory.db's tables: the facts, and the purges that have begun (Purge). Times are Unix ms, and a higher n is
 // newer. n counts the facts of every agent, so it never leaves this package. The first two indexes keep the time of a read
-// or a write from showing how many facts others have. facts_op is for Holds: a start may ask for thousands of ops. Without
+// or a write from showing how many facts others have. facts_op is for OfOp: a start may ask for thousands of ops. Without
 // its condition, one damaged meta would stop every clean-up. With it, the entry of such a fact stays, which misleads nobody:
 // no op is asked about after a clean-up. There is no index of the text: each search builds its own (search.go).
 const schema = `
@@ -73,7 +73,7 @@ type Fact struct {
 func (f Fact) Bound() bool { return f.BoundTo != "" }
 
 // Meta says where a fact comes from. OpID is that of its last write or forget, so that agentboxd can tell after a crash
-// whether an operation took place (Holds).
+// whether an operation took place (OfOp).
 type Meta struct {
 	Task  string   `json:"task"`
 	Trace string   `json:"trace"`
@@ -280,15 +280,22 @@ func (s *Store) Forget(f Fact, r Reader, op string) (bool, error) {
 // ofOp finds the facts whose last operation is :op. SQLite takes facts_op only for a query with that index's own condition.
 const ofOp = `json_valid(meta) AND json_extract(meta, '$.opId') = :op`
 
-// Holds reports whether op is the last operation that wrote or forgot some fact.
-func (s *Store) Holds(op string) (held bool, err error) {
+// OfOp is the fact that op was the last to write or to forget, or nil. It has its ID, its State and its workspace alone.
+func (s *Store) OfOp(op string) (*Fact, error) {
 	db, done, err := s.use()
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer done()
-	err = db.Read().QueryRow(`SELECT EXISTS(SELECT 1 FROM facts WHERE `+ofOp+`)`, sql.Named("op", op)).Scan(&held)
-	return held, err
+	var f Fact
+	err = db.Read().QueryRow(`SELECT id, state, coalesce(ws_subject, '') FROM facts WHERE `+ofOp, sql.Named("op", op)).Scan(&f.ID, &f.State, &f.BoundTo)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &f, nil
 }
 
 // Workspaces are those that a fact is bound to, or with active those that an active fact is. With an id only that fact counts.

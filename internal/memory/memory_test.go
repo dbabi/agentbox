@@ -194,7 +194,7 @@ func TestOpenLater(t *testing.T) {
 			"Find":       func() error { _, err := s.Find("fact_1", own, Reader{Now: clock(t0)}); return err },
 			"Read":       func() error { _, err := s.Read(context.Background(), own, Reader{Now: clock(t0)}, ""); return err },
 			"Forget":     func() error { _, err := s.Forget(Fact{}, Reader{Now: clock(t0)}, "op_1"); return err },
-			"Holds":      func() error { _, err := s.Holds("op_1"); return err },
+			"OfOp":       func() error { _, err := s.OfOp("op_1"); return err },
 			"Sweep":      func() error { return s.Sweep(t0, nil) },
 			"End":        func() error { return s.End(ws, 1, t0) },
 			"Workspaces": func() error { _, err := s.Workspaces(true, ""); return err },
@@ -412,19 +412,19 @@ func TestReadStates(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if ok, err := s.Forget(*found, r, "op_2"); !ok || err != nil {
+			if ok, err := s.Forget(*found, r, "op_2 "+f.ID); !ok || err != nil {
 				t.Fatalf("forget: %v, %v", ok, err)
 			}
 			got("a forgotten one", t0, 0)
 			if ok, err := s.Forget(*found, r, "op_3"); ok || err != nil {
 				t.Errorf("a second forget: %v, %v", ok, err)
 			}
-			if a, err := s.Holds("op_2"); !a || err != nil {
-				t.Errorf("the fact doesn't hold its forget: %v", err)
+			if of, err := s.OfOp("op_2 " + f.ID); err != nil || of == nil || of.ID != f.ID || of.State != Forgotten || of.BoundTo != f.BoundTo {
+				t.Errorf("op_2 forgot %s, and is that of %+v: %v", f.ID, of, err)
 			}
 			for _, op := range []string{f.Meta.OpID, "op_3"} {
-				if held, err := s.Holds(op); held || err != nil {
-					t.Errorf("a fact holds %s: %v", op, err)
+				if of, err := s.OfOp(op); of != nil || err != nil {
+					t.Errorf("%s is that of %+v: %v", op, of, err)
 				}
 			}
 		}

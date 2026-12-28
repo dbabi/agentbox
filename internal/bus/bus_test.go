@@ -414,7 +414,8 @@ func TestSweepGuard(t *testing.T) {
 }
 
 // #292: what the gate keeps until auditd and rootd have it. An operation is not done until its write says so, and saying
-// it twice changes nothing. A cancel's INTENT (#957) is there until auditd has it. A task has one report for each operation.
+// it twice changes nothing. Until then its row can say why it isn't, and from then on it has the outputs (#1048). A cancel's INTENT
+// (#957) is there until auditd has it. A task has one report for each operation.
 func TestOwnRows(t *testing.T) {
 	d := open(t)
 	write := func(f func(*sql.Tx) error) {
@@ -423,7 +424,7 @@ func TestOwnRows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cancel := OwnOp{ID: "op_2", Name: "bus.task.cancel", Task: "T1", Done: true, Intent: json.RawMessage(`{"type":"INTENT"}`)}
+	cancel := OwnOp{ID: "op_2", Name: "bus.task.cancel", Task: "T1", Done: true, More: json.RawMessage(`{"more":1}`), Intent: json.RawMessage(`{"type":"INTENT"}`)}
 	for _, o := range []OwnOp{{ID: "op_1", Name: "memory.write", Task: "T1"}, cancel} {
 		write(func(tx *sql.Tx) error { return PutOp(tx, o) })
 		if got, err := GetOp(d.Read(), o.ID); err != nil || !reflect.DeepEqual(got, o) {
@@ -434,14 +435,23 @@ func TestOwnRows(t *testing.T) {
 	if ids, err := OpIDs(d.Read()); err != nil || !slices.Equal(ids, []string{"op_2", "op_1"}) {
 		t.Errorf("%v, %v, want the oldest first", ids, err)
 	}
-	for range 2 {
-		write(func(tx *sql.Tx) error { return OpDone(tx, "op_1") })
-	}
-	write(func(tx *sql.Tx) error { return IntentSent(tx, "op_2") })
-	for _, id := range []string{"op_1", "op_2"} {
-		if got, err := GetOp(d.Read(), id); err != nil || !got.Done || got.Intent != nil {
-			t.Errorf("%s: %+v, %v", id, got, err)
+	row := func(id string, done bool, more string) {
+		t.Helper()
+		if got, err := GetOp(d.Read(), id); err != nil || got.Done != done || string(got.More) != more || got.Intent != nil {
+			t.Errorf("%s: %+v, %v, want done %v with %s", id, got, err, done, more)
 		}
+	}
+	write(func(tx *sql.Tx) error { return OpFailed(tx, "op_1", json.RawMessage(`{"errorCode":"X"}`)) })
+	row("op_1", false, `{"errorCode":"X"}`)
+	write(func(tx *sql.Tx) error { return OpDone(tx, "op_1", json.RawMessage(`{"outputs":{}}`)) })
+	row("op_1", true, `{"outputs":{}}`)
+	write(func(tx *sql.Tx) error {
+		return errors.Join(OpDone(tx, "op_1", nil), OpFailed(tx, "op_1", json.RawMessage(`{"errorCode":"X"}`)))
+	})
+	row("op_1", true, `{"outputs":{}}`)
+	write(func(tx *sql.Tx) error { return IntentSent(tx, "op_2") })
+	row("op_2", true, `{"more":1}`)
+	for _, id := range []string{"op_1", "op_2"} {
 		write(func(tx *sql.Tx) error { return DropOp(tx, id) })
 		if _, err := GetOp(d.Read(), id); !errors.Is(err, sql.ErrNoRows) {
 			t.Errorf("%s: %v, want no row", id, err)

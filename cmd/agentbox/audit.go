@@ -242,6 +242,9 @@ func verifyReport(rep []audit.SegReport, err error) error {
 		if r.ClockSteps > 0 {
 			fmt.Printf(", %d clock_step", r.ClockSteps)
 		}
+		for _, seq := range r.Unconfirmed {
+			fmt.Printf(", INTENT %d never confirmed", seq)
+		}
 		if r.Undeclared > 0 && i == len(rep)-1 {
 			fmt.Printf(", %d trailing bytes not yet marked torn (auditd marks them at its next start)", r.Undeclared)
 		}

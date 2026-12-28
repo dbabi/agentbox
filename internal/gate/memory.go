@@ -37,7 +37,7 @@ var fileMax int64 = bus.TextMax
 // UseMemory has s keep facts in m, which is memory.db. A file that can't be opened stops only the ops on memory, each of
 // which tries again.
 func (s *Server) UseMemory(m *memory.Store) {
-	s.memory, s.FactHolds = m, m.Holds
+	s.memory, s.FactOf = m, m.OfOp
 	// a fact says whether the last op on it wrote, so none goes before that op's row in state.db says the same
 	whenSettled := func(remove func() error) error {
 		ctx, cancel := context.WithTimeout(context.Background(), factWait)
@@ -319,7 +319,7 @@ func writeFact(c *ownCall) (any, *ops.Denial) {
 			d := ops.Deny(ops.CapReached, full.What, ops.Slots{Op: c.o.Name, By: "gate", Limit: &full.Limit})
 			return nil, &d, nil
 		}
-		out := map[string]any{"id": fact.ID, "state": fact.State, "bound": fact.Bound()}
+		out := stored(fact)
 		if fact.State == memory.Active {
 			return out, nil, nil
 		}
@@ -327,6 +327,11 @@ func writeFact(c *ownCall) (any, *ops.Denial) {
 		return out, &d, nil
 	})
 	return out, den
+}
+
+// stored is what memory.write says of the fact that it stored.
+func stored(f memory.Fact) map[string]any {
+	return map[string]any{"id": f.ID, "state": f.State, "bound": f.Bound()}
 }
 
 // nameBinding has the INTENT of a call that runs, on a fact that is bound to a workspace, name this workspace and its epoch alone.
