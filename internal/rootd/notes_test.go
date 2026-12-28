@@ -2,7 +2,6 @@ package rootd
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
@@ -44,7 +43,7 @@ func noteLine(f memory.Fact) string {
 
 // journal is what f logs.
 func journal(f func()) string {
-	var b bytes.Buffer
+	var b logBuf
 	was := log.Writer()
 	log.SetOutput(&b)
 	defer log.SetOutput(was)
