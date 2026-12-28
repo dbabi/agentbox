@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -634,6 +635,19 @@ func TestEndWaitsForNoOne(t *testing.T) {
 	}
 	exec(t, s, `DROP TRIGGER no`)
 	eventually(t, "the row ends after all", func() bool { r := row(t, s, "T2"); return r.State == bus.Failed && r.Reason == "timeout" })
+}
+
+// A task's end isn't tried again once state.db is closed: agentboxd is ending, and its next start ends the row.
+func TestSettleAfterClose(t *testing.T) {
+	s, _ := newServer(t, nil)
+	var out journal
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	s.state.Close()
+	s.settle("T1", func(*sql.Tx) error { return nil })
+	if got := out.String(); got != "" {
+		t.Errorf("after Close: %s", got)
+	}
 }
 
 // While state.db takes no result, the post is refused as a gate that isn't there, and rootd gets no task.stop. The next
