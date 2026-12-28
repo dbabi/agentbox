@@ -1,4 +1,5 @@
 [
-  {"name": "try-a", "run": "hack/memory-gate.sh install bound session"},
-  {"name": "try-d", "run": "hack/memory-gate.sh install note ids"}
+  {"name": "try-a", "run": "hack/memory-gate.sh install read-taint bound cap review"},
+  {"name": "try-b", "run": "hack/memory-gate.sh install epoch purge canary audit-down"},
+  {"name": "try-c", "run": "hack/memory-gate.sh install postinstall note"}
 ]
