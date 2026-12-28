@@ -296,7 +296,7 @@ pnd_01KD... waits for an approver's signature: on the laptop, run agentbox appro
 
 A line that starts at the left edge is the box's own. What a task wrote comes at the end of such a line, or on a line indented by four spaces. So a file can't pass for a message of the box. A row that starts with `  | ` goes on from the row above it. A hidden character, such as a terminal control, shows as its number, for example `\u{200B}`. The text `\u{` itself shows as `\u{005C}u{`. A `!` before a path means that it has one of these. In the text of a file, a tab shows as `→`.
 
-If you read a review of this workspace less than 24 hours ago and its clear didn't run, the page starts with what changed since then. The whole review follows it. The box knows you by your login on it, so people who share a login count as one. To get the whole review with nothing left out, run the command with `sudo`.
+If you read a review of this workspace less than 24 hours ago and its clear didn't run, the page starts with what changed since then. The whole review follows it, or only the lists of tainted branches and of notes if no file changed. The box knows you by your login on it, so people who share a login count as one. To get the whole review with nothing left out, run the command with `sudo`.
 
 The other parts come in this order. One with nothing in it is left out, but the lists of packages and of notes are always there. First come the parts to read closely:
 
@@ -452,7 +452,7 @@ to hide one:  agentbox memory review --id FACT --reject
 - `--text` prints each note with its text, as above. Type `q` and press Enter to go to the next note. `--agent claude` shows only the notes of that agent.
 - `forgotten` means that no task can read the note any more: a task has hidden it, or you have rejected it.
 - To keep a note for good, put it into the [standing instructions](Architecture.md#standing-instructions). A released note stays tainted, so clean tasks skip it.
-- After an [import](Encryption-and-Recovery.md#import-it-on-the-new-box) the first line also says how many notes came with it. They aren't in this list. `agentbox memory review --all --agent claude` has them.
+- After an [import](Encryption-and-Recovery.md#import-it-on-the-new-box) the first line also says how many notes of untainted tasks came with it. They aren't in this list. `agentbox memory review --all --agent claude` has them.
 - If the box can't say for an agent, its line says `unknown`, and the command ends with exit status 1.
 
 ### Release a fact

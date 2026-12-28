@@ -213,7 +213,7 @@ agentbox: new facts of claude
 New facts from its tainted tasks: 2. By body hash and size: 4f3a9c01 312 bytes, 9c1b22d0 40 bytes. Nothing to approve. On the box: agentbox memory review --bound --agent claude --text
 ```
 
-- **You don't have to do anything.** The command at its end [shows the notes](Approvals.md#look-at-the-notes-of-a-tainted-workspace), on the box only.
+- **You don't have to do anything.** The command at its end [shows the notes](Approvals.md#look-at-the-notes-of-a-tainted-workspace), on the box only. If you have cleared the workspace since, use `agentbox memory review --all --agent claude`.
 - **It counts each new note once,** also one that a task has hidden again, or that a clear has ended. It names the newest 20.
 - **No word of a note is in it,** so a task can't put its own message on your phone. A name such as `4f3a9c01` is the start of the text's SHA-256.
 - **`ntfy.sh` sees when it goes out,** but not what it is about ([above](#what-ntfysh-can-see)). The box sends this message also before you run `agentbox phone setup`, as it does with most alerts.
