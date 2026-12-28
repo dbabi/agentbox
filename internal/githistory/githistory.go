@@ -48,29 +48,18 @@ type run struct {
 	// what history starts anew
 	news     map[oid]*commit
 	notShown int64
-	sums     int64 // bytes of blobs too large to show that may still be read, for their sums
-	compared int64 // and of files that may still be compared with staged ones
+	sums     int64 // what is left of maxSums
+	compared int64 // and of maxCompared
 }
 
 // Report compares the git dirs of the tree at snapshot with those of the one at base, an empty directory if there is none. cleared are
 // commits that a human signed for with a branch: what they reach is only counted. What makes a git dir unread is for the log, on said.
 func Report(base, snapshot string, cleared []string, said io.Writer) (*depreport.History, error) {
-	own, err := os.MkdirTemp("", "githistory")
+	r, end, err := newRun(said)
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(own)
-	for _, dir := range []string{"refs", "objects/pack"} {
-		err = cmp.Or(err, os.MkdirAll(filepath.Join(own, dir), 0o700))
-	}
-	for name, text := range map[string]string{"HEAD": "ref: refs/heads/none\n", "config": ourConfig} {
-		err = cmp.Or(err, os.WriteFile(filepath.Join(own, name), []byte(text), 0o600))
-	}
-	if err != nil {
-		return nil, err
-	}
-	r := &run{own: own, said: said, open: map[*store]*reader{}}
-	defer r.close()
+	defer end()
 	was, err := repos(base)
 	if err != nil {
 		return nil, err
@@ -122,6 +111,29 @@ func Report(base, snapshot string, cleared []string, said io.Writer) (*depreport
 			p.fail(depreport.GitFailed, "")
 		}
 	}
+}
+
+// newRun makes our own git dir. end removes it.
+func newRun(said io.Writer) (r *run, end func(), err error) {
+	own, err := os.MkdirTemp("", "githistory")
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, dir := range []string{"refs", "objects/pack"} {
+		err = cmp.Or(err, os.MkdirAll(filepath.Join(own, dir), 0o700))
+	}
+	for name, text := range map[string]string{"HEAD": "ref: refs/heads/none\n", "config": ourConfig} {
+		err = cmp.Or(err, os.WriteFile(filepath.Join(own, name), []byte(text), 0o600))
+	}
+	r = &run{own: own, said: said, open: map[*store]*reader{}}
+	end = func() {
+		r.close()
+		os.RemoveAll(own)
+	}
+	if err != nil {
+		end()
+	}
+	return r, end, err
 }
 
 // failure is the error of a git that stopped while it read objects.
@@ -205,13 +217,13 @@ func (o oid) String() string { return hex.EncodeToString(o[:]) }
 
 func (o oid) compare(b oid) int { return slices.Compare(o[:], b[:]) }
 
-// parse is the id that s has as git writes one.
+// parse is the id that s has.
 func parse(s string) (o oid, ok bool) {
-	if len(s) != 2*len(o) || strings.Trim(s, "0123456789abcdef") != "" {
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != len(o) {
 		return o, false
 	}
-	hex.Decode(o[:], []byte(s))
-	return o, true
+	return oid(b), true
 }
 
 // has reports whether the sorted list l has o.

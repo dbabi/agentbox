@@ -38,8 +38,8 @@ type repo struct {
 	common *repo // the one with its branches and its objects: another one for a linked worktree, whose commondir file says so
 	own    store // what is in its own objects/
 	leads  bool  // it has a commondir
-	index  map[string]wsfs.Entry
-	staged *dir // once its index is checked
+	index  bool  // it has one
+	staged *dir  // once its index is checked
 
 	unread, at string // why nobody reads it, as in depreport.GitDir
 }
@@ -51,9 +51,6 @@ func (p *repo) fail(why, at string) {
 		p.unread, p.at = why, at
 	}
 }
-
-// isShared is the name of the file that has most of a split index.
-var isShared = regexp.MustCompile(`^sharedindex\.[0-9a-f]{40}$`)
 
 // repos finds the git dirs of the tree at root, and checks each object that has a file of its own.
 func repos(root string) (*tree, error) {
@@ -81,7 +78,7 @@ func repos(root string) (*tree, error) {
 		if !e.IsDir() || !roots.IsGitDir(e.Rel) {
 			return nil
 		}
-		p := &repo{dir: e.Rel, number: len(t.repos), index: map[string]wsfs.Entry{}}
+		p := &repo{dir: e.Rel, number: len(t.repos)}
 		p.common, p.own = p, store{name: e.Rel, path: filepath.Join(root, e.Rel, "objects")}
 		t.at[e.Rel], t.repos, in = p, append(t.repos, p), append(in, p)
 		return e.Keep(len(e.Rel) + controlpaths.EntryCost)
@@ -116,9 +113,8 @@ func (p *repo) take(e wsfs.Entry, rest string, z *inflater) error {
 		return p.own.take(e, below, z)
 	case rest == "commondir":
 		p.leads = true
-	case rest == "index" || isShared.MatchString(rest):
-		p.index[rest] = e
-		return e.Keep(len(rest) + controlpaths.EntryCost)
+	case rest == "index":
+		p.index = true
 	default:
 		return p.refs.Take(e, rest)
 	}

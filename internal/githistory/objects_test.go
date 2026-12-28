@@ -1,14 +1,17 @@
 package githistory
 
 import (
+	"bufio"
 	"bytes"
 	"compress/zlib"
+	"context"
 	"crypto/sha1"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -16,6 +19,7 @@ import (
 	"time"
 
 	"agentbox/internal/depreport"
+	"agentbox/internal/wsfs"
 )
 
 // put writes b over the file name, which git may have made read-only.
@@ -130,6 +134,11 @@ func TestObjectsThatLie(t *testing.T) {
 			b.no(os.Rename(b.at(".git/objects"), b.at("else")), os.Symlink("../else", b.at(".git/objects")))
 			return depreport.BadObjects, "objects"
 		}},
+		{"a file for all of them", func(b *box) (string, string) {
+			b.no(os.RemoveAll(b.at(".git/objects")))
+			b.write(".git/objects", "")
+			return depreport.BadObjects, "objects"
+		}},
 		{"a directory with the name of an object", func(b *box) (string, string) {
 			at := loose(strings.Repeat("ab", 20))
 			b.no(os.MkdirAll(b.at(".git/"+at), 0o755))
@@ -200,6 +209,15 @@ func TestObjectsThatLie(t *testing.T) {
 			b.put(".git/objects/info/alternates", nil)
 			return "", ""
 		}},
+		{"a directory for the list of other places", func(b *box) (string, string) {
+			b.no(os.MkdirAll(b.at(".git/objects/info/alternates"), 0o755))
+			return depreport.BadObjects, "objects/info/alternates"
+		}},
+		{"one half of a pack, and the other half of another one", func(b *box) (string, string) {
+			b.put(".git/objects/pack/pack-"+strings.Repeat("ab", 20)+".idx", []byte("junk"))
+			b.put(".git/objects/pack/pack-"+strings.Repeat("cd", 20)+".pack", []byte("junk"))
+			return "", "" // git reads neither
+		}},
 		{"a commondir that leads out", func(b *box) (string, string) {
 			b.put(".git/commondir", []byte("../../elsewhere\n"))
 			return depreport.Elsewhere, "commondir"
@@ -226,6 +244,14 @@ func TestObjectsThatLie(t *testing.T) {
 			b.git("", "gc", "-q")
 			b.no(os.RemoveAll(b.at(".git/packed-refs")), os.RemoveAll(b.at(".git/refs")), os.Mkdir(b.at(".git/refs"), 0o755), os.RemoveAll(b.at(".git/logs")))
 			return depreport.BadFormat, strings.TrimPrefix(b.one(".git/objects/pack/*.idx"), ".git/")
+		}},
+		{"SHA-256 with one loose object, and refs that nobody reads", func(b *box) (string, string) {
+			longIDs(b)
+			at := loose(b.git("", "rev-parse", "HEAD:a"))
+			s, err := os.ReadFile(b.at(".git/" + at))
+			b.no(err, os.RemoveAll(b.at(".git/objects")), os.RemoveAll(b.at(".git/refs")), os.Mkdir(b.at(".git/refs"), 0o755), os.RemoveAll(b.at(".git/logs")))
+			b.put(".git/"+at, s)
+			return depreport.BadFormat, at
 		}},
 	} {
 		t.Run(x.name, func(t *testing.T) {
@@ -265,6 +291,87 @@ func longIDs(b *box) {
 	b.commit("", "a", "one\n")
 }
 
+// #964: a linked worktree has the objects of its repo, so nobody reads it either if one of these lies. The file is none of its own.
+func TestUnreadWorktree(t *testing.T) {
+	t.Parallel()
+	b := newBox(t)
+	b.repo("main")
+	b.git("main", "worktree", "add", "-q", "--detach", "../tree")
+	at := loose(strings.Repeat("ab", 20))
+	b.put("main/.git/"+at, []byte("junk"))
+	h, _ := b.report()
+	shows(t, h, 0, "== main/.git unread: objects "+at+"\n", "== main/.git/worktrees/tree unread: objects \n")
+}
+
+// #964: a git dir that a task made in the objects of another one hides no lie there.
+func TestGitDirInObjects(t *testing.T) {
+	t.Parallel()
+	b := newBox(t)
+	b.repo("")
+	at := loose(b.git("", "rev-parse", "HEAD:a"))
+	in := ".git/" + filepath.Dir(at)
+	b.no(os.Mkdir(b.at(in+"/refs"), 0o755), os.Mkdir(b.at(in+"/objects"), 0o755))
+	b.write(in+"/HEAD", "ref: refs/heads/main\n")
+	b.put(".git/"+at, packed("blob", "two\n"))
+	h, _ := b.report()
+	shows(t, h, 0, "== .git unread: objects "+at+"\n", lists(in, 0, "", 0, "", 0))
+}
+
+// #964: a git that something else ends, such as the kernel for its memory, says nothing about its git dir. Only this one is unread.
+func TestGitStops(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := newBox(t)
+	b.repo("a")
+	b.git("a", "worktree", "add", "-q", "--detach", "../tree")
+	b.git("a", "gc", "-q")
+	b.reviewed()
+	b.no(os.RemoveAll(filepath.Join(b.base, "a")))
+	b.repo("z")
+	id := b.git("z", "rev-parse", "HEAD")
+	want := lists("z/.git", 0, "", 1, b.says("z", id, added("a", "one\n")), 0)
+	path := os.Getenv("PATH")
+	for name, call := range map[string]string{ // the objects that git has, and what it does
+		"index-pack":   `*" index-pack "*/a/.git/objects/*`,
+		"the list":     `*/a/.git/objects" cat-file --batch-all-objects "*`,
+		"an index":     `*/a/.git/objects" ls-files "*`,
+		"an object":    `*/a/.git/objects" cat-file --batch"`,
+		"what it says": `*/a/.git/objects" cat-file --batch-check"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			script := "#!/bin/sh\ncase \"$GIT_OBJECT_DIRECTORY $*\" in\n" + call + ") kill -9 $$ ;;\nesac\nexec " + git + " \"$@\"\n"
+			b.no(os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755))
+			t.Setenv("PATH", dir+":"+path)
+			h, _ := b.report()
+			shows(t, h, 0, "== a/.git unread: git \n", "== a/.git/worktrees/tree unread: git \n", want)
+		})
+	}
+}
+
+// #964: the objects of a repo that have files of their own share one time, and so does all that a reader gives of one commit.
+func TestObjectTime(t *testing.T) {
+	b := newBox(t)
+	b.repo("")
+	for spent, want := range map[time.Duration]string{0: "", gitTime: depreport.GitFailed} {
+		s, z := &store{spent: spent}, &inflater{from: bufio.NewReader(nil), buf: make([]byte, 64<<10)}
+		l := &wsfs.Limit{Ctx: context.Background(), Entries: 100}
+		b.no(l.Walk(b.at(".git/objects"), func(e wsfs.Entry) error { return s.take(e, strings.TrimPrefix(e.Rel, "."), z) }))
+		if s.unread != want || s.spent <= spent {
+			t.Errorf("after %v the store is unread: %q %q, and %v are gone", spent, s.unread, s.at, s.spent)
+		}
+	}
+
+	r, tree := b.run()
+	x := r.reader(tree.stores[0])
+	x.timer.Stop()
+	if r.reader(tree.stores[0]) != x || !x.timer.Stop() {
+		t.Error("the time of a reader doesn't start again")
+	}
+}
+
 // #964: a lie in the base hides nothing: what it says that it had counts as new.
 func TestBaseThatLies(t *testing.T) {
 	t.Parallel()
@@ -295,17 +402,27 @@ func TestBrokenCommits(t *testing.T) {
 	who := "T <t@x> 1700000100 +0000"
 	bad := object("commit", "tree "+above+"\nparent "+first+"\nauthor "+who+"\ncommitter "+who+"\n\nbad\n")
 	none := object("commit", "tree "+strings.Repeat("ab", 20)+"\nauthor "+who+"\ncommitter "+who+"\n\nnone\n")
+	odd := object("commit", "tree "+object("tree", "100644 file\x00"+string(rawTwice))+"\nauthor "+who+"\ncommitter "+who+"\n\nodd\n")
+	below, trees := oid(rawTwice), ""
+	for range 2050 { // directories in each other: all of them in one git
+		trees += "040000 tree " + below.String() + "\tn\n\n"
+		below = oid(sum("tree 28\x0040000 n\x00" + string(below[:])))
+	}
+	b.feed("", trees, "mktree", "--batch", "--missing")
+	deep := object("commit", "tree "+below.String()+"\nauthor "+who+"\ncommitter "+who+"\n\ndeep\n")
 	junk := object("commit", "junk\n")
 	h, _ := b.report()
 	texts := map[string]string{
 		bad:  b.says("", bad, "delete: a\n", "directory that isn't as git writes one, content not shown: sub/\n", added("z", "one\n")),
 		none: b.says("", none, "directory that isn't here, content not shown: ./\n"),
+		odd:  b.says("", odd, "add mode 0644, its content isn't here: file\n"),
+		deep: b.says("", deep, "the rest isn't shown, because this commit has directories that are more than 2048 deep in each other\n"),
 	}
 	all := ""
-	for _, id := range backwards(bad, none) {
+	for _, id := range backwards(bad, none, odd, deep) {
 		all += texts[id]
 	}
-	shows(t, h, 2, lists(".git", 3, all, 0, "", 0), "left "+junk+" of 0 bytes\n")
+	shows(t, h, 4, lists(".git", 5, all, 0, "", 0), "left "+junk+" of 0 bytes\n")
 }
 
 // #964: a git that hangs or a disk that is too slow ends with its git dir unread, and with nothing of it on the page.

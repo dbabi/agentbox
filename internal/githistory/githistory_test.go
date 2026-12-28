@@ -3,6 +3,7 @@ package githistory
 import (
 	"crypto/rand"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -121,6 +122,20 @@ func (b *box) compare(base, snapshot string, cleared ...string) (*depreport.Hist
 	h, err = depreport.ParseHistory(out, dirs)
 	b.no(err)
 	return h, said.String()
+}
+
+// run is the run of a report about the workspace, once it has checked the objects.
+func (b *box) run() (*run, *tree) {
+	b.t.Helper()
+	r, end, err := newRun(io.Discard)
+	b.no(err)
+	b.t.Cleanup(end)
+	now, err := repos(b.ws)
+	b.no(err)
+	for _, s := range now.stores {
+		r.check(s)
+	}
+	return r, now
 }
 
 // page is all that h says, a git dir after the other.
@@ -339,6 +354,16 @@ func TestListed(t *testing.T) {
 			b.git("b", "reset", "-q", "--hard", "HEAD~1")
 			h, _ := b.report()
 			// it is new in both, and a has it on a branch
+			shows(b.t, h, 0, lists("a/.git", 0, "", 1, b.says("a", id, added("b", w)), 0), lists("b/.git", 0, "", 0, "", 0))
+		}},
+		{"on a branch in two repos", func(b *box, w string) {
+			b.repo("a")
+			b.git("", "clone", "-q", "a", "b")
+			b.reviewed()
+			id := b.commit("b", "b", w)
+			b.git("b", "push", "-q", "../a", "main:side")
+			b.no(os.Remove(b.at("b/b")))
+			h, _ := b.report()
 			shows(b.t, h, 0, lists("a/.git", 0, "", 1, b.says("a", id, added("b", w)), 0), lists("b/.git", 0, "", 0, "", 0))
 		}},
 		{"in a shallow clone", func(b *box, w string) { shallow(b, w, false) }},

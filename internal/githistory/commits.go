@@ -19,6 +19,9 @@ var (
 	maxShown = 1000                // commits
 	maxMade  = 10_000              // patches that it makes to find the largest of the first list
 	maxText  = depreport.MaxReport // bytes of the whole answer
+
+	maxSums     int64 = 2 << 30 // bytes of blobs too large to show that are read for their sums
+	maxCompared int64 = 8 << 30 // and of files that are compared with staged ones
 )
 
 // commit is one that is new.
@@ -26,9 +29,8 @@ type commit struct {
 	id       oid
 	date     int64
 	parents  []oid
-	broken   bool // git calls it a commit, and it isn't as git writes one
-	in       int  // the number of the first repo that has it, and
-	reached  int  // of the first one with a branch, a tag or a HEAD that leads to it: none if there is no such one
+	in       int // the number of the first repo that has it, and
+	reached  int // of the first one with a branch, a tag or a HEAD that leads to it: none if there is no such one
 	covered  bool
 	children int // that the order doesn't have yet
 	piece
@@ -74,7 +76,7 @@ func cost(text string) int {
 // history makes the answer. Its error is a *failure if git stopped in the middle of a store.
 func (r *run) history(was, now *tree, old *known, cleared []string) (*depreport.History, error) {
 	defer r.close()
-	r.news, r.notShown, r.sums, r.compared = map[oid]*commit{}, 0, 2<<30, 8<<30
+	r.news, r.notShown, r.sums, r.compared = map[oid]*commit{}, 0, maxSums, maxCompared
 	h := &depreport.History{Dirs: make([]depreport.GitDir, len(now.repos))}
 	room := maxText - 1<<20 // for all that isn't text: MaxLeft ids, and what comes next
 	for i, p := range now.repos {
@@ -191,8 +193,7 @@ func (r *run) find(s *store, old []oid, cleared []string) error {
 func (r *run) header(x *reader, o oid) (*commit, error) {
 	c := &commit{id: o, in: none, reached: none}
 	got, err := x.Commit(o.String())
-	if err != nil {
-		c.broken = true
+	if err != nil { // git calls it a commit, and it isn't as git writes one
 		return c, x.lost()
 	}
 	for _, id := range got.Parents {
@@ -377,9 +378,6 @@ var errRoom = errors.New("no room")
 // write makes the text of c: what it says of itself, and its patch against its first parent. It leaves c as it is if nobody can read c,
 // and if the text takes more than room.
 func (r *run) write(now *tree, c *commit, room int) error {
-	if c.broken {
-		return nil
-	}
 	x := r.reader(r.storeOf(now, c))
 	id := c.id.String()
 	got, err := x.Commit(id)

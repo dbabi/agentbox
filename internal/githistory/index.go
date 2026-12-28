@@ -22,12 +22,13 @@ import (
 
 // An index is the list of the staged files. It also has the ids of whole directories, and the next git commit takes these as they are. So
 // each one has to be the directory that the staged files make. git itself says which files these are, and the reader here only says where
-// the ids stand. Whatever it doesn't know makes the git dir unread, and so does the id of a directory anywhere else in the file.
+// the ids stand. The id of a directory anywhere else in the file makes the git dir unread. So does what could lead a git with other settings
+// to other files: with index.threads it doesn't read on from one entry to the next.
 
-const (
-	maxIndex = 256 << 20 // bytes of an index, with the file that has the rest of a split one
-	idSize   = len(oid{})
-)
+const idSize = len(oid{})
+
+// maxIndex is the most bytes of an index, with the file that has the rest of a split one, and of the names in each (a var: tests lower it).
+var maxIndex int64 = 256 << 20
 
 // entry is a staged file, link or submodule, or a whole directory in a sparse index.
 type entry struct {
@@ -56,17 +57,11 @@ func (r *run) checkIndex(t *tree, p *repo) {
 
 func (r *run) readIndex(t *tree, p *repo) (why string, err error) {
 	p.staged = &dir{}
-	e, ok := p.index["index"]
-	if !ok {
+	if !p.index {
 		return "", nil
 	}
-	read := func(e wsfs.Entry, max int64) ([]byte, error) {
-		if !e.Mode.IsRegular() {
-			return nil, errors.New("it is no file")
-		}
-		return wsfs.ReadFile(t.root, e.Rel, max)
-	}
-	b, err := read(e, maxIndex)
+	at := filepath.Join(p.dir, "index")
+	b, err := wsfs.ReadFile(t.root, at, maxIndex)
 	if err != nil {
 		return depreport.BadIndex, err
 	}
@@ -76,7 +71,10 @@ func (r *run) readIndex(t *tree, p *repo) (why string, err error) {
 	}
 	files := [][]byte{b}
 	if name := "sharedindex." + x.shared.String(); x.shared != (oid{}) { // git looks for it beside the HEAD of the git dir that it runs in
-		rest, err := read(p.index[name], maxIndex-int64(len(b)))
+		rest, err := wsfs.ReadFile(t.root, filepath.Join(p.dir, name), maxIndex-int64(len(b)))
+		if err == nil {
+			_, err = parseIndex(rest)
+		}
 		if err != nil {
 			return depreport.BadIndex, fmt.Errorf("%s: %w", name, err)
 		}
@@ -88,7 +86,7 @@ func (r *run) readIndex(t *tree, p *repo) (why string, err error) {
 		defer os.Remove(ours)
 	}
 	var listed []entry
-	if why, err := r.git(depreport.BadIndex, r.objects(p.store()), []string{"GIT_INDEX_FILE=" + filepath.Join(t.root, e.Rel)}, func(out io.Reader) (err error) {
+	if why, err := r.git(depreport.BadIndex, r.objects(p.store()), []string{"GIT_INDEX_FILE=" + filepath.Join(t.root, at)}, func(out io.Reader) (err error) {
 		listed, err = staged(out)
 		return err
 	}, "ls-files", "--stage", "-z"); err != nil {
@@ -140,7 +138,8 @@ type parsed struct {
 	tableAt int    // where that is in the file
 }
 
-// parseIndex reads an index strictly as git writes one (gitformat-index).
+// parseIndex finds the entries and the ids of directories in an index (gitformat-index). git refuses more than it does, and reads each index
+// too.
 func parseIndex(b []byte) (*parsed, error) {
 	bad := func(format string, args ...any) (*parsed, error) {
 		return nil, fmt.Errorf("its file: "+format, args...)
@@ -154,19 +153,16 @@ func parseIndex(b []byte) (*parsed, error) {
 	}
 	x := &parsed{entries: make([]entry, 0, n)}
 	starts, whole := make([]int, 0, n+1), make([]bool, 0, n) // of each entry, and whether it has all of its name
-	last := ""
+	last, names := "", int64(0)
 	for i := range n {
 		from := at
-		if end-at < 62 {
+		if end-at < 64 {
 			return bad("entry %d is cut", i)
 		}
 		e := entry{mode: binary.BigEndian.Uint32(b[at+24:]), id: oid(b[at+40 : at+60]), at: at + 40}
 		flags := binary.BigEndian.Uint16(b[at+60:])
 		e.stage = int(flags >> 12 & 3)
-		if at += 62; flags&0x4000 != 0 { // skip-worktree and intent-to-add
-			if version < 3 || end-at < 2 || binary.BigEndian.Uint16(b[at:])&^0x6000 != 0 {
-				return bad("entry %d has flags that git doesn't write", i)
-			}
+		if at += 62; flags&0x4000 != 0 { // with more of them
 			at += 2
 		}
 		kept := ""
@@ -178,71 +174,62 @@ func parseIndex(b []byte) (*parsed, error) {
 			kept, at = last[:len(last)-int(strip)], at+size
 		}
 		nul := bytes.IndexByte(b[at:end], 0)
-		if nul < 0 || len(kept)+nul >= gitdir.MaxPath {
-			return bad("entry %d has no name, or a longer one than a file can have", i)
+		if nul < 0 {
+			return bad("the name of entry %d has no end", i)
+		}
+		if names += int64(len(kept) + nul); names > maxIndex {
+			return bad("its names take over %d bytes", maxIndex)
 		}
 		e.name = kept + string(b[at:at+nul])
 		if int(flags&0xfff) != min(len(e.name), 0xfff) {
 			return bad("entry %d has a name of another length than it says", i)
 		}
-		at += nul + 1
-		for ; version < 4 && (at-from)%8 != 0; at++ {
-			if at >= end || b[at] != 0 {
-				return bad("entry %d has something after its name", i)
-			}
+		if at += nul + 1; version < 4 {
+			at += (8 - (at-from)%8) % 8
 		}
 		last = e.name
 		x.entries, starts, whole = append(x.entries, e), append(starts, from), append(whole, version < 4 || kept == "")
 	}
 	starts = append(starts, at)
-	names := sha1.New() // of the extensions
-	for ended := false; at < end; {
-		if ended || end-at < 8 {
-			return bad("something is after its end")
-		}
-		head := b[at : at+8]
-		name, size := string(head[:4]), int(binary.BigEndian.Uint32(head[4:]))
+	// With threads git looks for EOIE at this one place, whatever the bytes there are part of. It says where the extensions start, and one
+	// of them can say where entries start.
+	tail := max(0, end-12-idSize)
+	ends := string(b[tail:tail+4]) == "EOIE"
+	for end-at >= 8 {
+		name, size := string(b[at:at+4]), int(binary.BigEndian.Uint32(b[at+4:]))
 		if at += 8; size > end-at {
 			return bad("the extension %q is cut", name)
 		}
 		data := b[at : at+size]
 		switch name {
-		case "TREE":
-			if x.table != nil {
-				return bad("it has two tables of directories")
-			}
+		case "TREE": // of two, git takes the last one
 			x.table, x.tableAt = data, at
 		case "link":
-			if x.split || size < idSize {
-				return bad("it is split twice, or in no way that git knows")
+			if size < idSize {
+				return bad("it doesn't say which file has the rest")
 			}
 			x.split, x.shared = true, oid(data[:idSize])
-		case "REUC", "UNTR", "FSMN", "sdir":
-		case "EOIE": // where the entries end: git can go by it, and by the next one, instead of reading on
-			if ended = true; size != 4+idSize || int(binary.BigEndian.Uint32(data)) != starts[n] || !bytes.Equal(data[4:], names.Sum(nil)) {
+		case "EOIE":
+			if at-8 != tail || size != 4+idSize || int(binary.BigEndian.Uint32(data)) != starts[n] {
 				return bad("its entries end somewhere else than it says")
 			}
-		case "IEOT": // where some of the entries begin
-			if size < 4 || (size-4)%8 != 0 || binary.BigEndian.Uint32(data) != 1 {
-				return bad("its table of entries is none of git's")
-			}
+			ends = false
+		case "IEOT":
 			i := 0
-			for data := data[4:]; len(data) > 0; data = data[8:] {
-				if i >= n || int(binary.BigEndian.Uint32(data)) != starts[i] || !whole[i] {
+			for t := data[min(4, size):]; len(t) >= 8; t = t[8:] {
+				if i >= n || int(binary.BigEndian.Uint32(t)) != starts[i] || !whole[i] {
 					return bad("its table of entries is wrong")
 				}
-				i += int(binary.BigEndian.Uint32(data[4:]))
+				i += int(binary.BigEndian.Uint32(t[4:]))
 			}
 			if i != n {
 				return bad("its table of entries lacks some")
 			}
-		default: // git ignores one that it doesn't know if it starts with a capital
-			if name[0] < 'A' || name[0] > 'Z' {
-				return bad("the extension %q is none of git's", name)
-			}
 		}
-		names.Write(head)
 		at += size
+	}
+	if ends {
+		return bad("something in it says where its entries end")
 	}
 	return x, nil
 }
@@ -265,7 +252,6 @@ type dir struct {
 	clash bool   // a path below it is in conflict
 	id    oid    // of the tree that git makes of it now
 	was   oid    // another tree that is the same but for old modes, once one is known
-	seen  bool   // the table of directories had it
 }
 
 type item struct {
@@ -296,12 +282,8 @@ func (x *parsed) dirs(listed []entry) (*dir, error) {
 		switch {
 		case x.split && !e.isDir(): // git puts the two files together
 		case e.isDir() && !x.split && strings.HasSuffix(e.name, "/"):
-			from := i
 			for i < len(listed) && strings.HasPrefix(listed[i].name, e.name) {
 				i++
-			}
-			if i == from || sparse[e.name] {
-				return nil, fmt.Errorf("the directory %q has nothing in it", e.name)
 			}
 			sparse[e.name] = true
 		case i == len(listed) || listed[i] != entry{e.name, e.mode, e.id, e.stage, 0}:
@@ -398,11 +380,7 @@ func (r *run) checkDirs(p *repo, x *parsed, b []byte) (places map[int]bool, err 
 		return places, nil
 	}
 	t := &table{r: r, p: p, b: x.table, at: x.tableAt, places: places}
-	name, err := t.node(p.staged, 0)
-	if err == nil && (name != "" || len(t.b) > 0) {
-		err = errors.New("its table of directories starts below the first one, or goes on after it")
-	}
-	return places, err
+	return places, t.node(func(string) *dir { return p.staged }, 0)
 }
 
 // sub is the directory called name in d, or nil.
@@ -443,57 +421,44 @@ func (t *table) line(end byte) (string, error) {
 
 const maxDirs = 4096 // in each other
 
-// node reads the next directory with all that are in it. of gives what is staged there, nil for nothing.
-func (t *table) node(d *dir, depth int) (name string, err error) {
-	return t.named(func(string) *dir { return d }, depth)
-}
-
-func (t *table) named(of func(name string) *dir, depth int) (name string, err error) {
-	if name, err = t.line(0); err != nil {
-		return "", err
+// node reads the next directory with all that are in it. of gives what is staged at a name, nil for nothing.
+func (t *table) node(of func(name string) *dir, depth int) error {
+	name, err := t.line(0)
+	if err != nil {
+		return err
 	}
 	line, err := t.line('\n')
 	if err != nil {
-		return "", err
+		return err
 	}
-	var count, subs int
+	var count, subs int // git takes 32 bits of each, so one below 0 can be another number there
 	if _, err := fmt.Sscanf(line, "%d %d", &count, &subs); err != nil || line != fmt.Sprintf("%d %d", count, subs) || count < -1 || subs < 0 || depth > maxDirs {
-		return "", fmt.Errorf("its table of directories has the line %q", line)
+		return fmt.Errorf("its table of directories has the line %q", line)
 	}
 	d := of(name)
-	if d != nil {
-		if d.seen {
-			return "", fmt.Errorf("its table has the directory %q twice", name)
-		}
-		d.seen = true
-	}
 	if count >= 0 {
 		if len(t.b) < idSize {
-			return "", errors.New("its table of directories is cut")
+			return errors.New("its table of directories is cut")
 		}
 		at := t.at
 		id := oid(t.take(idSize))
 		ok := d == nil && count == 0 && id == emptyTree // a tree of git's can have an empty directory, and an index can't
-		if d != nil && count == d.count && !d.clash {
+		if d != nil && count == d.count {
 			if ok, err = t.r.is(t.p, id, d); err != nil {
-				return "", err
+				return err
 			}
 		}
 		if !ok {
-			return "", fmt.Errorf("its table has another directory for %q", name)
+			return fmt.Errorf("its table has another directory for %q", name)
 		}
 		t.places[at] = true
 	}
 	for range subs {
-		sub, err := t.named(d.sub, depth+1)
-		if err != nil {
-			return "", err
-		}
-		if sub == "" || strings.Contains(sub, "/") {
-			return "", fmt.Errorf("its table has a directory called %q", sub)
+		if err := t.node(d.sub, depth+1); err != nil {
+			return err
 		}
 	}
-	return name, nil
+	return nil
 }
 
 // is reports whether the tree id is the directory d. git wrote modes such as 100664 long ago, which are 100644 in an index.
