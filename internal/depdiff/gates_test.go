@@ -77,6 +77,11 @@ func TestVendoredEdit(t *testing.T) {
 	if got := trees(t, cache, base, pinned); got != want {
 		t.Errorf("a damaged zip: got\n%s\nwant\n%s", got, want)
 	}
+	bare := base.with(files{"go.sum": gone})
+	want = "drift, 2 added (files changed, same version): go example.com/two v1.0.0, vendor/example.com/two: vendor/example.com/two/two/more.go vendor/example.com/two/two/two.go\n"
+	if got := trees(t, cache, bare, bare.with(vendored(two, "two"), files{"vendor/modules.txt": pinned["vendor/modules.txt"]})); got != want {
+		t.Errorf("a damaged zip and no hash: got\n%s\nwant\n%s", got, want)
+	}
 }
 
 // #35: new code of a vendored module is routine only in a version that somebody was asked about, and so is its Go version. One clear can bring

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"agentbox/internal/controlpaths"
 	"agentbox/internal/depcheck"
 	"agentbox/internal/depreport"
 	"agentbox/internal/gitdir"
@@ -406,7 +407,7 @@ func (d *diff) sumFiles(t int, dir string) []*file {
 	}
 	if d.files[t][path.Join(dir, "go.work")] != nil {
 		for _, f := range d.sortedFiles(t, "go.sum") {
-			if below(dir, f.path) != "" {
+			if _, in := controlpaths.Under(f.path, dir); in {
 				add(f.path)
 			}
 		}

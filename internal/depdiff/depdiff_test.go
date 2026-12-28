@@ -552,7 +552,7 @@ func TestGo(t *testing.T) {
 	headed := func(w files) files { return files{"vendor/modules.txt": "## workspace\n" + w["vendor/modules.txt"]} }
 	// inSpace is a workspace of w's module, in app/, and of one at its root that requires m in version
 	inSpace := func(w files, version string) files {
-		return w.with(headed(w), files{"go.work": "go 1.26\n\nuse .\nuse ./app\n", "app/go.mod": w["go.mod"], "app/go.sum": w["go.sum"], "go.sum": "example.com/m " + version + "/go.mod h1:" + digest(1, 32) + "\n"},
+		return w.with(headed(w), files{"go.work": "go 1.26\n\nuse .\nuse ./app\n", "app/go.mod": strings.Replace(w["go.mod"], "module app", "module app/in", 1), "app/go.sum": w["go.sum"], "go.sum": "example.com/m " + version + "/go.mod h1:" + digest(1, 32) + "\n"},
 			req("require example.com/m "+version))
 	}
 	next := files{"go.sum": sum("example.com/m v1.0.0", "example.com/m v1.1.0"), m: vendored(m2, "")[m]}.with(req("require example.com/m v1.1.0"), noted(list("example.com/m v1.1.0: example.com/m"), older, "example.com/m v1.1.0"))
@@ -736,6 +736,8 @@ func TestGo(t *testing.T) {
 		{"an upgrade with another Go version than in the zip", base, next.with(list("example.com/m v1.1.0: example.com/m")),
 			relisted + "changed, 1 changed (new version, changed code): go example.com/m v1.0.0 to v1.1.0, vendor/example.com/m: " + m + "\n"},
 		{"an upgrade with no changed code", base, sameCode, upgraded},
+		{"such an upgrade of a module whose only code is a link", base.with(files{m: link + "../../../m.go", "m.go": "package m\n"}), next.with(files{m: link + "../../../m.go"}),
+			"new (no code changed): go example.com/m v1.0.0 to v1.1.0, vendor/example.com/m\n"},
 		{"such an upgrade, and a file more of another module", base.with(vendored(n, ""), withN("v1.0.0")), vendored(m1, "sub").with(withN("v1.1.0", "example.com/m/sub")),
 			"changed (no code changed): go example.com/n v1.0.0 to v1.1.0, vendor/example.com/n\n" +
 				"routine, 2 added (same as the cached zip): " + isM + "\n"},
@@ -771,7 +773,10 @@ func TestGo(t *testing.T) {
 		{"such a new require with another source", inSpace(base, "v0.9.0").with(req()), inSpace(base, "v0.9.0").with(req("require example.com/m v0.9.0", "replace example.com/m => ./m")),
 			"anomaly (other source): go example.com/m v1.0.0 to v0.9.0 => ./m, go.mod\n"},
 		{"another source in one go.mod, for the version that vendor/ has", inSpace(base, "v0.9.0"), req("require example.com/m v1.0.0", "replace example.com/m => ./m"),
-			"anomaly (other source): go example.com/m v1.0.0 to v1.0.0 => ./m, go.mod\n"},
+			"anomaly (other source): go example.com/m v0.9.0 to v1.0.0 => ./m, go.mod\n"},
+		{"an upgrade in one go.mod to the version that vendor/ has", inSpace(base, "v0.9.0"), req("require example.com/m v1.0.0"), "routine (no code changed): go example.com/m v0.9.0 to v1.0.0, go.mod\n"},
+		{"the same if the go.work gives vendor/ another source", inSpace(base, "v0.9.0").with(req("require example.com/m v0.9.0", "replace example.com/m => ./m"), headed(list("example.com/m v1.0.0 => ./x: example.com/m"))),
+			req("require example.com/m v1.0.0", "replace example.com/m => ./m"), "routine (no code changed): go example.com/m v0.9.0 => ./m to v1.0.0 => ./m, go.mod\n"},
 		{"such an upgrade in a workspace, and one of an older version there", inSpace(base, "v0.9.0"), inSpace(sameCode, "v0.9.5"),
 			upgraded + "routine (no code changed): go example.com/m v1.0.0 to v1.1.0, app/go.mod\nroutine (no code changed): go example.com/m v0.9.0 to v0.9.5, go.mod\n"},
 		{"such an upgrade of a module with no code", base.with(withN("v1.0.0")), vendored(m1, "sub").with(withN("v1.1.0", "example.com/m/sub")),
@@ -791,6 +796,9 @@ func TestGo(t *testing.T) {
 			"anomaly, 1 changed (no hash): go example.com/m v1.0.0 to v1.1.0, vendor/example.com/m: " + m + "\n"},
 		{"another hash", base, files{m: "package m // new", "go.sum": "example.com/m v1.0.0 h1:" + digest(1, 32) + "\n"},
 			"anomaly, 1 changed (same version, other hash): " + isM + ": " + m + "\n"},
+		{"another hash, of a zip with another Go version than both modules.txt files say", base.with(files{m: "package m // old", "go.sum": "example.com/m v1.0.0 h1:" + digest(1, 32) + "\n"}, noted(base, older, "example.com/m v1.0.0")),
+			base.with(vendored(m1, "sub"), noted(both, older, "example.com/m v1.0.0")),
+			relisted + "anomaly, 2 added, 1 changed (same version, other hash): " + isM + ": " + m + " vendor/example.com/m/sub/more.go " + sub + "\n"},
 		{"another source", base, files{m: n.Files["n.go"], "go.sum": sum("example.com/m v1.0.0", "example.com/n v1.0.0")}.with(
 			req("require example.com/m v1.0.0", "replace example.com/m => example.com/n v1.0.0"), list("example.com/m v1.0.0 => example.com/n v1.0.0: example.com/m")),
 			"anomaly, 1 changed (other source): go example.com/m v1.0.0 to v1.0.0 => example.com/n v1.0.0, vendor/example.com/m: " + m + "\n"},
@@ -953,6 +961,9 @@ func TestGoPins(t *testing.T) {
 		{"the hashes of a workspace", files{"go.work": "go 1.26\n\nuse ./app\n", "app/go.mod": gomod()}, files{"app/go.mod": gomod("require " + m + " v1.0.0"), "go.work.sum": m1},
 			"routine (no code changed): go example.com/m v1.0.0, app/go.mod\n" +
 				"routine (same pins): go go.work.sum, go.work.sum\n"},
+		{"the first vendor/ of a workspace in a folder with no hash, beside a project that has one", files{"ws/go.work": "go 1.26\n\nuse ./app\n", "ws/app/go.mod": gomod("require " + m + " v1.0.0"), "x/go.sum": m1},
+			files{"ws/vendor/example.com/m/m.go": "package m", "ws/vendor/modules.txt": code["vendor/modules.txt"]},
+			"anomaly, 1 added (no hash): go example.com/m v1.0.0, ws/vendor/example.com/m: ws/vendor/example.com/m/m.go\n"},
 		{"the vendor/ of a workspace", files{"go.work": "go 1.26\n\nuse ./app\n", "app/go.mod": gomod("require " + m + " v1.0.0"), "app/go.sum": m1}.with(code), files{"vendor/example.com/m/m.go": "package m // planted"},
 			"drift, 1 changed (same version, no cached zip): go example.com/m v1.0.0, vendor/example.com/m: vendor/example.com/m/m.go\n"},
 		{"the vendor/ of a workspace whose go.work.sum has the hash", files{"go.work": "go 1.26\n\nuse ./app\n", "go.work.sum": m1, "app/go.mod": gomod("require " + m + " v1.0.0")}.with(code), files{"vendor/example.com/m/m.go": "package m // planted"},

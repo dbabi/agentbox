@@ -37,6 +37,9 @@ type zips struct {
 // find is the zip of a module, "path version", with the hash that a go.sum has for it, and the module's Go version, or nil if there is
 // none that is whole.
 func (z *zips) find(module, hash string) (*zip.ReadCloser, string, error) {
+	if hash == "" {
+		return nil, "", nil // a broken zip has none either
+	}
 	if z.at == nil {
 		if err := z.scan(); err != nil {
 			return nil, "", err

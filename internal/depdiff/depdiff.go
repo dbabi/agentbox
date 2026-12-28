@@ -71,7 +71,7 @@ type diff struct {
 	given  map[id]int         // how many of a package of the base are still there, and are another one's by a list of S
 	goDirs [2]map[string]bool // the directories below a vendor/ with a Go file
 	named  map[string]bool    // of those in S, the packages that its modules.txt names
-	goCode [2]map[id]bool     // the modules with one
+	goCode [2]map[id]bool     // the modules with one, in the base one that is no link
 	locks  map[string]bool    // the lockfiles that changed
 	tools  []change           // the lists of npm and go that did
 	above  map[string]bool    // the directories above each other changed file of a tree
@@ -165,7 +165,8 @@ func (d *diff) see(t int) func(wsfs.Entry) error {
 			i, _ := d.owner(t, p, tree, e.Rel, link, to)
 			if d.code[t][i]++; i.eco == "go" && strings.HasSuffix(e.Name, ".go") {
 				d.goDirs[t][path.Dir(e.Rel)] = true
-				d.goCode[t][i] = d.goCode[t][i] || e.Mode.IsRegular()
+				// go reads through a link, so one in S is code. One in the base isn't: the first real file in its place is new
+				d.goCode[t][i] = d.goCode[t][i] || t == 1 || e.Mode.IsRegular()
 			}
 			if t == 0 && d.passed(i, tree, e.Rel) {
 				d.given[i]++ // until differs finds that S doesn't have it

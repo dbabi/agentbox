@@ -240,6 +240,7 @@ l.m/n|=> ../n
 		{"one module twice", "=> ../n\n", "=> ../n\n# l.m/n => ../n\n", "=> ../n\n", "=> ../n\nl.m/n|=> ../n\n"},
 		{"another target for one version", "=> ../n\n", "=> ../n\n# l.m/n v1.0.0 => ../o\n", "=> ../n\n", "=> ../n\nl.m/n|v1.0.0 => ../o\n"},
 		{"a package of 1,024 bytes", "a.b/c/x\n", "a.b/c/" + long(1018) + "\n", "", ""},
+		{"a package below another one of its module", "a.b/c/x\n", "a.b/c/x\na.b/c/x/y\n", "", ""},
 		{"a package in the path of another module", "a.b/c/x\n", "a.b/c/x\na.b/c/d/x\n", "=> ../n\n", "=> ../n\na.b/c|v1.0.0||vendor/a.b/c/d/x/\n"},
 		{"one that its own module has further down", "a.b/c/x\n", "a.b/c/x\na.b/c/d/y\n", "", ""},
 		{"one that its own module has further up", "e.f/g/h\n", "e.f/g/h\n# a.b/c v1.0.0\na.b/c/d/y\n", "=> ../g||vendor/e.f/g/\ni.j/k|v1.0.0\nl.m/n|=> ../n\n",
