@@ -1,0 +1,5 @@
+#!/bin/sh
+# kernel.modprobe names this script (agentbox-modprobe.service, #995): the kernel runs it as root for each module that it
+# looks for. It moves into that unit's cgroup and then becomes modprobe. Without the unit the module still loads.
+{ echo 0 > /sys/fs/cgroup/agentbox-modprobe.service/cgroup.procs; } 2>/dev/null
+exec /sbin/modprobe "$@"

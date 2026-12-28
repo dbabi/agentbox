@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"agentbox/internal/approval"
-	"agentbox/internal/fault"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 )
@@ -1178,9 +1177,6 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 			if _, err := tx.Exec("INSERT OR IGNORE INTO task_subjects(task, subject) VALUES(?,?)", r.Reader, r.Source); err != nil {
 				return Reply{}, nil, err
 			}
-		}
-		if fault.On("read-no-taint") {
-			return Reply{Tainted: true}, nil, nil
 		}
 		return Reply{Tainted: true}, nil, raise(tx, r.Reader, "read:"+r.Source, now)
 	case "WRITER_ADD":

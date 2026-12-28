@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"agentbox/internal/fault"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
@@ -66,10 +65,6 @@ func (egressOp) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply
 	e, err := resolve.ParseEntry(host + ":" + strconv.FormatInt(port, 10))
 	if err != nil {
 		return binding{}, deny(ops.Deny(ops.InvalidArgs, "", ops.Slots{Op: op, By: "floor", Expect: "valid"}), "floor.egress_entry")
-	}
-	if fault.On("bind-allows") {
-		added, err := resolve.EditList(s.cfg.EgressDir, "proxy", c.row.agent, e, true)
-		log.Printf("fault: %v %v", added, err)
 	}
 	l, err := resolve.LoadLists(s.cfg.EgressDir)
 	if err != nil {

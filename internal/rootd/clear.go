@@ -14,7 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	"agentbox/internal/fault"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
@@ -156,7 +155,7 @@ func (clearExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 	} else if err != nil {
 		return s.refusal(id, floor(ops.EffectFailed, "", clearOp), escaped(masked(err.Error())))
 	}
-	if t.fenced != nil && t.fenced() && !fault.On("fence-signed") {
+	if t.fenced != nil && t.fenced() {
 		return s.refusal(id, floor(ops.Busy, "", clearOp), ops.ReviewRefusals["quota_fence"])
 	}
 	if rep := s.stillTainted(id, c.ws, c.epoch, again); rep != nil {
@@ -186,14 +185,8 @@ func (clearExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 		return s.refusal(id, ops.Deny(ops.Stale, "cas_changed", ops.Slots{Op: clearOp, By: "floor"}), "a file changed after the review: "+again)
 	}
 	log.Printf("pending %s: %s is as reviewed: epoch %d, tree digest %s", id, c.ws, c.epoch, c.tree)
-	if !fault.On("purge-none") {
-		if rep := s.clearPurge(id, c); rep != nil {
-			return rep
-		}
-	}
-	if fault.On("purge-ends-notes") {
-		rep, err := s.tasks.cfg.Svc("gate", map[string]any{"call": "memory.fault", "agent": c.agent, "n": int(acct.UID) - accounts.UIDBase})
-		log.Printf("fault: %v %v", rep, err)
+	if rep := s.clearPurge(id, c); rep != nil {
+		return rep
 	}
 	s.crash("taint.clear.purged") // the cache is empty, and no INTENT: recovery refuses the row, and the workspace stays tainted
 	return nil

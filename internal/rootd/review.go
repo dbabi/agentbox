@@ -25,7 +25,6 @@ import (
 
 	"agentbox/internal/audit"
 	"agentbox/internal/depreport"
-	"agentbox/internal/fault"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
@@ -390,7 +389,7 @@ func (s *server) showWorkspace(v *openReview, acct Account, ws, human string) (s
 // lifts one that a crash left (releaseUndos).
 func (s *server) reviewSnapshot(v *openReview, acct Account, ws, snap string) (*audit.SubjectView, error) {
 	t := s.tasks
-	if t.fenced != nil && t.fenced() && !fault.On("fence-reviews") {
+	if t.fenced != nil && t.fenced() {
 		return nil, &reviewRefusal{word: "quota_fence"}
 	}
 	release, err := t.hold(acct.Name, "undo:"+snap)

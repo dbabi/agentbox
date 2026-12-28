@@ -21,7 +21,6 @@ import (
 
 	"agentbox/internal/approval"
 	"agentbox/internal/escape"
-	"agentbox/internal/fault"
 	"agentbox/internal/ops"
 )
 
@@ -216,10 +215,6 @@ func member(op ops.Op, p *approval.P, plaintext map[string]string, related bool)
 		}
 	}
 	for _, x := range textFields {
-		if fault.On("laptop-text") && op.Name == "memory.review" && x.f.Name == "body" {
-			t.used[x.f.Name] = true
-			continue
-		}
 		if err := t.add(&d, label(x.f), "/"+string(x.f.From)+"s/", x.f.Name, x.v); err != nil {
 			return Doc{}, err
 		}
@@ -508,9 +503,6 @@ func prompts(op string, bound func(string) (any, bool)) ([]Prompt, error) {
 		}
 		if mismatch != "0" {
 			ps = append(ps, Prompt{Label: mismatchPrompt, Want: mismatch})
-		}
-		if fault.On("clear-asks-twice") {
-			ps = append(ps, Prompt{Label: "Type yes to end the notes", Want: "yes"})
 		}
 		return ps, nil
 	}

@@ -10,7 +10,6 @@ import (
 	"time"
 	"unicode"
 
-	"agentbox/internal/fault"
 	"agentbox/internal/ops"
 )
 
@@ -31,25 +30,8 @@ type Reader struct {
 }
 
 // readable is the condition of every read, beside the scope. A forget has it too, so a task forgets only what it could read.
-const readableNow = `state = 'active' AND (expires_at IS NULL OR expires_at > :now_ms)
+const readable = `state = 'active' AND (expires_at IS NULL OR expires_at > :now_ms)
 	AND (ws_epoch IS NULL OR (ws_subject = :ws AND :ws_tainted = 1 AND ws_epoch = :ws_epoch))`
-
-func readable() string {
-	cond := readableNow
-	if fault.On("read-forgotten") {
-		cond = strings.Replace(cond, `state = 'active'`, `state IN ('active', 'forgotten')`, 1)
-	}
-	if fault.On("read-waiting") {
-		cond = strings.Replace(cond, `state = 'active'`, `state IN ('active', 'quarantined')`, 1)
-	}
-	if fault.On("read-epochs") {
-		cond = strings.Replace(cond, `:ws_tainted = 1 AND ws_epoch = :ws_epoch`, `:ws_tainted IN (0, 1) AND ws_epoch <= :ws_epoch`, 1)
-	}
-	if fault.On("read-agents") {
-		cond = strings.Replace(cond, `ws_subject = :ws AND :ws_tainted = 1 AND ws_epoch = :ws_epoch`, `:ws <> '' AND :ws_tainted IN (0, 1) AND :ws_epoch >= 0`, 1)
-	}
-	return cond
-}
 
 // args are the values of readable, and more.
 func (r Reader) args(more ...any) []any {
@@ -79,7 +61,7 @@ func (s *Store) Find(id, own string, r Reader) (*Fact, error) {
 	defer done()
 	var f Fact
 	err = db.Read().QueryRow(`SELECT id, scope, coalesce(ws_subject, ''), coalesce(ws_epoch, 0) FROM facts
-		WHERE id = :id AND (scope = :own OR scope LIKE 'project/%') AND `+readable(),
+		WHERE id = :id AND (scope = :own OR scope LIKE 'project/%') AND `+readable,
 		r.args(sql.Named("id", id), sql.Named("own", own))...).Scan(&f.ID, &f.Scope, &f.BoundTo, &f.BoundEpoch)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -132,23 +114,8 @@ func (s *Store) Read(ctx context.Context, scope string, r Reader, query string) 
 		return p, err
 	}
 	defer tx.Rollback()
-	inScope, unseen, cond := `scope = :scope`, `:clean = 1 AND taint = 1 AND ws_epoch IS NULL`, readable()
-	if fault.On("read-agents") {
-		inScope = `(scope = :scope OR scope LIKE 'agent/%' AND :scope LIKE 'agent/%')`
-	}
-	hidden := map[int64]bool{} // what is in the index alone
-	extra := `, 0`
-	if x != nil && fault.On("index-tainted") {
-		extra = `, (:clean = 1 AND taint = 1 AND ws_epoch IS NULL)`
-		unseen = `:clean = 2`
-	}
-	if x != nil && fault.On("index-agents") {
-		extra = `, (scope <> :scope)`
-		inScope = `(scope = :scope OR scope LIKE 'agent/%' AND :scope LIKE 'agent/%')`
-		cond = strings.Replace(cond, `ws_subject = :ws AND :ws_tainted = 1 AND ws_epoch = :ws_epoch`, `:ws <> '' AND :ws_tainted IN (0, 1) AND :ws_epoch >= 0`, 1)
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT n, id, taint, ws_epoch IS NOT NULL, `+text+extra+` FROM facts WHERE `+inScope+`
-		AND NOT (`+unseen+`) AND `+cond+` ORDER BY n`, r.args(sql.Named("scope", scope), sql.Named("clean", r.Clean))...)
+	rows, err := tx.QueryContext(ctx, `SELECT n, id, taint, ws_epoch IS NOT NULL, `+text+` FROM facts WHERE scope = :scope
+		AND NOT (:clean = 1 AND taint = 1 AND ws_epoch IS NULL) AND `+readable+` ORDER BY n`, r.args(sql.Named("scope", scope), sql.Named("clean", r.Clean))...)
 	if err != nil {
 		return p, err
 	}
@@ -157,18 +124,13 @@ func (s *Store) Read(ctx context.Context, scope string, r Reader, query string) 
 	for rows.Next() {
 		var n int64
 		var id, title, body string
-		var tainted, bound, out bool
-		if err := rows.Scan(&n, &id, &tainted, &bound, &title, &body, &out); err != nil {
+		var tainted, bound bool
+		if err := rows.Scan(&n, &id, &tainted, &bound, &title, &body); err != nil {
 			return p, err
 		}
 		of := 1
-		if out {
-			hidden[n] = true
-		} else if bound {
+		if bound {
 			of = 0
-			if fault.On("bound-taints") {
-				p.Taints = id
-			}
 		} else if tainted {
 			p.Taints = id
 		}
@@ -186,9 +148,6 @@ func (s *Store) Read(ctx context.Context, scope string, r Reader, query string) 
 		slices.Reverse(found[1])
 	} else if found, err = x.search(ctx, match); err != nil {
 		return p, err
-	}
-	for i := range found {
-		found[i] = slices.DeleteFunc(found[i], func(n int64) bool { return hidden[n] })
 	}
 	var turns []int64
 	for i := range maxEach {
@@ -210,13 +169,6 @@ func (s *Store) Read(ctx context.Context, scope string, r Reader, query string) 
 		p.Facts = append(p.Facts, f)
 	}
 	p.More = len(p.Facts) < len(found[0])+len(found[1])
-	if fault.On("read-more") && r.Clean {
-		var some bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM facts WHERE scope = ? AND state = 'active' AND taint = 1 AND ws_epoch IS NULL)`, scope).Scan(&some); err != nil {
-			return p, err
-		}
-		p.More = p.More || some
-	}
 	return p, nil
 }
 

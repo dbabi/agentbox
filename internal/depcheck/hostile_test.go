@@ -302,3 +302,18 @@ func TestHostileFiles(t *testing.T) {
 		}
 	}
 }
+
+// TestNPMRestOnePass: NPMRest doesn't read a text again for each package around it. It takes a few copies of the file, not
+// one for each of the 60 packages.
+func TestNPMRestOnePass(t *testing.T) {
+	b := []byte(nested(60, "a", `"%d":{"x":"`+strings.Repeat("a", 1<<20)+`"},`, 1)())
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if _, err := NPMRest(b); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	if n := (after.TotalAlloc - before.TotalAlloc) / uint64(len(b)); n >= 20 {
+		t.Errorf("NPMRest took %d times the memory of the file", n)
+	}
+}

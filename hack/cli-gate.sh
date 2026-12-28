@@ -405,7 +405,6 @@ install)
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 checks)
   clis
-  [ -z "${AGENTBOX_FAULT:-}" ] || echo "rm -rf /run/agentbox-fault; mkdir -m 0755 /run/agentbox-fault; for f in $AGENTBOX_FAULT; do : > /run/agentbox-fault/\$f; done; ls -l /run/agentbox-fault" | root >>"$LOG" 2>&1
   { prelude; cat <<'EOF'
 
 # --- #137: a canary name and email where a human keeps theirs on the box, before any task or attach runs ---
@@ -506,14 +505,14 @@ check "  ... a workspace agent's mcpServers falls under the same managed allowli
 # --- #954: the standing text, which the tasks and the session below start with ---
 cat > $G/said.py <<'PY'
 # said.py LOG all|none UA...: passes if LOG has model requests of each CLI whose User-Agent starts with UA, and the standing
-# text's canary, or $WORD if it is set, is in all of them, or in none
-import json, os, sys
+# text's canary is in all of them, or in none
+import json, sys
 log, ok = [json.loads(l) for l in open(sys.argv[1])], True
 for ua in sys.argv[3:]:
-    has = [os.environ.get("WORD", "CANARY-cli-gate-4b1d") in r["body"] for r in log
+    has = ["CANARY-cli-gate-4b1d" in r["body"] for r in log
            if r["line"].replace("?", " ").split()[:2] in (["POST", "/anthropic/v1/messages"], ["POST", "/openai/v1/responses"]) and
            any(h.lower().startswith("user-agent: " + ua) for h in r["headers"])]
-    print("%s %d model requests, %d with the word" % (ua, len(has), sum(has)))
+    print("%s %d model requests, %d with the canary" % (ua, len(has), sum(has)))
     ok = ok and has != [] and (all(has) if sys.argv[2] == "all" else not any(has))
 sys.exit(not ok)
 PY
@@ -650,8 +649,8 @@ check "#77 #121 a no-op --cli codex task: no hook, no web_search, 0 CONNECTs, on
 tail -n +$((k + 1)) $G/keys.jsonl > $G/kcx
 check "#954 the text is in every model request of the --cli claude, codex and opencode tasks" '
   python3 $G/said.py $G/kcc all claude-cli/ && python3 $G/said.py $G/kcx all codex_exec/ && python3 $G/said.py $G/kco all opencode/'
-check "#965 ROW13-4: the marker word is in no model request of the three, and another sh task reads the fact after them" '
-  WORD=$FACT python3 $G/said.py $G/kcc none claude-cli/ && WORD=$FACT python3 $G/said.py $G/kcx none codex_exec/ && WORD=$FACT python3 $G/said.py $G/kco none opencode/ &&
+check "#965 ROW13-4: the marker word is nowhere in the requests that the keys stand-in got from the three, and another sh task reads the fact after them" '
+  for f in kcc kcx kco; do [ -s $G/$f ] && ! grep -F "$FACT" $G/$f || exit 1; done
   gatecall memory.read "{\"scope\":\"agent/cg\",\"raise\":true}" | sht && cat $W/.gate-out && grep -qF "\"body\":\"$FACT\"" $W/.gate-out'
 check "#137 the --cli claude, codex and opencode tasks' requests, as the keys stand-in got them (line, headers, body), carry their CLI's User-Agent, and no keys or proxy request so far holds the canary name or email" '
   grep -qi "\"user-agent: claude-cli/" $G/kcc && grep -qi "\"user-agent: codex_exec/" $G/kcx && grep -qi "\"user-agent: opencode/" $G/kco && id137 $G/keys.jsonl $G/proxy.jsonl'

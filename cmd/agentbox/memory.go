@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"agentbox/internal/escape"
-	"agentbox/internal/fault"
 	"agentbox/internal/ids"
 	"agentbox/internal/memory"
 	"agentbox/internal/render"
@@ -335,12 +334,9 @@ func (f fact) page() (d render.Doc, next []string) {
 			"dates    " + dates,
 			"sha256   " + f.BodyHash,
 		},
-		Fields: []string{map[bool]string{false: "== written by an agent: untrusted text ==", true: "== the fact =="}[fault.On("page-marks")]}, // a q never skips a field
+		Fields: []string{"== written by an agent: untrusted text =="}, // a q never skips a field
 		Text:   append(render.Untrusted("title", f.Title), render.Untrusted("body", f.Body)...),
 		Footer: []string{"== end of the agent's text =="},
-	}
-	if fault.On("page-title") {
-		d.Text = render.Untrusted("title", f.Title)
 	}
 	if f.ApprovedBy != "" {
 		d.Header = append(d.Header, "approved "+f.ApprovedBy)

@@ -27,12 +27,15 @@ for r in sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True, timeout=1
 }
 # home AGENT: the scope of AGENT's own facts as memory.db has it. facts SCOPE: each fact there, in the order of the writes: its title,
 # state, taint, and the workspace and the epoch that it is bound to. fact TITLE: the last four of the newest fact with this title.
-# factof TITLE: its id. wrote TITLE: the id of the operation that wrote it
+# factof TITLE: its id. wrote TITLE: the id of the operation that wrote it. text TITLE: its scope and its text. The last four look only
+# at the facts since the stage's begin, which are those with a number above $OLD: a project's facts outlive the agents of an earlier run
 home() { echo "agent/$(numbered "$1")"; }
 facts() { mq 'select title, state, taint, ws_subject, ws_epoch from facts where scope = ? order by n' "$1"; }
-fact() { mq 'select state, taint, ws_subject, ws_epoch from facts where title = ? order by n desc limit 1' "$1"; }
-factof() { mq 'select id from facts where title = ? order by n desc limit 1' "$1"; }
-wrote() { mq "select json_extract(meta, '\$.opId') from facts where title = ? order by n desc limit 1" "$1"; }
+newest() { mq "select $1 from facts where title = ? and n > ? order by n desc limit 1" "$2" "${OLD:-0}"; }
+fact() { newest 'state, taint, ws_subject, ws_epoch' "$1"; }
+factof() { newest id "$1"; }
+wrote() { newest "json_extract(meta, '\$.opId')" "$1"; }
+text() { newest 'scope, body' "$1"; }
 # noteline STATE TITLE BODY: the line that a person sees for the bound fact with this title: hashes and lengths, and no text
 noteline() { echo "$(factof "$2") $1 body $(sha "$3") $(size "$3") bytes title $(sha "$2") $(size "$2") bytes"; }
 # tally: how many facts are active and how many in quarantine, how many approvals and other operations rootd has, and how many asks all
@@ -109,6 +112,12 @@ adm() {
   return $rc
 }
 waiting() { grep -o 'pnd_[0-9A-Z]\{26\}' $G/adm.out | head -n 1; }
+# removed AGENT...: agentbox agent list has each of them, and none is active; and nothing of a removed agent is left to clean up
+removed() {
+  $B agent list > $G/agents || return 1
+  for a; do is "\"name\":\"$a\",\"active\":false" "$(grep -o "\"name\":\"$a\",\"active\":[a-z]*" $G/agents | sort -u)" || return 1; done
+  $B status > $G/box.out && ! grep -A 5 '^cleanup' $G/box.out
+}
 # notes: the part of the review's page about the bound facts, with its heading
 notes() { awk '/^(== |-+$)/ {on = /^== facts bound to this epoch: /} on' $RV; }
 # hush: from here on the alerts wait in rootd's queue: ntfy is stopped, and so is the health check, which would report that. loud: both run
@@ -157,7 +166,7 @@ print(r["isError"], len(r["content"]), json.loads(denial)["code"] if denial else
 }
 # fetcher AGENT: fetch.sh in AGENT's workspace: a task that runs it fetches example.com/m, with a checksum that it has already, and
 # prints the directory that it unpacked it to. fetched: the requests for this module that the fake proxy.golang.org got since the last
-# look. module AGENT: AGENT's cache has the module's zip
+# look; it fails if there is none. module AGENT: AGENT's cache has the module's zip
 fetcher() {
   put "$1" gosum "$(cat $GC/gosum)" && put "$1" fetch.sh "$(cat <<'S'
 mkdir -p /tmp/fetch && cd /tmp/fetch && grep -E '^example.com/m v1.0.0' /workspace/gosum > go.sum && printf 'module example.com/app\n\ngo 1.21\n\nrequire example.com/m v1.0.0\n' > go.mod &&
@@ -165,7 +174,7 @@ mkdir -p /tmp/fetch && cd /tmp/fetch && grep -E '^example.com/m v1.0.0' /workspa
 S
 )"
 }
-fetched() { uplog | grep -E '^GET /example\.com/m/@v/' | sort -u; }
+fetched() { uplog > $G/uplog && grep -E '^GET /example\.com/m/@v/' $G/uplog | sort -u | grep .; }
 module() { python3 -c 'import sqlite3, sys
 keys = [r[0] for r in sqlite3.connect("file:" + sys.argv[1] + "/index.db?mode=ro", uri=True).execute("select key from entries")]
 print(keys); sys.exit("go:example.com/m@v1.0.0.zip" not in keys)' "$C/$1"; }
@@ -190,14 +199,17 @@ sys.exit(n == 0)
 PY
 }
 
-# instructed AGENT SCOPE: a new task of AGENT prints what a CLI reads as its instructions, each of the three files after a line "its file NAME",
-# into $G/files. Then it reads SCOPE with raise: true, and the answer is in $G/look.last
+# instructed AGENT SCOPE WORD: a new task of AGENT prints what a CLI reads as its instructions, each of the three files after a line
+# "its file NAME", into $G/files. The two with a text of their own have WORD, and Claude Code's takes in the first. Then the task reads
+# SCOPE with raise: true, and the answer is in $G/look.last. having TEXT: the ones of the three that have TEXT in a line
 instructed() {
-  run "$1" look <<S && sed '/^its read$/,$d' $G/look.out > $G/files && cat $G/files && last look && is "INSTRUCTIONS.md CLAUDE.md AGENTS.md " "$(sed -n 's/^its file //p' $G/files | tr '\n' ' ')"
-cd /opt/agentbox/exports && for f in INSTRUCTIONS.md CLAUDE.md AGENTS.md; do echo "its file \$f"; cat \$f; echo; done; echo "its read"
+  run "$1" look <<S && sed '/^its read$/,$d' $G/look.out > $G/files && cat $G/files && last look || return 1
+cd /opt/agentbox/exports && for f in INSTRUCTIONS.md CLAUDE.md AGENTS.md; do echo "its file \$f"; cat \$f || exit 1; echo; done; echo "its read"
 call memory.read '{"scope":"$2","raise":true}'
 S
+  is "INSTRUCTIONS.md AGENTS.md " "$(having "$3")" && is "CLAUDE.md " "$(having @/opt/agentbox/exports/INSTRUCTIONS.md)"
 }
+having() { awk -v text="$1" '/^its file / {name = $3} index($0, text) {print name}' $G/files | tr '\n' ' '; }
 # opnames TASK: the name in each INTENT of TASK and of its start snapshot, in order. world M: what the calls of a package
 # could change: the files of the app with the number M, what GitHub's stand-in holds and how many posts it took, and the hosts that tasks may reach
 opnames() {
@@ -247,9 +259,11 @@ PY
 }
 
 # --- the quota fence, for hack/accounts-gate.sh fence (#79) ---
-# fenced true|false: rootd says so of the fence. loops AGENT: three tasks of AGENT take turns to write a fact a second to their agent, in
-# AGENT's own slice, as a task's processes do, up to the 20 facts that each task may store. looped: how many facts that has made
+# fenced true|false: rootd says so of the fence. frozen: the slice of the agent with uid $U is. loops AGENT: three tasks of AGENT take turns
+# to write a fact every two seconds to their agent, in AGENT's own slice, as a task's processes do, up to the 20 facts that each task may
+# store. looped: how many facts that has made in the scope $H
 fenced() { $B quota check > $G/quota.json; grep -qF "\"fenced\":$1" $G/quota.json; }
+frozen() { grep -qx 'frozen 1' "/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/cgroup.events"; }
 loops() {
   cat > $G/loop.sh <<'S'
 i=0
@@ -258,10 +272,10 @@ while :; do
     i=$((i+1))
     /var/lib/agentbox/current/bin/agentbox gate call --socket "/run/agentbox-gate/t/$task/gate.sock" \
       "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"memory.write\",\"params\":{\"scope\":\"agent/$AGENT\",\"title\":\"loop\",\"body\":\"fact $i\"}}"
-    sleep 1
+    sleep 2
   done
 done
 S
   a=$(tnew "$1") && b=$(tnew "$1") && c=$(tnew "$1") && [ -n "$c" ] && systemd-run --user -M "ag-$1@" -q --collect --unit=gate-loop.service -p "Environment=AGENT=$1" sh $G/loop.sh "$a" "$b" "$c"
 }
-looped() { mq "select count(*) from facts where title = 'loop'"; }
+looped() { mq "select count(*) from facts where title = 'loop' and scope = ?" "$H"; }

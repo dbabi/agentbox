@@ -15,7 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	"agentbox/internal/fault"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/quota"
@@ -247,9 +246,6 @@ var (
 // it, so it has nothing to write meanwhile.
 func (s *server) freeze(on bool) {
 	flag := cmp.Or(s.cfg.QuotaFlag, quota.FenceFlag)
-	if on && fault.On("fence-warm") {
-		return
-	}
 	if on {
 		if err := os.WriteFile(flag, nil, 0o600); err != nil {
 			log.Printf("quota: %v: a user manager, a pull or an image build that starts while the fence is up runs unfrozen", err)
@@ -384,7 +380,7 @@ func (s *server) startUsers() {
 // fenceDeny is the writing ops' refusal while the fence is up: BUSY, which never names its reason to the agent (§5.6).
 // It logs the refusal, so call it only for an op the fence refuses (#512).
 func (s *server) fenceDeny(op string) reply {
-	if !s.fenced.Load() || fault.On("fence-asks") && strings.HasPrefix(op, "memory.") || fault.On("fence-approvals") && op == "pending.approve" {
+	if !s.fenced.Load() {
 		return nil
 	}
 	return fenceReply(op)

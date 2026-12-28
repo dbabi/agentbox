@@ -732,7 +732,6 @@ memory)
   guestbin authn
   # in a shell of its own, since the clear gate's host half has other functions with the names of these
   (. hack/clear-gate/host.sh; halves '' pending:pg workspace:wg clear:cg gocache:gc bus:bus memory:mg)
-  [ -z "${AGENTBOX_FAULT:-}" ] || echo "rm -rf /run/agentbox-fault; mkdir -m 0755 /run/agentbox-fault; for f in $AGENTBOX_FAULT; do : > /run/agentbox-fault/\$f; done; ls -l /run/agentbox-fault" | root >>"$LOG" 2>&1
   guest <<'EOF'
 no_health_timer
 : > /tmp/gate-check.log # this stage's check output goes to the log at its end; it holds no token or key
@@ -743,9 +742,10 @@ check "memory: rootd starts tasks with no launch, on the stand-in's ready phone 
 ssh-keygen -q -t ed25519 -N "" -C phone-gate-gm -f $G/gm < /dev/null
 check "memory: root adds approver $GM with a throwaway key" '$B approver add --name $GM --pub "$(cat $G/gm.pub)" | grep -qF "\"ok\":true"'
 # sshsig ID: GM's SSHSIG over row ID's H, as ssh-keygen -Y sign makes it on the laptop, through pending approve's stdin. linked ID: how many
-# messages ntfy has that name row ID or link to it
+# messages ntfy has that name row ID or link to it. kept ID: row ID's operation, nonce, state, reason and signer, and how often its nonce was used
 sshsig() { printf %s "$(h "$1")" | ssh-keygen -q -Y sign -n agentbox-approve-v1 -f $G/gm > $G/msig && $B pending approve --id "$1" < $G/msig; }
-linked() { python3 -c 'import sqlite3, sys; print(sqlite3.connect("file:/var/lib/ntfy/cache.db?mode=ro", uri=True).execute("select count(*) from messages where instr(message, ?1) or instr(click, ?1)", sys.argv[1:]).fetchone()[0])' "$1"; }
+linked() { python3 -c 'import sqlite3, sys; print(sqlite3.connect("file:/var/lib/ntfy/cache.db?mode=ro", uri=True).execute("select count(*) from messages where instr(title, ?1) or instr(message, ?1) or instr(click, ?1)", sys.argv[1:]).fetchone()[0])' "$1"; }
+kept() { echo "$(sq "select json_extract(op, '\$.name')||' '||json_extract(op, '\$.nonce') from pending where id = ?" "$1") $(prow "$1")"; }
 $B passkey register --name $GM > $G/mpk.json && fin -alg es256 -key "$KD/m1" "$(field $G/mpk.json url)" > $G/mpk.out
 R1=$(field $G/mpk.json regId)
 $B passkey confirm --json --reg-id "$R1" > $G/mpc.json && sshsig "$(field $G/mpc.json pending)" > $G/mpc.out
@@ -756,25 +756,24 @@ check "memory: a clean task of pm writes two facts for a project, which wait. A 
 adm memory review --id "$(factof m-one)" --release >&2 && P1=$(waiting)
 adm memory purge --id "$(factof m-two)" >&2 && P2=$(waiting)
 P3=$(review pn | cut -d " " -f 1)
-for r in "release of a fact:$P1" "purge of another:$P2" "clear of pn's workspace:$P3"; do
-  RID=${r#*:}
+for r in "release of a fact:memory.release $P1" "purge of another:memory.purge $P2" "clear of pn's workspace:taint.clear $P3"; do
+  RID=${r##* } OP=${r#*:} && OP=${OP% *} && WAS=$(kept "$RID")
   printf '{"op":"pending.get","id":"%s"}\n' "$RID" > $G/mget
   check "memory: the ${r%%:*} waits for a person. pending.get is not_found, a valid assertion over its H is refused, and the row keeps its state, nonce and signer, with no INTENT" '
-    [ -n "$RID" ] && [ "$(prow $RID)" = "pending - - 0" ] && [ "$(approve $G/mget)" = "{\"ok\":false,\"reason\":\"not_found\"}" ] &&
-    [ "$(assert -key $KD/m1 -h "$(h $RID)" -box $BOX $RID)" = "{\"ok\":false,\"reason\":\"refused\"}" ] && [ "$(prow $RID)" = "pending - - 0" ] && [ "$(intents $RID)" = 0 ]'
+    echo "$WAS" | grep -xE "$OP [^ ]+ pending - - 0" && [ "$(approve $G/mget)" = "{\"ok\":false,\"reason\":\"not_found\"}" ] &&
+    [ "$(assert -key $KD/m1 -h "$(h $RID)" -box $BOX $RID)" = "{\"ok\":false,\"reason\":\"refused\"}" ] && is "$WAS" "$(kept $RID)" && [ "$(intents $RID)" = 0 ]'
 done
 check "  ... the three with ALERT phone_ineligible records that count 3" 'three() { [ "$(asum $TM phone_ineligible)" -ge 3 ]; }; within 200 three; is 3 "$(asum $TM phone_ineligible)"'
 check "  ... then $GM's SSH signature approves the release, and the first fact is active" '[ "$(sshsig $P1)" = "{\"ok\":true,\"state\":\"approved\"}" ] && waits $P1 executed && is "active 0 - -" "$(fact m-one)"'
 SN=$(snap pm $T); put pm later x
 R=$(restore pm $T $SN)
 check "memory, the control: the task asks for a restore of its own clean snapshot, on the channel cli_or_phone, and ntfy's message has the link https://<box>/#<pending id>. No message names one of the three, or links to it" '
-  [ -n "$R" ] && [ "$(chan $G/restore.out)" = cli_or_phone ] && asked() { ntfy_msgs $TN "agentbox: ask from pm" | grep -x "https://$BOX/#$R .*$R.*"; } && within 60 asked && [ "$(linked $R)" -gt 0 ] || exit 1
-  for p in $P1 $P2 $P3; do is 0 "$(linked $p)" || exit 1; done'
+  [ -n "$R" ] && [ "$(chan $G/restore.out)" = cli_or_phone ] && asked() { ntfy_msgs $TN "agentbox: ask from pm" | grep -F "https://$BOX/#$R " | cut -d " " -f 2- | grep -F "$R"; } && within 60 asked && [ "$(linked $R)" -gt 0 ] || exit 1
+  for p in "$P1" "$P2" "$P3"; do is 0 "$(linked "$p")" || exit 1; done'
 check "  ... the same passkey approves it, and it runs once its task has ended: what came after the snapshot is gone" '[ "$(assert -key $KD/m1 $R)" = "{\"ok\":true}" ] &&
   [ -e $WS/pm/later ] && tdone pm $T && waits $R executed 90 && [ ! -e $WS/pm/later ] && is "$GM:pk:$(credhash $R1)" "$(signer $R)"'
-for a in pm pn; do $B agent remove --name $a > /dev/null; done
-rm -f $RS/agentbox-rootd.service.d/50-workspace.conf $RS/agentboxd.service.d/50-workspace.conf && systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service
-systemctl start agentbox-health.timer
+check "memory: the agents and rootd's test settings are gone" 'for a in pm pn; do $B agent remove --name $a > /dev/null || exit 1; done; removed pm pn &&
+  rm -f $RS/agentbox-rootd.service.d/50-workspace.conf $RS/agentboxd.service.d/50-workspace.conf && systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl start agentbox-health.timer'
 check "the audit chain verifies" '$B audit verify'
 check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 cat /tmp/gate-check.log >&2

@@ -62,7 +62,7 @@ rows() { sq "select (select count(*) from pending where agent=?) + (select count
 # guards: the state of the units the floor protects or keeps masked, as systemctl says
 guards() { systemctl list-unit-files --no-legend --plain "agentbox*" nftables.service ssh.service ssh.socket systemd-journald.service systemd-resolved.service \
   apt-daily.timer apt-daily-upgrade.timer snapd.socket snapd.service snapd.seeded.service snapd.snap-repair.timer lxd-installer.socket secureboot-db.service \
-  grub2-common.service grub-initrd-fallback.service llama-server.service debug-shell.service | awk "{print \$1, \$2}" | sort; }
+  grub2-common.service grub-initrd-fallback.service apport.service llama-server.service debug-shell.service | awk "{print \$1, \$2}" | sort; }
 '
 
 for s; do case $s in
@@ -160,7 +160,7 @@ refused debug-shell.service 'systemctl unmask debug-shell.service; systemctl ena
 check "the running generation's units did not change" 'guards | diff $G/guards -'
 # the packages that own those units, at their newest: what their real maintainer scripts do passes
 check "a reinstall of the packages that own the protected and masked units builds past the unit check" '$A os apply --reinstall --install openssh-server --install nftables --install systemd-resolved --install systemd \
-    --install snapd --install grub2-common --install podman --install apt --install ntfy --no-reboot > $G/apply.out 2>&1; r=$?; cat $G/apply.out;
+    --install snapd --install grub2-common --install apport-core-dump-handler --install podman --install apt --install ntfy --no-reboot > $G/apply.out 2>&1; r=$?; cat $G/apply.out;
   [ $r = 0 ] && grep -qx "os: unit check" $G/apply.out && grep -q "^built gen-" $G/apply.out && ! grep -q "ALERT" $G/apply.out'
 # for the block after the trial's boot, in /home, which the generations share
 cp $G/guards /home/osfloor-guards

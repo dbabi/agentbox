@@ -251,7 +251,8 @@ More: [Release Pipeline](Release-Pipeline.md).
 | `agentbox-boot-deadline.service` | the seed | Reboots an uncommitted generation after 900 s. |
 | `agentbox-reconcile.service` | the release | First, after a failed change of ntfy or Tailscale, puts their state back. Then re-applies agentbox's control state to the booted generation: the quota groups, the owners of the git service's repos and of agentboxd's databases, the agent and app accounts, ntfy's config, ACLs, alert topic and unit drop-in, tailscaled's unit drop-in, and a systemd-networkd drop-in for every network config that records the NAT64 prefixes routers announce. If only ntfy can't be set up, ntfy stays down and the rest starts. |
 | `agentbox-accounts.service` | the release | Writes the agent and app accounts from rootd's `ids` and `apps` tables into `/etc`: users, groups, sub-id lines and the systemd drop-ins. |
-| `agentbox-firewall.service` | the release | Loads the `inet agentbox` nftables table before the network comes up. Every other agentbox unit `Requires=` it. It needs nothing from reconcile, so a failed reconcile keeps the agents down but not the firewall. |
+| `agentbox-firewall.service` | the release | Loads the `inet agentbox` nftables table before the network comes up. Every other agentbox unit but `agentbox-modprobe.service` `Requires=` it. It needs nothing from reconcile, so a failed reconcile keeps the agents down but not the firewall. |
+| `agentbox-modprobe.service` | the release | Holds each `modprobe` that the kernel starts itself. All of them together have a tenth of the CPU weight that all agents or all services have, and at most 256 MB of memory. |
 | `agentbox-health.service`, `agentbox-health.timer` | the release | Every 50 s: `agentbox fwcheck --repair`, then `agentbox os health`. |
 | `agentbox-auditd.service` and its sockets | the release | The audit daemon. Socket-activated: one socket per producer (agentboxd, rootd, proxy, keys, git). |
 | `agentbox-rootd.service` and its sockets | the release | The root daemon: agent accounts, task start and stop, attach sessions, pending operations and approvals, the resolver sockets for the three brokers, the admin socket, the approve socket approvald calls, and the seal socket auditd calls. It starts after auditd and stops before it. At a stop it finishes the requests in flight, for up to 60 s, so their audit records still reach auditd. |
@@ -297,8 +298,8 @@ Each service runs as its own Linux user, with only the access it needs.
 | `agentbox-llm@task`, `agentbox-llm@decide` | `agentbox-llm`, `agentbox-llm-decide` | Local models (llama-server) for tasks and for decide. Have no network. | Built (milestone 7): both instances, on the CPU only, with one pinned model the box fetches. decide, in `agentboxd`, calls the second instance. |
 | ntfy, tailscaled | `_ntfy`, root | Phone notifications. Tailnet access to the approval page. | ntfy: built (milestone 2). tailscaled: you install it; rootd writes and checks its serve config (milestone 6). [Phone](Phone.md) |
 
-- rootd is the only agentbox service that runs as root.
-  For OS builds, it starts short-lived helper units: `osbuild-fetch@` downloads packages, `osbuild-apply@` installs them in nspawn, and `osbuild-image@` builds [the task image](#the-task-image) and [an agent's own](#adding-packages-to-an-agents-image), with no network.
+- rootd is the only agentbox daemon that runs as root. The process of `agentbox-modprobe.service` is a `sleep`, which only keeps the unit's cgroup.
+  For OS builds, rootd starts short-lived helper units: `osbuild-fetch@` downloads packages, `osbuild-apply@` installs them in nspawn, and `osbuild-image@` builds [the task image](#the-task-image) and [an agent's own](#adding-packages-to-an-agents-image), with no network.
   For app bases, `osbuild-pull@` fetches an image by its pinned digest, as the unprivileged user `agentbox-pull`, and rootd checks every byte before it keeps the image.
 - `osbuild-apply@` also saves the state of ntfy and Tailscale before a trial that changes either, sets up the trial's one-time boot, takes it back if the reboot never comes, commits a healthy trial, and puts the boot files right after a fallback. The commit of a signed change also writes [the boot loader](Generations-and-Updates.md#the-boot-loader).
   rootd's own sandbox can't write to `/bootpart`, so it starts such a unit for every write there. The `agentbox os` commands only ask rootd.
@@ -375,8 +376,11 @@ Each service runs as its own Linux user, with only the access it needs.
   The workspace is the only writable mount that outlives the task.
 - A seccomp profile blocks btrfs ioctls.
   So a task can't create a subvolume that escapes its quota or the workspace snapshots.
-- The same profile allows only Unix, IPv4, IPv6 and routing netlink sockets, and blocks new namespaces.
+- The same profile allows only Unix sockets, routing netlink sockets, and TCP, MPTCP, UDP and ICMP over IPv4 and IPv6. It blocks new namespaces.
   It starts from a pinned copy of podman's upstream default profile, not the one the distro ships.
+- For some calls the kernel starts a program itself, as root and outside every agent's CPU and memory limits: `modprobe`, to look for a module, or a crash handler.
+  The profile refuses the calls that are known to start `modprobe` again and again. Each `modprobe` gets a small share of the CPU, and a crash starts no program.
+  So one agent can't take the CPU from the others that way.
 - An admin starts a task with `agentbox task new --agent <name>`, with the prompt on stdin.
   The task records the admin's user name, so an admin with no entry in `/etc/passwd` can't start or undo a task.
 - A top-level task has a 2-hour deadline by default.
