@@ -682,16 +682,23 @@ func TestLaptopClearedWaits(t *testing.T) {
 }
 
 // #959: agentbox approve takes several ids and has each op shown and signed on its own, in their order. It stops at the first that the
-// human doesn't sign or the box doesn't have, and names it. A clear that had no effect stops nothing, but the exit status is 1. At its end
-// it says what is still tainted, as the box had it after the last clear that ran, and which commands go on with that.
+// human doesn't sign or the box doesn't have, and names it. A clear that had no effect stops nothing, but the exit status is 1. One whose
+// branch is tainted again by now says so, and "is clean" needs the whole list. At its end it says what is still tainted, and which commands
+// go on with that: the workspaces as the box had them after the last clear that ran, and the branches of each agent as it had them after
+// the last one of that agent.
 func TestLaptopApproveAll(t *testing.T) {
 	r := newRig(t)
 	const a, b, c = "pnd_01M90Q8680Y1Y2C05BDH67YDCA", "pnd_01M90Q8680Y1Y2C05BDH67YDCB", "pnd_01M90Q8680Y1Y2C05BDH67YDCC"
+	const d, e = "pnd_01M90Q8680Y1Y2C05BDH67YDCD", "pnd_01M90Q8680Y1Y2C05BDH67YDCE"
 	const x, y, ws, theirs = "ref:claude/app:refs/heads/agent/claude/x", "ref:claude/app:refs/heads/agent/claude/y", "workspace:claude#2", "workspace:codex#4"
-	of := map[string]string{a: x, b: y, c: ws}
+	const theirX, theirY = "ref:codex/app:refs/heads/agent/codex/x", "ref:codex/app:refs/heads/agent/codex/y"
+	of := map[string]string{a: x, b: y, c: ws, d: theirs, e: theirX}
 	says := func(id, state, reason string, more map[string]any) string { // what the box has of id
 		p, plain := clearP("0", "0")
 		p.Args["subject"] = of[id]
+		if id == d || id == e {
+			p.Agent = "codex"
+		}
 		if isBranch(of[id]) {
 			p.Args["contentId"] = strings.Repeat("a", 40)
 		}
@@ -707,11 +714,19 @@ func TestLaptopApproveAll(t *testing.T) {
 		return says(id, "executed", "", map[string]any{"left": append([]string{}, left...)})
 	}
 	const doneX, doneY, doneWS = "done: " + x + " is clean\n", "done: " + y + " is clean\n", "done: " + ws + " is clean\n"
+	const clearedX, clearedWS = "done: " + x + " was cleared\n", "done: " + ws + " was cleared\n"
 	const claude, codex, pi = "on the box: agentbox taint review claude\n", "on the box: agentbox taint review codex\n", "on the box: agentbox taint review pi\n"
 	const unknown = "the box couldn't tell for everything, so more can be tainted: see agentbox status there\n"
 	const not = ": typed_mismatch: that is not what the op holds: nothing was signed"
 	left := func(subjects ...string) string { return "still tainted:\n  " + strings.Join(subjects, "\n  ") + "\n" }
-	many := []string{y, "workspace:\x1b[2J", "ref:claude/a:refs/heads/main", "ref:claude/b:refs/heads/main", ws, theirs, "workspace:pi#6"}
+	many := []string{y, "workspace:\x1b[2J", "ref:claude/a:refs/heads/main", "ref:claude/b:refs/heads/main", "ref:claude/c:refs/heads/main", theirs, "workspace:pi#6"}
+	fifty := func(agent string) (l []string) { // as many as the box names
+		for i := range 50 {
+			l = append(l, fmt.Sprintf("ref:%s/app:refs/heads/agent/%[1]s/%02d", agent, i))
+		}
+		return l
+	}
+	runs := map[string][]string{"two agents": {a, d}, "two agents by turns": {a, e, b}, "many of two agents": {a, d}} // else a, b and c
 	for _, k := range []struct {
 		name, typed string
 		box         map[string]string // what it says once a clear ended, or before that ("before "+id): else each ran, and codex's workspace is left
@@ -731,17 +746,29 @@ func TestLaptopApproveAll(t *testing.T) {
 				"failed: AUDIT_UNAVAILABLE: auditd didn't answer: check agentbox-auditd, then review again\n" +
 				"refused: BUSY: a task, a session, a restore, a snapshot or another clear has the agent, the box runs an account step or a quota rescan, or rootd started again: end the task or session, or wait, then review again\n", "exit status 1", "aAabBbcCc"},
 		{"many are left, and more can be", "yes\nyes\nyes\n", map[string]string{c: says(c, "executed", "", map[string]any{"left": many, "leftMore": 300, "leftUnknown": true})},
-			doneX + doneY + doneWS + strings.Replace(left(many[:5]...), "\x1b", `\u{001B}`, 1) + "  and 302 more\n" + unknown + claude + codex + pi, "", "aAabBbcCc"},
+			doneX + doneY + clearedWS + strings.Replace(left(many[:5]...), "\x1b", `\u{001B}`, 1) + "  and 302 more\n" + unknown + claude + codex + pi, "", "aAabBbcCc"},
 		{"nothing is known", "yes\nyes\nyes\n", map[string]string{c: says(c, "executed", "", map[string]any{"left": []string{}, "leftUnknown": true})},
-			doneX + doneY + doneWS + unknown, "", "aAabBbcCc"},
+			doneX + doneY + clearedWS + unknown, "", "aAabBbcCc"},
+		{"one is tainted again", "yes\nyes\nyes\n", map[string]string{b: says(b, "executed", "", map[string]any{"left": []string{y, ws, theirs}, "leftUnknown": true}), c: ran(c, y, theirs)},
+			doneX + "done: " + y + " was cleared, and tainted again since: review again\n" + doneWS + left(y, theirs) + claude + codex, "", "aAabBbcCc"},
+		{"two agents", "yes\nyes\n", nil, doneX + "done: " + theirs + " is clean\n" + left(y, ws) + claude, "", "aAadDd"},
+		{"two agents by turns", "yes\nyes\nyes\n", map[string]string{e: says(e, "executed", "", map[string]any{"left": []string{theirY, theirs, ws}, "leftUnknown": true})},
+			doneX + "done: " + theirX + " was cleared\n" + doneY + left(theirY, ws, theirs) + unknown + codex + claude, "", "aAaeEebBb"},
+		{"many of two agents", "yes\nyes\n", map[string]string{a: says(a, "executed", "", map[string]any{"left": append(fifty("claude"), ws, theirs), "leftMore": 1}),
+			d: says(d, "executed", "", map[string]any{"left": append(fifty("codex"), ws), "leftMore": 2})},
+			clearedX + "done: " + theirs + " was cleared\n" + left(fifty("claude")[:5]...) + "  and 99 more\n" + claude + codex, "", "aAadDd"},
 		{"the second is gone", "yes\nyes\nyes\n", map[string]string{"before " + b: `{"ok":false,"reason":"not_found"}` + "\n"}, doneX + left(y, ws, theirs) + claude + codex, b + ": not_found", "aAab"},
 	} {
-		box := map[string]string{a: ran(a, y, ws, theirs), b: ran(b, ws, theirs), c: ran(c, theirs)}
+		box := map[string]string{a: ran(a, y, ws, theirs), b: ran(b, ws, theirs), c: ran(c, theirs), d: ran(d, ws)}
 		maps.Copy(box, k.box)
 		for id := range of {
 			r.row(id, cmp.Or(box["before "+id], says(id, "pending", "", nil)), box[id])
 		}
-		out, _, log, err := r.run(k.typed, "approve", "--box", "box", "--ssh-config", "test.conf", "--key", "approver", a, b, c)
+		all := runs[k.name]
+		if all == nil {
+			all = []string{a, b, c}
+		}
+		out, _, log, err := r.run(k.typed, append([]string{"approve", "--box", "box", "--ssh-config", "test.conf", "--key", "approver"}, all...)...)
 		if k.err == "" && err != nil || k.err != "" && (!strings.HasPrefix(fmt.Sprint(err), k.err) || exitStatusOf(err) != 1) {
 			t.Errorf("%s: %v, want %q", k.name, err, k.err)
 		}

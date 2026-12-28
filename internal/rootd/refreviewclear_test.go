@@ -2,10 +2,12 @@ package rootd
 
 import (
 	"cmp"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"os/user"
@@ -296,12 +298,40 @@ func TestRefReviewWrongAnswers(t *testing.T) {
 	}
 }
 
+// lateTimer has a deadline that is over by the clock, and a timer that hasn't fired yet.
+type lateTimer struct{ context.Context }
+
+func (lateTimer) Deadline() (time.Time, bool) { return time.Unix(1, 0), true }
+
 // #956: wherever a review of a branch waits for agentbox-git, the end of its time, a client that hangs up and a newer review end it at
-// once, and it says which.
+// once, and it says which. A client that takes nothing of the page gets no approval, whatever it answers: it is as good as gone.
 func TestRefReviewEndsEarly(t *testing.T) {
 	r := newReviewRig(t)
-	ids := commitsIn(t, r.repo(t, "app"), made{name: "main"}, made{name: "bad", parents: []string{"main"}, files: map[string]string{"100644 a.txt": "a\n"}})
-	sub := r.push(t, "app", claudeRef+"x", ids["bad"], ids["bad"])
+	ids := commitsIn(t, r.repo(t, "app"), made{name: "main"}, made{name: "bad", parents: []string{"main"}, files: map[string]string{"100644 a.txt": "a\n"}},
+		made{name: "big", parents: []string{"main"}, files: map[string]string{"100644 a.txt": strings.Repeat("0123456789abcdef\n", 60000)}})
+	sub, big := r.push(t, "app", claudeRef+"x", ids["bad"], ids["bad"]), r.push(t, "app", claudeRef+"big", ids["big"], ids["big"])
+	t.Run("the client takes nothing", func(t *testing.T) {
+		runsOut(t, &reviewSend, 50*time.Millisecond, func() bool {
+			v := keepsConn(t, peer{uid: r.reader, pid: r.pid}, func(c net.Conn, p peer) {
+				r.s.review(c, p, request{Op: "taint.review", Subject: big}, encode(reply{"pend": true}))
+			})
+			<-v.ended
+			if r.clears(t) != nil || r.left(t) != nothingLeft {
+				t.Errorf("clears %q, left %s", r.clears(t), r.left(t))
+			}
+			if cut := v.read(); cut != "closed" {
+				t.Fatalf("the page has to be cut off: a head of %q, and at its end %q", v.head.Subject, cut)
+			}
+			return v.head.Subject != ""
+		})
+	})
+	t.Run("the timer is late", func(t *testing.T) {
+		b, _ := branchOf(sub)
+		_, err := r.s.showBranch(&openReview{ctx: lateTimer{t.Context()}}, b, "")
+		if want := b.tooMuch(wsfs.TooSlow); err == nil || err.Error() != want.Error() {
+			t.Errorf("%v\nwant %v", err, want)
+		}
+	})
 	for _, call := range []string{"ref.open", "ref.files", "ref.blob", "ref.log"} {
 		t.Run(call, func(t *testing.T) {
 			waits, never := make(chan struct{}, 9), make(chan struct{})
@@ -322,10 +352,12 @@ func TestRefReviewEndsEarly(t *testing.T) {
 			if got := v.last(); got != refusal("review_ended", "") {
 				t.Errorf("a newer review: %s", got)
 			}
-			short(t, &reviewTime, 20*time.Millisecond)
-			if got, want := r.refused(t, sub), refusal("too_many_paths", "the branch "+wsfs.TooSlow+smaller); got != want || r.clears(t) != nil || r.left(t) != nothingLeft {
-				t.Errorf("%s\nwant %s; clears %q, left %s", got, want, r.clears(t), r.left(t))
-			}
+			runsOut(t, &reviewTime, 20*time.Millisecond, func() bool {
+				if got, want := r.refused(t, sub), refusal("too_many_paths", "the branch "+wsfs.TooSlow+smaller); got != want || r.clears(t) != nil || r.left(t) != nothingLeft {
+					t.Fatalf("%s\nwant %s; clears %q, left %s", got, want, r.clears(t), r.left(t))
+				}
+				return len(waits) > 0
+			})
 		})
 	}
 }
