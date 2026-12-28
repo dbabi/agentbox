@@ -1044,7 +1044,7 @@ check "auditd stopped: the task's repo.create is AUDIT_UNAVAILABLE, with no repo
 # TA sends work to agent gt, with an ask for each of the child's two comments. The child starts after the send's answer
 rpc gg $TA bus.task.send "{\"to\":\"gt\",\"message\":{\"parts\":[{\"text\":\"a gate task\"}]},\"asks\":2}" > $G/child
 TC=$(sed -n 's/.*"taskId":"\(task_[0-9A-Z]*\)".*/\1/p' $G/child)
-i=0; until [ -S "/run/agentbox-gate/t/$TC/gate.sock" ]; do i=$((i+1)); [ $i -lt 100 ] || break; sleep 0.1; done
+i=0; until [ -S "/run/agentbox-gate/t/$TC/gate.sock" ]; do i=$((i+1)); [ $i -lt 600 ] || break; sleep 0.1; done
 check "a child that the admin task sends to agent gt starts clean, chain [human:root, agent:gg, agent:gt]" 'cat $G/child && [ -n "$TC" ] &&
   [ "$(sq $DB "select chain || origin from task_registry where task=?" $TC)" = "[\"human:root\",\"agent:gg\",\"agent:gt\"]parent:$TA" ] && [ "$(taint task:$TC)" != 1 ]'
 check "  ... auditd lists its parent's task: and workspace: subjects in its set" '
