@@ -113,8 +113,8 @@ func TestReviewHistory(t *testing.T) {
 			":\n    add mode 0644, " + many(int64(len(text)), "byte") + ": " + file + "\n        @@ -0,0 +1,1 @@\n        +" + text
 	}
 	names := headings(v.page)
-	want := []string{"content not shown: 1 high-risk item", "git: 1 ref moved, 7 new objects; their content is not shown here", "commits that no branch reaches: 1", "dependency packages: 0", "files",
-		"other commits: 1", "git logs: 7 new lines"}
+	want := []string{"content not shown: 1 high-risk item", "git: 1 ref moved, 7 new objects; their content is not shown here", "commits that no branch reaches: 1", "dependency packages: 0",
+		NotesPart + ": 0", "files", "other commits: 1", "git logs: 7 new lines"}
 	if !slices.Equal(names, want) {
 		t.Errorf("the parts are %q, want %q", names, want)
 	}
