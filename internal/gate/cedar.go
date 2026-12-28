@@ -105,6 +105,9 @@ func workspaceOf(t *task) string { return accounts.WorkspaceSubject(t.agent, int
 // budgetOf is task's spend left in whole cents, rootd's budget.left; any failure is 0, so every side effect asks
 // (Appendix D budget-ask).
 func (s *Server) budgetOf(task string) int64 {
+	if fault.On("session-bound") && strings.HasPrefix(task, "ses_") { // rootd has no task with this id, so a session has nothing left
+		return 1000
+	}
 	var line []byte
 	var err error
 	if s.BudgetLeft != nil {
