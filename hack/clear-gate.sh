@@ -497,7 +497,7 @@ EOF
   vcheck "deps, the sandbox: a SIGSTOP stops the depcheck of a review of them" <<'EOF'
 catches dp && depunit > $G/deps.unit
 EOF
-  # systemd makes the empty directories of a root. In each new /proc it also mounts the kernel's list of interpreters, which root alone can write
+  # systemd and rootd make the empty directories of a root, rootd usr, lib and lib64 for the check of the git dirs. In each new /proc it also mounts the kernel's list of interpreters, which root alone can write
   vcheck "  ... its one capability is CAP_DAC_READ_SEARCH, it can't get more, its one interface is lo, /proc has no process but its own, the host's shared memory isn't there, and each mount but /proc is closed or read-only" <<'EOF'
 probe "$(cat $G/deps.pid)" > $G/unit; cat $G/unit; cmp - $G/unit <<'T'
 CapEff 4
@@ -506,7 +506,7 @@ interfaces lo
 processes 1
 shared memory of its own
 root agentbox base cache dev proc snapshot var
-empty etc root usr
+empty etc lib lib64 root usr
 disks / /agentbox /base /cache /snapshot
 closed /dev/hugepages /dev/mqueue /dev/pts /dev/shm /run /sys /tmp /var/tmp
 writable /proc /proc/sys/fs/binfmt_misc
