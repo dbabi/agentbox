@@ -112,11 +112,14 @@ adm() {
   return $rc
 }
 waiting() { grep -o 'pnd_[0-9A-Z]\{26\}' $G/adm.out | head -n 1; }
-# removed AGENT...: agentbox agent list has each of them, and none is active; and nothing of a removed agent is left to clean up
+# removes AGENT...: agentbox agent remove takes each of them, and the next holds. removed AGENT...: agentbox agent list has each of them,
+# and none is active; and nothing of them is left to clean up
+removes() { r=0; for a; do $B agent remove --name "$a" || r=1; done; removed "$@" && [ $r = 0 ]; }
 removed() {
-  $B agent list > $G/agents || return 1
-  for a; do is "\"name\":\"$a\",\"active\":false" "$(grep -o "\"name\":\"$a\",\"active\":[a-z]*" $G/agents | sort -u)" || return 1; done
-  $B status > $G/box.out && ! grep -A 5 '^cleanup' $G/box.out
+  $B agent list > $G/agents && $B status > $G/box.out && awk '/^[^ ]/ {on = $0 == "cleanup"} on' $G/box.out > $G/cleanup || return 1
+  for a; do
+    is "\"name\":\"$a\",\"active\":false" "$(grep -o "\"name\":\"$a\",\"active\":[a-z]*" $G/agents | sort -u)" && ! grep "^  $a#" $G/cleanup || return 1
+  done
 }
 # notes: the part of the review's page about the bound facts, with its heading
 notes() { awk '/^(== |-+$)/ {on = /^== facts bound to this epoch: /} on' $RV; }

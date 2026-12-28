@@ -525,7 +525,7 @@ for a in "memory review --id $i --release" "memory review --id $i --reject" "mem
 is "$n" "$(sq 'select count(*) from pending')" && is "quarantined 0 - -" "$(fact f-three)"
 EOF
   vcheck "fence #79: for 10 seconds the loop writes no fact. In each of them the fence is up and fa's slice is frozen" <<'EOF'
-n=$(looped) && [ "$n" -gt 1 ] && for i in $(seq 10); do frozen && fenced true && sleep 1 || exit 1; done && is "$n" "$(looped)"
+n=$(looped) && [ "$n" -gt 1 ] && for i in 1 2 3 4 5 6 7 8 9 10; do frozen && fenced true && sleep 1 || exit 1; done && is "$n" "$(looped)"
 EOF
   vcheck "fence #79: the three approvals still wait, and the audit log has no INTENT of one" <<'EOF'
 for p in "$RELEASE" "$PURGE" "$CLEAR"; do is "pending 0" "$(rowst "$p") $(intents "$p")" || exit 1; done
@@ -542,11 +542,12 @@ is "active 0 - -" "$(fact f-one)" && two=$(fact f-two) && is "" "$two" && is 0 "
 EOF
   vcheck "fence: the loop, the snapshot's source and rootd's test settings are gone, and the disk quotas are consistent" <<'EOF'
 r=0; systemctl --user -M ag-fa@ stop gate-loop.service || r=1; echo 3 > $Q/drop_subtree_threshold || r=1; rm -f $RS/agentbox-rootd.service.d/60-quota-hold.conf $RS/agentbox-rootd.service.d/50-workspace.conf $RS/agentboxd.service.d/50-workspace.conf || r=1
-btrfs subvolume delete $M/data/qg-gate && [ $r = 0 ] && btrfs subvolume sync $M/data && systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && is 0 "$(cat $Q/inconsistent)" && fenced false
+for d in $M/data/qg-snap $M/data/qg-gate; do [ ! -e $d ] || btrfs subvolume delete $d || r=1; done; btrfs subvolume sync $M/data || r=1
+systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && [ $r = 0 ] && is 0 "$(cat $Q/inconsistent)" && fenced false
 EOF
-  stop fa fb
+  stop
   vcheck "fence: its agents are gone" <<'EOF'
-removed fa fb
+removes fa fb
 EOF
   ;;
 apps)

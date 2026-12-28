@@ -650,7 +650,7 @@ tail -n +$((k + 1)) $G/keys.jsonl > $G/kcx
 check "#954 the text is in every model request of the --cli claude, codex and opencode tasks" '
   python3 $G/said.py $G/kcc all claude-cli/ && python3 $G/said.py $G/kcx all codex_exec/ && python3 $G/said.py $G/kco all opencode/'
 check "#965 ROW13-4: the marker word is nowhere in the requests that the keys stand-in got from the three, and another sh task reads the fact after them" '
-  for f in kcc kcx kco; do [ -s $G/$f ] && ! grep -F "$FACT" $G/$f || exit 1; done
+  for f in kcc kcx kco; do [ -s $G/$f ] || exit 1; grep -F "$FACT" $G/$f; [ $? = 1 ] || exit 1; done
   gatecall memory.read "{\"scope\":\"agent/cg\",\"raise\":true}" | sht && cat $W/.gate-out && grep -qF "\"body\":\"$FACT\"" $W/.gate-out'
 check "#137 the --cli claude, codex and opencode tasks' requests, as the keys stand-in got them (line, headers, body), carry their CLI's User-Agent, and no keys or proxy request so far holds the canary name or email" '
   grep -qi "\"user-agent: claude-cli/" $G/kcc && grep -qi "\"user-agent: codex_exec/" $G/kcx && grep -qi "\"user-agent: opencode/" $G/kco && id137 $G/keys.jsonl $G/proxy.jsonl'

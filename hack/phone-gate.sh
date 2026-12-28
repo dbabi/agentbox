@@ -761,7 +761,7 @@ for r in "release of a fact:memory.review $P1" "purge of another:memory.purge $P
   RID=${r##* } OP=${r#*:} && OP=${OP% *} && WAS=$(kept "$RID")
   printf '{"op":"pending.get","id":"%s"}\n' "$RID" > $G/mget
   check "memory: the ${r%%:*} waits for a person. pending.get is not_found, a valid assertion over its H is refused, and the row keeps its state, nonce and signer, with no INTENT" '
-    echo "$WAS" | grep -xE "$OP [^ ]+ pending - - 0" && [ "$(approve $G/mget)" = "{\"ok\":false,\"reason\":\"not_found\"}" ] &&
+    echo "$WAS"; [ "${WAS%% *}" = "$OP" ] && echo "$WAS" | grep -qxE "[^ ]+ [^ ]+ pending - - 0" && [ "$(approve $G/mget)" = "{\"ok\":false,\"reason\":\"not_found\"}" ] &&
     [ "$(assert -key $KD/m1 -h "$(h $RID)" -box $BOX $RID)" = "{\"ok\":false,\"reason\":\"refused\"}" ] && is "$WAS" "$(kept $RID)" && [ "$(intents $RID)" = 0 ]'
 done
 check "  ... the three with ALERT phone_ineligible records that count 3" 'three() { [ "$(asum $TM phone_ineligible)" -ge 3 ]; }; within 200 three; is 3 "$(asum $TM phone_ineligible)"'
@@ -769,12 +769,12 @@ check "  ... then $GM's SSH signature approves the release, and the first fact i
 SN=$(snap pm $T); put pm later x
 R=$(restore pm $T $SN)
 check "memory, the control: the task asks for a restore of its own clean snapshot, on the channel cli_or_phone, and ntfy's message has the link https://<box>/#<pending id>. No message names one of the three, or links to it" '
-  [ -n "$R" ] && [ "$(chan $G/restore.out)" = cli_or_phone ] && asked() { ntfy_msgs $TN "agentbox: ask from pm" | grep -F "https://$BOX/#$R " | cut -d " " -f 2- | grep -F "$R"; } && within 60 asked && [ "$(linked $R)" -gt 0 ] || exit 1
+  [ -n "$R" ] && [ "$(chan $G/restore.out)" = cli_or_phone ] && asked() { ntfy_msgs $TN "agentbox: ask from pm" | grep -x "https://$BOX/#$R .*$R.*"; } && within 60 asked && [ "$(linked $R)" -gt 0 ] || exit 1
   for p in "$P1" "$P2" "$P3"; do is 0 "$(linked "$p")" || exit 1; done'
 check "  ... the same passkey approves it, and it runs once its task has ended: what came after the snapshot is gone" '[ "$(assert -key $KD/m1 $R)" = "{\"ok\":true}" ] &&
   [ -e $WS/pm/later ] && tdone pm $T && waits $R executed 90 && [ ! -e $WS/pm/later ] && is "$GM:pk:$(credhash $R1)" "$(signer $R)"'
-check "memory: the agents and rootd's test settings are gone" 'for a in pm pn; do $B agent remove --name $a > /dev/null || exit 1; done; removed pm pn &&
-  rm -f $RS/agentbox-rootd.service.d/50-workspace.conf $RS/agentboxd.service.d/50-workspace.conf && systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl start agentbox-health.timer'
+check "memory: the agents and rootd's test settings are gone" 'removes pm pn; r=$?
+  rm -f $RS/agentbox-rootd.service.d/50-workspace.conf $RS/agentboxd.service.d/50-workspace.conf && systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && systemctl start agentbox-health.timer && [ $r = 0 ]'
 check "the audit chain verifies" '$B audit verify'
 check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 cat /tmp/gate-check.log >&2
