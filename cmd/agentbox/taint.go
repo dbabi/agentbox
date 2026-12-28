@@ -344,6 +344,14 @@ func reviewDoc(h *rootd.ReviewHead, parts []render.Part) render.Doc {
 			}
 		}
 		head, foot = []string{branches}, []string{branches}
+		agent, _, _ := strings.Cut(strings.TrimPrefix(h.Subject, "workspace:"), "#")
+		read := ": agentbox memory review --bound --agent " + agent + " --text"
+		switch n := boundNotes(parts); {
+		case n == 1:
+			foot = append(foot, "this clear ends this note; to read it"+read)
+		case n > 1:
+			foot = append(foot, fmt.Sprintf("this clear ends these %d notes; to read them%s", n, read))
+		}
 	}
 	return render.Doc{
 		Header: append([]string{
@@ -358,6 +366,16 @@ func reviewDoc(h *rootd.ReviewHead, parts []render.Part) render.Doc {
 			fmt.Sprintf("changed control paths: %d; high-risk items: %d; content not shown: %d", h.ControlPaths, h.HighRisk, h.NotShown),
 		}, foot...),
 	}
+}
+
+// boundNotes is how many notes the page lists, which the clear ends (#963).
+func boundNotes(parts []render.Part) (n int) {
+	for _, p := range parts {
+		if p.Name == rootd.NotesPart {
+			n += strings.Count(p.Text, "\nfact_") // each line but the heading
+		}
+	}
+	return n
 }
 
 // controlLines are the lines of the changed control paths, with none of what changed in them: a line at the left edge is
