@@ -70,11 +70,14 @@ func (s *server) checkAttach(ctx context.Context, acct Account, p attach.Paths, 
 		return f, err
 	}
 	f.named, f.base = named, named
-	err = s.compareAttach(ctx, f, acct, p, id, list)
-	if err != nil && f.base != "" && ctx.Err() == nil {
-		log.Printf("attach check of %s: %s: %s: it counts as none", acct.Name, f.base, escaped(masked(err.Error())))
-		f.base = ""
-		err = s.compareAttach(ctx, f, acct, p, id, list)
+	now, err := attach.ControlTree(ctx, p)
+	if err == nil {
+		err = s.compareAttach(ctx, f, acct, p, now, id, list)
+		if err != nil && f.base != "" && ctx.Err() == nil {
+			log.Printf("attach check of %s: %s: %s: it counts as none", acct.Name, f.base, escaped(masked(err.Error())))
+			f.base = ""
+			err = s.compareAttach(ctx, f, acct, p, now, id, list)
+		}
 	}
 	if err != nil && ctx.Err() != nil {
 		err = context.Cause(ctx)
@@ -82,28 +85,19 @@ func (s *server) checkAttach(ctx context.Context, acct Account, p attach.Paths, 
 	return f, inWorkspace(err, p.Workspace, acct.Workspace)
 }
 
-// compareAttach does both checks against f.base.
-func (s *server) compareAttach(ctx context.Context, f *attachCheck, acct Account, p attach.Paths, id string, list map[string]string) error {
+// compareAttach does both checks of the tree at p.Workspace, whose control paths are now, against f.base.
+func (s *server) compareAttach(ctx context.Context, f *attachCheck, acct Account, p attach.Paths, now attach.Tree, id string, list map[string]string) error {
 	f.step = stepControl
-	roots, trees := [2]string{"", p.Workspace}, [2]attach.Tree{}
-	var reviewed map[string]string
+	roots, trees := [2]string{"", p.Workspace}, [2]attach.Tree{{}, now}
 	if f.base != "" {
-		roots[0] = filepath.Join(acct.Snaps, f.base)
-	}
-	for t, root := range roots {
-		if root == "" {
-			continue
-		}
 		var err error
-		if trees[t], err = attach.ControlTree(ctx, attach.Paths{Workspace: root, SessionHome: p.SessionHome}); err != nil {
+		roots[0] = filepath.Join(acct.Snaps, f.base)
+		if trees[0], err = attach.ControlTree(ctx, attach.Paths{Workspace: roots[0], SessionHome: p.SessionHome}); err != nil {
 			return err
 		}
 	}
-	if f.base != "" {
-		reviewed = trees[0].Paths
-	}
-	f.paths, f.control = trees[1].Paths, ""
-	if f.changed = attach.ControlChanges(list, reviewed, f.paths); len(f.changed) > 0 {
+	f.paths, f.control = now.Paths, ""
+	if f.changed = attach.ControlChanges(list, trees[0].Paths, now.Paths); len(f.changed) > 0 {
 		f.control = attach.Digest(f.changed, f.paths)
 	}
 
