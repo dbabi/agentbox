@@ -139,6 +139,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/rootd/accounts/`, `internal/task/`, `internal/seccomp/`, `internal/rootd/attach/` | Agent and app accounts, the task container and its seccomp profile, and interactive sessions. |
 | `internal/controlpaths/`, `internal/wsfs/`, `internal/gitdir/`, `internal/treediff/`, `internal/secrets/`, `internal/image/` | The workspace control-file list, and the walker every root-side reader of a workspace uses. It also opens and writes the file of a `file.write` in an app's data. `gitdir/` reads a repo's branches, `HEAD` and stash without running git. `treediff/` finds what changed between two trees. The workspace credential scan, and the image check before every `podman load`. |
 | `internal/depcheck/`, `internal/depdiff/`, `internal/depreport/` | The installed packages in a workspace review. `depcheck/` reads lockfiles. `depdiff/` compares the packages of two snapshots, and runs in a unit of its own, because a task wrote what it reads. `depreport/` says which package a changed file belongs to. It also has the form of the report, and the strict reader that rootd uses for it. |
+| `internal/githistory/`, `internal/shown/` | The commits, staged files and tags that only the git dirs of a workspace hold. `githistory/` runs git, in a unit like that of `depdiff/`. `shown/` has how a commit and a changed file look on a page. The review of a branch uses it too. |
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe. `taskrun/clifloor.go` holds each agent CLI's floor, the lowest version a release runs. |
 | `image/task/`, `internal/image/build/` | [The task image](Architecture.md#the-task-image) that each box builds. `image/task/` is the build context: the `Containerfile`, the pins of every input and the policy files. `build/` fetches and checks the inputs, and builds the image offline in the `osbuild-image@` unit. It also [adds packages to an agent's image](Architecture.md#adding-packages-to-an-agents-image) there. |
 | `internal/proxy/`, `internal/dial/` | The egress proxy (CONNECT checks, taint and tunnels), and the pinned dialer the brokers share, which asks the root daemon and dials only its addresses. |
@@ -195,7 +196,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `osbuild.go` | `osbuild fetch` and `osbuild apply`, the commands of the `osbuild-fetch@` and `osbuild-apply@` units, and `maint` |
 | `apprun.go` | `app-exec` and `app-shim`, the two programs that run in an app's pod |
 | `file.go` | `file revert` |
-| `depcheck.go` | `depcheck`, the command of the `agentbox-depcheck@` unit, which compares the installed packages of two snapshots |
+| `depcheck.go` | `depcheck`, the command of the `agentbox-depcheck@` unit, which compares the installed packages of two snapshots, or with `--history` their git dirs |
 | `workbench.go`, `devcontainer.go` | `workbench`, and `devcontainer`, the command of the unit that reads a `devcontainer.json` |
 | `model.go` | `model` |
 | `proxy.go` | `proxy` |
@@ -415,7 +416,7 @@ Then run the gate that covers what you changed:
 | `internal/bus/`, `internal/task/`, `internal/seccomp/`, `cmd/agentbox/stores.go`, task start and stop in `internal/rootd/` | `hack/tasks-gate.sh`, and `hack/bus-gate.sh` for `internal/bus/` and `internal/rootd/delegate.go` |
 | `internal/apprun/`, `internal/applog/`, the app operations in `internal/rootd/` | `hack/app-gate.sh` |
 | `internal/rootd/attach/`, `internal/controlpaths/` | `hack/attach-gate.sh` |
-| `clear.go`, `cache.go`, `depcheck.go`, `ref*.go` or `review*.go` in `internal/rootd/`, `internal/git/hold.go`, `internal/gitdir/`, `internal/treediff/`, `internal/depcheck/`, `internal/depdiff/`, `internal/depreport/`, `depcheck.go` or `taint.go` in `cmd/agentbox/` | `hack/clear-gate.sh`, then `hack/gocache-gate.sh install clear` and `hack/workspace-gate.sh` |
+| `clear.go`, `cache.go`, `depcheck.go`, `ref*.go` or `review*.go` in `internal/rootd/`, `internal/git/hold.go`, `internal/gitdir/`, `internal/treediff/`, `internal/depcheck/`, `internal/depdiff/`, `internal/depreport/`, `internal/githistory/`, `internal/shown/`, `depcheck.go` or `taint.go` in `cmd/agentbox/` | `hack/clear-gate.sh`, then `hack/gocache-gate.sh install clear` and `hack/workspace-gate.sh` |
 | `internal/export/`, `internal/rootd/export.go`, `cmd/agentbox/export.go` | `hack/export-gate.sh` |
 | `internal/rootd/rmtree/` | `hack/attach-gate.sh`, then `hack/app-gate.sh`, `hack/osplan-gate.sh`, `hack/image-gate.sh`, `hack/taskimage-gate.sh` and `hack/workbench-gate.sh`: each deletes trees with it |
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | `hack/taskenv-gate.sh` |

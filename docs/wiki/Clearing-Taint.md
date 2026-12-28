@@ -29,6 +29,9 @@ Pick a time when no task and no session of the agent runs. Otherwise the box ref
    It shows each tainted branch of the agent, and the workspace last. It takes 50 branches in one go, and says at the end if there are more.
    [Approvals](Approvals.md#how-to-read-it) says how to read a page, and how to leave one.
 
+   The page of the workspace also shows [what only its git repos hold](Approvals.md#what-only-git-holds).
+   That is a commit that no branch reaches, a staged file, or the text of a tag.
+
    If control paths changed in the workspace, the command asks for their number at the end.
    The `.git/config` of a new clone is one, so expect the question after a task cloned a repo.
    Any other answer makes nothing pending, also not for the branches.
