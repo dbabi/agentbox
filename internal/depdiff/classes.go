@@ -163,7 +163,8 @@ func (d *diff) toolLists() error {
 
 // versions adds an item for each module of the vendor/ in dir that has code in S in a version in which the base had none, if none of its
 // files changed. In the next review a new file of it is routine if it is as in the zip of that version, so this is the last time that
-// somebody is asked. some is whether there is one. A version with another hash than before has its entry elsewhere, but its zip is a new one.
+// somebody is asked. some is whether there is one. A version that has only another hash gets its entry from pinsAlone or otherHashes, but
+// goVersions needs the Go version of its new zip.
 func (d *diff) versions(dir string) (some bool, err error) {
 	for name := range d.modules[dir] {
 		i := id{eco: "go", dir: dir, name: name}
