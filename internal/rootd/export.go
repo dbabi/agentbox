@@ -259,12 +259,12 @@ func (s *server) measureExport(v *openReview, m *export.Manifest, parts *[]expor
 	for i := 0; ; i++ {
 		dir := s.cfg.AuditDir
 		if i > 0 {
-			dir = filepath.Join(dir, "prior", strconv.Itoa(i))
+			dir = audit.PriorDir(dir, i)
 			if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
 		}
-		var c export.Chain
+		var c audit.Chain
 		var bytesIn int64
 		var err error
 		c.Seq, c.Hash, err = audit.ReadChain(dir, func(n uint64, data []byte) error {

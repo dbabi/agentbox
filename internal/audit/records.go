@@ -45,8 +45,8 @@ var connectKeys = []string{"app", "owner", "host", "port", "class"}
 // checkRecord is the schema of the record types milestones 7 (#736) and 8 (#949) add or widen, for producer p: an ALERT
 // of a reason in alertKeys from rootd only with exactly its keys, and a CONNECT, a PAD_OVERRUN and a BUS_STRIP with
 // exactly theirs: a PAD_OVERRUN is a padded reply that left ms late, with its code or ok (§5.6), and a BUS_STRIP the
-// number of agentbox's own metadata keys that agentboxd took out of a text task sent with op (§7). The detail names a
-// key, never a value. A non-empty code refuses the record.
+// number of agentbox's own metadata keys that agentboxd took out of a text task sent with op (§7). An IMPORT (#117) is
+// an Import. The detail names a key, never a value. A non-empty code refuses the record.
 func checkRecord(p, typ string, raw map[string]json.RawMessage) (code, detail string) {
 	keys := slices.Sorted(maps.Keys(raw)) // type is gone already
 	switch typ {
@@ -97,6 +97,10 @@ func checkRecord(p, typ string, raw map[string]json.RawMessage) (code, detail st
 		exact := slices.Equal(keys, []string{"count", "op", "task"}) && json.Unmarshal(mapJSON(raw), &r) == nil
 		if _, op := ops.Lookup(r.Op); !exact || !op || !ids.Is(ids.Task, r.Task) || r.Count < 1 {
 			return CodeBadRecord, "BUS_STRIP is {task, op, count}, each in its grammar"
+		}
+	case TypeImport:
+		if _, err := parseImport(mapJSON(raw)); err != nil {
+			return CodeBadRecord, err.Error()
 		}
 	}
 	return "", ""

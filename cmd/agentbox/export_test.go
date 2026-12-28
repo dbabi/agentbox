@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"agentbox/internal/approval"
+	"agentbox/internal/audit"
 	"agentbox/internal/export"
 	"agentbox/internal/recovery"
 )
@@ -36,7 +37,7 @@ func anExport(t *testing.T, change func(p *approval.P, parts map[string]string))
 	names := []string{"workspace/claude", export.Git, export.State, export.Memory, export.Segment(0, 1)}
 	hash := strings.Repeat("ab", 32)
 	m := export.Manifest{V: 1, Release: "0.6.0", At: 1_800_000_000_000, Agents: []export.Agent{{N: 1, Name: "claude", Active: true, CreatedAt: 1}},
-		Remotes: []export.Remote{}, Audit: []export.Chain{{Seq: 12, Hash: hash, Segments: 1}}}
+		Remotes: []export.Remote{}, Audit: []audit.Chain{{Seq: 12, Hash: hash, Segments: 1}}}
 	parts := map[string]string{}
 	for _, n := range names {
 		parts[n] = strings.Repeat("the bytes of "+n+"\n", 500)
