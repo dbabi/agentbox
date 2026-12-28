@@ -2,7 +2,9 @@ package accounts
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,6 +15,7 @@ import (
 
 	"agentbox/internal/fw"
 
+	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite"
 )
 
@@ -29,6 +32,38 @@ func openDB(t *testing.T) *sql.DB {
 	}
 	t.Cleanup(func() { db.Close() })
 	return db
+}
+
+// #741: own changes only what differs. In a full quota btrfs refuses even a chown that changes nothing.
+func TestOwn(t *testing.T) {
+	d := t.TempDir()
+	stat := func() (st unix.Stat_t) {
+		t.Helper()
+		if err := unix.Stat(d, &st); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	uid, gid := int(stat().Uid), int(stat().Gid)
+	for _, mode := range []fs.FileMode{0o755, 0o700 | fs.ModeSetgid, 0o700} { // the last one has all of it already
+		if err := os.Chmod(d, mode); err != nil {
+			t.Fatal(err)
+		}
+		was := stat()
+		time.Sleep(20 * time.Millisecond) // more than a tick of the file system's clock
+		if err := own(d, uid, gid, 0o700); err != nil || stat().Mode&0o7777 != 0o700 || (stat().Ctim == was.Ctim) != (mode == 0o700) {
+			t.Errorf("a dir with %v: %v, then %o, changed at %v and before at %v", mode, err, stat().Mode, stat().Ctim, was.Ctim)
+		}
+	}
+	if err := own(d+"/none", uid, gid, 0o700); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a dir that isn't there: %v", err)
+	}
+	for _, o := range [][2]int{{uid + 1, gid}, {uid, gid + 12345}} { // only root may give these
+		err := own(d, o[0], o[1], 0o700)
+		if root := os.Geteuid() == 0; root && (err != nil || int(stat().Uid) != o[0] || int(stat().Gid) != o[1]) || !root && !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("for %v: %v, then %d %d", o, err, stat().Uid, stat().Gid)
+		}
+	}
 }
 
 // §4.1: N only grows, so removing the newest agent and adding another never reuses its uid or sub-id range.

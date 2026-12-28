@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"agentbox/internal/budgets"
@@ -251,13 +252,29 @@ func List(db *sql.DB) ([]Agent, error) {
 }
 
 func mkdirRoot(p string, mode os.FileMode) error {
-	if err := os.MkdirAll(p, mode); err != nil {
+	if err := quota.PastIfFull(func() error { return os.MkdirAll(p, mode) }); err != nil {
 		return err
 	}
-	if err := os.Lchown(p, 0, 0); err != nil {
+	return own(p, 0, 0, mode) // rootd runs with UMask=0077
+}
+
+// own gives the dir p its owner and mode, and changes only what differs: an agent can fill its quota, and btrfs then refuses root even
+// a chown that changes nothing. Each agent.add, agent.remove and start of an app goes over the stores of every agent, so one step
+// that a full quota stops would hold them all up until the next boot (#741). Every step that writes to a store thus goes past it.
+func own(p string, uid, gid int, mode fs.FileMode) error {
+	fi, err := os.Lstat(p)
+	if err != nil {
 		return err
 	}
-	return os.Chmod(p, mode) // rootd runs with UMask=0077
+	if st := fi.Sys().(*syscall.Stat_t); int(st.Uid) == uid && int(st.Gid) == gid && fi.Mode() == fs.ModeDir|mode {
+		return nil
+	}
+	return quota.PastIfFull(func() error {
+		if err := os.Lchown(p, uid, gid); err != nil {
+			return err
+		}
+		return os.Chmod(p, mode)
+	})
 }
 
 // owner is p's uid, or -1 if p doesn't exist.
@@ -320,17 +337,11 @@ func EnsureStore(a Agent, limit uint64) error {
 		return err
 	}
 	for _, p := range stores {
-		if err := os.Lchown(p, a.UID(), a.UID()); err != nil {
-			return err
-		}
-		if err := os.Chmod(p, 0o700); err != nil {
+		if err := own(p, a.UID(), a.UID(), 0o700); err != nil {
 			return err
 		}
 	}
-	if err := os.Lchown(a.Workbench(), 0, a.UID()); err != nil {
-		return err
-	}
-	if err := os.Chmod(a.Workbench(), 0o710); err != nil {
+	if err := own(a.Workbench(), 0, a.UID(), 0o710); err != nil {
 		return err
 	}
 	return limitCache(a)
@@ -351,7 +362,7 @@ func ensureRootStores(a Agent) error {
 			if n, err := quota.Owner(p); err != nil {
 				return err
 			} else if n != 0 && n != a.N {
-				if _, err := quota.Run("btrfs", "subvolume", "delete", p); err != nil {
+				if err := quota.DeleteSubvol(p); err != nil {
 					return err
 				}
 			}
@@ -374,10 +385,7 @@ func limitCache(a Agent) error {
 	}
 	uid, _ := strconv.Atoi(u.Uid)
 	gid, _ := strconv.Atoi(u.Gid)
-	if err := os.Lchown(a.Cache(), uid, gid); err != nil {
-		return err
-	}
-	return os.Chmod(a.Cache(), 0o700)
+	return own(a.Cache(), uid, gid, 0o700)
 }
 
 // removeRootStores deletes a removed agent's root stores, each by name in its root-owned dir, unless another agent's 1/N
@@ -395,7 +403,7 @@ func removeRootStores(a Agent) error {
 		if n != 0 && n != a.N {
 			continue
 		}
-		if _, err := quota.Run("btrfs", "subvolume", "delete", p); err != nil {
+		if err := quota.DeleteSubvol(p); err != nil {
 			return err
 		}
 	}
@@ -451,7 +459,7 @@ func archive(a Agent) error {
 		if err := mkdirRoot(a.Archive(), 0o700); err != nil {
 			return err
 		}
-		if err := os.Rename(m[0], filepath.Join(a.Archive(), m[1])); err != nil {
+		if err := move(m[0], filepath.Join(a.Archive(), m[1])); err != nil {
 			return err
 		}
 		if m[1] == "agent" {
@@ -461,6 +469,11 @@ func archive(a Agent) error {
 		}
 	}
 	return nil
+}
+
+// move renames a store.
+func move(from, to string) error {
+	return quota.PastIfFull(func() error { return os.Rename(from, to) })
 }
 
 // EmptyStore deletes what the podman store of a, a retired agent, still holds, for up to wait: only images that rootd

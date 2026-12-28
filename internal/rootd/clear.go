@@ -501,13 +501,7 @@ func (s *server) overQuota(step func() error) error {
 	if s.past == nil { // a rootd with no quotas: tests
 		return step()
 	}
-	return s.past(func() error {
-		err := step()
-		if err != nil && strings.Contains(err.Error(), "Disk quota exceeded") { // the words of the btrfs command
-			err = fmt.Errorf("%w (%w)", err, syscall.EDQUOT)
-		}
-		return err
-	})
+	return s.past(step)
 }
 
 // endOverride turns off the override that a rootd which ended in a step left on.
