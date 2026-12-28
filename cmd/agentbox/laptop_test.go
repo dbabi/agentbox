@@ -664,11 +664,11 @@ func TestReviewNotesApprove(t *testing.T) {
 		{"== facts bound to this epoch: 3 ==\n" + three, "this clear ends these 3 notes; to read them" + how},
 	} {
 		got := reviewBox(t, `{"added":1,"changed":0,"deleted":0,"notShown":0,"controlPaths":0,"controlDigest":"","highRisk":0}`,
-			[]render.Part{{Name: rootd.NotesPart, Text: c.part}, {Name: "files", Text: "== files ==\nadd mode 0644, 0 bytes: fact_1\n"}})
+			[]render.Part{{Name: rootd.NotesPart, Text: c.part}, {Name: "files", Text: "== files ==\nadd mode 0644, 0 bytes: x\nfact_1\n"}})
 		out, _, _, err := r.run("", "taint", "review", "claude")
 		want := "workspace:claude#3 is tainted since 2026-12-24T08:00:00Z (source: registry.npmjs.org:443), epoch 7\n" +
 			"reviewed snapshot snap_01KFMRX0000000000000000000, base snap_01KF4DS0000000000000000000 (cleared 2026-12-17T09:12:44Z)\n" +
-			"changed: 1 added, 0 changed, 0 deleted; content not shown: 0\ntainted branches: 0\n" + c.part + "== files ==\nadd mode 0644, 0 bytes: fact_1" +
+			"changed: 1 added, 0 changed, 0 deleted; content not shown: 0\ntainted branches: 0\n" + c.part + "== files ==\nadd mode 0644, 0 bytes: x\nfact_1" +
 			rule + "workspace:claude#3, snapshot snap_01KFMRX0000000000000000000, epoch 7\n" + sums + c.foot +
 			"pending " + reviewPending + ", expires 2026-12-24T10:15:00Z\n" + reviewPending + " waits for an approver's signature: on the laptop, run agentbox approve " + reviewPending + "\n"
 		if unwrap(out) != want || err != nil {

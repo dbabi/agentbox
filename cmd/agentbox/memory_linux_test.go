@@ -56,9 +56,18 @@ func TestMemoryOnTerminal(t *testing.T) {
 		t.Errorf("the list:\n%s", out)
 	}
 
-	// #963: in --bound --text a q goes to the next note and not to the end, so a long one hides no other. The end names those left early.
+	// #963: the list of --bound doesn't stop either. With --text a q goes to the next note and not to the end, so a long one hides no
+	// other. The end names those left early.
 	note := func(n int, title string) memory.Fact {
 		return noteOf(n, boundTo, says(title, body), func(f *memory.Fact) { f.State = memory.Active })
+	}
+	var notes []memory.Fact
+	for i := range 30 {
+		notes = append(notes, note(1+i, "t"))
+	}
+	factBox(t, none, notes...)
+	if out := show(rows, "memory review --bound --agent claude"); strings.Contains(out, stop) || strings.Count(out, "\nfact_") != 30 || !strings.HasSuffix(out, "--reject\n") {
+		t.Errorf("the list of notes:\n%s", out)
 	}
 	factBox(t, none, note(1, "kestrel"), note(2, "merlin"), note(3, "osprey"))
 	out := show(rows, "memory review --bound --agent claude --text", "q\n", "\n", "q\n")

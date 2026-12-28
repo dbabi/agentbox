@@ -222,7 +222,7 @@ The box looks once a day for each agent. So the message can come up to a day aft
 
 ### Change how often it comes, or turn it off
 
-`memory.digest_interval_ms` in the box's `budgets.toml` is the time between two messages for one agent, in milliseconds. It goes from 60000, a minute, to 604800000, 7 days. 0 turns the messages off. Run this on the box. It keeps the other limits that you set:
+`memory.digest_interval_ms` in the box's `budgets.toml` is the time between two messages for one agent, in milliseconds. It goes from 60000, a minute, to 604800000, 7 days. 0 turns the messages off. With a short time they can use up the 250 messages a day that `ntfy.sh` takes from one address, and then a request for your approval comes late. Run this on the box. It keeps the other limits that you set:
 
 ```sh
 F=/var/lib/agentbox/control/budgets.toml

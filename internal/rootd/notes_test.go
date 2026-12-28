@@ -284,6 +284,21 @@ func TestMemoryStatus(t *testing.T) {
 	if got := x.noted(); !maps.Equal(got, want) {
 		t.Errorf("without codex's notes:\n%s\nwant\n%s", jsonOf(got), jsonOf(want))
 	}
+	// a name that agentboxd makes up, a wrong number of an agent, and the number of another agent get no line
+	set("codex#2", 0, 0)
+	want["codex"] = "1 fact waits for review"
+	x.setHand(func(req map[string]any, send func() (map[string]any, error)) (map[string]any, error) {
+		rep, err := send()
+		if authors, ok := rep["authors"].(map[string]any); ok {
+			for _, forged := range []string{"approve-this-now#77", "claude#77", "quiet#1", "old#1"} {
+				authors[forged] = map[string]any{"waiting": 9.0, "rows": 1900.0, "bytes": 11.0}
+			}
+		}
+		return rep, err
+	})
+	if got := x.noted(); !maps.Equal(got, want) {
+		t.Errorf("with authors that rootd doesn't know:\n%s\nwant\n%s", jsonOf(got), jsonOf(want))
+	}
 	// and nothing at all: no agent has a number then, not even one that is clean
 	x.setHand(func(map[string]any, func() (map[string]any, error)) (map[string]any, error) { return nil, ErrNoSvc })
 	got := x.noted()
@@ -864,7 +879,7 @@ func TestNotesBadAnswers(t *testing.T) {
 			"a last fact that isn't one": top("last", forged), "no last fact": func(rep map[string]any) { delete(rep, "last") }, "a last fact of none": func(rep map[string]any) { rep["count"], rep["facts"] = 0.0, []any{} },
 			"one more member": top("text", forged), "no count": func(rep map[string]any) { delete(rep, "count") }, "a refusal": top("ok", false),
 		},
-		"memory.counts": {
+		"memory.counts": { // for an author that rootd doesn't know see TestMemoryStatus
 			"an author without a number": author("claude", "", nil), "a number of 0": author("claude#0", "", nil), "an author that is none": author(forged+"#1", "", nil), "an author with more": author("claude#1\n"+forged, "", nil),
 			"a text for a number": author("claude#1", "waiting", forged), "20001 that wait": author("claude#1", "waiting", 20001.0), "20001 rows": author("claude#1", "rows", 20001.0), "over 1 GiB": author("claude#1", "bytes", float64(1<<30+1)),
 			"one more member of an author": author("claude#1", "title", forged), "another list": top("authors", []any{forged}), "no list": func(rep map[string]any) { delete(rep, "authors") }, "one more member": top("label", forged), "a refusal": top("ok", false),

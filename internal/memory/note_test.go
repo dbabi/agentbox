@@ -121,23 +121,26 @@ func TestNewNotes(t *testing.T) {
 	}
 }
 
-// #963: if the fact after which one asks is gone, the times in the ids say what is new. An id is made as its fact is stored. The
-// row's own time is from before that, because the gate waits for auditd in between.
+// #963: what was stored after the fact that one asks after is new, whatever the ids say. If that fact is gone, the times in the ids
+// decide: an id is made as its fact is stored. The row's own time is from before that, because the gate waits for auditd in between.
+// Then a note of the same millisecond is new, and one that a clock stored which had gone back is not.
 func TestNewNotesAfterOneThatIsGone(t *testing.T) {
 	s := open(t)
 	before := put(t, s, a(says("before", "b"), bound(1), at(t0.Add(-time.Millisecond))))
 	mark := put(t, s, a(says("mark", "b"), bound(1), at(t0)))
 	after := put(t, s, a(says("after", "b"), bound(1), at(t0.Add(time.Millisecond)), func(f *Fact) { f.Created = t0.Add(-time.Minute).UnixMilli() }))
-	same := put(t, s, a(says("in the same millisecond", "b"), bound(1), at(t0)))
-	want := []Fact{same, after}
+	same := put(t, s, a(says("in the same millisecond", "b"), bound(1), at(t0), func(f *Fact) { f.ID = f.ID[:15] + strings.Repeat("0", 16) })) // before mark's id
+	back := put(t, s, a(says("by a clock that went back", "b"), bound(1), at(t0.Add(-time.Hour))))
+	want := []Fact{back, same, after}
 	for _, gone := range []bool{false, true} {
 		if gone {
 			if err := s.Purge(t.Context(), mark.ID, mark.BodyHash(), t0); err != nil {
 				t.Fatal(err)
 			}
+			want = want[1:]
 		}
-		if n, newest, err := s.NewNotes(ws, mark.ID); err != nil || n != 2 || !slices.Equal(newest, notesOf(want...)) {
-			t.Errorf("the mark is gone: %v: %d, %+v, %v, want 2, %+v (and not %s)", gone, n, newest, err, notesOf(want...), before.ID)
+		if n, newest, err := s.NewNotes(ws, mark.ID); err != nil || n != int64(len(want)) || !slices.Equal(newest, notesOf(want...)) {
+			t.Errorf("the mark is gone: %v: %d, %+v, %v, want %+v (and not %s)", gone, n, newest, err, notesOf(want...), before.ID)
 		}
 	}
 }

@@ -161,9 +161,11 @@ func age(d time.Duration) string {
 // for each whose own tasks have used 80% of what it can store. A removed agent's facts wait under its name and number. Without
 // agentboxd each active agent's line says so. If there is none, but there was one, a line of its own does. rows and err are activeRows'.
 func (s *server) memoryStatus(rows []agentRow, err error) map[string]string {
-	if err != nil {
+	removed, lerr := accounts.List(s.db)
+	if err := cmp.Or(err, lerr); err != nil {
 		return map[string]string{"error": err.Error()}
 	}
+	removed = slices.DeleteFunc(removed, func(a accounts.Agent) bool { return a.Active })
 	st, by := map[string]string{}, time.Now().Add(notesWait)
 	rep, err := s.askNotes("memory.counts", map[string]any{}, by)
 	if err != nil {
@@ -171,41 +173,41 @@ func (s *server) memoryStatus(rows []agentRow, err error) map[string]string {
 		for _, r := range rows {
 			st[r.Name] = noAgentboxd
 		}
-		if all, err := accounts.List(s.db); len(rows) == 0 && (err != nil || len(all) > 0) {
+		if len(rows) == 0 && len(removed) > 0 {
 			st["error"] = noAgentboxd
 		}
 		return st
 	}
-	waiting := func(c map[string]any) (says []string) {
-		switch n := num(c, "waiting"); {
-		case n == 1:
-			says = append(says, "1 fact waits for review")
-		case n > 1:
-			says = append(says, fmt.Sprintf("%d facts wait for review", n))
+	of := func(a accounts.Agent) map[string]any {
+		c, _ := rep["authors"].(map[string]any)[numbered(a)].(map[string]any)
+		return c
+	}
+	waiting := func(a accounts.Agent) string {
+		switch n := num(of(a), "waiting"); n {
+		case 0:
+			return ""
+		case 1:
+			return "1 fact waits for review"
+		default:
+			return fmt.Sprintf("%d facts wait for review", n)
 		}
-		return says
 	}
 	b, _ := budgets.Read(s.budgetsPath()) // the defaults if it can't be read
-	authors := rep["authors"].(map[string]any)
 	for _, r := range rows {
-		c, _ := authors[numbered(r.Agent)].(map[string]any)
-		delete(authors, numbered(r.Agent))
-		says := waiting(c)
-		if line, _, _ := s.boundOf(r, b, by); line != "" {
-			says = append([]string{line}, says...)
-		}
+		line, _, _ := s.boundOf(r, b, by)
+		says := []string{line, waiting(r.Agent)}
 		for _, x := range [][3]string{{"rows", "memory.agent_max_rows", "facts"}, {"bytes", "memory.agent_max_bytes", "bytes of facts"}} {
-			if has, limit := num(c, x[0]), b.Get(x[1]); has > 0 && has*5 >= limit*4 {
+			if has, limit := num(of(r.Agent), x[0]), b.Get(x[1]); has > 0 && has*5 >= limit*4 {
 				says = append(says, fmt.Sprintf("%d of %d %s stored: agentbox memory review --all --agent %s", has, limit, x[2], r.Name))
 			}
 		}
-		if len(says) > 0 {
+		if says = slices.DeleteFunc(says, func(s string) bool { return s == "" }); len(says) > 0 {
 			st[r.Name] = strings.Join(says, "; ")
 		}
 	}
-	for who, c := range authors { // of agents that are removed
-		if says := waiting(c.(map[string]any)); says != nil {
-			st[who] = says[0]
+	for _, a := range removed { // from rootd's own list: a name that only agentboxd knows gets no line
+		if line := waiting(a); line != "" {
+			st[numbered(a)] = line
 		}
 	}
 	return st
