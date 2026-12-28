@@ -28,6 +28,9 @@ func cmdExport(args []string) error {
 	if len(args) > 0 && args[0] == "verify" {
 		return exportVerify(args[1:])
 	}
+	if len(args) > 0 && args[0] == "decrypt" {
+		return exportDecrypt(args[1:])
+	}
 	fs := flag.NewFlagSet("export", flag.ContinueOnError)
 	to := fs.String("to", "", "recovery.pub, whose recovery.key alone can open the file; - reads it from standard input")
 	if err := parse(fs, args); err != nil {
@@ -36,7 +39,7 @@ func cmdExport(args []string) error {
 	if *to == "" {
 		return errors.New("export: --to is required, as in: ssh BOX agentbox export --to - < recovery.pub > box.export")
 	}
-	if fi, err := os.Stdout.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+	if isTerminal(os.Stdout) {
 		return errors.New("export: the file goes to standard output, and that is a terminal or /dev/null here: add > box.export")
 	}
 	in := os.Stdin
@@ -100,7 +103,7 @@ func exportTo(out *os.File, key string) (err error) {
 	}
 	in := bufio.NewReaderSize(c, 1<<20)
 	var m struct {
-		OK, Stream                              bool
+		OK, Stream, OldNotes                    bool
 		Reason, Error, Part, Pending, Manifest  string
 		Copied, Tasks, Agents, Bytes, ExpiresAt int64
 	}
@@ -124,6 +127,9 @@ func exportTo(out *os.File, key string) (err error) {
 		switch {
 		case m.Copied > 0:
 			say("the file will hold the agents' work as it is now, %s. What they change from now on isn't in it. Running tasks: %d", utcMs(m.Copied), m.Tasks)
+			if m.OldNotes {
+				say("agentboxd couldn't put away the notes that a clear or a restore had ended. So after an import, agents may use some of them again")
+			}
 		case m.Part != "":
 			say("read %s: %s", m.Part, megabytes(m.Bytes))
 		case m.Pending != "":
@@ -155,32 +161,63 @@ func exportTo(out *os.File, key string) (err error) {
 
 func megabytes(n int64) string { return fmt.Sprintf("%.1f MB", float64(n)/1e6) }
 
-// exportVerify is agentbox export verify: it reads a whole export with the recovery key, as an import would, and says what it holds. It
-// writes nothing to the disk.
-func exportVerify(args []string) error {
-	fs := flag.NewFlagSet("export verify", flag.ContinueOnError)
+func isTerminal(f *os.File) bool {
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+// openExport opens the file that args name with the recovery key that they name, for the command cmd. The caller closes f.
+func openExport(cmd string, args []string) (f *os.File, in io.Reader, err error) {
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	key := fs.String("key", "", "recovery.key, whose recovery.pub the export was made for")
 	file := fs.String("in", "", "the file that agentbox export wrote")
 	if err := parse(fs, args); err != nil {
-		return err
+		return nil, nil, err
 	}
 	if *key == "" || *file == "" {
-		return errors.New("export verify: --key and --in are required")
+		return nil, nil, errors.New(cmd + ": --key and --in are required")
 	}
 	priv, err := os.ReadFile(*key)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	f, err := os.Open(*file)
+	if f, err = os.Open(*file); err != nil {
+		return nil, nil, err
+	}
+	in, err = export.Open(bufio.NewReaderSize(f, 1<<20), priv)
+	clear(priv)
+	if err != nil {
+		f.Close()
+		return nil, nil, fmt.Errorf("%s: FAILED: %w", cmd, err)
+	}
+	return f, in, nil
+}
+
+// exportDecrypt is agentbox export decrypt: it writes the file, decrypted, to standard output, for the agentbox import at the other end
+// of an ssh. So the key stays where it is, and the plain file is on no disk.
+func exportDecrypt(args []string) error {
+	if isTerminal(os.Stdout) {
+		return errors.New("export decrypt: the decrypted file goes to standard output, and that is a terminal or /dev/null here: add | ssh BOX agentbox import")
+	}
+	f, in, err := openExport("export decrypt", args)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	in, err := export.Open(bufio.NewReaderSize(f, 1<<20), priv)
-	clear(priv)
-	if err != nil {
-		return fmt.Errorf("export verify: FAILED: %w", err)
+	if _, err := io.Copy(os.Stdout, in); err != nil {
+		return fmt.Errorf("export decrypt: %w", err)
 	}
+	return nil
+}
+
+// exportVerify is agentbox export verify: it reads a whole export with the recovery key, as an import would, and says what it holds. It
+// writes nothing to the disk.
+func exportVerify(args []string) error {
+	f, in, err := openExport("export verify", args)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
 	h, _, m, err := export.Read(in)
 	if err != nil {
 		return fmt.Errorf("export verify: FAILED: %w", err)

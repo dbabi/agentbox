@@ -57,8 +57,12 @@ func (f Fact) BodyHash() string {
 	return hex.EncodeToString(h[:])
 }
 
-// ended is the condition of a note whose epoch is over (Bound): it needs no decision, and goes by itself.
-const ended = `state = 'quarantined' AND ws_epoch IS NOT NULL`
+// imported is the condition of a fact that an agent kept for itself on another box, for good, and that Import has bound. Once its epoch is
+// over it waits for a person: the list has to name it, or the box deletes what the agent knew and nobody hears of it.
+const imported = `json_extract(meta, '$.imported') IS NOT NULL`
+
+// ended is the condition of any other note whose epoch is over (Bound): it needs no decision, and goes by itself.
+const ended = `state = 'quarantined' AND ws_epoch IS NOT NULL AND NOT (` + imported + `)`
 
 // List gives show the facts that wait for a person at now, or with all every fact, until it returns false: more says that.
 // The oldest comes first. agent, if it isn't empty, is the name of the agent that wrote them, and after the last fact of the
@@ -108,7 +112,7 @@ func (s *Store) List(agent string, all bool, after string, now time.Time, show f
 }
 
 // waits is the condition of a fact that waits for a person.
-const waits = `(state = 'quarantined' AND ws_epoch IS NULL AND (expires_at IS NULL OR expires_at > :now_ms))`
+const waits = `(state = 'quarantined' AND (ws_epoch IS NULL OR ` + imported + `) AND (expires_at IS NULL OR expires_at > :now_ms))`
 
 // Get is the fact id in any state. An Incomplete says that a purge has deleted it and has to be ended.
 func (s *Store) Get(id string) (Fact, error) {
