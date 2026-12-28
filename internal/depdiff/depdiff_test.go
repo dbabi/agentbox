@@ -388,6 +388,10 @@ func TestNPM(t *testing.T) {
 			"drift, 1 added (files changed, in no lockfile): npm c, node_modules/.bin/u/node_modules/c: node_modules/.bin/u/node_modules/c/x.js\n" +
 				"drift, 1 added (files changed, in no lockfile): npm c, node_modules/u/node_modules/c: node_modules/u/node_modules/c/x.js\n" +
 				"new, 1 added (new code): npm c, node_modules/.pnpm/c@1/node_modules/c: node_modules/.pnpm/c@1/node_modules/c/x.js\n"},
+		{"a link in the place of packages that pnpm keeps", base.with(files{"node_modules/.pnpm/c@1/node_modules/c/x.js": "c"}),
+			files{"node_modules/.pnpm/c@1/node_modules/c/x.js": gone, "node_modules/.pnpm/c@1/node_modules": link + "../../../lib"},
+			"drift, 1 added (files changed, in no lockfile): npm node_modules, node_modules/.pnpm/c@1/node_modules: node_modules/.pnpm/c@1/node_modules\n" +
+				"routine, 1 deleted (removed): npm c, node_modules/.pnpm/c@1/node_modules/c\n"},
 		{"a new file in the folder of a package that was part of another one", base.with(files{"node_modules/a/node_modules/c/x.js": "c"}), files{"node_modules/a/node_modules/c/y.js": "planted"}.with(lock(keepB)),
 			"drift, 1 added (files changed, in no lockfile): npm c, node_modules/a/node_modules/c: node_modules/a/node_modules/c/y.js\n" +
 				"changed (same pins, other text): npm package-lock.json, package-lock.json\n"},
@@ -1274,6 +1278,8 @@ func TestPython(t *testing.T) {
 			"drift, 1 added (files changed, in no lockfile): npm .bin, " + site + "a/node_modules/.bin: " + site + "a/node_modules/.bin/d\n" +
 				"drift, 1 added (files changed, in no lockfile): npm c, " + site + "a/node_modules/c: " + site + "a/node_modules/c/x.js\n" +
 				"new, 1 added (new code): npm d, data/node_modules/d: data/node_modules/d/x.js\n"},
+		{"a new package where a package of Python's keeps others under a name with a dot", base.with(dist("w", "1.0", "w/node_modules/.x/node_modules/c/x.js")), files{site + "w/node_modules/.x/node_modules/d/x.js": "planted"},
+			"drift, 1 added (files changed, in no lockfile): npm d, " + site + "w/node_modules/.x/node_modules/d: " + site + "w/node_modules/.x/node_modules/d/x.js\n"},
 		{"a new package with a node_modules/ outside of site-packages/", base, dist("c", "3.0", "../../../share/c/node_modules/d/x.js"),
 			"new, 1 added (new code): python c 3.0, .venv: " + site + "c-3.0.dist-info/RECORD\n" +
 				"new, 1 added (new code): npm d, .venv/share/c/node_modules/d: .venv/share/c/node_modules/d/x.js\n"},
