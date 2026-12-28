@@ -660,7 +660,7 @@ func TestRefReviewShapes(t *testing.T) {
 		page      string
 		diff      string
 	}{
-		{"moved", ids["main"], nil, ids["main"], 0, "== commits: 0 ==\nno new commit: a tainted push only made this branch or moved it, and the box doesn't record where it pointed before\n", ""},
+		{"moved", ids["main"], nil, ids["main"], 0, "== commits: 0 ==\nno new commit: a tainted push only made this branch or moved it, or it came with an import. The box doesn't record where it pointed before\n", ""},
 		{"all", ids["main"], []string{"main"}, "", 1, "== files ==\nadd mode 0644, 4 bytes: a.txt\n    @@ -0,0 +1,1 @@\n    +one\n== commits: 1 ==\ncommit <main>, which a tainted push brought in\n" + by +
 			"main\npatch against the empty tree: as in the files above\n", "add a.txt"},
 		{"long", ids["b"], []string{"a", "b"}, ids["main"], 2, "== content not shown: 4 high-risk items ==\nadd " + start + ": PATH\nadd " + start + ": PATH\ncommit <a>, not shown in full: 1 file\ncommit <b>, not shown in full: 1 file\n" +

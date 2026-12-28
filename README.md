@@ -201,7 +201,7 @@ Known limits of what is built today:
 - The admin account is root-equivalent.
 - The host firewall takes SSH only from the address ranges in the seed. By default, those are the private IPv4 ranges and IPv6 local and link-local addresses. Do not give the box a public IP address.
 - Rootful Docker is unsupported. The ports it publishes bypass the host firewall.
-- Security updates are not automatic until you sign a policy for nightly updates. A new agentbox release means a reinstall.
+- Security updates are not automatic until you sign a policy for nightly updates. A new agentbox release means a reinstall. [An export](docs/wiki/Encryption-and-Recovery.md#export-the-agents-work) carries the agents' work over.
 - All tasks share the host kernel. A kernel exploit escapes the container. Once the kernel is more than 14 days behind Ubuntu's newest, the box starts no new task ([what to do][oldkernel]).
 - Nothing scans what a task sends through the egress proxy.
 - Your own Cedar policies can only forbid. They hold only while `agentboxd` is honest: the root daemon re-checks only its own fixed rules.

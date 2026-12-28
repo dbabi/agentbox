@@ -20,7 +20,7 @@ One seed installs exactly one release. There is no way yet to update the release
 | Firstboot checks and install | Built. Proven in QEMU VM gates. |
 | `install.sh` link switch and re-run | Built. Proven in QEMU VM gates. |
 | Release download over HTTPS | Built. The release gate downloads releases from GitHub at first boot, but has not yet installed one that way. See [Testing and Gates](Testing-and-Gates.md). |
-| Release update on an installed box | Not built. A new release means a reinstall. |
+| Release update on an installed box | Not built. A new release means a reinstall. [An export](Encryption-and-Recovery.md#export-the-agents-work) carries the agents' work over. |
 | Real hardware | Not run. |
 
 ## What you need
@@ -379,7 +379,7 @@ At the time of writing, this takes about 9-17 minutes. The results go to `.vm/ga
 
 ## Not built yet
 
-- There is no way to update the agentbox release on an installed box. `install.sh` supports only `--from-firstboot`. A new release means a reinstall with a new seed.
+- There is no way to update the agentbox release on an installed box. `install.sh` supports only `--from-firstboot`. A new release means a reinstall with a new seed. [An export](Encryption-and-Recovery.md#export-the-agents-work) carries the agents' work over.
 - The design notes leave a release-update operation out of scope for v1. If one is built later, it must work like `os apply`: a health window, and on failure it switches `current` back to `previous` and restores the pre-migration database copy.
 - There is no official release, no release host and no project signing key. A signed project release is planned for milestone 9, the last one. See [Roadmap](Roadmap.md).
 
