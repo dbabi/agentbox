@@ -997,7 +997,11 @@ func (r *refReading) page(out func(part, text string) error) error {
 }
 
 func (r *refReading) commitLines(yield func(string) bool) {
-	if len(r.log) == 0 {
+	switch {
+	case len(r.log) > 0:
+	case r.ref == "refs/heads/main": // only a merge moves it
+		yield("no new commit: a merge tainted main, but each commit of main that came from a tainted task was reviewed since\n")
+	default:
 		yield("no new commit: a tainted push only made this branch or moved it, and the box doesn't record where it pointed before\n")
 	}
 	for _, c := range r.log {

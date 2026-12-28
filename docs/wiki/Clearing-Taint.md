@@ -52,7 +52,7 @@ Pick a time when no task and no session of the agent runs. Otherwise the box ref
    It shows the approvals one after the other, and you sign each one.
    It stops at the first one that you don't sign. Those before it have run by then.
 
-At the end, the command names what is still tainted: branches of this agent, its workspace, and the workspaces of other agents.
+At the end, the command names what is still tainted: the workspaces of all agents, and the branches of each agent whose clear ran. It names five at most, and counts the rest.
 
 ```text
 done: ref:claude/website:refs/heads/agent/claude/fix is clean
