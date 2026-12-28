@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -26,6 +27,8 @@ import (
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/secrets"
+	"agentbox/internal/treediff"
+	"agentbox/internal/wsfs"
 )
 
 // attachRig is a clearRig whose rootd attaches a human to claude's workspace (#453): session, if set, is what runs in the container.
@@ -138,6 +141,23 @@ func (r *attachRig) reviewed(t *testing.T) string {
 // attaches is how many INTENTs of an attach the audit log has.
 func (r *attachRig) attaches() int { return strings.Count(r.chain(), `"name":"agent.attach"`) }
 
+// intended is the args of the newest one.
+func (r *attachRig) intended() (args map[string]string) {
+	for _, l := range strings.Split(r.chain(), "\n") {
+		var rec struct {
+			Type string
+			Body struct {
+				Name string
+				Args map[string]string
+			}
+		}
+		if json.Unmarshal([]byte(l), &rec) == nil && rec.Type == "INTENT" && rec.Body.Name == "agent.attach" {
+			args = rec.Body.Args
+		}
+	}
+	return args
+}
+
 // installed puts left-pad into claude's workspace as npm does, with the lockfile that pins it.
 func (r *attachRig) installed(t *testing.T) {
 	t.Helper()
@@ -147,16 +167,13 @@ func (r *attachRig) installed(t *testing.T) {
 }
 
 const (
-	leftPad      = "node_modules/left-pad/index.js"
-	asksControl  = "workspace or session-home control paths changed since the last accepted state: "
-	asksPackages = "high-risk dependency changes since the last accepted state: "
-	padChanged   = `"left-pad" 1.3.0 (files changed, same version)`
-	noAccepted   = "there is no accepted snapshot to compare with, so every installed package is new"
+	leftPad    = "node_modules/left-pad/index.js"
+	padChanged = `"left-pad" 1.3.0 (files changed, same version)`
 )
 
 // #453, A-G18: a changed control path and a changed package each refuse an attach until their own digest comes with it. Each refusal has
 // exactly the parts of what is still open, and ends with each flag that the next try needs, also one that was right this time. A flag that
-// nothing needs is ignored.
+// nothing needs is ignored: the INTENT has only what the attach accepted.
 func TestAttachFlags(t *testing.T) {
 	r := newAttachRig(t)
 	r.installed(t)
@@ -179,11 +196,12 @@ func TestAttachFlags(t *testing.T) {
 			ackControl, ackDeps := []string{"", control, wrong, deps}[i%4], []string{"", deps, wrong, control}[i/4]
 			var parts, flags []string
 			var want attachAnswer
+			accepts := map[string]string{"name": "claude", "workspace": "claude"}
 			if control != "" {
-				flags = append(flags, " --ack-control-changes="+control)
+				flags, accepts["ackControlChanges"] = append(flags, " --ack-control-changes="+control), control
 			}
 			if deps != "" {
-				flags = append(flags, " --ack-dependency-changes="+deps)
+				flags, accepts["ackDependencyChanges"] = append(flags, " --ack-dependency-changes="+deps), deps
 			}
 			if control != "" && ackControl != control {
 				if parts, want.Digest = append(parts, asksControl+`".mcp.json"`), control; ackControl != "" {
@@ -207,6 +225,9 @@ func TestAttachFlags(t *testing.T) {
 			got.Report, got.WasClean = want.Report, false
 			if !reflect.DeepEqual(got.attachAnswer, want) {
 				t.Errorf("%s changed, the digests %.8q and %.8q:\n got %+v\nwant %+v", what, ackControl, ackDeps, got.attachAnswer, want)
+			}
+			if in := r.intended(); want.OK && !maps.Equal(in, accepts) {
+				t.Errorf("%s changed, the digests %.8q and %.8q: the INTENT has %v, want %v", what, ackControl, ackDeps, in, accepts)
 			}
 		}
 	}
@@ -255,6 +276,28 @@ func TestAttachDigest(t *testing.T) {
 	}
 	if failed[0] != failed[1] || failed[0] == "" {
 		t.Errorf("two failures give the digests %q", failed)
+	}
+}
+
+// boxStamp is treediff's own stamp, which each file has another one of in a copy.
+var boxStamp = treediff.Stamp
+
+// #453: a file that rootd had no room left to compare is as it was only if the report has it. Else the check failed, and all that changed
+// or that nobody compared is asked about.
+func TestAttachNoRoom(t *testing.T) {
+	r := newAttachRig(t)
+	r.installed(t)
+	r.accepts(t)
+	lower(t, &treediff.Stamp, boxStamp)
+	nothing, err := json.Marshal(&depreport.Report{V: "agentbox-depreport/v1", By: "depcheck", High: []depreport.Item{}, Routine: depreport.Routine{Direct: []depreport.Item{}}})
+	must(t, err)
+	r.s.depcheck = func(context.Context, accounts.Agent, string, string, string) ([]byte, string) { return nothing, "" }
+	if a := r.ask(t, "", ""); !a.OK {
+		t.Errorf("a report of nothing, and rootd compared each file: %+v", a)
+	}
+	lower(t, &reviewContent, 0)
+	if a := r.ask(t, "", ""); a.OK || !strings.HasPrefix(a.Error, asksPackages+`"depcheck" (check failed), "left-pad" (1 file); the check of the packages failed (size), so every one that changed is high-risk; `) {
+		t.Errorf("a report of nothing, and no room for a file: %+v", a)
 	}
 }
 
@@ -367,6 +410,27 @@ func TestAttachReviewedSnapshot(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(r.snaps, r.reviewed(t), ".mcp.json"), []byte("{}\n"), 0o644))
 	if a = r.ask(t, "", ""); a.OK || !strings.HasPrefix(a.Error, asksControl+`".mcp.json"; `) {
 		t.Errorf("another file in the reviewed snapshot: %+v", a)
+	}
+}
+
+// #453: the checks read the attach's snapshot, so what a human accepts is what they saw. An edit of the workspace that comes after it is
+// asked about at the next attach.
+func TestAttachChecksSnapshot(t *testing.T) {
+	r := newAttachRig(t)
+	r.installed(t)
+	control, deps := r.digests(t)
+	edits := 0
+	lower(t, &treediff.Stamp, func(e wsfs.Entry) (string, error) {
+		if edits++; edits == 1 { // at the first file that rootd compares, which isn't this one
+			r.put(t, leftPad, "module.exports = 2\n")
+		}
+		return contentStamp(e)
+	})
+	if a := r.ask(t, control, deps); !a.OK || edits == 0 {
+		t.Errorf("an edit once the snapshot is made, after %d looks: %+v", edits, a)
+	}
+	if a := r.ask(t, "", ""); a.OK || !strings.HasPrefix(a.Error, asksPackages+padChanged) {
+		t.Errorf("the next attach: %+v", a)
 	}
 }
 
@@ -587,11 +651,46 @@ func TestAttachAfterClear(t *testing.T) {
 	}
 }
 
-// #453: agent.remove leaves neither the accepted state nor its snapshot, also while an attach is live, and before the archive would take
-// them. So the next agent of the name is asked about a file that the old one had accepted, also if an attach that was past its last look
-// wrote a row after that.
+// #30, #453: an approved restore waits for the task block of an attach that rootd still checks, and runs once that attach is refused.
+func TestAttachRefusedRestore(t *testing.T) {
+	r := newAttachRig(t)
+	r.budgets(t, "")
+	r.installed(t)
+	task := r.live(t)
+	_, snap := r.snapOf(task)
+	r.put(t, "a.txt", "two\n")
+	_, id := r.restoreAsk(t, task, snap)
+	r.end(t, task)
+	here, ran := r.s.depcheck, make(chan reply, 1)
+	r.s.depcheck = func(ctx context.Context, a accounts.Agent, unit, base, now string) ([]byte, string) {
+		if rep := r.approve(t, id); rep["state"] != "approved" {
+			t.Errorf("approved during the check: %v", rep)
+		}
+		r.mu.Lock()
+		r.undoRig.waits[id] = ran
+		r.mu.Unlock()
+		return here(ctx, a, unit, base, now)
+	}
+	if a := r.askOnly(t, "", ""); a.OK || a.DependencyDigest == "" {
+		t.Errorf("the attach: %+v", a)
+	}
+	select {
+	case rep := <-ran:
+		if b, err := os.ReadFile(filepath.Join(r.ws, "a.txt")); rep["state"] != "executed" || string(b) != "one\n" {
+			t.Errorf("the restore after that: %v; the file: %q %v", rep, b, err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Error("nothing runs the restore after that")
+	}
+}
+
+// #453: agent.remove leaves neither the accepted state nor its snapshot, also while an attach is live or the workspace's lock is held, and
+// before the archive would take them. So the next agent of the name is asked about a file that the old one had accepted, also if an attach
+// that was past its last look wrote a row after that.
 func TestAttachAgentRemoved(t *testing.T) {
-	for _, live := range []bool{false, true} {
+	lower(t, &looseWait, 10*time.Millisecond)
+	for _, during := range []string{"nothing", "an attach", "a step that has the workspace's lock"} {
+		live := during == "an attach"
 		r := newAttachRig(t)
 		r.s.nested = func(string) ([]string, error) { return nil, nil }
 		r.s.tasks.cfg.SecretScan = func(Account, []byte, []string) ([]secrets.Hit, int, error) { return nil, 0, nil }
@@ -607,10 +706,15 @@ func TestAttachAgentRemoved(t *testing.T) {
 		r.s.applyOS = func() error { archived = left(); return nil }
 		remove := func() error {
 			if rep := agentCall(r.s, "agent.remove", "claude"); rep["ok"] != true {
-				t.Errorf("live %v: agent.remove: %v", live, rep)
+				t.Errorf("during %s: agent.remove: %v", during, rep)
 			}
 			return nil
 		}
+		unlock := func() {}
+		if during == "a step that has the workspace's lock" {
+			unlock = r.s.tasks.wsLock(undoWS, time.Second)
+		}
+		began := time.Now()
 		if r.session = remove; live {
 			if a := r.askOnly(t, "", ""); !a.OK {
 				t.Fatalf("the attach that is live: %+v", a)
@@ -618,18 +722,39 @@ func TestAttachAgentRemoved(t *testing.T) {
 		} else {
 			remove()
 		}
+		unlock()
+		if d := time.Since(began); d > startWait/2 {
+			t.Errorf("during %s: agent.remove took %v", during, d)
+		}
 		if archived != "0 rows, 0 snapshots" || left() != archived || r.block() != "" {
-			t.Errorf("live %v: when the archive is made there are %s, after it %s, block %q", live, archived, left(), r.block())
+			t.Errorf("during %s: when the archive is made there are %s, after it %s, block %q", during, archived, left(), r.block())
 		}
 		r.session = nil
 		must(t, attach.SaveBaseline(r.s.db, "claude", map[string]string{".mcp.json": "x"}, ids.New(ids.Snap)))
 		if rep := agentCall(r.s, "agent.add", "claude"); rep["ok"] != true || left() != "0 rows, 0 snapshots" {
-			t.Fatalf("live %v: agent.add: %v; left %s", live, rep, left())
+			t.Fatalf("during %s: agent.add: %v; left %s", during, rep, left())
 		}
 		if a := r.askOnly(t, "", ""); a.OK || !strings.HasPrefix(a.Error, asksControl+`".mcp.json"; `) {
-			t.Errorf("live %v: the first attach of the next claude: %+v", live, a)
+			t.Errorf("during %s: the first attach of the next claude: %+v", during, a)
 		}
 	}
+}
+
+// goneAt is an Accounts in whose Lookup the human hangs up. It answers once rootd knows, whose watch of the connection then ends.
+type goneAt struct {
+	Accounts
+	hangUp func()
+}
+
+func (g goneAt) Lookup(name string) (Account, error) {
+	g.hangUp()
+	stacks := make([]byte, 4<<20)
+	if !eventually(func() bool {
+		return !bytes.Contains(stacks[:runtime.Stack(stacks, true)], []byte("rootd.(*server).attach.func"))
+	}) {
+		return Account{}, errors.New("rootd still watches a connection that hung up")
+	}
+	return g.Accounts.Lookup(name)
 }
 
 // #453: whatever stops an attach before its session leaves nothing: no INTENT, no session, no task block and no snapshot. It says what was
@@ -639,7 +764,16 @@ func TestAttachFailures(t *testing.T) {
 	r.installed(t)
 	kept := r.accepts(t)
 	shortWaits(t, 50*time.Millisecond)
-	here := r.s.depcheck
+	here, accts := r.s.depcheck, r.s.tasks.cfg.Accounts
+	// after gives what happens right after the check of the packages
+	after := func(then func()) (gone func()) {
+		r.s.depcheck = func(ctx context.Context, a accounts.Agent, id, base, snap string) ([]byte, string) {
+			defer then()
+			return here(ctx, a, id, base, snap)
+		}
+		return func() { r.s.depcheck, r.s.tasks.cfg.Accounts = here, accts; r.s.rebooting.Store(false) }
+	}
+	const wentAway = "the client is gone" // which only the journal says
 	for _, c := range []struct {
 		name, reason string
 		want         string // the start of what it says
@@ -682,7 +816,16 @@ func TestAttachFailures(t *testing.T) {
 			must(t, os.Symlink("/proc/self/environ", at))
 			return func() { os.Remove(at) }
 		}},
-		{"the human hangs up during the check", "", "", func(hangUp func()) func() {
+		{"the nightly update waits to reboot the box once the check is done", "os_reboot_pending", "the box reboots for its nightly OS update", func(func()) func() {
+			return after(func() { r.s.rebooting.Store(true) })
+		}},
+		{"another claude is there once the check is done", "", "agent claude was removed during the check", func(func()) func() {
+			return after(func() { r.s.tasks.cfg.Accounts = newUID{accts} })
+		}},
+		{"the human hangs up once the check is done", "", wentAway, func(hangUp func()) func() {
+			return after(func() { r.s.tasks.cfg.Accounts = goneAt{accts, hangUp} })
+		}},
+		{"the human hangs up during the check", "", "installed packages: " + wentAway, func(hangUp func()) func() {
 			r.s.depcheck = func(ctx context.Context, _ accounts.Agent, _, _, _ string) ([]byte, string) {
 				hangUp()
 				<-ctx.Done()
@@ -695,11 +838,11 @@ func TestAttachFailures(t *testing.T) {
 		var cli io.Closer
 		gone := c.fault(func() { cli.Close() })
 		a, silent := r.askHere(t, &cli)
-		if a.OK || a.Reason != c.reason || !strings.HasPrefix(a.Error, c.want) || a.Error == "" != silent || strings.Contains(a.Error, "snap_") {
-			t.Errorf("%s: %+v, want it to say %q", c.name, a, c.want)
+		if silent != strings.HasSuffix(c.want, wentAway) || a.OK || a.Reason != c.reason || strings.Contains(a.Error, "snap_") {
+			t.Errorf("%s: %+v, no answer: %v", c.name, a, silent)
 		}
-		if silent && !strings.Contains(says.String(), "agent.attach claude: refused: installed packages: the client is gone\n") {
-			t.Errorf("%s: the journal:\n%s", c.name, says)
+		if !silent && !strings.HasPrefix(a.Error, c.want) || silent && !strings.Contains(says.String(), "agent.attach claude: refused: "+c.want+"\n") {
+			t.Errorf("%s: want it to say %q: %+v\nthe journal:\n%s", c.name, c.want, a, says)
 		}
 		if r.attaches() != n || r.ran.Load() != ran || r.block() != "" || r.reviewed(t) != kept {
 			t.Errorf("%s: %d INTENTs, %d sessions, block %q, the reviewed snapshot %s, was %s", c.name, r.attaches()-n, r.ran.Load()-ran, r.block(), r.reviewed(t), kept)

@@ -388,11 +388,11 @@ func TestControlChangesReviewed(t *testing.T) {
 	const home, env = "/home/agent/.npmrc", "/home/agent/.claude.json"
 	list := map[string]string{"same": "1", "changed": "1", "gone": "1", "back": "1", "never": "1", home: "1", env: "1"}
 	reviewed := map[string]string{"same": "2", "changed": "2", "gone": "2", "unnamed": "2", home: "3"}
-	cur := map[string]string{"same": "2", "changed": "1", "unnamed": "2", "back": "1", home: "1", env: "2"}
-	if got, want := ControlChanges(list, reviewed, cur), []string{env, "back", "changed", "gone", "unnamed"}; !slices.Equal(got, want) {
+	cur := map[string]string{"same": "2", "changed": "1", "unnamed": "2", "back": "1", "empty": "", home: "1", env: "2"}
+	if got, want := ControlChanges(list, reviewed, cur), []string{env, "back", "changed", "empty", "gone", "unnamed"}; !slices.Equal(got, want) {
 		t.Errorf("with a snapshot: %q, want %q", got, want)
 	}
-	if got, want := ControlChanges(list, nil, cur), []string{env, "gone", "never", "same", "unnamed"}; !slices.Equal(got, want) {
+	if got, want := ControlChanges(list, nil, cur), []string{env, "empty", "gone", "never", "same", "unnamed"}; !slices.Equal(got, want) {
 		t.Errorf("with the list alone: %q, want %q", got, want)
 	}
 	// a snapshot with no control path is not the same as none

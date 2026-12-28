@@ -416,8 +416,8 @@ func (s *server) forget(name string) {
 }
 
 // looseWait bounds agent.remove's wait for the workspace's lock: a clear can hold that while it waits for the lock of the account steps,
-// which agent.remove has (holdAgent).
-const looseWait = 5 * time.Second
+// which agent.remove has (holdAgent). Tests shorten it.
+var looseWait = 5 * time.Second
 
 // forgetAccepted drops the accepted state of a retired agent, also while an attach of it is live, so a new agent of the name has none. Its
 // reviewed snapshot goes before the archive would take it, and so does each other one that no row names, such as a live attach's (#453).
