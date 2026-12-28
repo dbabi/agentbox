@@ -1,7 +1,7 @@
 // Package seccomp builds seccomp-task.json, the profile every task and attach session runs with (ARCHITECTURE.md §4.2
-// "No btrfs ioctls", §10). It starts from podman's default profile, takes the btrfs ioctls out, allows only the socket
-// families tasks need, keeps tasks from making namespaces and allows the native architecture only: the release ships
-// the result and install.sh puts it at /var/lib/agentbox/control/seccomp-task.json.
+// "No btrfs ioctls", §10). It starts from podman's default profile, takes the btrfs ioctls out, allows only the sockets
+// tasks need, keeps tasks from making namespaces and allows the native architecture only: the release ships the result
+// and install.sh puts it at /var/lib/agentbox/control/seccomp-task.json.
 //
 // common.json is common/pkg/seccomp/seccomp.json from github.com/podman-container-tools/container-libs at commit
 // dadba8bfe851c24bc9ee712398fc3406a4e5673f (Apache-2.0), copied unchanged; commonSHA256 pins it. That commit masks the
@@ -43,18 +43,37 @@ const (
 	unshareNew = cloneNew | 0x80
 )
 
-// The socket families a task may open (AF_UNIX, AF_INET, AF_INET6), plus AF_NETLINK with NETLINK_ROUTE only. Any other
-// family, AF_ALG and AF_VSOCK included, gets the default ENOSYS.
-var families = []uint64{1, 2, 10}
+// sockets are the sockets a task may open: any of AF_UNIX, NETLINK_ROUTE, and of AF_INET and AF_INET6 those that name a type
+// and protocol here. Any other family, AF_ALG and AF_VSOCK included, gets the default ENOSYS, and so does any other type or
+// protocol: for one that it doesn't have, the kernel starts modprobe as root, outside every slice, so a task could take most
+// of the CPU that way (#995). A raw socket needs CAP_NET_RAW, which no task has.
+var sockets = []struct {
+	family    uint64
+	kind      uint64 // the low 4 bits of the type, which has SOCK_NONBLOCK and SOCK_CLOEXEC above them; 0 is any
+	protocols []uint64
+}{
+	{afUnix, 0, nil},
+	{afNetlink, 0, []uint64{0}},               // NETLINK_ROUTE
+	{afInet, sockStream, []uint64{0, 6, 262}}, // TCP, and MPTCP, which Go asks for when it listens
+	{afInet6, sockStream, []uint64{0, 6, 262}},
+	{afInet, sockDgram, []uint64{0, 17, 1}}, // UDP, and ICMP for ping
+	{afInet6, sockDgram, []uint64{0, 17, 58}},
+}
 
 const (
-	afNetlink    = 16
-	netlinkRoute = 0
+	afUnix     = 1
+	afInet     = 2
+	afInet6    = 10
+	afNetlink  = 16
+	sockStream = 1
+	sockDgram  = 2
+	sockType   = 0xf
 )
 
 // plain names the syscalls Task takes out of the profile's one unconditional allow rule. socketcall and ipc stay out:
-// they take their real arguments from memory, which seccomp can't read, so the default ENOSYS is their only rule.
-var plain = []string{"ioctl", "clone", "clone3", "setns", "unshare", "socketcall", "ipc", "copy_file_range"}
+// they take their real arguments from memory, which seccomp can't read, so the default ENOSYS is their only rule. keyctl
+// stays out too, as in Docker's profile: it can make the kernel look for a module by a name of the caller's (#995).
+var plain = []string{"ioctl", "clone", "clone3", "setns", "unshare", "socketcall", "ipc", "copy_file_range", "keyctl"}
 
 // Path is where install.sh puts the profile and rootd's task launch reads it.
 const Path = "/var/lib/agentbox/control/seccomp-task.json"
@@ -117,15 +136,15 @@ func Task() ([]byte, error) {
 		}
 	}
 	// Upstream's socket rules deny a few families; they are replaced by an allowlist.
-	sockets := 0
+	theirs := 0
 	p.Syscalls = slices.DeleteFunc(p.Syscalls, func(s Syscall) bool {
 		if slices.Contains(s.Names, "socket") || slices.Contains(s.Names, "socketpair") {
-			sockets++
+			theirs++
 			return len(s.Names) == 1
 		}
 		return false
 	})
-	if sockets == 0 || slices.ContainsFunc(p.Syscalls, func(s Syscall) bool {
+	if theirs == 0 || slices.ContainsFunc(p.Syscalls, func(s Syscall) bool {
 		return slices.Contains(s.Names, "socket") || slices.Contains(s.Names, "socketpair")
 	}) {
 		return nil, fmt.Errorf("common.json: socket rules this package doesn't expect")
@@ -143,13 +162,23 @@ func Task() ([]byte, error) {
 	e := uint(eopnotsupp)
 	p.Syscalls = append(p.Syscalls, Syscall{Names: []string{"ioctl"}, Action: "SCMP_ACT_ERRNO", ErrnoRet: &e, Errno: "EOPNOTSUPP",
 		Args: []Arg{{Index: 1, Value: typeMask, ValueTwo: btrfsMagic << 8, Op: "SCMP_CMP_MASKED_EQ"}}, Comment: "btrfs ioctls (type 0x94): EOPNOTSUPP"})
-	for _, f := range families {
-		p.Syscalls = append(p.Syscalls, allow("socket", fmt.Sprintf("socket: family %d", f), Arg{Index: 0, Value: low32, ValueTwo: f, Op: "SCMP_CMP_MASKED_EQ"}))
+	for _, s := range sockets {
+		args := []Arg{{Index: 0, Value: low32, ValueTwo: s.family, Op: "SCMP_CMP_MASKED_EQ"}}
+		comment := fmt.Sprintf("socket: family %d", s.family)
+		if s.kind != 0 {
+			args = append(args, Arg{Index: 1, Value: sockType, ValueTwo: s.kind, Op: "SCMP_CMP_MASKED_EQ"})
+			comment += fmt.Sprintf(", type %d", s.kind)
+		}
+		if s.protocols == nil {
+			p.Syscalls = append(p.Syscalls, allow("socket", comment, args...))
+		}
+		for _, proto := range s.protocols {
+			p.Syscalls = append(p.Syscalls, allow("socket", fmt.Sprintf("%s, protocol %d", comment, proto),
+				append(slices.Clone(args), Arg{Index: 2, Value: low32, ValueTwo: proto, Op: "SCMP_CMP_MASKED_EQ"})...))
+		}
 	}
 	p.Syscalls = append(p.Syscalls,
-		allow("socket", "socket: AF_NETLINK with NETLINK_ROUTE only", Arg{Index: 0, Value: low32, ValueTwo: afNetlink, Op: "SCMP_CMP_MASKED_EQ"},
-			Arg{Index: 2, Value: low32, ValueTwo: netlinkRoute, Op: "SCMP_CMP_MASKED_EQ"}),
-		allow("socketpair", "socketpair: AF_UNIX only", Arg{Index: 0, Value: low32, ValueTwo: 1, Op: "SCMP_CMP_MASKED_EQ"}),
+		allow("socketpair", "socketpair: AF_UNIX only", Arg{Index: 0, Value: low32, ValueTwo: afUnix, Op: "SCMP_CMP_MASKED_EQ"}),
 		// flags are arg 0 of clone and unshare on arm64 and amd64, the two architectures agentbox ships
 		allow("clone", "clone: no CLONE_NEW* flag", Arg{Index: 0, Value: cloneNew, ValueTwo: 0, Op: "SCMP_CMP_MASKED_EQ"}),
 		allow("unshare", "unshare: no CLONE_NEW* flag", Arg{Index: 0, Value: unshareNew, ValueTwo: 0, Op: "SCMP_CMP_MASKED_EQ"}))
