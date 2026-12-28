@@ -172,8 +172,8 @@ func TestSecretSetConcurrent(t *testing.T) {
 
 func ptr(s string) *string { return &s }
 
-// keys gets the task's trace at register and in task.list_live (§6.3), and the gate its trace and skills, [] for every
-// agent until milestone 8 (#348); the other services' calls stay as they were. The gate, keys and git get the task's
+// keys gets the task's trace at register and in task.list_live (§6.3), and the gate its trace and skills (#348), [] for
+// every agent until #971; the other services' calls stay as they were. The gate, keys and git get the task's
 // canary at register (#105, #291); the proxy never does.
 func TestKeysTrace(t *testing.T) {
 	r := newRig(t)

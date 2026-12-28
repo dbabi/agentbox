@@ -7,8 +7,7 @@ import (
 )
 
 // The codes each op an agent may call can get back in this release (ARCHITECTURE.md §5.6, X-G2), from where its
-// request goes: the gate (gate.go exchange), and for an op rootd runs, the floor and its executor (floor.go). An op of the
-// bus or of shared memory declares the codes of its handler before that lands, beside UNKNOWN_OP (gateCodes). Registry
+// request goes: the gate (gate.go exchange), and for an op rootd runs, the floor and its executor (floor.go). Registry
 // sets Op.Codes from the lists below, Validate checks them, and the outcome recorders in rootd's and the gate's tests
 // fail on a reply whose code its op doesn't declare (#26).
 
@@ -24,9 +23,9 @@ var effectOps = []string{"app.deploy", "app.remove", "app.restart", "app.rollbac
 var (
 	// every op: the gate's line cap and schema check, and an ended task
 	anyCodes = []Code{CapReached, InvalidArgs, TaskEnded}
-	// an op only agentboxd runs: the gate refuses one that isn't built yet after its schema check
+	// an op of agentboxd's that nothing runs yet (Unbuilt): the gate refuses it after its schema check
 	unbuiltCodes = []Code{UnknownOp}
-	// and once it runs (gateCodes): Cedar's denials, and a gate or a store that doesn't answer
+	// an op that agentboxd runs, beside its own (gateCodes): Cedar's denials, and a gate or a store that doesn't answer
 	builtCodes = []Code{DeniedPolicy, PolicyError, BrokerUnavailable}
 	// an op the gate forwards to rootd: the forwarder's, Cedar's denials, a stopping rootd's, the quota fence's or a
 	// policy reload's BUSY, never_available, and rootd.db's failure
@@ -41,7 +40,7 @@ var (
 )
 
 // gateCodes are what each op of the bus and of shared memory that agentboxd runs adds of its own (§7, §8), beside anyCodes
-// and builtCodes. A lease's op has none until it is built (#972).
+// and builtCodes.
 var gateCodes = map[string][]Code{
 	"bus.inbox.ack":    {NotFoundOrNotOwned},
 	"bus.inbox.read":   {AuditUnavailable},
@@ -61,11 +60,10 @@ func opCodes(o Op) []Code {
 	}
 	c := slices.Clone(anyCodes)
 	switch {
-	case !o.Rootd:
-		if own, ok := gateCodes[o.Name]; ok {
-			c = slices.Concat(c, builtCodes, own)
-		}
+	case o.Unbuilt():
 		return order(append(c, unbuiltCodes...))
+	case !o.Rootd:
+		return order(slices.Concat(c, builtCodes, gateCodes[o.Name]))
 	case o.Name == "bus.task.send":
 		c = append(c, AuditUnavailable, AskCap, ExfilCanary) // its INTENT, the asks it gives and a planted credential (§7)
 	case o.Name == "ask.quote":
