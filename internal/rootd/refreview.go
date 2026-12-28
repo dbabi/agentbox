@@ -474,6 +474,7 @@ func (s *server) showBranch(v *openReview, b branch, human string) (*answered, e
 	}
 	ctx, cancel := context.WithTimeout(v.ctx, reviewTime)
 	defer cancel()
+	end, _ := ctx.Deadline()
 	why := func(err error) error { // what the review ends with because of err
 		var no *reviewRefusal
 		var much gitdir.TooMuch
@@ -482,7 +483,7 @@ func (s *server) showBranch(v *openReview, b branch, human string) (*answered, e
 			return err
 		case v.ctx.Err() != nil:
 			return context.Cause(v.ctx)
-		case ctx.Err() != nil:
+		case ctx.Err() != nil || time.Until(end) <= 0: // openGit goes by the clock, and ctx's timer can be late
 			return b.tooMuch(wsfs.TooSlow)
 		case errors.As(err, &much):
 			return b.tooMuch(escaped(masked(string(much))))

@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"cmp"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -296,6 +297,11 @@ func TestRefReviewWrongAnswers(t *testing.T) {
 	}
 }
 
+// lateTimer has a deadline that is over by the clock, and a timer that hasn't fired yet.
+type lateTimer struct{ context.Context }
+
+func (lateTimer) Deadline() (time.Time, bool) { return time.Unix(1, 0), true }
+
 // #956: wherever a review of a branch waits for agentbox-git, the end of its time, a client that hangs up and a newer review end it at
 // once, and it says which. A client that takes nothing of the page gets no approval, whatever it answers: it is as good as gone.
 func TestRefReviewEndsEarly(t *testing.T) {
@@ -314,6 +320,13 @@ func TestRefReviewEndsEarly(t *testing.T) {
 		}
 		if cut := v.read(); cut == "" || v.head.Subject != big {
 			t.Errorf("the page has to start and not to fit: a head of %q, and at its end %q", v.head.Subject, cut)
+		}
+	})
+	t.Run("the timer is late", func(t *testing.T) {
+		b, _ := branchOf(sub)
+		_, err := r.s.showBranch(&openReview{ctx: lateTimer{t.Context()}}, b, "")
+		if want := b.tooMuch(wsfs.TooSlow); err == nil || err.Error() != want.Error() {
+			t.Errorf("%v\nwant %v", err, want)
 		}
 	})
 	for _, call := range []string{"ref.open", "ref.files", "ref.blob", "ref.log"} {
