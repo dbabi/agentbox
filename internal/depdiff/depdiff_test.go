@@ -968,6 +968,11 @@ func TestGoPins(t *testing.T) {
 		{"that source is for another version now", base.with(sums(m1, m2), req("require "+m+" v1.0.0", "replace "+n+" v1.0.0 => "+m+" v1.1.0")), req("require "+m+" v1.0.0", "replace "+n+" v1.2.0 => "+m+" v1.1.0"),
 			"anomaly (other source): go example.com/n v1.2.0 => example.com/m v1.1.0, go.mod\n" +
 				"routine (removed): go example.com/n v1.0.0 => example.com/m v1.1.0, go.mod\n"},
+		{"that source has no hash any more, as after \"go mod tidy\" once nothing needs it", base.with(sums(m1, m2), req("require "+m+" v1.0.0", "replace "+n+" => "+m+" v1.1.0")), sums(m1), sameSum},
+		{"that source has another hash", base.with(sums(m1, m2), req("require "+m+" v1.0.0", "replace "+n+" => "+m+" v1.1.0")), sums(m1, sum(m+" v1.1.0", 9)),
+			"anomaly (same version, other hash): go example.com/n => example.com/m v1.1.0, go.mod\n"},
+		{"the source in a go.work has another hash, and vendor/ has its code", files{"go.work": "go 1.26\n\nuse ./app\n\nreplace " + n + " => " + m + " v1.0.0\n", "app/go.mod": gomod("require " + n + " v1.0.0"), "app/go.sum": m1, "vendor/example.com/n/n.go": "package n", "vendor/modules.txt": modules(n + " v1.0.0 => " + m + " v1.0.0: " + n)},
+			files{"app/go.sum": sum(m+" v1.0.0", 9)}, "anomaly (same version, other hash): go example.com/n v1.0.0 => example.com/m v1.0.0, vendor/example.com/n\n"},
 		{"that source is there, and another line isn't", base.with(req("require "+m+" v1.0.0", "replace "+n+" => ./n")), req("require "+m+" v1.0.0", "replace "+n+" => ./n", "// a comment"), sameMod},
 		{"that source, in a go.mod that nobody can read any more", base.with(req("require "+m+" v1.0.0", "replace "+n+" => ./n")), req("!"), "anomaly (doesn't parse): go go.mod, go.mod\n"},
 		{"the source for a version goes before the one for all", sums(sum(n+" v1.0.0", 3)).with(req("require "+m+" v1.0.0", "replace "+m+" v1.0.0 => "+n+" v1.0.0")),

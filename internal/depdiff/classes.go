@@ -589,22 +589,33 @@ func (d *diff) answer(a ask) *pin {
 }
 
 // replaces adds an entry for each replace of go's that is new or gone and that no require of its file has in its version. The module can
-// be one that another one requires, so its code comes from elsewhere now. The version that it is for counts too, not only the hash of
-// what it leads to.
+// be one that another one requires, so its code comes from elsewhere now. If the line is as it was, only another hash of what it leads to
+// is odd, unless the item of its code says it: once nothing needs the module, "go mod tidy" takes the hash away and leaves the line.
 func (d *diff) replaces() {
-	same := func(x, y pin) bool { return x.version == y.version && equal(x, y) }
+	line := func(t int, a ask, like pin) *pin {
+		for i, p := range d.swaps[t][a] {
+			if p.version == like.version {
+				return &d.swaps[t][a][i]
+			}
+		}
+		return nil
+	}
 	for a, now := range d.swaps[1] {
 		for _, y := range now {
-			if y.used || slices.ContainsFunc(d.swaps[0][a], func(x pin) bool { return same(x, y) }) {
+			why, x := depreport.OtherSource, line(0, a, y)
+			if x != nil {
+				why = depreport.OtherHash
+			}
+			if y.used || x != nil && (y.hash == "" || equal(*x, y) || d.inVendor[[2]string{d.space(a.dir), module(y)}]) {
 				continue
 			}
-			d.item(depreport.Anomaly, depreport.OtherSource, id{eco: "go", dir: a.dir, name: a.name}, nil, &y, nil)
+			d.item(depreport.Anomaly, why, id{eco: "go", dir: a.dir, name: a.name}, x, &y, nil)
 			d.moved[a.dir] = true
 		}
 	}
 	for a, base := range d.swaps[0] {
 		for _, x := range base {
-			if x.used || d.isBroken(x) || slices.ContainsFunc(d.swaps[1][a], func(y pin) bool { return same(x, y) }) {
+			if x.used || d.isBroken(x) || line(1, a, x) != nil {
 				continue
 			}
 			d.item("", depreport.Removed, id{eco: "go", dir: a.dir, name: a.name}, &x, nil, nil)
