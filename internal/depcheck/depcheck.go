@@ -19,6 +19,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/semver"
 )
 
@@ -128,7 +129,7 @@ func lines(b []byte) iter.Seq2[int, string] {
 // lineAt is the number of the line that holds the byte at off.
 func lineAt(b []byte, off int) int { return 1 + bytes.Count(b[:min(off, len(b))], []byte("\n")) }
 
-// from is a Version with its source, and sourceOf splits it again. No version holds a space, so the first " => " of a
+// from is a Version with its source, and Split splits it again. No version holds a space, so the first " => " of a
 // Version starts its source.
 func from(version, source string) string {
 	switch {
@@ -140,12 +141,27 @@ func from(version, source string) string {
 	return version + " => " + source
 }
 
-func sourceOf(s string) (version, source string) {
+// Split is the version in the Version s of a pin, and its source, "" for none.
+func Split(s string) (version, source string) {
 	if source, ok := strings.CutPrefix(s, "=> "); ok {
 		return "", source
 	}
 	version, source, _ = strings.Cut(s, " => ")
 	return version, source
+}
+
+// NeedsHash says whether a pin with no hash is odd, because its package comes from elsewhere. It isn't for a local folder, which is
+// in the workspace, for a package that comes in its parent's tarball, and for a Python one, whose lists have none.
+func NeedsHash(p Pin) bool {
+	_, source := Split(p.Version)
+	switch p.Eco {
+	case "python":
+		return false
+	case "go":
+		return !modfile.IsDirectoryPath(source)
+	}
+	request, _, _ := strings.Cut(source, " for ") // of the folder that asks (NPMLock)
+	return source != "bundled" && !(isFolder(source) && isFolder(request))
 }
 
 // Reader is the reader for the lockfile at path, which its last part picks, or nil for a file that no reader takes.
@@ -197,8 +213,8 @@ func Owners(pins []Pin) func(path string) (Pin, bool) {
 // 0 if neither is, which two builds of one version also give. ok is false where there is no order: a version is missing
 // or isn't a semantic version, or the sources differ. Of two Python versions it only says whether they are one text.
 func Compare(eco, a, b string) (order int, ok bool) {
-	va, sa := sourceOf(a)
-	vb, sb := sourceOf(b)
+	va, sa := Split(a)
+	vb, sb := Split(b)
 	switch {
 	case sa != sb:
 		return 0, false
