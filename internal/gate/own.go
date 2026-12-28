@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -272,10 +271,12 @@ func (c *ownCall) intent(opID string, args map[string]any, epochs map[string]int
 
 // effect is the write of an op, fn, between its two audit records (§9): the INTENT, with args and the view's epochs, whose
 // ACK comes first, and the RESULT. A row of own_ops is there from before the INTENT until auditd has the RESULT, so after a
-// restart between any two steps an INTENT gets its one RESULT, which sendResults sends. fn never runs again.
+// restart between any two steps an INTENT gets its one RESULT, which sendResults sends. fn never runs again. All that the RESULT
+// says is in the row before it goes out, so one that goes out late says the same.
 //
 // fn gets the op's id, and returns outputs only if it wrote, an empty map if it has none. A denial may come beside them. If
-// it writes state.db, it calls bus.OpDone in the same transaction. A fact keeps the id in memory.db, and effect calls OpDone.
+// it writes state.db, it calls bus.OpDone in the same transaction, with the same outputs. A fact keeps the id in memory.db, and
+// effect calls OpDone.
 //
 // With no ACK fn doesn't run. Only a memory.write goes on, with acked false: it stores the fact in quarantine, where no task
 // can read it (§8). If auditd says that the task's taint has moved since the view, the path starts again, once. fn doesn't
@@ -297,34 +298,50 @@ func effect(c *ownCall, args map[string]any, fn func(opID string, acked bool) (o
 		c.opID = op.ID
 	} else {
 		var nack *audit.NACK
+		none := c.noACK("no ACK of the INTENT "+op.ID, err)
 		if errors.As(err, &nack) || errors.Is(err, audit.ErrNotSent) {
 			// auditd has no such op, so it takes no RESULT, and a task can't pile up rows while auditd is down. If only the
 			// answer got lost, auditd may have the INTENT: the row stays, and its RESULT goes out later
 			if err := s.ownRow(bus.DropOp, op.ID); err != nil {
 				log.Printf("op %s: its row stays until auditd is asked again: %v", op.ID, err)
 			}
+		} else if op.Name != "memory.write" {
+			s.failedOp(&op, none)
 		}
-		none := c.noACK("no ACK of the INTENT "+op.ID, err)
 		if op.Name != "memory.write" {
 			c.stale = c.again && nack != nil && nack.Code == audit.CodeStale
 			return nil, none
 		}
 	}
 	out, d, err := c.write(&op, acked, fn)
+	if !op.Done && d != nil && op.More == nil {
+		s.failedOp(&op, d)
+	}
 	if err != nil { // that is for sendResults to find out, from the fact or the row
 		log.Printf("op %s: whether it wrote isn't known: %v", op.ID, err)
 	} else if acked {
-		more := map[string]any{}
-		if !op.Done && d != nil {
-			more["errorCode"] = d.Code
-		} else if len(out) > 0 {
-			more["outputs"] = ops.Classify(c.o.Out, out)
-		}
-		if err := s.sendResult(op, more); err != nil {
+		if err := s.sendResult(op); err != nil {
 			log.Printf("op %s: its RESULT goes out again later: %v", op.ID, err) // no error for the task, which would do it twice
 		}
 	}
 	return out, d
+}
+
+// outputs is what the RESULT of o has of its outputs: each by its audit class.
+func outputs(o ops.Op, out map[string]any) json.RawMessage {
+	if len(out) == 0 {
+		return nil
+	}
+	b, _ := json.Marshal(map[string]any{"outputs": ops.Classify(o.Out, out)})
+	return b
+}
+
+// failedOp has op and its row say why it wrote nothing: d.
+func (s *Server) failedOp(op *bus.OwnOp, d *ops.Denial) {
+	op.More, _ = json.Marshal(map[string]string{"errorCode": d.Code})
+	if err := s.ownRow(func(tx *sql.Tx, id string) error { return bus.OpFailed(tx, id, op.More) }, op.ID); err != nil {
+		log.Printf("op %s: a RESULT that goes out late lacks its code %s: %v", op.ID, d.Code, err)
+	}
 }
 
 // write runs fn for effect, and op and its row then say whether fn wrote. An error means that they don't yet. Ops on memory
@@ -352,12 +369,16 @@ func (c *ownCall) write(op *bus.OwnOp, acked bool, fn func(string, bool) (map[st
 	if err != nil {
 		out, d = nil, c.noStore(op.ID, err)
 	}
-	if out != nil {
-		op.Done, err = true, s.ownRow(bus.OpDone, op.ID)
-	} else if !memory {
+	if !memory {
 		*op, err = bus.GetOp(s.state.Read(), op.ID) // fn may have failed after its transaction
+	} else if out != nil {
+		op.Done, op.More = true, outputs(c.o, out)
+		err = s.ownRow(func(tx *sql.Tx, id string) error { return bus.OpDone(tx, id, op.More) }, op.ID)
 	}
 	if err != nil && memory {
+		if out == nil {
+			s.failedOp(op, d) // before the move, after which a round of sendResults can send the row
+		}
 		s.move(op.ID, running, unread)
 	}
 	return out, d, err
@@ -432,13 +453,22 @@ func (s *Server) restartedOps() error {
 // can't be read now, and the rest of them stay unread. A round of sendResults may do this while an op on memory writes: that
 // op began only once each row was right.
 func (s *Server) settleFacts() error {
+	write, _ := ops.Lookup("memory.write")
 	for _, id := range s.waiting(unread) {
-		held, err := false, errors.New("there is no memory store")
-		if s.FactHolds != nil {
-			held, err = s.FactHolds(id)
+		var f *memory.Fact
+		err := errors.New("there is no memory store")
+		if s.FactOf != nil {
+			f, err = s.FactOf(id)
 		}
-		if err == nil && held {
-			err = s.ownRow(bus.OpDone, id)
+		if err == nil && f != nil {
+			var more json.RawMessage // a forget has no outputs
+			if f.State != memory.Forgotten {
+				if f.Bound() { // the end of the epoch may have put it into quarantine since
+					f.State = memory.Active
+				}
+				more = outputs(write, stored(*f))
+			}
+			err = s.ownRow(func(tx *sql.Tx, id string) error { return bus.OpDone(tx, id, more) }, id)
 		}
 		if err != nil {
 			return fmt.Errorf("whether op %s wrote its fact: %w", id, err)
@@ -497,19 +527,23 @@ func (s *Server) sendRow(id string) error {
 	if err != nil {
 		return err
 	}
-	return s.sendResult(op, nil)
+	return s.sendResult(op)
 }
 
-// sendResult sends op's RESULT, with more of its keys, and deletes the row once auditd has it. UNKNOWN_OP says that auditd
-// never had the INTENT, but an auditd that starts reads what waited on its socket in any order, so the INTENT may still
-// come. The row therefore goes only when auditd says so again in a later round. effect's own RESULT follows an ACK of the
-// INTENT, so for that one the first answer counts.
-func (s *Server) sendResult(op bus.OwnOp, more map[string]any) error {
+// sendResult sends op's RESULT and deletes the row once auditd has it. UNKNOWN_OP says that auditd never had the INTENT, but
+// an auditd that starts reads what waited on its socket in any order, so the INTENT may still come. The row therefore goes only
+// when auditd says so again in a later round. effect's own RESULT follows an ACK of the INTENT, so for that one the first answer
+// counts.
+func (s *Server) sendResult(op bus.OwnOp) error {
 	rec := map[string]any{"type": "RESULT", "opId": op.ID, "name": op.Name, "status": "failed"}
 	if op.Done {
 		rec["status"] = "executed"
 	}
-	maps.Copy(rec, more)
+	if op.More != nil {
+		if err := json.Unmarshal(op.More, &rec); err != nil {
+			return err
+		}
+	}
 	err := s.audit(rec)
 	if nacked(err, audit.CodeUnknownOp) && !s.move(op.ID, settled, unknown) || nacked(err, audit.CodeDuplicate) {
 		err = nil

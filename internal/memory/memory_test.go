@@ -194,7 +194,7 @@ func TestOpenLater(t *testing.T) {
 			"Find":       func() error { _, err := s.Find("fact_1", own, Reader{Now: clock(t0)}); return err },
 			"Read":       func() error { _, err := s.Read(context.Background(), own, Reader{Now: clock(t0)}, ""); return err },
 			"Forget":     func() error { _, err := s.Forget(Fact{}, Reader{Now: clock(t0)}, "op_1"); return err },
-			"Holds":      func() error { _, err := s.Holds("op_1"); return err },
+			"OfOp":       func() error { _, err := s.OfOp("op_1"); return err },
 			"Sweep":      func() error { return s.Sweep(t0, nil) },
 			"End":        func() error { return s.End(ws, 1, t0) },
 			"Workspaces": func() error { _, err := s.Workspaces(true, ""); return err },
@@ -412,19 +412,19 @@ func TestReadStates(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if ok, err := s.Forget(*found, r, "op_2"); !ok || err != nil {
+			if ok, err := s.Forget(*found, r, "op_2 "+f.ID); !ok || err != nil {
 				t.Fatalf("forget: %v, %v", ok, err)
 			}
 			got("a forgotten one", t0, 0)
 			if ok, err := s.Forget(*found, r, "op_3"); ok || err != nil {
 				t.Errorf("a second forget: %v, %v", ok, err)
 			}
-			if a, err := s.Holds("op_2"); !a || err != nil {
-				t.Errorf("the fact doesn't hold its forget: %v", err)
+			if of, err := s.OfOp("op_2 " + f.ID); err != nil || of == nil || of.ID != f.ID || of.State != Forgotten || of.BoundTo != f.BoundTo {
+				t.Errorf("op_2 forgot %s, and is that of %+v: %v", f.ID, of, err)
 			}
 			for _, op := range []string{f.Meta.OpID, "op_3"} {
-				if held, err := s.Holds(op); held || err != nil {
-					t.Errorf("a fact holds %s: %v", op, err)
+				if of, err := s.OfOp(op); of != nil || err != nil {
+					t.Errorf("%s is that of %+v: %v", op, of, err)
 				}
 			}
 		}
@@ -954,8 +954,9 @@ func cpu(t *testing.T) time.Duration {
 }
 
 // #34: with 2,000 facts and 4 MiB in one scope, a search for 32 words, each in many of them, takes at most 500 ms of CPU time.
-// A busy host can only add to it, so one of ten searches has to be that fast. The race detector makes each several times
-// slower, so with it the test only logs the time.
+// The same work takes GitHub's amd64 runners 380 ms, and up to 590 ms if other machines share the core, so the test allows twice as
+// much (#1037). A search that did its work three times would still fail there. One of ten searches has to be that fast. The race
+// detector makes each several times slower, so with it the test only logs the time.
 func TestSearchTime(t *testing.T) {
 	s := open(t)
 	if err := s.db.Write(context.Background(), func(tx *sql.Tx) error {
@@ -986,7 +987,7 @@ func TestSearchTime(t *testing.T) {
 	if err != nil || u.Rows != 2000 || u.Bytes < 4<<20-32*2000 {
 		t.Fatalf("%+v, %v", u, err)
 	}
-	const limit = 500 * time.Millisecond
+	const limit = time.Second
 	best, tries := time.Hour, 10
 	if racing {
 		tries = 1
