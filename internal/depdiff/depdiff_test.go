@@ -652,6 +652,9 @@ func TestGo(t *testing.T) {
 				"routine, 1 added (same as the cached zip): " + isM + "\n"},
 		{"a hash that goes from go.sum", base, files{"go.sum": goMod(sum("example.com/m v1.0.0"))}, "anomaly (no hash): " + isM + "\n"},
 		{"the same with no go.sum any more, in a module that only modules.txt names", base.with(req()), noSum, "anomaly (no hash): " + isM + "\n"},
+		{"a hash that goes with the go.sum of a workspace's module", inSpace(base, "v0.9.0"), files{"app/go.sum": gone}, "anomaly (no hash): " + isM + "\n"},
+		{"another hash in a second go.sum of a workspace", inSpace(base, "v0.9.0"), files{"x/go.sum": "example.com/m v1.0.0 h1:" + digest(1, 32) + "\n"},
+			"anomaly (same version, other hash): " + isM + "\n" + "routine (same pins): go go.sum, x/go.sum\n"},
 		{"the hash of a module without code that goes from go.sum", base.with(files{"go.sum": sum("example.com/m v1.0.0", "example.com/n v1.0.0")}, list("example.com/m v1.0.0: example.com/m", "example.com/n v1.0.0")), files{"go.sum": sum("example.com/m v1.0.0") + goMod(sum("example.com/n v1.0.0"))},
 			"routine (same pins): go go.sum, go.sum\n"},
 		{"no hash in go.sum", base.with(noSum), vendored(m1, "sub").with(both), "drift, 2 added (files changed, same version): " + isM + ": vendor/example.com/m/sub/more.go " + sub + "\n"},
@@ -811,10 +814,10 @@ func TestGo(t *testing.T) {
 			base.with(vendored(m1, "sub"), noted(both, older, "example.com/m v1.0.0")),
 			relisted + "anomaly, 2 added, 1 changed (same version, other hash): " + isM + ": " + m + " vendor/example.com/m/sub/more.go " + sub + "\n"},
 		{"the same with no changed file, and a new module", base.with(files{"go.sum": "example.com/m v1.0.0 h1:" + digest(1, 32) + "\n"}, noted(base, older, "example.com/m v1.0.0")), vendored(n, "").with(withN("v1.0.0"), noted(withN("v1.0.0"), older, "example.com/m v1.0.0")),
-			relisted + "anomaly (same version, other hash): go example.com/m v1.0.0, go.mod\n" +
+			relisted + "anomaly (same version, other hash): " + isM + "\n" +
 				"new, 1 added (new code, same as the cached zip): go example.com/n v1.0.0, vendor/example.com/n: vendor/example.com/n/n.go\n"},
 		{"another hash in a workspace, and a new module", inSpace(base.with(files{"go.sum": "example.com/m v1.0.0 h1:" + digest(1, 32) + "\n"}), "v0.9.0"), inSpace(base.with(vendored(n, ""), withN("v1.0.0")), "v0.9.0"),
-			"anomaly (same version, other hash): go example.com/m v1.0.0, app/go.mod\n" +
+			"anomaly (same version, other hash): " + isM + "\n" +
 				"new, 1 added (new code, same as the cached zip): go example.com/n v1.0.0, vendor/example.com/n: vendor/example.com/n/n.go\n" +
 				"routine (no code changed): go example.com/n v1.0.0, app/go.mod\n"},
 		{"another source", base, files{m: n.Files["n.go"], "go.sum": sum("example.com/m v1.0.0", "example.com/n v1.0.0")}.with(

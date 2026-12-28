@@ -160,8 +160,9 @@ func TestNobodyAsked(t *testing.T) {
 	t.Logf("%d of %d trees without an item", len(from), len(dirs))
 }
 
-// #35: the hash of that version too. One clear can take it out of the go.sum and a later one bring that of another zip, so this goes every way
-// of clears without an item as well, and looks for a go.sum with the hash of the other zip.
+// #35: the hash of that version too. One clear can take it out of the go.sum and a later one bring that of another zip, or a second go.sum of a
+// workspace can bring it, and the first one lose its own. So this goes every way of clears without an item as well, and looks for a go.sum with
+// the hash of the other zip, and for code of it.
 func TestNobodyAskedForHash(t *testing.T) {
 	module := func(text string) goproxytest.Module {
 		return goproxytest.Module{Path: "example.com/m", Version: "v1.0.0", Files: map[string]string{"go.mod": "module example.com/m\n\ngo 1.26\n", "m.go": "package m\n", "sub/sub.go": text}}
@@ -181,45 +182,56 @@ func TestNobodyAskedForHash(t *testing.T) {
 	lines := strings.SplitAfter(sum("example.com/m v1.0.0"), "\n") // the hash of the zip and that of its go.mod
 	sums := []string{lines[0] + lines[1], lines[1], "", ofOther("example.com/m v1.0.0")}
 
-	type tree struct{ sum, mod, sub int } // the go.sum, whether the go.mod requires the module, and whose second package it has, 0 for none
+	// whether it is a workspace, the module's go.sum and that of a directory beside it, whether its go.mod requires the vendored one, and whose
+	// second package it has, 0 for none
+	type tree struct{ space, sum, beside, mod, sub int }
+	const whole, none, ofOtherZip = 0, 2, 3 // of sums
 	dirs := map[tree]string{}
 	for at, text := range sums {
-		for mod, line := range []string{"", "require example.com/m v1.0.0"} {
-			for sub, m := range []goproxytest.Module{{}, first, other} {
-				w := files{"go.mod": gomod(line), "go.sum": text, "vendor/modules.txt": modules("example.com/m v1.0.0: example.com/m")}.with(vendored(first, ""))
-				if sub > 0 {
-					w = w.with(vendored(m, "sub"), files{"vendor/modules.txt": modules("example.com/m v1.0.0: example.com/m example.com/m/sub")})
-				}
-				dir := t.TempDir()
-				w.put(t, dir)
-				dirs[tree{at, mod, sub}] = dir
-			}
-		}
-	}
-	for _, start := range []tree{{0, 0, 0}, {0, 1, 0}} {
-		seen := map[tree]bool{start: true}
-		for next := []tree{start}; len(next) > 0; next = next[1:] {
-			for now, dir := range dirs {
-				if seen[now] {
-					continue
-				}
-				r, err := Report(dirs[next[0]], dir, cache)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if len(r.High) > 0 {
-					continue
-				}
-				seen[now], next = true, append(next, now)
-				if now.sum == 3 || now.sub == 2 {
-					t.Errorf("nobody is asked about the other zip on the way from %v to %v, the last step from %v", start, now, next[0])
+		for beside, more := range sums {
+			for mod, line := range []string{"", "require example.com/m v1.0.0"} {
+				for sub, m := range []goproxytest.Module{{}, first, other} {
+					list := modules("example.com/m v1.0.0: example.com/m")
+					if sub > 0 {
+						list = modules("example.com/m v1.0.0: example.com/m example.com/m/sub")
+					}
+					w := files{"vendor/modules.txt": list}.with(vendored(first, ""), vendored(m, "sub"))
+					if beside == none {
+						dirs[tree{0, at, beside, mod, sub}] = t.TempDir()
+						w.with(files{"go.mod": gomod(line), "go.sum": text}).put(t, dirs[tree{0, at, beside, mod, sub}])
+					}
+					dirs[tree{1, at, beside, mod, sub}] = t.TempDir()
+					w.with(files{"go.work": "go 1.26\n\nuse ./app\n", "app/go.mod": gomod(line), "app/go.sum": text, "x/go.sum": more, "vendor/modules.txt": "## workspace\n" + list}).put(t, dirs[tree{1, at, beside, mod, sub}])
 				}
 			}
 		}
-		if !seen[tree{0, start.mod, 1}] {
-			t.Errorf("from %v the second package of the first zip isn't routine", start)
+	}
+	start := tree{0, whole, none, 1, 0}
+	seen := map[tree]bool{start: true}
+	for next := []tree{start}; len(next) > 0; next = next[1:] {
+		for now, dir := range dirs {
+			if seen[now] {
+				continue
+			}
+			r, err := Report(dirs[next[0]], dir, cache)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(r.High) > 0 {
+				continue
+			}
+			seen[now], next = true, append(next, now)
+			if now.sum == ofOtherZip || now.beside == ofOtherZip || now.sub == 2 {
+				t.Errorf("nobody is asked about the other zip on the way to %v, the last step from %v", now, next[0])
+			}
 		}
 	}
+	for _, now := range []tree{{0, whole, none, 1, 1}, {1, whole, none, 1, 1}} {
+		if !seen[now] {
+			t.Errorf("the second package of the first zip isn't routine in %v", now)
+		}
+	}
+	t.Logf("%d of %d trees without an item", len(seen), len(dirs))
 }
 
 // flip changes one byte of the file name in the zip at blob.
