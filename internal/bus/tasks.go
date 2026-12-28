@@ -34,7 +34,7 @@ CREATE INDEX IF NOT EXISTS tasks_executor ON tasks(executor);
 CREATE INDEX IF NOT EXISTS tasks_originator ON tasks(originator_id);
 CREATE TABLE IF NOT EXISTS bus_days(agent TEXT, first TEXT, day INTEGER, n INTEGER NOT NULL, PRIMARY KEY(agent, first, day)) STRICT;
 CREATE TABLE IF NOT EXISTS stops(task TEXT PRIMARY KEY) STRICT;
-CREATE TABLE IF NOT EXISTS own_ops(op_id TEXT PRIMARY KEY, name TEXT, task TEXT, at INTEGER, done INTEGER CHECK(done IN (0,1)), intent TEXT) STRICT;
+CREATE TABLE IF NOT EXISTS own_ops(op_id TEXT PRIMARY KEY, name TEXT, task TEXT, at INTEGER, done INTEGER CHECK(done IN (0,1)), more TEXT, intent TEXT) STRICT;
 CREATE TABLE IF NOT EXISTS canary_hits(task TEXT, name TEXT, at INTEGER, PRIMARY KEY(task, name)) STRICT;
 CREATE TABLE IF NOT EXISTS messages(
   n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, task_id TEXT NOT NULL,
@@ -43,6 +43,19 @@ CREATE TABLE IF NOT EXISTS messages(
 CREATE INDEX IF NOT EXISTS messages_inbox ON messages(recipient, acked_at, n);
 CREATE INDEX IF NOT EXISTS messages_sender ON messages(sender);
 `
+
+// Create makes state.db's tables. A file from before #1048 has own_ops without the column more.
+func Create(tx *sql.Tx) error {
+	if _, err := tx.Exec(Schema); err != nil {
+		return err
+	}
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('own_ops') WHERE name = 'more'`).Scan(&n); err != nil || n > 0 {
+		return err
+	}
+	_, err := tx.Exec(`ALTER TABLE own_ops ADD COLUMN more TEXT`)
+	return err
+}
 
 // The states that agentboxd sets. The last three are final: a row in one of them never changes again.
 const (

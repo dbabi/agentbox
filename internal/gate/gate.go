@@ -99,9 +99,9 @@ type Server struct {
 	// Audit sends one record on agentboxd's auditd producer socket and returns nil only on its ACK (audit.Send):
 	// task.taint_self's, and those of agentboxd's own ops (own.go). nil: none is sent.
 	Audit func(rec map[string]any) error
-	// FactHolds reports whether the fact that memory op id wrote still holds the id, so that the op did write (§9). An error
-	// says that memory.db can't be read now, and so does nil. UseMemory sets it.
-	FactHolds func(id string) (bool, error)
+	// FactOf is the fact that memory op id was the last to write or to forget, or nil: then the op wrote nothing (§9). An error
+	// says that memory.db can't be read now, and so does an unset FactOf. UseMemory sets it.
+	FactOf func(id string) (*memory.Fact, error)
 	// Budgets is budgets.toml ("" is budgets.Path): the limits of the bus and of an agent's facts, which each write reads, and
 	// how long a task's row stays, which each sweep does.
 	Budgets string

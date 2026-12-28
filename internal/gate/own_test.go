@@ -23,6 +23,7 @@ import (
 	"agentbox/internal/bus"
 	"agentbox/internal/decide"
 	"agentbox/internal/ids"
+	"agentbox/internal/memory"
 	"agentbox/internal/ops"
 	"agentbox/internal/policy"
 	"agentbox/internal/rootd/accounts"
@@ -644,10 +645,13 @@ func (f *facts) put(id string) {
 	f.held = append(f.held, id)
 }
 
-func (f *facts) holds(id string) (bool, error) {
+func (f *facts) of(id string) (*memory.Fact, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return slices.Contains(f.held, id), f.err
+	if f.err != nil || !slices.Contains(f.held, id) {
+		return nil, f.err
+	}
+	return &memory.Fact{ID: fact, State: memory.Active}, nil
 }
 
 func (f *facts) fail(err error) {
@@ -685,13 +689,12 @@ func (w *writes) entries(t *testing.T, s *Server) map[string]entry {
 			if w.before != nil {
 				w.before(c.o.Name, id)
 			}
-			out := map[string]any{"messageId": "msg_01JF0000000000000000000000"}
+			out := maps.Clone(wrote[c.o.Name])
 			if c.o.Name == "memory.write" {
 				w.facts.put(id)
-				out = map[string]any{"id": fact, "state": "active", "bound": false}
 			} else if err := c.s.state.Write(c.ctx, func(tx *sql.Tx) error {
 				_, err := tx.Exec(`INSERT INTO wrote VALUES(?)`, id)
-				return errors.Join(err, bus.OpDone(tx, id))
+				return errors.Join(err, bus.OpDone(tx, id, outputs(c.o, out)))
 			}); err != nil {
 				return nil, nil, err
 			}
@@ -729,6 +732,10 @@ func (w *writes) entries(t *testing.T, s *Server) map[string]entry {
 	return map[string]entry{"bus.message.send": {count(inbox), run}, "memory.write": {count(scopeOf), run}}
 }
 
+// wrote is the outputs of each op of writes.
+var wrote = map[string]map[string]any{"bus.message.send": {"messageId": "msg_01JF0000000000000000000000"},
+	"memory.write": {"id": fact, "state": "active", "bound": false}}
+
 // ops that write, as a task sends them.
 var writeLines = map[string]string{"bus.message.send": req("bus.message.send", `{"to":"claude","parts":[{"text":"hi"}]}`),
 	"memory.write": req("memory.write", `{"scope":"agent/claude","title":"t","body":"b"}`)}
@@ -750,6 +757,17 @@ func (l *ledger) record(t testing.TB, id string) string {
 	return fmt.Sprint(n, res)
 }
 
+// says is the outputs and the error code of the chain's RESULT of op id.
+func (l *ledger) says(t testing.TB, id string) (outputs, code any) {
+	t.Helper()
+	for _, r := range l.chain(t, "RESULT") {
+		if r["opId"] == id {
+			return r["outputs"], r["errorCode"]
+		}
+	}
+	return nil, nil
+}
+
 func opRows(t testing.TB, s *Server) []string {
 	t.Helper()
 	ids, err := bus.OpIDs(s.state.Read())
@@ -761,7 +779,7 @@ func opRows(t testing.TB, s *Server) []string {
 
 // #292 (§9): agentboxd stops after each step of a write, with ops of both kinds, and one start settles them all. Before it
 // is ready each row says whether its op wrote. Then the chain has one INTENT and one RESULT of each op, whose status says
-// whether it wrote, or neither if it stopped before the INTENT, and no effect runs again.
+// whether it wrote, with the outputs if it did (#1048), or neither if it stopped before the INTENT, and no effect runs again.
 func TestOwnEffect(t *testing.T) {
 	l, w := newLedger(t), &writes{}
 	s, _ := newServer(t, nil, l.serve)
@@ -810,7 +828,7 @@ func TestOwnEffect(t *testing.T) {
 		t.Fatalf("%d rows after %d stops", n, len(wants))
 	}
 	l.set(nil)
-	n := restart(t, s, nil, l.serve, func(n *Server) { n.FactHolds = w.facts.holds })
+	n := restart(t, s, nil, l.serve, func(n *Server) { n.FactOf = w.facts.of })
 	n.oweEvery = 5 * time.Millisecond
 	if err := n.Rebind([]byte(`{"ok":true,"tasks":[]}`)); err != nil {
 		t.Fatal(err)
@@ -827,11 +845,16 @@ func TestOwnEffect(t *testing.T) {
 		if got := l.record(t, c.id); got != c.record || w.count[c.id] != c.wrote {
 			t.Errorf("%s: the chain has %s, want %s, and it wrote %d times", name, got, c.record, w.count[c.id])
 		}
+		op, _, _ := strings.Cut(name, " ")
+		if out, code := l.says(t, c.id); code != nil || c.wrote == 1 && !reflect.DeepEqual(out, wrote[op]) || c.wrote == 0 && out != nil {
+			t.Errorf("%s: its RESULT says %v %v", name, out, code)
+		}
 	}
 }
 
 // #292: what a write does when auditd refuses its record, is down, or its answer is lost. The task's result is that of the
-// write in each case where it wrote, and no row stays that has nothing left to send.
+// write in each case where it wrote, and no row stays that has nothing left to send. A RESULT that goes out late has the outputs or
+// the task's code as one sent at once (#1048).
 func TestOwnEffectAudit(t *testing.T) {
 	nack := func(code string) error { return &audit.NACK{Code: code} }
 	lost := errors.New("audit: no reply: i/o timeout")
@@ -921,7 +944,7 @@ func TestOwnEffectAudit(t *testing.T) {
 			l, w := newLedger(t), &writes{}
 			var tainted []bool // Cedar's context of each pass
 			s, _ := newServer(t, nil, l.serve, func(s *Server) {
-				s.FactHolds = w.facts.holds
+				s.FactOf = w.facts.of
 				s.Decide = func(_ *policy.Set, in policy.Input) policy.Decision {
 					tainted = append(tainted, in.Ctx.Tainted)
 					return policy.Decision{Outcome: policy.Run}
@@ -965,6 +988,15 @@ func TestOwnEffectAudit(t *testing.T) {
 			if got := l.record(t, last); got != c.later || w.count[last] != len(c.acked) {
 				t.Errorf("at last the chain has %s, want %s, and it wrote %d times", got, c.later, w.count[last])
 			}
+			var out, code any
+			if strings.Contains(c.later, "executed") {
+				out = wrote[c.op]
+			} else if strings.Contains(c.later, "failed") {
+				code, _, _ = strings.Cut(c.want, " ")
+			}
+			if o, e := l.says(t, last); !reflect.DeepEqual(o, out) || e != code {
+				t.Errorf("at last the RESULT says %v %v, want %v %v", o, e, out, code)
+			}
 		})
 	}
 }
@@ -974,7 +1006,7 @@ func TestOwnEffectAudit(t *testing.T) {
 // for a fact memory.db is asked, also when it can't be read for a while. Another op on memory doesn't run before that.
 func TestOwnEffectFails(t *testing.T) {
 	l, w := newLedger(t), &writes{}
-	s, _ := newServer(t, nil, l.serve, func(s *Server) { s.FactHolds = w.facts.holds })
+	s, _ := newServer(t, nil, l.serve, func(s *Server) { s.FactOf = w.facts.of })
 	tk := addTask(t, s, reader)
 	serveOps(t, w.entries(t, s))
 	result := func() map[string]any {
@@ -988,7 +1020,7 @@ func TestOwnEffectFails(t *testing.T) {
 	if r := call(t, s, tk, writeLines["memory.write"]); said(r) != "ok" {
 		t.Fatal(said(r))
 	}
-	if r := result(); r["status"] != "executed" || !reflect.DeepEqual(r["outputs"], map[string]any{"id": fact, "state": "active", "bound": false}) || r["errorCode"] != nil {
+	if r := result(); r["status"] != "executed" || !reflect.DeepEqual(r["outputs"], wrote["memory.write"]) || r["errorCode"] != nil {
 		t.Errorf("the RESULT of a fact %v", r)
 	}
 	w.quarantine = true
@@ -997,7 +1029,8 @@ func TestOwnEffectFails(t *testing.T) {
 	}
 	w.quarantine = false
 	w.err = errors.New("disk I/O error")
-	if r := call(t, s, tk, writeLines["bus.message.send"]); said(r) != "BROKER_UNAVAILABLE{gate} forwarder" || result()["status"] != "executed" {
+	if r := call(t, s, tk, writeLines["bus.message.send"]); said(r) != "BROKER_UNAVAILABLE{gate} forwarder" || result()["status"] != "executed" ||
+		!reflect.DeepEqual(result()["outputs"], wrote["bus.message.send"]) {
 		t.Errorf("an fn that fails once it committed: %s, RESULT %v", said(r), result())
 	}
 	exec(t, s, `DROP TABLE wrote`)
@@ -1025,8 +1058,20 @@ func TestOwnEffectFails(t *testing.T) {
 	}
 	w.facts.fail(nil)
 	s.sendResults()
-	if got := l.record(t, id); got != "1 [executed]" || len(opRows(t, s)) != 0 {
-		t.Errorf("once it can be read: %s, rows %v", got, opRows(t, s))
+	out, code := l.says(t, id)
+	if got := l.record(t, id); got != "1 [executed]" || len(opRows(t, s)) != 0 || !reflect.DeepEqual(out, wrote["memory.write"]) || code != nil {
+		t.Errorf("once it can be read: %s %v %v, rows %v", got, out, code, opRows(t, s))
+	}
+	// the same with a fact that isn't there then: the RESULT has the code that the task got
+	w.facts.fail(errors.New("disk I/O error"))
+	call(t, s, tk, writeLines["memory.write"])
+	id = opRows(t, s)[0]
+	w.facts.held = nil
+	w.facts.fail(nil)
+	s.sendResults()
+	out, code = l.says(t, id)
+	if got := l.record(t, id); got != "1 [failed]" || out != nil || code != "BROKER_UNAVAILABLE" {
+		t.Errorf("a fact that wasn't stored: %s %v %v", got, out, code)
 	}
 }
 
@@ -1034,7 +1079,7 @@ func TestOwnEffectFails(t *testing.T) {
 // The fact keeps only the last op's id, so the first one's RESULT is right only if the second waits until its row is.
 func TestOwnEffectOrder(t *testing.T) {
 	l, w := newLedger(t), &writes{err: errors.New("disk I/O error"), facts: facts{one: true}}
-	s, _ := newServer(t, nil, l.serve, func(s *Server) { s.FactHolds = w.facts.holds })
+	s, _ := newServer(t, nil, l.serve, func(s *Server) { s.FactOf = w.facts.of })
 	tk := addTask(t, s, reader)
 	serveOps(t, w.entries(t, s))
 	intents, second := make(chan bool, 2), make(chan bool)
@@ -1070,7 +1115,7 @@ func TestOwnEffectOrder(t *testing.T) {
 // before its socket is gone: here the revoke gets no further than that.
 func TestOwnEffectRevoked(t *testing.T) {
 	l, w := newLedger(t), &writes{}
-	s, _ := newServer(t, nil, l.serve, func(s *Server) { s.FactHolds = w.facts.holds })
+	s, _ := newServer(t, nil, l.serve, func(s *Server) { s.FactOf = w.facts.of })
 	serveOps(t, w.entries(t, s))
 	for op, id := range map[string]string{"bus.message.send": reader, "memory.write": other} {
 		tk, line := addTask(t, s, id), writeLines[op]
@@ -1117,7 +1162,7 @@ func TestOwnResultsWait(t *testing.T) {
 	}
 	f.fail(errors.New("disk I/O error"))
 	s.revoke("T1")
-	n := restart(t, s, nil, l.serve, func(n *Server) { n.FactHolds = f.holds })
+	n := restart(t, s, nil, l.serve, func(n *Server) { n.FactOf = f.of })
 	if err := n.Rebind([]byte(`{"ok":true,"tasks":[{"task":"T1","agent":"claude","chain":["agent:claude"]}]}`)); err != nil || !n.Live("T1") {
 		t.Fatalf("a start that can't read memory.db: %v", err)
 	}

@@ -33,12 +33,13 @@ type Record struct {
 
 // Record types auditd writes itself; no producer may send them.
 const (
-	TypeOpen      = "open"
-	TypeClose     = "close"
-	TypeTorn      = "torn"
-	TypeClockStep = "clock_step"
-	TypeViolation = "violation"
-	TypeAlert     = "alert"
+	TypeOpen        = "open"
+	TypeClose       = "close"
+	TypeTorn        = "torn"
+	TypeClockStep   = "clock_step"
+	TypeUnconfirmed = "unconfirmed"
+	TypeViolation   = "violation"
+	TypeAlert       = "alert"
 )
 
 // ZeroHash is the prev of the very first record of a box's chain.
@@ -55,6 +56,10 @@ type tornBody struct {
 	Offset int64  `json:"offset"`
 	Len    int64  `json:"len"`
 	SHA256 string `json:"sha256"`
+}
+
+type unconfirmedBody struct {
+	Seq uint64 `json:"seq"` // of the INTENT before it, which taint.db never got: nobody had its ACK, and it gets no RESULT
 }
 
 type clockStepBody struct {
@@ -107,6 +112,9 @@ type Scan struct {
 	Torn       []Torn
 	ClockSteps int
 	Closed     bool // Last is a close record
+
+	Unconfirmed []uint64 // the INTENTs that an unconfirmed record names
+	Intent      *Record  // the last INTENT, unless such a record names it
 }
 
 // Undeclared is the number of bytes after the last complete record that no torn record covers yet: a crash mid-append
@@ -171,14 +179,23 @@ func scanSegment(data []byte, prev string, seq uint64, anchor bool, each func(Re
 			s.Closed = true
 		case TypeClockStep:
 			s.ClockSteps++
+		case TypeUnconfirmed:
+			var u unconfirmedBody
+			if json.Unmarshal(r.Body, &u) != nil || s.Intent == nil || u.Seq != s.Intent.Seq {
+				return s, fmt.Errorf("unconfirmed at offset %d does not name the last INTENT before it", pos)
+			}
+			s.Unconfirmed, s.Intent = append(s.Unconfirmed, u.Seq), nil
 		case TypeOpen:
 			if s.OpenRec != nil {
 				return s, fmt.Errorf("second open at offset %d", pos)
 			}
 		}
 		rr := r
-		if r.Type == TypeOpen {
+		switch r.Type {
+		case TypeOpen:
 			s.OpenRec = &rr
+		case "INTENT":
+			s.Intent = &rr
 		}
 		s.Last, s.LastHash, seq, s.End = &rr, lineHash(line), r.Seq, next
 		s.Records++
@@ -210,12 +227,13 @@ func follows(prev, data []byte, sc *Scan) (*Scan, error) {
 
 // SegReport is one segment's result in a verify report.
 type SegReport struct {
-	Seg        uint64
-	Records    int
-	Torn       []Torn
-	ClockSteps int
-	Closed     bool
-	Undeclared int64
+	Seg         uint64
+	Records     int
+	Torn        []Torn
+	ClockSteps  int
+	Unconfirmed []uint64
+	Closed      bool
+	Undeclared  int64
 }
 
 // VerifyDir checks every segment in dir, in order: the chain from seg-000001's first record, with seq 1 and prev all
@@ -276,7 +294,7 @@ func (w *walk) add(n uint64, data []byte) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", SegName(n), err)
 	}
-	w.out = append(w.out, SegReport{n, s.Records, s.Torn, s.ClockSteps, s.Closed, s.Undeclared()})
+	w.out = append(w.out, SegReport{n, s.Records, s.Torn, s.ClockSteps, s.Unconfirmed, s.Closed, s.Undeclared()})
 	if s.Records == 0 && w.last == nil {
 		return fmt.Errorf("%s: no record starts the chain, at seq 1 after prev all zeros", SegName(n))
 	}
