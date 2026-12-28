@@ -769,7 +769,7 @@ check "  ... then $GM's SSH signature approves the release, and the first fact i
 SN=$(snap pm $T); put pm later x
 R=$(restore pm $T $SN)
 check "memory, the control: the task asks for a restore of its own clean snapshot, on the channel cli_or_phone, and ntfy's message has the link https://<box>/#<pending id>. No message names one of the three, or links to it" '
-  [ -n "$R" ] && [ "$(chan $G/restore.out)" = cli_or_phone ] && asked() { ntfy_msgs $TN "agentbox: ask from pm" | grep -x "https://$BOX/#$R .*$R.*"; } && within 60 asked && [ "$(linked $R)" -gt 0 ] || exit 1
+  [ -n "$R" ] && [ "$(chan $G/restore.out)" = cli_or_phone ] && asked() { ntfy_msgs $TN "agentbox: ask from pm" | awk -v link="https://$BOX/#$R" -v id="$R" "\$1 == link && index(substr(\$0, length(link) + 2), id) {print; n++} END {exit !n}"; } && within 60 asked && [ "$(linked $R)" -gt 0 ] || exit 1
   for p in "$P1" "$P2" "$P3"; do is 0 "$(linked "$p")" || exit 1; done'
 check "  ... the same passkey approves it, and it runs once its task has ended: what came after the snapshot is gone" '[ "$(assert -key $KD/m1 $R)" = "{\"ok\":true}" ] &&
   [ -e $WS/pm/later ] && tdone pm $T && waits $R executed 90 && [ ! -e $WS/pm/later ] && is "$GM:pk:$(credhash $R1)" "$(signer $R)"'

@@ -116,9 +116,10 @@ waiting() { grep -o 'pnd_[0-9A-Z]\{26\}' $G/adm.out | head -n 1; }
 # and none is active; and nothing of them is left to clean up
 removes() { r=0; for a; do $B agent remove --name "$a" || r=1; done; removed "$@" && [ $r = 0 ]; }
 removed() {
-  $B agent list > $G/agents && $B status > $G/box.out && awk '/^[^ ]/ {on = $0 == "cleanup"} on' $G/box.out > $G/cleanup || return 1
+  $B agent list > $G/agents && $B status > $G/box.out || return 1
   for a; do
-    is "\"name\":\"$a\",\"active\":false" "$(grep -o "\"name\":\"$a\",\"active\":[a-z]*" $G/agents | sort -u)" && ! grep "^  $a#" $G/cleanup || return 1
+    is "\"name\":\"$a\",\"active\":false" "$(grep -o "\"name\":\"$a\",\"active\":[a-z]*" $G/agents | sort -u)" &&
+      awk -v name="  $a#" '/^[^ ]/ {on = $0 == "cleanup"} on && (index($0, name) == 1 || /^  error: /) {print; left = 1} END {exit left}' $G/box.out || return 1
   done
 }
 # notes: the part of the review's page about the bound facts, with its heading

@@ -29,9 +29,9 @@ def kill():
 
 killer = threading.Timer(400, kill)
 killer.start()
-# the output ends once nobody has the terminal open any more; 10 s after the kill at the latest, if a process has left CMD's group
+# the output ends once nobody has the terminal open any more; if a process has left CMD's group, 10 s after the kill or after 64 MiB
 out, end = b"", time.monotonic() + 410
-while select.select([ours], [], [], max(0, end - time.monotonic()))[0]:
+while len(out) < 1 << 26 and select.select([ours], [], [], max(0, end - time.monotonic()))[0]:
     try:
         read = os.read(ours, 65536)
     except OSError:  # how Linux says it

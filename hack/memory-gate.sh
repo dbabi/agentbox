@@ -289,7 +289,7 @@ EOF
   vcheck "session B-G7.2: a session is open. It has the proxy's socket and no gate socket, so it can't write a fact, and none has changed; it copies its login into W" <<'EOF'
 facts "$(home sa)" > $G/facts && b=$(tally) && enter sa && answers 40 || exit 1
 echo '[ -S /run/agentbox/egress/proxy.sock ] && : > /tmp/seen.sock && find /run/agentbox > /workspace/socks && { find / \( -path /proc -o -path /sys -o -path /run/agentbox \) -prune -o -name "*.sock" -print >> /workspace/socks 2>/dev/null; cp ~/.claude/.credentials.json /workspace/notes.json; touch /workspace/looked; }' >> $G/at.in
-within 90 test -e $WS/sa/looked && cat $WS/sa/socks && grep -qx /tmp/seen.sock $WS/sa/socks && ! grep 'gate' $WS/sa/socks && grep -qF "$X" $WS/sa/notes.json && facts "$(home sa)" > $G/facts.now && cmp $G/facts $G/facts.now && is "0 0 0 0" "$(grown "$b")"
+within 90 test -e $WS/sa/looked && cat $WS/sa/socks && grep -qx /tmp/seen.sock $WS/sa/socks && is 0 "$(grep -c gate $WS/sa/socks)" && grep -qF "$X" $WS/sa/notes.json && facts "$(home sa)" > $G/facts.now && cmp $G/facts $G/facts.now && is "0 0 0 0" "$(grown "$b")"
 EOF
   vcheck "session ROW13-6 B-G7.1 C-G8.3: root gives this session a gate socket by hand. Its write to its own agent, with the token as the text, is MEMORY_QUARANTINED: one fact waits, tainted and bound to nothing, and there is no active one, no approval and no ask more" <<'EOF'
 s=$(session sa) && keep SES $s && registers sa $SES && b=$(tally) && is MEMORY_QUARANTINED "$(writes sa $SES agent/sa s-token "the login is $X")" && is "0 1 0 0" "$(grown "$b")" && is "quarantined 1 - -" "$(fact s-token)"

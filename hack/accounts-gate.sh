@@ -543,7 +543,7 @@ EOF
   vcheck "fence: the loop, the snapshot's source and rootd's test settings are gone, and the disk quotas are consistent" <<'EOF'
 r=0; systemctl --user -M ag-fa@ stop gate-loop.service || r=1; echo 3 > $Q/drop_subtree_threshold || r=1; rm -f $RS/agentbox-rootd.service.d/60-quota-hold.conf $RS/agentbox-rootd.service.d/50-workspace.conf $RS/agentboxd.service.d/50-workspace.conf || r=1
 for d in $M/data/qg-snap $M/data/qg-gate; do [ ! -e $d ] || btrfs subvolume delete $d || r=1; done; btrfs subvolume sync $M/data || r=1
-systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && [ $r = 0 ] && is 0 "$(cat $Q/inconsistent)" && fenced false
+systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && [ $r = 0 ] && is 0 "$(cat $Q/inconsistent)" && $B quota check && fenced false
 EOF
   stop
   vcheck "fence: its agents are gone" <<'EOF'
