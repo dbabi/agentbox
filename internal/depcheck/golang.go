@@ -6,6 +6,7 @@ import (
 	"errors"
 	"go/scanner"
 	"go/token"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -243,8 +244,9 @@ func (l *list) modulesTxt(b []byte) error {
 	return l.elsewhere(b)
 }
 
-// elsewhere adds a pin for each package in b whose files Owners would give to another module than its own, or to another version of that. l
-// has one for each module's line.
+// elsewhere adds a pin for each package in b whose files Owners would give to another module than its own, or to another version of that. In
+// the folder of its own module a package gets none, so of a module with packages in two versions Owners gives nothing there. l has one for
+// each module's line.
 func (l *list) elsewhere(b []byte) error {
 	lists := map[string]bool{} // the modules with a package
 	for _, p := range l.pins {
@@ -253,27 +255,24 @@ func (l *list) elsewhere(b []byte) error {
 		}
 	}
 	packages := GoPackages(b) // two of one module and one version have the same pointer
-	// owns says whether what lies in a folder is of m: the nearest package is, or else the nearest one of lists. Neither is one right at the
-	// path of another module
-	owns := func(m *GoModule, at string) bool {
-		for ; ; at = at[:strings.LastIndexByte(at, '/')] {
-			switch near := packages[at]; {
-			case near != nil:
-				return near == m && (near.Name == at || !lists[at])
-			case lists[at]:
-				return at == m.Name
-			}
+	own := map[string]bool{}  // the packages with a pin of their own
+	// a package comes after those above it
+	for _, s := range slices.Sorted(maps.Keys(packages)) {
+		m := packages[s]
+		if s == m.Name {
+			continue
 		}
-	}
-	var others []string
-	for s, m := range packages {
-		if s != m.Name && (lists[s] || !owns(m, s[:strings.LastIndexByte(s, '/')])) { // its own module is above it
-			others = append(others, s)
+		at := s
+		for ok := false; !ok; ok = own[at] || lists[at] {
+			at = at[:strings.LastIndexByte(at, '/')] // its own module is above it
 		}
-	}
-	slices.Sort(others)
-	for _, s := range others {
-		if err := l.add(0, Pin{Name: packages[s].Name, Version: packages[s].Version, File: "vendor/" + s + "/"}); err != nil {
+		switch {
+		case lists[s]: // the path of another module: of its two pins neither is right
+		case own[at] && !lists[at] && packages[at] == m, !own[at] && at == m.Name:
+			continue
+		}
+		own[s] = true
+		if err := l.add(0, Pin{Name: m.Name, Version: m.Version, File: "vendor/" + s + "/"}); err != nil {
 			return err
 		}
 	}
