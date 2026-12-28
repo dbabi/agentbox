@@ -74,18 +74,21 @@ func code(b []byte) ([]byte, error) {
 	return out, nil
 }
 
-// GoVersion is the Go version that a go.mod names, "" for none and for a file that go doesn't take. It is what "go mod vendor" writes
-// into a modules.txt for the module.
+// DefaultGo is the Go version that go gives a module that names none.
+const DefaultGo = "1.16"
+
+// GoVersion is the Go version of the module with this go.mod. If the file names one, "go mod vendor" writes that into a modules.txt for the
+// module. In a file that go takes no other line reads like that one, so this gives modfile nothing else of it.
 func GoVersion(b []byte) string {
-	b, err := code(b)
-	if err != nil {
-		return ""
+	for _, s := range lines(b) {
+		if len(s) > maxLine || !strings.HasPrefix(strings.TrimSpace(s), "go") {
+			continue
+		}
+		if f, err := modfile.ParseLax("go.mod", []byte(s), nil); err == nil && f.Go != nil {
+			return f.Go.Version
+		}
 	}
-	f, err := modfile.ParseLax("go.mod", b, nil)
-	if err != nil || f.Go == nil {
-		return ""
-	}
-	return f.Go.Version
+	return DefaultGo
 }
 
 // canonical refuses a version that go takes for another one in a go.mod. It looks up a branch, or one such as v1.2, in
@@ -196,7 +199,7 @@ func ModulesTxt(b []byte) ([]Pin, error) { return read("go", b, (*list).modulesT
 func (l *list) modulesTxt(b []byte) error {
 	targets := map[module.Version]string{}
 	for n, s := range lines(b) {
-		if s == "" || strings.HasPrefix(s, "## ") {
+		if s == "" || strings.HasPrefix(s, "## ") && len(s) <= maxText {
 			continue
 		}
 		if s, ok := strings.CutPrefix(s, "# "); ok {
@@ -228,14 +231,14 @@ type GoModule struct{ Name, Version, Go string }
 // GoPackages reads from a modules.txt that ModulesTxt takes which module each package is of. As go does, it takes the last line of a package
 // and the last Go version of a module, wherever they are.
 func GoPackages(b []byte) map[string]*GoModule {
-	packages, modules := map[string]*GoModule{}, map[string]*GoModule{}
+	packages, modules := map[string]*GoModule{}, map[module.Version]*GoModule{}
 	m := &GoModule{} // of the lines before the first module
 	for _, s := range lines(b) {
 		if line, ok := strings.CutPrefix(s, "# "); ok {
-			if m = modules[line]; m == nil {
-				old, target, _ := vendored(line)
-				m = &GoModule{Name: old.Path, Version: from(old.Version, target)}
-				modules[line] = m
+			old, target, _ := vendored(line)
+			if m = modules[old]; m == nil {
+				m = &GoModule{Name: old.Path, Version: from(old.Version, target), Go: DefaultGo}
+				modules[old] = m
 			}
 		} else if notes, ok := strings.CutPrefix(s, "## "); ok {
 			for note := range strings.SplitSeq(notes, ";") {

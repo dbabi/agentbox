@@ -81,7 +81,7 @@ type diff struct {
 	moved         map[string]bool    // the directories where a pin of go's changed
 	hashes        map[[2]string]bool // such a directory, and a module with another hash that an item is for
 
-	goes map[[2]string]string // the Go version in the zip of each module that was compared, by the directory and its "path version"
+	goes map[[2]string]string // the Go version of each module that was compared with its zip, by the directory and its "path version"
 }
 
 // maxImports is what one run reads of each Go file of the project.
@@ -119,6 +119,9 @@ func Report(base, snapshot, cache string) (*depreport.Report, error) {
 		return nil, err
 	}
 	d.pinsAlone()
+	if err := d.toolLists(); err != nil {
+		return nil, err
+	}
 	d.requests()
 	d.replaces()
 	d.lockfiles()
@@ -316,17 +319,15 @@ func (d *diff) differs(a, b *treediff.Node) error {
 // compare says of each file of g that S has, all below dir, what the zip of its module has at the same path. found is whether there is a
 // zip.
 func (d *diff) compare(g *pkg, dir string, p pin) (found bool, err error) {
-	z, err := d.zips.find(module(p), p.hash)
+	z, goes, err := d.zips.find(module(p), p.hash)
 	if z == nil {
 		return false, err
 	}
 	defer z.Close()
+	d.goes[[2]string{g.dir, module(p)}] = goes
 	entries, prefix := make(map[string]*zip.File, len(z.File)), strings.Replace(module(p), " ", "@", 1)+"/"
 	for _, f := range z.File {
 		entries[f.Name] = f
-	}
-	if d.goes[[2]string{g.dir, module(p)}], err = goVersion(entries[prefix+"go.mod"]); err != nil {
-		return true, err
 	}
 	for i := range g.files {
 		c := &g.files[i]

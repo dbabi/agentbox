@@ -2,6 +2,7 @@ package depcheck
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/csv"
 	"errors"
 	"fmt"
@@ -138,7 +139,7 @@ func modfiles(t *testing.T, name string, b []byte, ps []Pin) {
 			t.Fatalf("pins of a file that modfile refuses: %v", err)
 		}
 		requires, replaces = f.Require, f.Replace
-		version := ""
+		version := DefaultGo
 		if f.Go != nil {
 			version = f.Go.Version
 		}
@@ -311,7 +312,7 @@ func vendorList(t *testing.T, b []byte) {
 		if g == nil {
 			t.Fatalf("%s is of no module, and go reads %v", p, m)
 		}
-		if v, _ := Split(g.Version); g.Name != m.Path || v != m.Version || g.Go != versions[m] {
+		if v, _ := Split(g.Version); g.Name != m.Path || v != m.Version || g.Go != cmp.Or(versions[m], "1.16") {
 			t.Fatalf("%s is of %+v, and go reads %v for go %q", p, *g, m, versions[m])
 		}
 	}

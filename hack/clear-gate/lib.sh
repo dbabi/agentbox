@@ -249,7 +249,7 @@ empty = {n for n in top if os.path.isdir(root + "/" + n) and not os.listdir(root
 print("root", *sorted(top - empty))
 print("empty", *sorted(empty))
 mounts = {"disks": set(), "closed": set(), "writable": set()}
-for l in open(p + "/mountinfo"):
+for l in open(p + "/mountinfo", newline="\n"):
     f = l.split(" ")
     at = os.fsdecode(f[4].encode().decode("unicode_escape").encode("latin-1"))  # a space in it is \040
     if f[f.index("-") + 2].startswith("/dev/"):

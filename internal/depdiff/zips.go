@@ -31,47 +31,59 @@ type zips struct {
 	dir    string
 	at     map[string][]string // the files by the module and the version, as "path@version"; nil until the first is needed
 	hashes map[string]string   // of the files that were read: many a vendor/ can have one module, and the hash of a large one takes seconds
+	goes   map[string]string   // the Go versions of the modules in those that find gave
 }
 
-// find is the zip of a module, "path version", with the hash that a go.sum has for it, or nil if there is none that is whole.
-func (z *zips) find(module, hash string) (*zip.ReadCloser, error) {
+// find is the zip of a module, "path version", with the hash that a go.sum has for it, and the module's Go version, or nil if there is
+// none that is whole.
+func (z *zips) find(module, hash string) (*zip.ReadCloser, string, error) {
 	if z.at == nil {
 		if err := z.scan(); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	}
-	for _, name := range z.at[strings.Replace(module, " ", "@", 1)] {
+	module = strings.Replace(module, " ", "@", 1)
+	for _, name := range z.at[module] {
 		at := path.Join(z.dir, name)
 		if _, ok := z.hashes[name]; !ok {
 			z.hashes[name], _ = dirhash.HashZip(at, dirhash.Hash1) // "" for a broken one
 		}
 		if z.hashes[name] == hash {
 			if f, err := zip.OpenReader(at); err == nil { // else the proxy has dropped it since
-				return f, nil
+				if _, ok := z.goes[name]; !ok {
+					z.goes[name] = goVersion(f, module+"/go.mod")
+				}
+				return f, z.goes[name], nil
 			}
 		}
 	}
-	return nil, nil
+	return nil, "", nil
 }
 
-// goVersion is the Go version of the module with the go.mod e in its zip, "" if that has none.
-func goVersion(e *zip.File) (string, error) {
-	if e == nil {
-		return "", nil
+// goVersion is the Go version of the module in z, whose go.mod has the name at, "" if that can't be read.
+func goVersion(z *zip.ReadCloser, at string) string {
+	for _, e := range z.File {
+		if e.Name != at {
+			continue
+		}
+		r, err := e.Open()
+		if err != nil {
+			return ""
+		}
+		defer r.Close()
+		b, err := io.ReadAll(io.LimitReader(r, depcheck.MaxFile))
+		if err != nil {
+			return ""
+		}
+		return depcheck.GoVersion(b)
 	}
-	r, err := e.Open()
-	if err != nil {
-		return "", err
-	}
-	defer r.Close()
-	b, err := io.ReadAll(io.LimitReader(r, depcheck.MaxFile))
-	return depcheck.GoVersion(b), err
+	return depcheck.DefaultGo
 }
 
 // scan finds the zips by the name of their first entry, which starts with "path@version/". The proxy has a database of them, but it is
 // open in the running proxy.
 func (z *zips) scan() error {
-	z.at, z.hashes = map[string][]string{}, map[string]string{}
+	z.at, z.hashes, z.goes = map[string][]string{}, map[string]string{}, map[string]string{}
 	files, err := os.ReadDir(z.dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil

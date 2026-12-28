@@ -111,7 +111,7 @@ func TestZipGone(t *testing.T) {
 	cache, sum := cached(t, two)
 	z := zips{dir: filepath.Join(cache, "blobs")}
 	hash := strings.Fields(sum("example.com/two v1.0.0"))[2]
-	f, err := z.find("example.com/two v1.0.0", hash)
+	f, _, err := z.find("example.com/two v1.0.0", hash)
 	if f == nil || err != nil {
 		t.Fatalf("got %v, %v, want the zip", f, err)
 	}
@@ -119,7 +119,7 @@ func TestZipGone(t *testing.T) {
 	if err := os.RemoveAll(z.dir); err != nil {
 		t.Fatal(err)
 	}
-	if f, err := z.find("example.com/two v1.0.0", hash); f != nil || err != nil {
+	if f, _, err := z.find("example.com/two v1.0.0", hash); f != nil || err != nil {
 		t.Errorf("without its file: got %v, %v, want none", f, err)
 	}
 }

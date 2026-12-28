@@ -240,6 +240,7 @@ l.m/n|=> ../n
 		{"one module twice", "=> ../n\n", "=> ../n\n# l.m/n => ../n\n", "=> ../n\n", "=> ../n\nl.m/n|=> ../n\n"},
 		{"another target for one version", "=> ../n\n", "=> ../n\n# l.m/n v1.0.0 => ../o\n", "=> ../n\n", "=> ../n\nl.m/n|v1.0.0 => ../o\n"},
 		{"a package of 1,024 bytes", "a.b/c/x\n", "a.b/c/" + long(1018) + "\n", "", ""},
+		{"a note of 1,024 bytes", "## explicit; go 1.26\n", "## explicit; go " + long(1008) + "\n", "", ""},
 		{"a version of 1,024 bytes", "k v1.0.0", "k v1.0.0-" + long(1017), "k|v1.0.0", "k|v1.0.0-" + long(1017)},
 		{"a path of 1,016 bytes, 1,024 with its folder", "# i.j/k v1.0.0\n", "# i.j/" + long(1012) + " v1.0.0\ni.j/" + long(1012) + "\n",
 			"i.j/k|v1.0.0", "i.j/" + long(1012) + "|v1.0.0||vendor/i.j/" + long(1012) + "/"},
@@ -254,6 +255,7 @@ l.m/n|=> ../n
 		{"a replaced version with two parts", "g v1.0.0 =>", "g v1.0 =>", "", "syntax at line 8"},
 		{"no version", "c v1.0.0", "c", "", "syntax at line 2"},
 		{"a package of 1,025 bytes", "a.b/c/x\n", "a.b/c/" + long(1019) + "\n", "", "syntax at line 5"},
+		{"a note of 1,025 bytes", "## explicit; go 1.26\n", "## explicit; go " + long(1009) + "\n", "", "syntax at line 3"},
 		{"a version of 1,025 bytes", "k v1.0.0", "k v1.0.0-" + long(1018), "", "syntax at line 11"},
 		{"two versions", "c v1.0.0", "c v1.0.0 v1.0.1", "", "syntax at line 2"},
 		{"two targets for one module", "=> ../n\n", "=> ../n\n# l.m/n => ../o\n", "", "syntax at line 14"},
@@ -289,6 +291,8 @@ e.f/g
 # i.j/k => l.m/n v1.2.0
 ## go 1.9
 i.j/k
+# i.j/k  => l.m/n v1.2.0
+## go 1.10
 `))
 	var b strings.Builder
 	for _, p := range slices.Sorted(maps.Keys(got)) {
@@ -297,12 +301,27 @@ i.j/k
 	const want = `a.b/c: a.b/c v1.0.0, go "1.21"
 a.b/c/d: a.b/c/d v1.1.0, go "1.20.1"
 a.b/c/e: a.b/c v1.0.0, go "1.21"
-a.b/c/f: a.b/c v0.9.0, go ""
-e.f/g: e.f/g v1.0.0 => ../g, go ""
-i.j/k: i.j/k => l.m/n v1.2.0, go "1.9"
+a.b/c/f: a.b/c v0.9.0, go "1.16"
+e.f/g: e.f/g v1.0.0 => ../g, go "1.16"
+i.j/k: i.j/k => l.m/n v1.2.0, go "1.10"
 `
 	if b.String() != want {
 		t.Errorf("got\n%s\nwant\n%s", b.String(), want)
+	}
+}
+
+// TestGoVersion: the one line of a go.mod counts, whatever the others hold. Without it the module has the Go version that go takes then (#35).
+func TestGoVersion(t *testing.T) {
+	for b, want := range map[string]string{
+		"module a.b/c\n\n\tgo\t1.26.1 // or later\r\n":                                               "1.26.1",
+		"module a.b/c\n\n// go 1.20\ngodebug default=go1.21\nreplace go => ./go\n":                   "1.16",
+		"module gopkg.in/c\n\nreplace (\n\tgo v1.2.3 => \"./a//b\"\n\tgo.d/e => ../e\n)\n\ngo 1.9\n": "1.9",
+		"module a.b/c // " + long(maxLine) + "\n\ngo 1.12.x\n":                                       "1.12",
+		"module a.b/c\n\ngo 1.26 // " + long(maxLine) + "\n":                                         "1.16",
+	} {
+		if got := GoVersion([]byte(b)); got != want {
+			t.Errorf("%.40q: %q, not %q", b, got, want)
+		}
 	}
 }
 

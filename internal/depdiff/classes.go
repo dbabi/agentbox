@@ -52,14 +52,18 @@ func fault(base []pin, y pin, files bool) (why string, x *pin) {
 	return "", x
 }
 
-// packages puts each package with changed files into the first class that fits, and then the lists of the tools: only one that says what
-// no item of a package does has its own.
+// packages puts each package with changed files into the first class that fits.
 func (d *diff) packages() error {
 	for _, g := range d.pkgs {
 		if err := d.pack(g); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+// toolLists adds each list of a tool that says what no item of a package does.
+func (d *diff) toolLists() error {
 	for _, c := range d.tools {
 		class, why, eco := depreport.Drift, depreport.NoLockfile, "npm"
 		if c.verb == added {
@@ -89,36 +93,46 @@ func (d *diff) packages() error {
 	return nil
 }
 
-// goVersions compares the Go version that the modules.txt at p gives each package with that in the base: go compiles a package for the Go
-// version of its module. odd is whether it isn't the one that the base had for this version of the module, or that the module's zip has, or
-// whether the file can't be read, because go reads on where depcheck stops. upgraded is whether code has another one with another version
-// of its module, and no item.
+// goVersions compares the Go versions that the modules.txt at p gives the packages with those in the base. go compiles a package for the
+// one of its module. In a project for Go 1.22 or older it takes a package that the file doesn't name too, and compiles it for the newest one
+// that it knows. odd is whether
+//   - a version of a module has another one than in the base, or than in the module's zip,
+//   - only one of the two files names a package of which both trees have code, or
+//   - one of them can't be read, because go reads on where depcheck stops.
+//
+// upgraded is whether code has another one with another version of its module, and no item.
 func (d *diff) goVersions(p string) (odd, upgraded bool, err error) {
-	was, now := d.files[0][p], d.files[1][p]
-	if now == nil {
-		return false, false, nil
-	}
-	if now.why != "" || was != nil && was.why != "" {
-		return true, false, nil
-	}
+	vendor := path.Dir(p)
+	dir := path.Dir(vendor)
+	workspace := false // whether "go work vendor" wrote S's file
 	var packages [2]map[string]*depcheck.GoModule
-	for t, f := range []*file{was, now} {
+	for t := range packages {
+		f := d.files[t][p]
 		if f == nil {
 			continue
+		}
+		if f.why != "" {
+			return true, false, nil
 		}
 		b, err := wsfs.ReadFile(d.trees[t], p, depcheck.MaxFile)
 		if err != nil {
 			return false, false, err
 		}
-		packages[t] = depcheck.GoPackages(b)
+		packages[t], workspace = depcheck.GoPackages(b), bytes.HasPrefix(b, []byte("## "))
+	}
+	for t := range packages {
+		for name := range packages[t] {
+			if packages[1-t][name] == nil && d.goDirs[1-t][path.Join(vendor, name)] {
+				return true, false, nil
+			}
+		}
 	}
 	old := map[[2]string]string{} // by the module and its version
 	for _, m := range packages[0] {
 		old[[2]string{m.Name, m.Version}] = m.Go
 	}
-	dir := path.Dir(path.Dir(p))
-	noted := true // "go mod vendor" writes Go versions only if the main module is for Go 1.17 or a later one
-	if main := d.files[1][path.Join(dir, "go.mod")]; main != nil && d.files[1][path.Join(dir, "go.work")] == nil {
+	noted := true // "go mod vendor" writes no Go versions in a project for Go 1.16 or an older one
+	if main := d.files[1][path.Join(dir, "go.mod")]; main != nil && main.why == "" && !workspace {
 		noted = goversion.Compare("go"+depcheck.GoVersion(main.text), "go1.17") >= 0
 	}
 	for name, y := range packages[1] {
@@ -130,26 +144,23 @@ func (d *diff) goVersions(p string) (odd, upgraded bool, err error) {
 			}
 			continue
 		}
-		if inZip, known := d.goes[[2]string{dir, module(pin{name: y.Name, version: y.Version})}]; known && y.Go != inZip && (y.Go != "" || noted) {
+		if inZip, known := d.goes[[2]string{dir, module(pin{name: y.Name, version: y.Version})}]; known && y.Go != inZip && (y.Go != depcheck.DefaultGo || noted) {
 			return true, false, nil
 		}
-		upgraded = upgraded || other && !d.said[id{eco: "go", dir: dir, name: y.Name}]
+		upgraded = upgraded || other && d.goDirs[1][path.Join(vendor, name)] && !d.said[id{eco: "go", dir: dir, name: y.Name}]
 	}
 	return false, upgraded, nil
 }
 
 func (d *diff) pack(g *pkg) error {
 	base, now := d.pins[0][g.id], d.pins[1][g.id]
-	had, less, lost := false, true, 0 // the base has code of it, nothing of it is new, and how many files are gone
+	isModule := g.eco == "go" && !g.file
+	had, less, lost := d.goCode[g.id], true, 0 // the base has code of it, nothing of it is new, and how many files are gone
 	for i := range g.dirs {
-		if i.eco == "go" && !i.file {
-			had = had || d.goCode[i]
-		} else {
-			had = had || d.code[0][i] > 0
-		}
+		had = had || !isModule && d.code[0][i] > 0
 	}
 	for _, c := range g.files {
-		had, less = had || c.verb != added, less && c.verb == deleted
+		had, less = had || c.verb != added && (!isModule || c.was.IsRegular()), less && c.verb == deleted
 		if c.verb == deleted {
 			lost++
 		}
@@ -335,8 +346,9 @@ func (d *diff) isDirect(i id) bool {
 	return d.direct[i]
 }
 
-// alone adds the entry of a new or changed pin y with no changed file. base are those of the same package in the base.
-func (d *diff) alone(i id, base []pin, y pin) {
+// alone adds the entry of a new or changed pin y with no changed file, and says whether it is an item. base are those of the same package
+// in the base.
+func (d *diff) alone(i id, base []pin, y pin) bool {
 	class := depreport.Anomaly
 	why, x := fault(base, y, false)
 	if _, source := depcheck.Split(y.version); why == "" && source == "bundled" {
@@ -348,12 +360,13 @@ func (d *diff) alone(i id, base []pin, y pin) {
 	if i.eco == "go" {
 		d.moved[i.dir] = true
 	}
+	return class != ""
 }
 
 // pinsAlone adds an entry for each pin of a lockfile that is new, changed or gone, of the packages that have no item.
 func (d *diff) pinsAlone() {
 	for i, now := range d.pins[1] {
-		seen := map[pin]bool{} // two lockfiles can have one pin
+		seen, item := map[pin]bool{}, false // two lockfiles can have one pin
 		for _, y := range now {
 			key := y
 			key.at = ""
@@ -361,8 +374,9 @@ func (d *diff) pinsAlone() {
 				continue
 			}
 			seen[key] = true
-			d.alone(i, d.pins[0][i], y)
+			item = d.alone(i, d.pins[0][i], y) || item
 		}
+		d.said[i] = d.said[i] || item
 	}
 	for i, base := range d.pins[0] {
 		at := slices.IndexFunc(base, func(p pin) bool { return p.at != "" })
