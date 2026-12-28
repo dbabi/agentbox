@@ -218,8 +218,9 @@ func TestGateRefusesBeforeRootd(t *testing.T) {
 
 // #949: an agent's list of tools leaves out the four ops that a later release runs, and a call of one is answered as
 // before. The gate answers a lease UNKNOWN_OP by the rule for a registry op that isn't built. An op that the registry
-// lacks gets that code too, by another rule, so the log tells the two apart. A claim that Cedar runs goes to rootd,
-// which refuses it (TestTaskOpIntentBeforeEffect).
+// lacks, or that no agent may call, gets that code too, by another rule, so the log tells the two apart. A claim that Cedar
+// runs goes to rootd, which refuses it (TestTaskOpIntentBeforeEffect). No other op declares the code or gets it in any test
+// of the gate (#967).
 func TestHiddenOps(t *testing.T) {
 	var sent []string
 	s, tk := newServer(t, func(r map[string]any) ([]byte, error) {
@@ -241,6 +242,7 @@ func TestHiddenOps(t *testing.T) {
 		{"bus.lease.release", `{"resource":"repo:app:main","epoch":1}`, "UNKNOWN_OP", "code=UNKNOWN_OP rule=gate.not_built"},
 		{"bus.task.claim", `{"taskId":"task_01JF0000000000000000000000"}`, "FLOOR_NEVER", ""},
 		{"bus.lease.steal", `{"resource":"repo:app:main"}`, "UNKNOWN_OP", "code=UNKNOWN_OP rule=gate.unknown_op"},
+		{"secret.set", `{"name":"k","value":"v"}`, "UNKNOWN_OP", "code=UNKNOWN_OP rule=gate.unknown_op"},
 	} {
 		var lb journal
 		log.SetOutput(&lb)
@@ -254,6 +256,33 @@ func TestHiddenOps(t *testing.T) {
 	}
 	if hidden != 0 || !slices.Equal(sent, []string{"bus.task.claim"}) {
 		t.Errorf("%d hidden ops have no row here; rootd got %q, want the claim alone", hidden, sent)
+	}
+	var schema struct {
+		Ops map[string]struct{ Codes []string } `json:"x-agentbox-ops"`
+	}
+	b, err := os.ReadFile("../../gen/ops.schema.json")
+	if err != nil || json.Unmarshal(b, &schema) != nil {
+		t.Fatal(err)
+	}
+	declare := []string{"-"} // an answer that names no op
+	for op, o := range schema.Ops {
+		if slices.Contains(o.Codes, "UNKNOWN_OP") {
+			declare = append(declare, op)
+		}
+	}
+	b, err = os.ReadFile("testdata/agent-outcomes.golden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var get []string
+	for line := range strings.Lines(string(b)) {
+		if f := strings.Fields(line); f[1] == "UNKNOWN_OP" {
+			get = append(get, f[0])
+		}
+	}
+	want := []string{"-", "bus.lease.acquire", "bus.lease.heartbeat", "bus.lease.release"}
+	if slices.Sort(declare); !slices.Equal(declare, want) || !slices.Equal(get, want) {
+		t.Errorf("UNKNOWN_OP is declared by %q, and %q got it in a test, want %q", declare, get, want)
 	}
 }
 

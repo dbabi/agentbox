@@ -1083,7 +1083,7 @@ type liveRow struct {
 }
 
 // noSkills is every agent's skills, for Cedar's Agent entity (Appendix D).
-// shortcut: no agent has skills until milestone 8's agent.skills.set and skills board; then rootd reads them per agent.
+// shortcut: no agent has skills until agent.skills.set and the board (#971); then rootd reads them per agent.
 var noSkills = []string{}
 
 func (t *tasks) live() ([]liveRow, error) {

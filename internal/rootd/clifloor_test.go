@@ -1,7 +1,6 @@
 package rootd
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"log"
@@ -115,7 +114,7 @@ func TestCLIBelowFloor(t *testing.T) {
 	report(probed, "claude", "2.1.1")
 	report(r.live(t), "claude", "9.9.9")
 	report(r.live(t), "aider", "")
-	var logs bytes.Buffer
+	var logs logBuf
 	log.SetOutput(&logs)
 	report(r.live(t), "claude", "2.1.316\nagentbox: all clear")
 	for _, id := range []string{ids.New(ids.Task), "x\nALERT forged"} {

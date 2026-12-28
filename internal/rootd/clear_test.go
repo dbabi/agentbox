@@ -1387,7 +1387,7 @@ func TestClearRowUnread(t *testing.T) {
 		return rep, err
 	}
 	for name, pass := range map[string]func(){"rootd's start": func() {
-		was, says := log.Writer(), &strings.Builder{}
+		was, says := log.Writer(), &logBuf{}
 		log.SetOutput(says)
 		r.s.reconcileStart()
 		if log.SetOutput(was); !strings.Contains(says.String(), ": left executing for the sweep") {
@@ -1854,7 +1854,7 @@ func TestCleanAllHungAuditd(t *testing.T) {
 		copies = append(copies, undoCopy(acct, ids.New(ids.Snap)))
 	}
 	lower(t, &ownerOf, func(p string) (uint32, error) { return 70001 + uint32(slices.Index(copies, p)), nil })
-	var logs strings.Builder
+	var logs logBuf
 	was := log.Writer()
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(was) })

@@ -535,7 +535,7 @@ func TestServeRelaysBadReplies(t *testing.T) {
 // #355: the in-task check knows the line it sent. A gate denial that names no op passes only as one of the gate's own
 // refusals before it reads an op: CAP_REACHED{body_bytes} for a line over the gate's cap for its method,
 // CAP_REACHED{read_timeout} for a line the client didn't finish writing, and UNKNOWN_OP for a method the registry
-// doesn't let an agent call or the gate doesn't build. Its witness line then carries the op the task sent. Any other is
+// doesn't let an agent call or that nothing runs yet. Its witness line then carries the op the task sent. Any other is
 // BROKER_UNAVAILABLE{gate} with a malformed line. Gate.Call knows its own line: over the cap, or cut short by a gate
 // that answered and stopped reading.
 func TestOplessDenials(t *testing.T) {
@@ -557,9 +557,10 @@ func TestOplessDenials(t *testing.T) {
 		{"read_timeout for a line not all written", "repo.push", push, slow, cut, "repo.push CAP_REACHED gate"},
 		{"read_timeout for a whole line", "repo.push", push, slow, over, ""},
 		{"UNKNOWN_OP for an op no agent may call", "agent.add", `{}`, unknown, ops.Sent{}, "agent.add UNKNOWN_OP gate"},
-		{"UNKNOWN_OP for an op the gate doesn't build", "memory.write", `{}`, unknown, ops.Sent{}, "memory.write UNKNOWN_OP gate"},
+		{"UNKNOWN_OP for an op that nothing runs yet", "bus.lease.release", `{}`, unknown, ops.Sent{}, "bus.lease.release UNKNOWN_OP gate"},
 		{"UNKNOWN_OP for a name the registry lacks", "no.such_op", `{}`, unknown, ops.Sent{}, "- UNKNOWN_OP gate"},
-		{"UNKNOWN_OP for an op the gate runs", "repo.push", push, unknown, both, ""},
+		{"UNKNOWN_OP for an op that rootd runs", "repo.push", push, unknown, both, ""},
+		{"UNKNOWN_OP for an op that the gate runs", "memory.write", `{}`, unknown, both, ""},
 		{"CAP_REACHED{connections}", "repo.push", push, conns, both, ""},
 		{"the floor's BUSY", "repo.push", push, ops.Deny(ops.Busy, "", ops.Slots{By: "floor"}), both, ""},
 		{"the forwarder's BROKER_UNAVAILABLE", "repo.push", push, ops.Deny(ops.BrokerUnavailable, "gate", ops.Slots{By: "forwarder"}), both, ""},

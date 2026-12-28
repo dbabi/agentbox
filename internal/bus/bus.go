@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"modernc.org/sqlite"
@@ -31,10 +32,14 @@ var ErrSetting = errors.New("a database setting reads back wrong")
 // ErrBusy marks a call that another connection kept from the database for all of busy_timeout.
 var ErrBusy = errors.New("another connection still uses it")
 
+// ErrClosed marks a write after Close.
+var ErrClosed = errors.New("the database is closed")
+
 // DB is one database: a connection that writes, and a pool that only reads.
 type DB struct {
-	path string
-	w, r *sql.DB
+	path   string
+	w, r   *sql.DB
+	closed atomic.Bool
 
 	mu      sync.Mutex
 	changed chan struct{} // closed at the next commit; nil if nobody asked since the last one
@@ -127,6 +132,7 @@ func explain(path string, err error) error {
 
 // Close closes both pools.
 func (d *DB) Close() error {
+	d.closed.Store(true)
 	var errs []error
 	for _, p := range []*sql.DB{d.w, d.r} {
 		if p != nil {
@@ -149,6 +155,9 @@ type beginner interface {
 // write is Write on c. What SQLite can't do is about the file at path.
 func (d *DB) write(ctx context.Context, c beginner, path string, f func(*sql.Tx) error) error {
 	tx, err := c.BeginTx(ctx, nil)
+	if err != nil && d.closed.Load() {
+		return ErrClosed
+	}
 	if err == nil {
 		defer tx.Rollback()
 		if err = f(tx); err == nil {

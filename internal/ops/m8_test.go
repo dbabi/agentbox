@@ -492,9 +492,10 @@ func TestMilestone8Results(t *testing.T) {
 	passes("memory.read", "odd text", map[string]any{"facts": []any{with(with(memoryFact, "body", odd), "title", odd)}})
 }
 
-// TestMilestone8Codes (X-G2, #949): each op of the bus and of shared memory declares exactly the codes it can get back,
-// beside UNKNOWN_OP until its handler is there (#967), and a denial of each, with each reason it uses, passes the in-task
-// check. Deny puts a code's first sender in place of one that isn't its own, so the sender is read from the denial.
+// TestMilestone8Codes (X-G2, #949): each op of the bus and of shared memory declares exactly the codes it can get back, and
+// a denial of each, with each reason it uses, passes the in-task check. UNKNOWN_OP is none of them since each has its handler
+// (#967), so that answer is forged. Deny puts a code's first sender in place of one that isn't its own, so the sender is read
+// from the denial.
 func TestMilestone8Codes(t *testing.T) {
 	type row struct {
 		by   string // who sends it for this op
@@ -524,11 +525,12 @@ func TestMilestone8Codes(t *testing.T) {
 		want := maps.Clone(every)
 		maps.Copy(want, own)
 		o := mustOp(op)
-		if !o.Rootd {
-			want["UNKNOWN_OP"] = row{by: "gate"}
-		}
 		if got := slices.Sorted(slices.Values(o.Codes)); !slices.Equal(got, slices.Sorted(maps.Keys(want))) {
 			t.Errorf("%s declares %v, want %v", op, got, slices.Sorted(maps.Keys(want)))
+		}
+		forged := Deny(UnknownOp, "", Slots{By: "gate"})
+		if got, line, ok := CheckDenial(op, []byte(`{}`), Sent{}, forged.JSON()); ok || got.Code != "BROKER_UNAVAILABLE" || got.What != "gate" || line != WitnessMalformed(got) {
+			t.Errorf("%s: UNKNOWN_OP passes as %s, witness %q", op, got.JSON(), line)
 		}
 		for code, r := range want {
 			c, ok := LookupCode(code)

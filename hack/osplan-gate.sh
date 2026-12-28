@@ -33,15 +33,18 @@
 #           don't change.
 # maint     agentbox-maint.timer is enabled, at 03:00, not persistent; agentbox-maint.service ends success; with the
 #           mirror unreachable it still does, and the snapshot stays; an admin's maint.run is refused.
-# fill      ARCH15-3 (auditd's half; rootd's taint.clear reruns in milestone 8): with about 1 GiB left under 2/0, a
-#           tainted agent's 200 refused asks and three 1 GiB pushes into its local repo run, each push into 2/0's
-#           limit, while a signed taint.clear INTENT every 2 s is ACKed within 1 s. At most 32 MiB of unwritten data
-#           waits for the disk (#878), and an ACK waits for that twice, so run this on an SSD and with no other load on the host's disk; the log says how much of the slowest ACK the disk took to flush its cache. The VM's
-#           writes go past this host's memory (AGENTBOX_VM_CACHE=none): a flush would wait for gigabytes there, and no
-#           real disk's cache holds that much. Small programs still finish: in a slice of 400 MiB that cached files fill,
-#           as an agent's is after a build, SQLite commits 100 times within 30 s, alone and beside another slice's writer.
-#           Once reconcile gives 2/0 its limit back, agent remove executes, and audit verify passes. The tainted agent's
-#           ask.status doesn't say since when it is tainted (#951).
+# fill      ARCH15-3: with about 1 GiB left under 2/0, a tainted agent's 200 refused asks and three 1 GiB pushes into its
+#           local repo run, each push into 2/0's limit, while a signed taint.clear INTENT every 2 s is ACKed within 1 s.
+#           Meanwhile a person reviews and clears two other agents' workspaces, one among the asks and one in each push,
+#           and a third one with nothing left under 2/0, where a write of 1 MiB fails. There a task cancels the one that
+#           it sent to another agent too, and the person purges a fact (#967). At most 32 MiB of unwritten data waits for
+#           the disk (#878), and an ACK waits for that twice, so run this on an SSD and with no other load on the host's
+#           disk; the log says how much of the slowest ACK the disk took to flush its cache. The VM's writes go past this
+#           host's memory (AGENTBOX_VM_CACHE=none): a flush would wait for gigabytes there, and no real disk's cache holds
+#           that much. Small programs still finish: in a slice of 400 MiB that cached files fill, as an agent's is after a
+#           build, SQLite commits 100 times within 30 s, alone and beside another slice's writer. Once reconcile gives 2/0
+#           its limit back, agent remove executes, and audit verify passes. The tainted agent's ask.status doesn't say
+#           since when it is tainted (#951).
 # PASS/FAIL lines go to .vm/osplan-gate.txt, command output to .vm/osplan-gate.log; exit 1 on any FAIL or ABORT.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -92,7 +95,7 @@ setup() {
     printf "[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1\n" > /run/systemd/system/agentbox-rootd.service.d/50-osplan.conf &&
     printf "[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n" > /run/systemd/system/agentboxd.service.d/50-osplan.conf &&
     systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service || return 1
-  for a in oa ob of; do $A agent list | grep -q "\"name\":\"$a\"" || $A agent add --name $a >/dev/null || return 1; done
+  for a in oa ob of; do $A agent list | grep -q "\"name\":\"$a\",\"active\":true" || $A agent add --name $a >/dev/null || return 1; done
   cat > $G/line.py <<P
 import socket, sys
 c = socket.socket(socket.AF_UNIX)
@@ -375,7 +378,7 @@ EOF
   ;;
 fill)
   up
-  sed -n '/^clearrec() {/,/^}/p' hack/pending-gate/lib.sh | hack/vm.sh ssh 'cat > /tmp/clearrec.sh' || die "copy clearrec"
+  sed -n -e '/^clearrec() {/,/^}/p' -e '/^person() {/,/^}/p' hack/pending-gate/lib.sh | hack/vm.sh ssh 'cat > /tmp/clearrec.sh' || die "copy clearrec and person"
   { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 setup || echo "FAIL setup"
 $A maint >/dev/null
@@ -419,47 +422,97 @@ else: # clears FILE: a signed taint.clear INTENT every 2 s, at least 101 and unt
     print("intents", n, "worst", round(worst, 3), "nacks", nacks, "- the disk flushed for", disk, "ms of the worst")
 P
 python3 $G/aud.py taint "workspace:of#$N" > $G/taint.out
+# #967: a person's clears while of fills the box: of ca's workspace in the asks, of cb's in each push, of cc's with nothing left.
+# Each is reviewed right before, since an approval lasts 15 minutes. With nothing left a task of oa also cancels the task that it
+# sent to ob, and the person purges its fact: all three are there before that, since no task starts on a full disk (#741)
+. /tmp/clearrec.sh
+ms() { echo $(( $(date +%s%N) / 1000000 )); }
+dirty() { runuser -u "ag-$1" -- sh -c "echo \"$2\" > $M/data/workspaces/$1/notes" && python3 $G/aud.py taint "workspace:$1#$(( $(id -u "ag-$1") - 70000 ))"; }
+for a in ca cb cc; do $A agent list | grep -q "\"name\":\"$a\",\"active\":true" || $A agent add --name $a >/dev/null; done
+dirty ca "among the asks"; dirty cc "with nothing left"
+person key
+S=$(tnew oa) TEXT="kestrel-$(od -An -N8 -tx1 /dev/urandom | tr -d " \n")"
+rpc oa $S bus.task.send "{\"to\":\"ob\",\"message\":{\"parts\":[{\"text\":\"wait for more\"}]}}" > $G/send.out
+C=$(sed -n "s/.*\"taskId\":\"\(task_[0-9A-Z]*\)\".*/\1/p" $G/send.out)
+rpc oa $S memory.write "{\"scope\":\"agent/oa\",\"title\":\"Port\",\"body\":\"$TEXT\"}" > $G/write.out
+FACT=$(sed -n "s/.*\"id\":\"\(fact_[0-9A-Z]*\)\".*/\1/p" $G/write.out)
+# child: how task C stands in agentboxd's rows and in rootd's registry
+child() { python3 -c "import sqlite3,sys; print(*sqlite3.connect(\"file:\"+sys.argv[1]+\"?mode=ro\",uri=True).execute(\"select state from tasks where id=?\",sys.argv[2:]).fetchone())" $M/state/state.db $C
+  sq "select iif(ended_at is null, \"live\", end_reason) from task_registry where task=?" $C; }
+check "a task of oa has sent a task to ob, which runs, and has stored a fact" 'cat $G/send.out $G/write.out
+  for i in $(seq 50); do [ "$(child | tr "\n" " ")" = "working live " ] && break; sleep 0.2; done; child; [ "$(child | tr "\n" " ")" = "working live " ] && grep -rqF $TEXT $M/memory'
 check "the agent's task is tainted, and its ask.status doesn't say since when, though auditd's answer does (#951)" 'rpc of $T ask.status "{}" > $G/st.out; cat $G/st.out
   s=$($A audit send --socket /run/agentbox-audit/rootd.sock "{\"type\":\"taint.get\",\"holder\":\"task:$T\"}" |
     sed -n "s/.*\"tainted\":true,\"epoch\":[0-9]*,\"since\":\([0-9]*\)[0-9][0-9][0-9]}.*/\1/p"); echo "auditd: tainted since $s, in seconds"
   [ -n "$s" ] && grep -q "\"result\":{.*\"taint\":{\"tainted\":true,\"workspaceBound\":[a-z]*}" $G/st.out && ! grep -qE "since|$s|$(date -u -d @$s +%FT%T)" $G/st.out'
 # about 1 GiB left under 2/0, for the whole run: a filler in git/of takes the rest of 2/0's limit L0. A limit lowered
 # instead would not hold: rootd's qgroup check moves it back up within 5 min (quota.Refresh), while bytes written into
-# 2/0 leave its bound, and so its limit, as they were. agentbox-git owns git/of and writes in it, as the service does:
-# agent remove has agentbox-git move git/of to git/.retired, and a rename to another dir needs write access to the dir
-# moved. Its git runs as the service's does, with no system or global config.
+# 2/0 leave its bound, and so its limit, as they were. Bytes outside 2/0 lower it, so the repository that the pushes come
+# from is there before the filler, and stays until the end. statfs counts it only once btrfs has committed it: without the
+# sync, rootd's next check would set a limit below what 2/0 holds. agentbox-git owns git/of and writes in it, as the
+# service does: agent remove has agentbox-git move git/of to git/.retired, and a rename to another dir needs write access
+# to the dir moved. Its git runs as the service's does, with no system or global config.
 qg() { btrfs --format=json qgroup show -p -r -e $M | python3 -c "import json,sys; r=[q for q in json.load(sys.stdin)[\"qgroup-show\"] if q[\"qgroupid\"]==sys.argv[1]]; print(r[0][sys.argv[2]])" "$1" "$2"; }
 room() { btrfs filesystem sync $M >/dev/null && echo $(( $(qg 2/0 max_referenced) - $(qg 2/0 referenced) )); }
 R=$M/git/of/fill.git W=/var/tmp/osplan-fill F=$M/git/of/filler
 asgit() { runuser -u agentbox-git -- env HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null "$@"; }
 btrfs quota rescan -W $M >/dev/null 2>&1 || :
 asgit sh -c "mkdir -p -m 0700 $M/git/of && { [ -d $R ] || git init -q --bare $R; }"
-L0=$(qg 2/0 max_referenced) n=$(( $(room) - (1 << 30) ))
-[ $n -le 0 ] || asgit fallocate -l $n $F
-echo "2/0: limit $L0, filler $n bytes, $(room) bytes left"
-check "2/0 has about 1 GiB left" 'h=$(room); [ $h -gt $((768 << 20)) ] && [ $h -le $(((1 << 30) + (128 << 20))) ]'
+L0=$(qg 2/0 max_referenced)
 rm -f $G/filled; python3 $G/aud.py clears $G/filled > $G/clears.out &
 CP=$!
-# its one pending ask, then 200 more, each refused
+rm -rf $W && asgit sh -c "git init -q $W && head -c $((1 << 30)) /dev/urandom > $W/blob && git -C $W -c core.compression=0 add blob &&
+  git -C $W -c user.email=g@g.example -c user.name=g commit -qm fill"
+btrfs filesystem sync $M; $A quota check > /dev/null
+n=$(( $(room) - (1 << 30) ))
+[ $n -le 0 ] || asgit fallocate -l $n $F
+echo "2/0: limit $L0, $(qg 2/0 max_referenced) with the repository beside it, filler $n bytes, $(room) bytes left"
+check "2/0 has about 1 GiB left" 'h=$(room); [ $h -gt $((768 << 20)) ] && [ $h -le $(((1 << 30) + (128 << 20))) ]'
+# its one pending ask, then 200 more, each refused, and more until the clear that the person approves after the 50th has ended
+P=$(person ask taint review ca)
 rpc of $T os.pkg.install "{\"packages\":[\"hello\"]}" > $G/f0.out
-i=0 refused=0
-while [ $i -lt 200 ]; do i=$((i + 1))
+i=0 refused=0 t50=0 last=0
+while [ $i -lt 200 ] || { [ $i -lt 1000 ] && [ "$(sq "select state from pending where id=?" $P | grep -c -x -e approved -e executing)" = 1 ]; }; do i=$((i + 1)) last=$(ms)
   rpc of $T os.pkg.install "{\"packages\":[\"jq\"]}" > $G/f.out && grep -q "\"code\":\"ADMISSION_REJECTED\"" $G/f.out && refused=$((refused + 1))
+  [ $i != 50 ] || { t50=$(ms); person sign $P; }
 done
-check "200 asks of the tainted agent, each refused" '[ $refused = 200 ]'
-# three 1 GiB pushes into its local repo in git/, which 2/0 holds: each runs into the limit
-p=0
+echo "asks: $i, the 50th answered at $t50, the last sent at $last"
+check "200 asks of the tainted agent, each refused" '[ $i -ge 200 ] && [ $refused = $i ]'
+check "  ... a person clears workspace ca, approved after the 50th ask: executed within 60 s, its INTENT and RESULT before the last ask, the workspace clean and one epoch up" '
+  t=$(person ends $P) && set -- $t && echo "INTENT at $1, RESULT at $2" && [ $1 -ge $t50 ] && [ $2 -le $last ]'
+# three 1 GiB pushes into its local repo in git/, which 2/0 holds: each runs into the limit, and git deletes what it wrote
+p=0 cleared=0 within=0
 for k in 1 2 3; do
-  rm -rf $W && asgit sh -c "git init -q $W && head -c $((1 << 30)) /dev/urandom > $W/blob$k && git -C $W -c core.compression=0 add blob$k &&
-    git -C $W -c user.email=g@g.example -c user.name=g commit -qm fill$k" &&
-    asgit git -C $W -c pack.compression=0 push -q $R HEAD:refs/heads/agent/of/fill$k > $G/push$k.out 2>&1 && p=$((p + 1))
+  for i in $(seq 60); do [ $(room) -gt $((768 << 20)) ] && break; sleep 1; done
+  dirty cb "in push $k"; P=$(person ask taint review cb); rm -f $G/pushed; from=$(ms)
+  ( asgit git -C $W -c pack.compression=0 push -q $R HEAD:refs/heads/agent/of/fill$k > $G/push$k.out 2>&1; r=$?; ms > $G/pushed; exit $r ) &
+  push=$!
+  # approved once the push has written 1 MiB, or has ended
+  until [ -s $G/pushed ] || [ "$(find $R/objects -path "*/tmp_objdir-incoming-*" -type f -printf "%s\n" 2>/dev/null | awk "{s += \$1} END {print s + 0}")" -ge 1048576 ]; do sleep 0.05; done
+  person sign $P; t=$(person ends $P) && cleared=$((cleared + 1))
+  wait $push && p=$((p + 1))
+  to=$(cat $G/pushed); echo "push $k from $from to $to, INTENT and RESULT of the clear at $t"
+  set -- $t; [ $# = 2 ] && [ $1 -ge $from ] && [ $2 -le $to ] && within=$((within + 1))
   echo "push $k: $(grep -i -m 1 -E "quota|no space" $G/push$k.out || tail -c 200 $G/push$k.out | tr "\n" " ")"
 done
 echo "pushes that landed: $p"
 check "  ... each 1 GiB push ran into 2/0's limit: none landed, each refused for the quota" '[ $p = 0 ] && [ "$(grep -l -i -E "quota|no space" $G/push1.out $G/push2.out $G/push3.out | wc -l)" -eq 3 ]'
+check "  ... in each of them a person clears workspace cb, tainted and reviewed anew: each executed within 60 s of its approval, the workspace clean and one epoch up" '[ $cleared = 3 ]'
+check "  ... at least one of these has its INTENT and RESULT while its push runs" 'echo "$within of 3"; [ $within -ge 1 ]'
 touch $G/filled; wait $CP
 cat $G/clears.out
 check "ARCH15-3: every taint.clear INTENT, one every 2 s through the asks and pushes, was ACKed within 1 s" 'awk "{ok = \$2 > 100 && \$4 < 1.0 && \$6 == 0} END {exit !ok}" $G/clears.out'
+# with nothing left: the filler takes the rest of 2/0, whose limit rootd sets anew first. none: a write of 1 MiB fails for the quota
+$A quota check > /dev/null
+for i in 1 2; do n=$((1 << 29)); while [ $n -ge 4096 ]; do asgit fallocate -o "$(stat -c %s $F)" -l $n $F 2>/dev/null || n=$((n / 2)); done; btrfs filesystem sync $M; done
+echo "2/0: $(room) bytes left"
+none() { asgit dd if=/dev/urandom of=$F bs=1M count=1 oflag=append conv=notrunc,fsync 2> $G/dd.out; r=$?; cat $G/dd.out; [ $r != 0 ] && grep -q "Disk quota exceeded" $G/dd.out; }
+check "#967: with nothing left under 2/0, where a write of 1 MiB fails right before and right after, a person reviews and clears workspace cc: executed within 60 s of the approval, clean and one epoch up" '
+  none && P=$(person ask taint review cc) && none && person sign $P && person ends $P && none'
+check "  ... a task cancels the one that it sent to another agent, which ends canceled" 'none && rpc oa $S bus.task.cancel "{\"taskId\":\"$C\"}"
+  for i in $(seq 50); do [ "$(child | tr "\n" " ")" = "canceled canceled " ] && break; sleep 0.2; done; child; [ "$(child | tr "\n" " ")" = "canceled canceled " ]'
+check "  ... and the person purges a fact: executed within 60 s of the approval, and its text is in no file of memory/" 'none && grep -rqF $TEXT $M/memory &&
+  P=$(person ask memory purge --id $FACT) && person sign $P && person ends $P && ! grep -rlF $TEXT $M/memory'
 # #878: with the limit of one filesystem (strict_limit) a small program in a full slice got no room, and a commit took minutes
 cat > $G/small.py <<'P'
 import os, sqlite3, time
@@ -476,7 +529,7 @@ print("100 commits in %.2f s, the slowest in %.2f" % (last - start, worst))
 P
 full() { systemd-run --quiet --collect --pipe --wait --slice=gatefull.slice -p RuntimeMaxSec=30 "$@"; }
 systemctl start gatefull.slice; systemctl set-property --runtime gatefull.slice MemoryMax=400M MemorySwapMax=0
-sync; echo 1 > /proc/sys/vm/drop_caches; full cat $W/blob3 > /dev/null # read from the disk, so the cache is this slice's
+sync; echo 1 > /proc/sys/vm/drop_caches; full cat $W/blob > /dev/null # read from the disk, so the cache is this slice's
 check "  ... in a slice of 400 MiB full of cached files, SQLite commits 100 times within 30 s" 'c=$(cat /sys/fs/cgroup/gatefull.slice/memory.current); echo "the slice holds $c bytes"
   [ $c -gt $((380 << 20)) ] && full python3 $G/small.py'
 systemd-run --quiet --collect --unit=gatewriter -p MemoryMax=700M sh -c "while :; do head -c 512M /dev/urandom > /var/tmp/osplan-writer; done"
@@ -500,7 +553,7 @@ systemctl stop gateearlier.slice; sync
 check "  ... a program overwrites the 64 MiB file that an earlier, ended one made within 3 s" 'systemd-run --quiet --collect --pipe --wait --slice=gatelater.slice python3 $G/later.py'
 rm -f /var/tmp/osplan-later
 rm -rf $W && rm -f $F
-# the work repo outside 2/0 may have made rootd lower 2/0's limit; with it and the filler gone, reconcile moves it back
+# the repository outside 2/0 made rootd lower 2/0's limit; with it and the filler gone, reconcile moves it back
 # (quota.Refresh). A full 2/0 raises no quota fence, which only inconsistent qgroups do, and no removal runs under one
 # (#425)
 $A reconcile >/dev/null 2>&1 || :
