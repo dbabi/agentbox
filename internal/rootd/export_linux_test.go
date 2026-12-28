@@ -1,15 +1,16 @@
 package rootd
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"math/rand/v2"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,8 +22,8 @@ import (
 )
 
 // #117: btrfs send gives the same bytes of a snapshot each time, whatever happens to the workspace in between, so the file holds what
-// the manifest says. btrfs receive makes the same tree of them: owners, modes, times, links, a FIFO, odd names and holes. A send stops
-// with its export, and one that fails is an error, not a short copy.
+// the manifest says. btrfs receive, in the unit that an import runs it in, makes the same tree of them: owners, modes, times, links, a
+// FIFO, odd names, holes and files that share their data. A send stops with its export, and one that fails is an error, not a short copy.
 func TestExportBtrfs(t *testing.T) {
 	ws, _ := onBtrfs(t)
 	put := func(rel string, b []byte, mode os.FileMode, uid int) {
@@ -40,6 +41,11 @@ func TestExportBtrfs(t *testing.T) {
 	old := time.Unix(1_600_000_000, 123_456_789)
 	must(t, os.Truncate(filepath.Join(ws, "holes"), 64<<20), os.Symlink("../../etc/passwd", filepath.Join(ws, "src/link")), os.Link(filepath.Join(ws, "src/big"), filepath.Join(ws, "src/again")),
 		unix.Mkfifo(filepath.Join(ws, "fifo"), 0o622), os.Chtimes(filepath.Join(ws, "src/a.txt"), old, old))
+	put("src/shares", nil, 0o644, 70001)
+	from, err := os.Open(filepath.Join(ws, "src/big"))
+	must(t, err)
+	to, err := os.OpenFile(filepath.Join(ws, "src/shares"), os.O_WRONLY, 0)
+	must(t, err, unix.IoctlFileClone(int(to.Fd()), int(from.Fd())), to.Close(), from.Close())
 
 	dir := t.TempDir()
 	snap := filepath.Join(dir, "copy")
@@ -58,14 +64,24 @@ func TestExportBtrfs(t *testing.T) {
 		t.Errorf("the send has %d bytes of a file with %d", first.Bytes, len(big))
 	}
 
-	got := t.TempDir()
-	c := exec.Command("btrfs", "receive", "-q", got)
-	in, err := c.StdinPipe()
-	must(t, err, c.Start())
-	must(t, s.sent(t.Context(), snap, func(r io.Reader) error { return first.Copy(in, r) })) // refuses other bytes than the first send's
-	must(t, in.Close(), c.Wait())
-	got = filepath.Join(got, "copy")
-	t.Cleanup(func() { btrfsCmd{}.Delete(got) })
+	if _, err := os.Stat("/run/systemd/system"); err != nil { // as in a container: then the unit is only its command
+		bin := t.TempDir()
+		must(t, os.WriteFile(filepath.Join(bin, "systemd-run"), []byte("#!/bin/sh\nwhile [ \"$1\" != btrfs ]; do shift; done\nexec \"$@\"\n"), 0o755))
+		t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	}
+	receive := func(send func(w io.Writer) error) (string, error) {
+		dir := t.TempDir()
+		err := btrfsCmd{}.Receive(dir, send)
+		got := filepath.Join(dir, "copy")
+		if exists(got) {
+			t.Cleanup(func() { btrfsCmd{}.Delete(got) })
+		}
+		return got, err
+	}
+	got, err := receive(func(w io.Writer) error {
+		return s.sent(t.Context(), snap, func(r io.Reader) error { return first.Copy(w, r) }) // refuses other bytes than the first send's
+	})
+	must(t, err)
 	tree := func(root string) string {
 		var out strings.Builder
 		must(t, filepath.WalkDir(root, func(p string, _ fs.DirEntry, err error) error {
@@ -86,6 +102,17 @@ func TestExportBtrfs(t *testing.T) {
 	}
 	if a, b := tree(snap), tree(got); a != b || !strings.Contains(a, `"/bin/su" 104755 165536:165536`) {
 		t.Errorf("the snapshot:\n%s\nand what btrfs receive made of it:\n%s", a, b)
+	}
+
+	short := errors.New("the client is gone")
+	if _, err := receive(func(w io.Writer) error {
+		s.sent(t.Context(), snap, func(r io.Reader) error { _, err := io.CopyN(w, r, 1<<20); return err })
+		return short
+	}); err != short {
+		t.Errorf("a receive of the first MiB: %v", err)
+	}
+	if _, err := receive(func(w io.Writer) error { _, err := io.Copy(w, bytes.NewReader(big)); return err }); err == nil || !strings.Contains(err.Error(), "btrfs receive "+os.TempDir()) {
+		t.Errorf("a receive of something else: %v", err)
 	}
 
 	ctx, stop := context.WithCancelCause(t.Context())

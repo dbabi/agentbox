@@ -292,8 +292,11 @@ func EnsureAppStore(a App, limit uint64) error {
 	if err := writeIfChanged(a.XDG()+"/config/containers/storage.conf", a.StorageConf()); err != nil {
 		return err
 	}
+	if err := quota.EnsureAgent(a.OwnerN, limit); err != nil { // as for an agent's own stores
+		return err
+	}
 	for _, p := range []string{a.Srv(), a.Images()} {
-		if err := quota.EnsureSubvol(p); err != nil {
+		if err := quota.EnsureSubvol(p, a.OwnerN); err != nil {
 			return err
 		}
 	}
@@ -307,14 +310,11 @@ func EnsureAppStore(a App, limit uint64) error {
 	if err := mkdirRoot(a.Home(), 0o755); err != nil {
 		return err
 	}
-	if err := os.Mkdir(a.Storage(), 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+	if err := quota.PastIfFull(func() error { return os.Mkdir(a.Storage(), 0o700) }); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
 	}
 	for _, p := range []string{a.Srv(), a.Storage()} {
-		if err := os.Lchown(p, a.UID(), a.UID()); err != nil {
-			return err
-		}
-		if err := os.Chmod(p, 0o700); err != nil {
+		if err := own(p, a.UID(), a.UID(), 0o700); err != nil {
 			return err
 		}
 	}
@@ -340,7 +340,7 @@ func archiveApp(a App) error {
 		if err := mkdirRoot(m[1], 0o700); err != nil {
 			return err
 		}
-		if err := os.Rename(m[0], m[2]); err != nil {
+		if err := move(m[0], m[2]); err != nil {
 			return err
 		}
 	}

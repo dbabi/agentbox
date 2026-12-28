@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"agentbox/internal/git"
+	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
@@ -54,6 +55,9 @@ func (s *server) agentOp(r request) reply {
 	}
 	s.agentOpMu.Lock()
 	defer s.agentOpMu.Unlock()
+	if exists(s.importDir()) { // the box has no agent, and an import brings some
+		return reply{"ok": false, "error": r.Op + ": an agentbox import runs here, or rootd still takes back one that failed (its log says why). Nothing changed"}
+	}
 	s.agentMu.Lock()
 	defer s.agentMu.Unlock()
 	// a removal purges through the proxy and has agentbox-git move the repos, and an add of a removed agent's name has
@@ -74,7 +78,7 @@ func (s *server) agentOp(r request) reply {
 			return rep
 		}
 	}
-	id := newDenyID()
+	id := ids.New(ids.Op)
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": r.Op, "origin": "admin", "args": ops.Classify(o.Args, args)}); err != nil {
 		return reply{"ok": false, "error": "audit: the INTENT was not ACKed, nothing changed: " + err.Error()}
 	}
@@ -225,10 +229,12 @@ func (s *server) archiveLists(a accounts.Agent) error {
 			continue
 		}
 		if err == nil {
-			err = os.MkdirAll(filepath.Join(dir, "egress"), 0o700)
-		}
-		if err == nil {
-			err = gens.WriteAtomic(filepath.Join(dir, "egress", f), b, 0o600)
+			err = s.overQuota(func() error {
+				if err := os.MkdirAll(filepath.Join(dir, "egress"), 0o700); err != nil {
+					return err
+				}
+				return gens.WriteAtomic(filepath.Join(dir, "egress", f), b, 0o600)
+			})
 		}
 		if err == nil {
 			err = os.Remove(p)
@@ -249,7 +255,16 @@ func (s *server) archiveLists(a accounts.Agent) error {
 // gitRetire has agentbox-git move removed agent a's repos and their rows to git/.retired/<name>#<N> (agent.retire).
 func (s *server) gitRetire(a accounts.Agent) error {
 	to := "git/" + git.RetiredName(a.Name, a.N)
-	rep, err := s.gitOK(map[string]any{"call": "agent.retire", "agent": a.Name, "n": a.N}, time.Minute)
+	var rep map[string]any
+	var err error
+	ask := func() {
+		rep, err = s.gitOK(map[string]any{"call": "agent.retire", "agent": a.Name, "n": a.N}, time.Minute)
+	}
+	if ask(); err != nil && s.lifted != nil { // git/ is in 2/0, which the agents together can have filled
+		if err := s.lifted(ask); err != nil {
+			log.Printf("quota: room in 2/0 for agentbox-git: %v", err)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("git/%s was not moved to %s: %v; rootd keeps trying, and so does the next agent add %s, which is refused while it can't", a.Name, to, err, a.Name)
 	}

@@ -680,7 +680,7 @@ var (
 	bestEffort = map[string][]string{"DENY": nil, "DENY_FLOOD": nil, "WITNESS": {rootdProducer}, "GATE_MISMATCH": {rootdProducer},
 		"PAD_OVERRUN": {rootdProducer, "agentboxd"}, "QUOTE": {rootdProducer}, "PAUSE_PID_STALE": {rootdProducer},
 		"ALERT": {rootdProducer, "keys"}, "CACHE": {"proxy"}, "LLM": {"keys"}, "PASSKEY": {rootdProducer}, "CONNECT": {"proxy"},
-		"BUS_STRIP": {"agentboxd"}}
+		"BUS_STRIP": {"agentboxd"}, TypeImport: {rootdProducer}}
 	rootdOnly = map[string]bool{"WRITER_ADD": true, "WRITER_DEL": true, "SUBJECT_ADD": true, "op.get": true, "audit.head": true}
 	queryFrom = map[string]bool{rootdProducer: true, "agentboxd": true} // taint.get and taint.subject
 	// reApproverSigner is an approver's signer as rootd records it (#24, #25): <name>:ssh or <name>:pk:<credIdHash>;
@@ -1014,6 +1014,10 @@ func (s *Server) apply(tx *sql.Tx, p string, r *request, now int64) (Reply, func
 	case "INTENT":
 		if r.OpID == "" || len(r.OpID) > 128 || r.Name == "" {
 			return bad("INTENT needs opId and name")
+		}
+		// a denial's id would send whoever looks it up to a DENY record that isn't there (#575)
+		if ids.Valid(r.OpID) && !ids.Is(ids.Op, r.OpID) && !ids.Is(ids.Pending, r.OpID) && !ids.Is(ids.Snap, r.OpID) {
+			return bad("an INTENT's opId is the id of an op, of its pending row or of its snapshot")
 		}
 		if r.Workspace != "" && r.Name != "workspace.restore" {
 			return bad("only a workspace.restore INTENT names a workspace")

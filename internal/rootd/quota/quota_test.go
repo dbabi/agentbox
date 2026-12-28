@@ -13,6 +13,22 @@ import (
 	"time"
 )
 
+// #117: a new subvolume is in the qgroup of its agent from the start, so no power cut can come between the two.
+func TestEnsureSubvol(t *testing.T) {
+	bin, p := t.TempDir(), filepath.Join(t.TempDir(), "store")
+	log := filepath.Join(bin, "log")
+	if err := os.WriteFile(filepath.Join(bin, "btrfs"), []byte("#!/bin/sh\necho \"$@\" >> "+log+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := EnsureSubvol(p, 7); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(log); err != nil || string(b) != "subvolume create -i 1/7 "+p+"\n" {
+		t.Errorf("btrfs %s(%v)", b, err)
+	}
+}
+
 // Past's step runs with the override on, and again if another caller's end stopped it, but not for good; then it is off.
 func TestPast(t *testing.T) {
 	override.path = filepath.Join(t.TempDir(), "quota_override")
@@ -30,7 +46,7 @@ func TestPast(t *testing.T) {
 		err  error
 		n    int // the tries that end with err
 		runs int
-	}{{nil, 1, 1}, {syscall.EDQUOT, 2, 3}, {syscall.EDQUOT, pastTries, pastTries}, {syscall.EBUSY, 1, 1}} {
+	}{{nil, 1, 1}, {syscall.EDQUOT, 2, 3}, {syscall.EDQUOT, pastTries, pastTries}, {errBtrfs, 2, 3}, {syscall.EBUSY, 1, 1}} {
 		runs := 0
 		err := Past(func() error {
 			is("1")
@@ -44,7 +60,74 @@ func TestPast(t *testing.T) {
 		}
 		is("0")
 	}
+
+	// PastIfFull runs its step within the limits first
+	for _, c := range []struct {
+		err  error
+		want string // the override in each run
+	}{{nil, "0"}, {syscall.EDQUOT, "01"}, {errBtrfs, "01"}, {syscall.EBUSY, "0"}} {
+		var saw string
+		err := PastIfFull(func() error {
+			b, _ := os.ReadFile(override.path)
+			if saw += string(b); len(saw) == 1 {
+				return c.err
+			}
+			return nil
+		})
+		if saw != c.want || (err != nil) != (c.err == syscall.EBUSY) {
+			t.Errorf("%v at first: the override was %s, then %v", c.err, saw, err)
+		}
+		is("0")
+	}
 }
+
+// #741: Lifted gives a service room in a full 2/0 for one more try, and none if 2/0 has it already. Then the limit is as it was. What 2/0
+// references it reads after a sync, since the count is that of the last commit.
+func TestLifted(t *testing.T) {
+	d := t.TempDir()
+	put := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(d, name), []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	limit := func() string { b, _ := os.ReadFile(filepath.Join(d, "limit")); return strings.TrimSpace(string(b)) }
+	put("btrfs", `#!/bin/sh
+cd "${0%/*}" || exit
+[ "$*" != "$(cat fails)" ] || { echo "ERROR: no" >&2; exit 1; }
+case "$*" in
+"filesystem sync /var/lib/agentbox") cat held >counted ;;
+"--format=json qgroup show "*) printf '{"qgroup-show":[{"qgroupid":"2/0","referenced":%s,"max_referenced":%s,"exclusive":0,"max_exclusive":"none"}]}' "$(cat counted)" "$(cat limit)" ;;
+"qgroup limit "*" 2/0 /var/lib/agentbox") echo "$3" >limit ;;
+*) echo "ERROR: $*" >&2; exit 9 ;;
+esac
+`)
+	t.Setenv("PATH", d+string(os.PathListSeparator)+os.Getenv("PATH"))
+	const none, raised = `"none"`, "67109864"
+	for _, c := range []struct{ limit, fails, in, after string }{ // in: the limit while f runs, or "" if it doesn't
+		{"1000", "", raised, "1000"},
+		{"1", "", raised, "1"}, // the reserve is gone
+		{"67109863", "", raised, "67109863"},
+		{"67109864", "", "", "67109864"}, // the room is there
+		{none, "", "", none},
+		{"1000", "filesystem sync /var/lib/agentbox", "", "1000"},
+		{"1000", "--format=json qgroup show -p -r -e /var/lib/agentbox", "", "1000"},
+		{"1000", "qgroup limit 67109864 2/0 /var/lib/agentbox", "", "1000"},
+		{"1000", "qgroup limit 1000 2/0 /var/lib/agentbox", raised, raised},
+	} {
+		put("held", "1000")
+		put("counted", "0")
+		put("limit", c.limit)
+		put("fails", c.fails)
+		in := ""
+		if err := Lifted(func() { in += limit() }); (err != nil) != (c.fails != "") || in != c.in || limit() != c.after {
+			t.Errorf("a limit of %s, %q fails: f ran with %q, then %s and %v", c.limit, c.fails, in, limit(), err)
+		}
+	}
+}
+
+// errBtrfs is what run returns when a full quota stops the btrfs command.
+var errBtrfs = errors.New("btrfs subvolume delete /x: exit status 1: ERROR: Could not destroy subvolume/snapshot: Disk quota exceeded")
 
 func TestLimits(t *testing.T) {
 	const G = 1 << 30

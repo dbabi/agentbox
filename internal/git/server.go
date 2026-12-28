@@ -67,6 +67,7 @@ type Server struct {
 	// retireMu has a call of agent.retire that waits for the store run before a later one is answered. rootd sends that one
 	// once it gave up on the first, and then a new agent may take the name (#1014)
 	retireMu sync.Mutex
+	importMu sync.Mutex               // one repo.import at a time
 	spools   map[string]chan struct{} // AgentSpools per agent
 
 	opMu    sync.Mutex
@@ -165,6 +166,7 @@ type ctlReq struct {
 	Number  int64           `json:"number"`  // gh.read: the issue or pull request
 	NodeID  string          `json:"nodeId"`  // gh.read: the remotes row's node id
 	N       int             `json:"n"`       // agent.retire: the removed agent's N
+	Undo    bool            `json:"undo"`    // repo.import: only drop what an earlier call made
 	Reach   bool            `json:"reach"`   // repo.check: also reachesTainted for oid (§5.3)
 	Merge   bool            `json:"merge"`   // repo.check: also taintsMain, for a merge of oid into ref, which is main
 	Base    string          `json:"base"`    // ref.log: without what this commit reaches
@@ -257,6 +259,12 @@ func (s *Server) control(ctx context.Context, line []byte, k *ctlConn) map[strin
 			return bad(err)
 		}
 		return ok("moved", moved)
+	case "repo.import":
+		n, err := s.importRepo(ctx, r.Agent, r.Project, r.Undo)
+		if err != nil {
+			return bad(err)
+		}
+		return ok("branches", n)
 	case "remote.lookup":
 		owner, repo, err := ParseRemoteURL(r.URL)
 		if err != nil {
