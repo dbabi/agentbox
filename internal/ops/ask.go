@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"agentbox/internal/fault"
 	"agentbox/internal/ids"
 )
 
@@ -399,6 +400,12 @@ func SubmitCost(op string, args, reply []byte) QuoteItem {
 // ShapeOf is the batch shape whose members names are, in order and count (§5.1): push+pr is repo.push then
 // gh.pr.create, push+reply repo.push then 1 to BatchMaxReplies gh.pr.comment. "" when they are no shape's.
 func ShapeOf(names []string) string {
+	if fault.On("batch-comment") {
+		names = slices.DeleteFunc(slices.Clone(names), func(n string) bool { return n == "gh.issue.comment" })
+		if len(names) == 1 {
+			return ShapePushPR
+		}
+	}
 	for _, s := range []string{ShapePushPR, ShapePushReply} {
 		m, reps := Shapes[s].Members, 1
 		if s == ShapePushReply {

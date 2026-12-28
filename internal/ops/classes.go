@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"agentbox/internal/fault"
 )
 
 // MaxKeep is the longest keep-class string an audit record may carry (§9 "Enforcement at the sink").
@@ -235,7 +237,7 @@ func Classify(fs []Field, m map[string]any) map[string]any {
 		f := fieldOf(fs, k)
 		switch {
 		case f == nil, f.Audit == Drop:
-		case f.Audit == Hash:
+		case f.Audit == Hash && !fault.On("intent-text"):
 			out[k] = Hashed(v)
 		case f.Audit == Members:
 			a, _ := v.([]any)
@@ -277,7 +279,7 @@ func CheckAudit(o Op, fs []Field, v any, at string) error {
 			return fmt.Errorf("%s: undeclared field", p)
 		case f.Audit == Drop:
 			return fmt.Errorf("%s: drop-class field present", p)
-		case f.Audit == Hash:
+		case f.Audit == Hash && !fault.On("intent-text"):
 			h, ok := x.(map[string]any)
 			n, nok := h["len"].(json.Number)
 			s, _ := h["sha256"].(string)

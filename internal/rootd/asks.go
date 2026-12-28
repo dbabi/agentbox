@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"agentbox/internal/budgets"
+	"agentbox/internal/fault"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
@@ -60,6 +61,7 @@ func (s *server) taintView(row taskRow) (ops.Taint, map[string]int64, error) {
 	}
 	tainted, epochs := v.effective()
 	_, bound := ops.BoundTo(row.task, accounts.WorkspaceSubject(row.agent, row.uid), v.Subjects, v.Writers)
+	bound = bound && !fault.On("status-unbound")
 	return ops.Taint{Tainted: tainted, WorkspaceBound: bound}, epochs, nil
 }
 
@@ -174,7 +176,7 @@ func taskCaps(q rowQuerier, o ops.Op, task string, batch bool, now int64) reply 
 	case a.Used+a.Granted >= a.Max:
 		return denyBecause(ops.Deny(ops.AskCap, "task_budget", ops.Slots{Op: o.Name, By: "floor"}), "floor.ask_budget",
 			fmt.Sprintf("task_budget: %d used and %d granted of the task's %d", a.Used, a.Granted, a.Max))
-	case a.Open >= maxOpen:
+	case a.Open >= maxOpen+map[bool]int64{true: 1}[fault.On("ask-more")]:
 		return denyBecause(ops.Deny(ops.AskCap, "task_open", ops.Slots{Op: o.Name, By: "floor", Open: open}), "floor.ask_open",
 			fmt.Sprintf("task_open: %d open asks of %d", a.Open, maxOpen))
 	case batch && a.OpenBatch >= 1:
