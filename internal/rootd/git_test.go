@@ -1315,6 +1315,50 @@ func TestAgentRemoveLeavesNothing(t *testing.T) {
 	}
 }
 
+// #741: the agents together can fill 2/0, and an agent must still go then. rootd writes its lists into the archive past the limits. No
+// override helps agentbox-git, so rootd asks it once more with room in 2/0, as it does in the next add of the name.
+func TestAgentRemoveFullQuota(t *testing.T) {
+	g, dir := agentRig(t)
+	s := g.s
+	arch := filepath.Join(dir, "archive")
+	room := func(mode os.FileMode) { // without it rootd can make nothing in the archive
+		os.Chmod(arch, mode)
+		os.Chmod(filepath.Join(arch, "agent-1", "egress"), mode)
+	}
+	must(t, os.Mkdir(arch, 0o500))
+	t.Cleanup(func() { room(0o700) })
+	s.past = func(step func() error) error { room(0o700); defer room(0o500); return step() }
+	full, lifts := true, 0
+	g.gitFn = func(m map[string]any) (map[string]any, error) {
+		if m["call"] == "agent.retire" && full {
+			return map[string]any{"ok": false, "error": "mkdir git/.retired: disk quota exceeded"}, nil
+		}
+		return g.fakeGit(m)
+	}
+	s.lifted = func(ask func()) error { lifts++; return errors.New("no qgroup 2/0") }
+	if rep := agentCall(s, "agent.remove", "claude"); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "disk quota exceeded") || lifts != 1 {
+		t.Fatalf("a removal with no room for agentbox-git: %v, %d lifts", rep, lifts)
+	}
+	for _, f := range listFiles("claude") {
+		if _, err := os.Stat(filepath.Join(arch, "agent-1", "egress", f)); err != nil || exists(filepath.Join(s.cfg.EgressDir, f)) {
+			t.Errorf("%s wasn't moved into the archive: %v", f, err)
+		}
+	}
+	s.lifted = func(ask func()) error { lifts++; full = false; defer func() { full = true }(); ask(); return nil }
+	for i, op := range []string{"agent.add", "agent.remove"} {
+		if rep := agentCall(s, op, "claude"); rep["ok"] != true || lifts != i+2 {
+			t.Errorf("%s with room for agentbox-git: %v, %d lifts", op, rep, lifts)
+		}
+	}
+	full = false
+	if rep := agentCall(s, "agent.add", "claude"); rep["ok"] != true || lifts != 3 {
+		t.Errorf("an add in a 2/0 that isn't full: %v, %d lifts", rep, lifts)
+	}
+	if got := g.retires(); !slices.Equal(got, []string{"claude#1", "claude#1", "claude#1", "claude#2", "claude#2", "claude#2"}) {
+		t.Errorf("agentbox-git was asked for %v", got)
+	}
+}
+
 // #533: agent add of a removed agent's name deletes the list a cut removal left, and the unlink is durable before the
 // new agent's row commits: rootd.db's WAL fsync covers no other file, so a power cut could bring the list back for the
 // new agent. A sync that fails fails the add, with no agent row.

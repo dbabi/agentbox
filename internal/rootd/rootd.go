@@ -418,7 +418,7 @@ func Run(cfg Config) error {
 			pid, err := quota.Run("systemctl", "show", "-p", "MainPID", "--value", ProxyUnit)
 			return strings.TrimSpace(string(pid)) != "0", err
 		},
-		limitCache: quota.LimitSubvol, limitCAS: quota.LimitCAS, past: quota.Past,
+		limitCache: quota.LimitSubvol, limitCAS: quota.LimitCAS, past: quota.Past, lifted: quota.Lifted,
 		bench: benchState{dir: filepath.Join(gens.StateDir, "workbench"), build: build.RunUnit, room: quota.AgentRoom,
 			parse: devcontainerUnit(task.ControlDir)}}
 	s.audit = func(r map[string]any) error { return auditSend(cfg.AuditSocket, r, s.slowDisk) }
@@ -673,6 +673,8 @@ type server struct {
 	// overMu has one step of overQuota at a time, and past runs it past the quota limits (quota.Past); nil: as it is (tests)
 	overMu sync.Mutex
 	past   func(step func() error) error
+	// lifted runs ask if 2/0 is full, with room in it for the service that ask asks (quota.Lifted); nil: it runs nothing (tests)
+	lifted func(ask func()) error
 
 	// the OS planner (osplan.go, #739): nil in tests that plan nothing
 	osp *osPlanner
