@@ -442,6 +442,25 @@ func TestHead(t *testing.T) {
 	}
 }
 
+// #964: a git dir says whether a branch, a tag, a remote branch or HEAD can stand somewhere that nobody can read. Of other files it says nothing.
+func TestUnread(t *testing.T) {
+	for name, want := range map[string]bool{
+		"HEAD": true, "packed-refs": true, "reftable": true, "refs/heads/x": true, "refs/tags/x": true, "refs/remotes/origin/x": true,
+		"refs/stash": false, "refs/notes/commits": false, "logs/refs/stash": false,
+	} {
+		d := &Dir{}
+		if d.put(name, "", ""); name != "reftable" && name != "packed-refs" && name != stashLog && !d.Unread() == want {
+			t.Errorf("an empty %s: %v", name, d.Unread())
+		}
+		if d.put(name, "junk\n", notGits); d.Unread() != want {
+			t.Errorf("%s: %v, want %v", name, d.Unread(), want)
+		}
+	}
+	if d := at(t, repo(t), ".git"); d.Unread() {
+		t.Error("a repo that git made")
+	}
+}
+
 // #964: the objects that the refs of a git dir name.
 func TestNames(t *testing.T) {
 	d := repo(t)

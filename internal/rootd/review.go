@@ -640,7 +640,11 @@ func (s *server) sinceRead(l *wsfs.Limit, acct Account, ws, snap, human string, 
 	if err != nil {
 		return err
 	}
-	page.since = &part{name: "changed" + at, lines: d.differences()}
+	lines := d.differences()
+	if len(page.lists[0])+len(page.lists[1]) > 0 { // to compare them too, depcheck would have to run once more
+		lines = joined(lines, slices.Values([]string{"commits and staged files: not compared with that review, so read the lists of commits below again\n"}))
+	}
+	page.since = &part{name: "changed" + at, lines: lines}
 	return nil
 }
 

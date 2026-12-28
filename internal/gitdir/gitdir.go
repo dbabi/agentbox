@@ -359,12 +359,26 @@ func (d *Dir) Tips() []string {
 	var ids []string
 	refs, _, _ := d.refs()
 	for _, r := range slices.Sorted(maps.Keys(refs)) {
-		branch := strings.HasPrefix(r, "refs/heads/") || strings.HasPrefix(r, "refs/tags/") || strings.HasPrefix(r, "refs/remotes/")
-		if branch && isID(refs[r]) {
+		if isBranch(r) && isID(refs[r]) {
 			ids = append(ids, refs[r])
 		}
 	}
 	return ids
+}
+
+// Unread reports whether a file can't be read that can say where HEAD, a branch, a tag or a remote branch stands. Tips and Head lack that then.
+func (d *Dir) Unread() bool {
+	for f := range d.bad {
+		if f == "HEAD" || f == "packed-refs" || f == "reftable" || isBranch(f) {
+			return true
+		}
+	}
+	return false
+}
+
+// isBranch reports whether the ref r is a branch, a tag or a remote branch.
+func isBranch(r string) bool {
+	return strings.HasPrefix(r, "refs/heads/") || strings.HasPrefix(r, "refs/tags/") || strings.HasPrefix(r, "refs/remotes/")
 }
 
 // Named is each ref of the state new of a git dir that isn't there in the state old, or names another object there, with the id of its

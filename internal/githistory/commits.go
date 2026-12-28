@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"agentbox/internal/depreport"
 	"agentbox/internal/gitdir"
@@ -22,6 +23,7 @@ var (
 
 	maxSums     int64 = 2 << 30 // bytes of blobs too large to show that are read for their sums
 	maxCompared int64 = 8 << 30 // and of files that are compared with staged ones
+	maxLooks          = 1 << 20 // at one path of a work tree: a task can make any number of these
 )
 
 // commit is one that is new.
@@ -33,6 +35,7 @@ type commit struct {
 	reached  int // of the first one with a branch, a tag or a HEAD that leads to it: none if there is no such one
 	covered  bool
 	children int // that the order doesn't have yet
+	place    int // in the second list
 	piece
 }
 
@@ -57,7 +60,8 @@ func (c *commit) list() int {
 // piece is a text of a page.
 type piece struct {
 	text     string
-	size     int64 // of the text once it was made, also if it had to go
+	size     int64 // of the text once it was made, also if it had to go,
+	cost     int   // and what that takes in the answer
 	notShown int64 // how much it names and doesn't show
 	kept     bool
 }
@@ -76,7 +80,7 @@ func cost(text string) int {
 // history makes the answer. Its error is a *failure if git stopped in the middle of a store.
 func (r *run) history(was, now *tree, old *known, cleared []string) (*depreport.History, error) {
 	defer r.close()
-	r.news, r.notShown, r.sums, r.compared = map[oid]*commit{}, 0, maxSums, maxCompared
+	r.news, r.notShown, r.sums, r.compared, r.looks = map[oid]*commit{}, 0, maxSums, maxCompared, maxLooks
 	h := &depreport.History{Dirs: make([]depreport.GitDir, len(now.repos))}
 	room := maxText - 1<<20 // for all that isn't text: MaxLeft ids, and what comes next
 	for i, p := range now.repos {
@@ -88,7 +92,7 @@ func (r *run) history(was, now *tree, old *known, cleared []string) (*depreport.
 		} else {
 			d.Alone, d.Other = &depreport.Commits{}, &depreport.Commits{}
 		}
-		room -= cost(d.Dir) + cost(d.At) + 300
+		room -= cost(d.Dir) + cost(d.At) + 300 + cost(lostRefs)
 	}
 	if room < 0 {
 		return nil, errors.New("too many git dirs for one answer")
@@ -147,9 +151,25 @@ func (r *run) history(was, now *tree, old *known, cleared []string) (*depreport.
 			a.Text += e.text
 		}
 	}
+	doubt := map[int]bool{}
+	for _, s := range now.stores {
+		if slices.ContainsFunc(s.users, func(p *repo) bool { return p.refs.Unread() || p.common.refs.Unread() }) {
+			for _, c := range lists[0] {
+				doubt[c.repo()] = doubt[c.repo()] || has(s.commits, c.id)
+			}
+		}
+	}
+	for i, yes := range doubt {
+		if a := h.Dirs[i].Alone; yes {
+			a.Text = lostRefs + a.Text
+		}
+	}
 	h.NotShown = r.notShown
 	return h, nil
 }
+
+// lostRefs stands before the commits of the first list if a file with refs can't be read in a repo that has one of them.
+const lostRefs = "some refs can't be read, so a branch can lead to commits that stand here\n"
 
 // find takes the commits of s that old lacks, and marks the ones that a branch, a tag or a HEAD of a repo leads to, and those that a
 // cleared one does.
@@ -228,7 +248,7 @@ func (w *walk) from(ids []string, mark func(*commit)) error {
 			mark(c)
 			w.left--
 		} else {
-			w.x.timer.Reset(gitTime)
+			w.x.timer.Reset(w.r.left())
 			var err error
 			if c, err = w.r.header(w.x, o); err != nil {
 				return err
@@ -322,62 +342,65 @@ func (r *run) inOrder() []*commit {
 	return out
 }
 
-// byText is a heap of commits, the one with the longest text on top.
-type byText struct{ byDate }
-
-func (h byText) Less(i, j int) bool {
-	a, b := h.byDate[i], h.byDate[j]
-	return cmp.Or(cmp.Compare(b.size, a.size), a.id.compare(b.id)) < 0
-}
-
 // pick makes the texts that the page shows, within room. The first list goes before the second. Of the first one the longest texts are
 // left out, because a task that hides a commit picks its date. Of the second one it is the oldest commits.
 func (r *run) pick(now *tree, lists [2][]*commit, room int) error {
-	var alone byText
+	alone := lists[0][:min(len(lists[0]), maxMade)]
+	n, room, err := r.fill(now, alone, room, maxShown, func(a, b *commit) int { return cmp.Compare(a.cost, b.cost) })
+	if err != nil {
+		return err
+	}
+	other := lists[1][:min(len(lists[1]), maxShown-n)]
+	for i, c := range other {
+		c.place = i
+	}
+	_, _, err = r.fill(now, other, room, len(other), func(a, b *commit) int { return cmp.Compare(a.place, b.place) })
+	return err
+}
+
+// fill makes the texts of l and keeps those that come first by order: as many as have room, and at most most of them. Of two texts the one that
+// comes later by order never takes less room, or the order is known before they are made. So it can go from repo to repo, because two gits
+// start at each change to another one: that changes nothing but which of two equal ones stays. It returns how many it kept, and the room that
+// is left.
+func (r *run) fill(now *tree, l []*commit, room, most int, order func(a, b *commit) int) (int, int, error) {
 	whole := room
-	for _, c := range lists[0][:min(len(lists[0]), maxMade)] {
+	var kept []*commit
+	var gone *commit // the last one that had to go
+	late := func(c *commit) bool { return gone != nil && order(c, gone) > 0 }
+	at := func(c *commit) int { return r.storeOf(now, c).users[0].number }
+	for _, c := range slices.SortedStableFunc(slices.Values(l), func(a, b *commit) int { return cmp.Compare(at(a), at(b)) }) {
+		if late(c) {
+			continue
+		}
 		if err := r.write(now, c, whole); err != nil {
-			return err
+			return 0, 0, err
 		}
 		if !c.kept {
 			continue
 		}
-		heap.Push(&alone, c)
-		for room -= cost(c.text); room < 0 || len(alone.byDate) > maxShown; {
-			x := heap.Pop(&alone).(*commit)
-			room += cost(x.text)
-			x.text, x.kept = "", false
+		kept = append(kept, c)
+		for room -= c.cost; room < 0 || len(kept) > most; {
+			gone = slices.MaxFunc(kept, order)
+			kept = slices.DeleteFunc(kept, func(c *commit) bool { return c == gone })
+			room += gone.cost
+			gone.text, gone.kept = "", false
 		}
 	}
-	left := maxShown - len(alone.byDate)
-	whole = room
-	for _, c := range lists[1] {
-		if left == 0 {
-			break
-		}
-		if err := r.write(now, c, whole); err != nil {
-			return err
-		}
-		if !c.kept {
-			continue // there was never room for it
-		}
-		if n := cost(c.text); n > room {
-			c.text, c.kept = "", false
-			break
-		} else {
-			room -= n
-		}
-		left--
-	}
-	return nil
+	return len(kept), room, nil
 }
 
-// errRoom ends a patch that takes more room than there is.
+// errRoom ends a patch that takes more room or more time than there is.
 var errRoom = errors.New("no room")
 
+// late is whether it is too late to make a text.
+func (r *run) late() bool { return time.Since(r.begin) > textTime }
+
 // write makes the text of c: what it says of itself, and its patch against its first parent. It leaves c as it is if nobody can read c,
-// and if the text takes more than room.
+// and if there is no room or no time for the text.
 func (r *run) write(now *tree, c *commit, room int) error {
+	if r.late() {
+		return nil
+	}
 	x := r.reader(r.storeOf(now, c))
 	id := c.id.String()
 	got, err := x.Commit(id)
@@ -415,11 +438,12 @@ func (r *run) write(now *tree, c *commit, room int) error {
 		if lines = append(lines, line); not {
 			p.notShown++
 		}
-		if room -= cost(line); room < 0 {
+		if room -= cost(line); room < 0 || r.late() {
 			return errRoom
 		}
 		return nil
 	}
+	var files *extra // the work trees with c
 	err = x.AllChanges(old, got.Tree, func(g gitdir.Change) error {
 		change, err := shown.ChangeOf(g, x.blob)
 		if err != nil {
@@ -427,7 +451,10 @@ func (r *run) write(now *tree, c *commit, room int) error {
 		}
 		not := change.Hidden || change.Item != ""
 		if change.Item == "" && not {
-			seen, err := r.inFiles(now, c, g)
+			if files == nil {
+				files = r.places(now, c)
+			}
+			seen, err := files.has(g)
 			if err != nil {
 				return err
 			}
@@ -465,23 +492,30 @@ func (r *run) write(now *tree, c *commit, room int) error {
 		b.WriteString(line)
 	}
 	p.text = b.String()
-	p.size = int64(len(p.text))
+	p.size, p.cost = int64(len(p.text)), cost(p.text)
 	c.piece = p
 	return nil
 }
 
-// inFiles reports whether a work tree of the repo has at the path of g what c makes of it. Then the list doesn't count it: the review of
-// the files has it, and counts it if it doesn't show there.
-func (r *run) inFiles(now *tree, c *commit, g gitdir.Change) (bool, error) {
+// places is the work trees of all repos with c, for has.
+func (r *run) places(now *tree, c *commit) *extra {
+	e := &extra{r: r, t: now, p: now.repos[c.repo()]}
+	for _, s := range now.stores {
+		if has(s.commits, c.id) {
+			for _, p := range s.users {
+				e.work = append(e.work, now.work()[p.dir]...)
+			}
+		}
+	}
+	return e
+}
+
+// has reports whether a work tree has at the path of g what g makes of it. Then a list doesn't count it: the review of the files has it, and
+// counts it if it doesn't show there.
+func (e *extra) has(g gitdir.Change) (bool, error) {
 	id, ok := parse(g.NewID)
 	if !ok || g.Path.Cut() {
 		return false, nil
-	}
-	e := &extra{r: r, t: now, p: now.repos[c.repo()]}
-	for _, p := range now.repos {
-		if p.common == e.p.common && len(e.work) < maxWork {
-			e.work = append(e.work, now.work()[p.dir]...)
-		}
 	}
 	return e.inWork(item{mode: g.NewMode, id: id}, g.Path.Text)
 }

@@ -18,10 +18,7 @@ import (
 	"agentbox/internal/wsfs"
 )
 
-const (
-	maxWork  = 8       // work trees of a git dir that are looked at: a task can make any number, and one less can only make the text longer
-	lineRoom = 4 << 10 // with less room than that nothing is read any more, only counted
-)
+const lineRoom = 4 << 10 // with less room than that nothing is read any more, only counted
 
 // extra makes the text of one git dir for what it holds in no commit: what is staged and in no file of a work tree, new tags, and refs
 // that name no commit.
@@ -63,7 +60,7 @@ func (t *tree) work() map[string][]string {
 	}
 	work := map[string][]string{}
 	add := func(at, dir string) {
-		if above, name := path.Split(at); name == ".git" && len(work[dir]) < maxWork {
+		if above, name := path.Split(at); name == ".git" {
 			work[dir] = append(work[dir], above)
 		}
 	}
@@ -101,22 +98,25 @@ func (e *extra) must(text string, not bool) {
 }
 
 func (e *extra) make(was *repo, old *known, tags map[oid]bool) error {
-	p, top := e.p, ""
-	head, ok := p.refs.Head(&p.common.refs)
-	if head != "" {
-		x := e.reader()
-		c, err := x.Commit(head)
-		if lost := x.lost(); lost != nil {
-			return lost
+	p := e.p
+	if p.index { // else nothing is staged, as in a bare repo
+		top := ""
+		head, ok := p.refs.Head(&p.common.refs)
+		if head != "" {
+			x := e.reader()
+			c, err := x.Commit(head)
+			if lost := x.lost(); lost != nil {
+				return lost
+			}
+			top, ok = c.Tree, err == nil
 		}
-		top, ok = c.Tree, err == nil
-	}
-	if !ok {
-		e.must("HEAD can't be read, so all that is staged counts as new\n", true)
-		top = ""
-	}
-	if err := e.compare(top, p.staged, ""); err != nil {
-		return err
+		if !ok {
+			e.must("HEAD can't be read, so all that is staged counts as new\n", true)
+			top = ""
+		}
+		if err := e.compare(top, p.staged, ""); err != nil {
+			return err
+		}
 	}
 	for _, o := range p.store().tags {
 		if has(old.tags, o) || tags[o] {
@@ -260,9 +260,18 @@ func notThere(err error) bool {
 	})
 }
 
+// look counts one more look at a work tree. It is false once there were too many: then a list says more than it has to, and never less.
+func (r *run) look() bool {
+	r.looks--
+	return r.looks >= 0
+}
+
 // there reports whether a work tree has a directory at rel, or if dir is false anything else.
 func (e *extra) there(rel string, dir bool) (bool, error) {
 	for _, above := range e.work {
+		if !e.r.look() {
+			return true, nil
+		}
 		m, err := wsfs.Lstat(e.t.root, above+rel)
 		if err == nil && m.IsDir() == dir {
 			return true, nil
@@ -277,6 +286,9 @@ func (e *extra) there(rel string, dir bool) (bool, error) {
 // inWork reports whether a work tree has at rel what is staged there.
 func (e *extra) inWork(i item, rel string) (bool, error) {
 	for _, above := range e.work {
+		if !e.r.look() {
+			return false, nil
+		}
 		at := above + rel
 		switch i.mode {
 		case gitdir.ModeLink:

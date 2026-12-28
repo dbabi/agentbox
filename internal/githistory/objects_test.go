@@ -128,11 +128,16 @@ func TestObjectsThatLie(t *testing.T) {
 		}},
 		{"a link", func(b *box) (string, string) {
 			b.no(os.Symlink("../../a", b.at(".git/objects/info/x")))
-			return depreport.BadObjects, "objects/info/x"
+			return depreport.Elsewhere, "objects/info/x"
+		}},
+		{"a link for some of them", func(b *box) (string, string) {
+			at := filepath.Dir(loose(b.git("", "rev-parse", "HEAD:a")))
+			b.no(os.Rename(b.at(".git/"+at), b.at("else")), os.Symlink("../../else", b.at(".git/"+at)))
+			return depreport.Elsewhere, at
 		}},
 		{"a link for all of them", func(b *box) (string, string) {
 			b.no(os.Rename(b.at(".git/objects"), b.at("else")), os.Symlink("../else", b.at(".git/objects")))
-			return depreport.BadObjects, "objects"
+			return depreport.Elsewhere, "objects"
 		}},
 		{"a file for all of them", func(b *box) (string, string) {
 			b.no(os.RemoveAll(b.at(".git/objects")))
@@ -158,17 +163,27 @@ func TestObjectsThatLie(t *testing.T) {
 			b.resum(b.one(".git/objects/pack/*.pack"), func(s []byte) { s[len(s)-1] ^= 1 })
 			return depreport.BadObjects, strings.TrimPrefix(b.one(".git/objects/pack/*.idx"), ".git/")
 		}},
+		{"a pack of the base that changed", func(b *box) (string, string) {
+			b.resum(b.one(".git/objects/pack/*.pack"), func(s []byte) { s[len(s)-1] ^= 1 })
+			return depreport.BadObjects, strings.TrimPrefix(b.one(".git/objects/pack/*.idx"), ".git/")
+		}},
+		{"a pack of the base whose index changed", func(b *box) (string, string) {
+			at := b.one(".git/objects/pack/*.idx")
+			b.resum(at, func(s []byte) { swap(s[8+256*4+int(binary.BigEndian.Uint32(s[8+255*4:]))*24:], 4) })
+			return depreport.BadObjects, strings.TrimPrefix(at, ".git/")
+		}},
+		{"a pack of the base that is there as it was", func(b *box) (string, string) { return "", "" }},
 		{"an index of several packs with two offsets swapped", func(b *box) (string, string) {
 			b.git("", "repack", "-dq")
 			b.commit("", "c", "more\n")
 			b.git("", "repack", "-dq")
 			b.git("", "multi-pack-index", "write")
 			b.resum(".git/objects/pack/multi-pack-index", func(s []byte) { swap(chunk(s, 12, "OOFF"), 8) })
-			return depreport.BadObjects, "objects/pack/multi-pack-index"
+			return depreport.BadTable, "objects/pack/multi-pack-index"
 		}},
 		{"a chain of indexes of several packs", func(b *box) (string, string) {
 			b.put(".git/objects/pack/multi-pack-index.d/multi-pack-index-chain", []byte(strings.Repeat("ab", 20)+"\n"))
-			return depreport.BadObjects, "objects/pack/multi-pack-index.d"
+			return depreport.BadTable, "objects/pack/multi-pack-index.d"
 		}},
 		{"a commit-graph with another parent", func(b *box) (string, string) {
 			b.commit("", "c", "more\n")
@@ -181,7 +196,7 @@ func TestObjectsThatLie(t *testing.T) {
 					}
 				}
 			})
-			return depreport.BadObjects, "objects/info/commit-graph"
+			return depreport.BadTable, "objects/info/commit-graph"
 		}},
 		{"a commit-graph with another directory", func(b *box) (string, string) {
 			b.commit("", "c", "more\n")
@@ -190,7 +205,7 @@ func TestObjectsThatLie(t *testing.T) {
 				d := chunk(s, 8, "CDAT")
 				copy(d[:20], d[36:56])
 			})
-			return depreport.BadObjects, "objects/info/commit-graph"
+			return depreport.BadTable, "objects/info/commit-graph"
 		}},
 		{"a chain of commit-graphs with another parent", func(b *box) (string, string) {
 			b.commit("", "c", "more\n")
@@ -199,7 +214,14 @@ func TestObjectsThatLie(t *testing.T) {
 				d := chunk(s, 8, "CDAT")
 				copy(d[:20], d[36:56])
 			})
-			return depreport.BadObjects, "objects/info/commit-graphs/commit-graph-chain"
+			return depreport.BadTable, "objects/info/commit-graphs/commit-graph-chain"
+		}},
+		{"a commit-graph with a commit that git pruned", func(b *box) (string, string) {
+			gone := b.commit("", "c", "more\n")
+			b.git("", "commit-graph", "write", "--reachable")
+			b.git("", "reset", "-q", "--hard", "HEAD~1")
+			b.no(os.Remove(b.at(".git/" + loose(gone))))
+			return depreport.BadTable, "objects/info/commit-graph"
 		}},
 		{"objects in another place", func(b *box) (string, string) {
 			b.put(".git/objects/info/alternates", []byte("/somewhere\n"))
@@ -260,6 +282,9 @@ func TestObjectsThatLie(t *testing.T) {
 			b.repo("")
 			b.repo("beside")
 			b.git("", "commit", "-q", "--allow-empty", "-m", "another")
+			if strings.HasPrefix(x.name, "a pack of the base") {
+				b.git("", "gc", "-q")
+			}
 			b.reviewed()
 			lie := b.git("", "commit-tree", "-m", "hidden", "HEAD^{tree}")
 			why, at := x.break_(b)
@@ -328,14 +353,14 @@ func TestGitStops(t *testing.T) {
 	b.git("a", "worktree", "add", "-q", "--detach", "../tree")
 	b.git("a", "gc", "-q")
 	b.reviewed()
-	b.no(os.RemoveAll(filepath.Join(b.base, "a")))
 	b.repo("z")
 	id := b.git("z", "rev-parse", "HEAD")
 	want := lists("z/.git", 0, "", 1, b.says("z", id, added("a", "one\n")), 0)
 	path := os.Getenv("PATH")
-	const object = `*/a/.git/objects" cat-file --batch"`
-	for _, x := range []struct{ name, call string }{ // the objects that git has, and what it does
-		{"index-pack", `*" index-pack "*/a/.git/objects/*`},
+	const object, pack = `*/a/.git/objects" cat-file --batch"`, `*" index-pack "*/a/.git/objects/*`
+	for i, x := range []struct{ name, call string }{ // the objects that git has, and what it does
+		{"index-pack of the base", pack}, // which has the same pack, so git doesn't check that of the snapshot
+		{"index-pack", pack},
 		{"the list", `*/a/.git/objects" cat-file --batch-all-objects "*`},
 		{"an index", `*/a/.git/objects" ls-files "*`},
 		{"an object", object},
@@ -345,6 +370,9 @@ func TestGitStops(t *testing.T) {
 		t.Run(x.name, func(t *testing.T) {
 			if strings.HasPrefix(x.name, "a directory") { // which git has to read, because no staged file makes it
 				b.swapID("a/.git/index", b.git("a", "rev-parse", "HEAD^{tree}"), b.tree("a", "x", "two\n"), 0)
+			}
+			if i > 0 {
+				b.no(os.RemoveAll(filepath.Join(b.base, "a")))
 			}
 			dir := t.TempDir()
 			script := "#!/bin/sh\ncase \"$GIT_OBJECT_DIRECTORY $*\" in\n" + x.call + ") kill -9 $$ ;;\nesac\nexec " + git + " \"$@\"\n"
@@ -359,21 +387,40 @@ func TestGitStops(t *testing.T) {
 // #964: the objects of a repo that have files of their own share one time, and so does all that a reader gives of one commit.
 func TestObjectTime(t *testing.T) {
 	b := newBox(t)
-	b.repo("")
-	for spent, want := range map[time.Duration]string{0: "", gitTime: depreport.GitFailed} {
-		s, z := &store{spent: spent}, &inflater{from: bufio.NewReader(nil), buf: make([]byte, 64<<10)}
+	first := b.repo("")
+	for _, c := range []struct {
+		spent, left time.Duration
+		want        string
+	}{{0, time.Hour, ""}, {gitTime, time.Hour, depreport.GitFailed}, {0, 0, depreport.GitFailed}} {
+		s, z := &store{spent: c.spent}, &inflater{from: bufio.NewReader(nil), buf: make([]byte, 64<<10), end: time.Now().Add(c.left)}
 		l := &wsfs.Limit{Ctx: context.Background(), Entries: 100}
 		b.no(l.Walk(b.at(".git/objects"), func(e wsfs.Entry) error { return s.take(e, strings.TrimPrefix(e.Rel, "."), z) }))
-		if s.unread != want || s.spent <= spent {
-			t.Errorf("after %v the store is unread: %q %q, and %v are gone", spent, s.unread, s.at, s.spent)
+		if s.unread != c.want || s.spent <= c.spent {
+			t.Errorf("after %v, and with %v left, the store is unread: %q %q, and %v are gone", c.spent, c.left, s.unread, s.at, s.spent)
 		}
 	}
 
 	r, tree := b.run()
-	x := r.reader(tree.stores[0])
-	x.timer.Stop()
-	if r.reader(tree.stores[0]) != x || !x.timer.Stop() {
-		t.Error("the time of a reader doesn't start again")
+	s := tree.stores[0]
+	x := r.reader(s)
+	lower(t, &gitTime, time.Nanosecond)
+	if r.reader(s) != x {
+		t.Error("another reader, and the first one had time left")
+	}
+	for end := time.Now().Add(20 * time.Second); x.lost() == nil; x.Commit(first) { // its time started again, and is over now
+		if time.Now().After(end) {
+			t.Fatal("the time of a reader doesn't start again")
+		}
+	}
+	gitTime = time.Hour
+	y := r.reader(s)
+	if _, err := y.Commit(first); y == x || err != nil || y.lost() != nil {
+		t.Errorf("a reader that nobody asked for too long can't be replaced: %v, %v", err, y.lost())
+	}
+	y.timer.Stop()
+	w := walk{r: r, x: y, seen: make([]bool, len(s.commits)), left: 1}
+	if b.no(w.from([]string{first}, nil)); !y.timer.Stop() {
+		t.Error("the time of a reader doesn't start again at a commit that the base has")
 	}
 }
 

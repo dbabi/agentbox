@@ -23,6 +23,7 @@ const MaxLeft = 10_000
 // Why a git dir is unread.
 const (
 	BadObjects = "objects"   // one of its objects isn't what its name says, or a file that finds objects lies
+	BadTable   = "table"     // its commit-graph or multi-pack-index says something else than its objects. git makes both anew
 	BadIndex   = "index"     // its index names another directory than the staged files make
 	Elsewhere  = "elsewhere" // its objects are in another place
 	BadFormat  = "format"    // it has SHA-256
@@ -113,7 +114,7 @@ func counts(n int64) bool { return n >= 0 && n < 1<<38 }
 
 func (d *GitDir) check() error {
 	if d.Unread != "" {
-		if !slices.Contains([]string{BadObjects, BadIndex, Elsewhere, BadFormat, GitFailed}, d.Unread) || d.At != "" && !isPath(d.At) {
+		if !slices.Contains([]string{BadObjects, BadTable, BadIndex, Elsewhere, BadFormat, GitFailed}, d.Unread) || d.At != "" && !isPath(d.At) {
 			return errors.New("nobody writes such a reason")
 		}
 		if d.Alone != nil || d.Other != nil || d.Covered != 0 || d.Left != nil || d.More != 0 {

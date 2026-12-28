@@ -16,6 +16,7 @@ import (
 // whyUnread is what a page says of a git dir that depcheck didn't read. A reason that it lacks is that of a run without an answer.
 var whyUnread = map[string]string{
 	depreport.BadObjects: "its objects don't pass the check",
+	depreport.BadTable:   "its commit-graph or multi-pack-index doesn't fit its objects",
 	depreport.BadIndex:   "its index doesn't pass the check",
 	depreport.Elsewhere:  "its objects are in another place",
 	depreport.BadFormat:  "its ids are SHA-256 ones, which agentbox doesn't read",

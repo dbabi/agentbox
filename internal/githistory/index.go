@@ -55,7 +55,6 @@ func (r *run) checkIndex(t *tree, p *repo) {
 }
 
 func (r *run) readIndex(t *tree, p *repo) (why string, err error) {
-	p.staged = &dir{}
 	if !p.index {
 		return "", nil
 	}

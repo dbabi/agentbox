@@ -291,7 +291,7 @@ pnd_01KD... waits for an approver's signature: on the laptop, run agentbox appro
 
 A line that starts at the left edge is the box's own. What a task wrote comes at the end of such a line, or on a line indented by four spaces. So a file can't pass for a message of the box. A row that starts with `  | ` goes on from the row above it. A hidden character, such as a terminal control, shows as its number, for example `\u{200B}`. The text `\u{` itself shows as `\u{005C}u{`. A `!` before a path means that it has one of these. In the text of a file, a tab shows as `→`.
 
-If you read a review of this workspace less than 24 hours ago and its clear didn't run, the page starts with what changed since then. The whole review follows it. The box knows you by your login on it, so people who share a login count as one. To get the whole review with nothing left out, run the command with `sudo`.
+If you read a review of this workspace less than 24 hours ago and its clear didn't run, the page starts with what changed since then. That part compares files only, so read the lists of commits again. The whole review follows it. The box knows you by your login on it, so people who share a login count as one. To get the whole review with nothing left out, run the command with `sudo`.
 
 The other parts come in this order. One with nothing in it is left out, but the list of packages is always there. First come the parts to read closely:
 
@@ -338,7 +338,7 @@ git dir, 1 commit: website/.git/
 A git dir is the folder where git keeps a repo. Mostly it is called `.git`. The repo of a submodule and a bare repo have one too.
 
 - **Commits that no branch reaches.** No branch, tag or `HEAD` leads to them. An amended commit, a reset and a dropped stash leave such commits on a normal day too. So one is no bad sign by itself. Read its patch.
-- **`staged`.** What the next `git commit` would take, if neither the last commit nor the file in the workspace has it.
+- **`staged`.** What the next `git commit` would take, if neither the last commit nor the file in the workspace has it. A file that a task only announced with `git add -N` shows as an empty one.
 - **`tag`.** A new tag, with its message. `ref` is a branch or tag that names no commit.
 - **Other commits.** They come after the files of the workspace, because most of what they changed is in these files too. But a text that one commit adds and a later one removes is only here. Commits of a [branch that you cleared](Clearing-Taint.md#clear-one-branch-or-one-workspace) are only counted: `git dir, 2 commits, and 12 cleared with a branch`.
 
@@ -350,7 +350,8 @@ What a commit names and doesn't show, such as an image, is a high-risk item. It 
 |---|---|
 | `its index doesn't pass the check` | The index is git's list of staged files. Have a task of the agent run `git read-tree HEAD` in that repo. That makes a new index from the last commit, and changes no file. |
 | `its objects don't pass the check` | The line below names the file. Have a task clone the project again and copy the changed files over. The commits in the old repo can't be trusted. |
-| `its objects are in another place` | The repo borrows from another one, as after `git clone --shared`. Have a task clone it again without that. |
+| `its commit-graph or multi-pack-index doesn't fit its objects` | git makes these files to read faster, and works without them. Have a task delete what the line below names. |
+| `its objects are in another place` | The repo borrows from another one, as after `git clone --shared`, or one of its folders of objects is a link. Have a task clone it again without that. |
 | `its ids are SHA-256 ones, which agentbox doesn't read` | Have a task make a repo with git's usual ids. |
 | `git failed or took too long`, `the check failed` | Run the review again. If it says the same, `sudo journalctl -g depcheck` on the box says why. |
 
@@ -406,7 +407,8 @@ The box looks for packages in three kinds of folder: `node_modules`, `vendor`, a
 - The files of packages get what the other files leave of these limits. One that doesn't show adds a high-risk item only if no package on the list has it. A control path in a package is different: it comes first, and it always adds one.
 - If the packages have too many files to list, the line of a package stands for all of its files. It gives their number, their bytes and one SHA-256. `2 files not read` means that the 8 GiB had no room for two of them, so the SHA-256 has only their size. What comes last on the page loses its lines first.
 - A review refuses more than 2 million files, links and folders, more than 1 MiB of extended attributes on one that is new, changed or a control path, more than 64 MiB of paths to list, and more than 10 minutes of reading. It names where the most is, and prints a command that deletes what is there. Look at it before you run that command.
-- The parts with commits have at most 1,000 commits and 16 MiB of text. The commits that no branch reaches go first. The top of the page names each commit that is left out, and each of them is a high-risk item. Past 10,000 it gives only their number.
+- The parts with commits have at most 1,000 commits and 16 MiB of text. The commits that no branch reaches go first. Of these the longest are left out, and of the others the oldest. The top of the page names each commit that is left out, and each of them is a high-risk item. Past 10,000 it gives only their number.
+- The check of the git dirs starts with the smallest one. One that it hasn't reached after 3 minutes is unread. A commit that it hasn't reached after 4 is left out.
 - New objects that no commit, tag or staged file uses are only counted. A task can still read one if it knows its id.
 - One review reads at a time. Another one waits for it. The check of the packages and the one of the git dirs have 5 more minutes each. Each has 2 GiB of memory.
 

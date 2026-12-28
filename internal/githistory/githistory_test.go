@@ -137,7 +137,7 @@ func (b *box) run() (*run, *tree) {
 	r, end, err := newRun(io.Discard)
 	b.no(err)
 	b.t.Cleanup(end)
-	now, err := repos(b.ws)
+	now, err := repos(b.ws, r.end)
 	b.no(err)
 	for _, s := range now.stores {
 		r.check(s)
@@ -379,6 +379,69 @@ func TestListed(t *testing.T) {
 		{"in a partial clone after git gc", func(b *box, w string) { partial(b, w, true) }},
 		{"in a repo with a reftable", func(b *box, w string) { reftable(b, w, false) }},
 		{"in a repo with a reftable after git gc", func(b *box, w string) { reftable(b, w, true) }},
+		{"on a branch in the second of two repos, which nobody can read", func(b *box, w string) {
+			b.repo("a")
+			b.git("", "clone", "-q", "a", "b")
+			b.reviewed()
+			id := b.commit("b", "b", w)
+			b.git("b", "push", "-q", "../a", "main:side")
+			b.git("a", "update-ref", "-d", "refs/heads/side")
+			b.no(os.Remove(b.at("b/b")))
+			b.write("b/.git/refs/heads/main", id+"\n\n")
+			h, _ := b.report()
+			const head = "HEAD can't be read, so all that is staged counts as new\n"
+			shows(b.t, h, 1, lists("a/.git", 1, lostRefs+b.says("a", id, added("b", w)), 0, "", 0), lists("b/.git", 0, head+"staged, "+added("b", w), 0, "", 0))
+		}},
+		{"in a repo beside one with refs that nobody can read", func(b *box, w string) {
+			b.repo("a")
+			b.repo("b")
+			b.reviewed()
+			id := b.commit("a", "b", w)
+			b.git("a", "reset", "-q", "--hard", "HEAD~1")
+			b.write("b/.git/refs/tags/x", "junk\n")
+			h, _ := b.report()
+			shows(b.t, h, 0, lists("a/.git", 1, b.says("a", id, added("b", w)), 0, "", 0), lists("b/.git", 0, "", 0, "", 0))
+		}},
+		{"in two repos with refs that nobody can read", func(b *box, w string) {
+			b.repo("a")
+			b.repo("b")
+			b.reviewed()
+			var want []string
+			for _, dir := range []string{"a", "b"} {
+				id := b.commit(dir, "b", w)
+				b.git(dir, "reset", "-q", "--hard", "HEAD~1")
+				want = append(want, lists(dir+"/.git", 1, lostRefs+b.says(dir, id, added("b", w)), 0, "", 0))
+				b.write(dir+"/.git/refs/tags/x", "junk\n")
+			}
+			h, _ := b.report()
+			shows(b.t, h, 0, want...)
+		}},
+		{"in a linked worktree with a HEAD that nobody can read", func(b *box, w string) {
+			b.repo("main")
+			b.git("main", "worktree", "add", "-q", "--detach", "../tree")
+			b.reviewed()
+			id := b.commit("tree", "b", w)
+			first := lostRefs + b.says("tree", id, added("b", w))
+			b.no(os.Remove(b.at("tree/b")))
+			b.write("tree/.git", "gitdir: /workspace/main/.git/worktrees/tree\n") // as a task's git writes it
+			b.write("main/.git/worktrees/tree/HEAD", "junk\n")
+			h, _ := b.report()
+			const head = "HEAD can't be read, so all that is staged counts as new\n"
+			shows(b.t, h, 1, lists("main/.git", 1, first, 0, "", 0), lists("main/.git/worktrees/tree", 0, head+"staged, "+added("b", w), 0, "", 0))
+		}},
+		{"in a linked worktree of a repo that nobody can read", func(b *box, w string) {
+			b.repo("main")
+			b.git("main", "worktree", "add", "-q", "--detach", "../tree")
+			b.reviewed()
+			id := b.commit("tree", "b", w)
+			b.git("tree", "reset", "-q", "--hard", "HEAD~1")
+			first := lostRefs + b.says("tree", id, added("b", w))
+			b.write("main/.git/refs/tags/x", "junk\n")
+			b.write("main/.git/commondir", "nowhere\n")
+			h, _ := b.report()
+			shows(b.t, h, 0, "== main/.git unread: elsewhere commondir\n", lists("main/.git/worktrees/tree", 1, first, 0, "", 0))
+			b.no(os.Remove(b.at("main/.git/commondir"))) // because each row is compared with itself
+		}},
 		{"above a commit that the base has without it", func(b *box, w string) {
 			b.repo("src")
 			hidden := b.commit("src", "b", w)
@@ -464,9 +527,9 @@ func reftable(b *box, w string, gc bool) {
 	}
 	const head = "HEAD can't be read, so all that is staged counts as new\n"
 	h, _ := b.report()
-	shows(b.t, h, 1, lists(".git", 2, b.says("", hidden, added("b", w))+b.says("", id, added("c", "seen\n"))+head, 0, "", 0))
+	shows(b.t, h, 1, lists(".git", 2, lostRefs+b.says("", hidden, added("b", w))+b.says("", id, added("c", "seen\n"))+head, 0, "", 0))
 	h, _ = b.compare(b.t.TempDir(), b.ws)
-	if h.Dirs[0].Alone.Commits != 3 || !strings.HasPrefix(h.Dirs[0].Alone.Text, "commit "+first+"\n") {
+	if h.Dirs[0].Alone.Commits != 3 || !strings.HasPrefix(h.Dirs[0].Alone.Text, lostRefs+"commit "+first+"\n") {
 		b.t.Errorf("against nothing: %+v", h.Dirs[0].Alone)
 	}
 }

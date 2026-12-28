@@ -191,6 +191,8 @@ func TestReviewHistoryLines(t *testing.T) {
 		{"a file that a commit names", depreport.GitDir{Alone: list(1, "commit 1\n"), Other: list(0, "")}, 1,
 			fmt.Sprintf(top, "1 high-risk item") + "in the lists of commits: 1 item\n" + fmt.Sprintf(first, 1) + note + "git dir, 1 commit" + at + "    commit 1\n", 1},
 		{"objects that lie", unread("objects", `!objects/12/\u{202E}`), 0, refused("objects", "its objects don't pass the check") + `    !objects/12/\u{202E}` + "\n", 1},
+		{"a table that lies", unread("table", "objects/info/commit-graph"), 0,
+			refused("table", "its commit-graph or multi-pack-index doesn't fit its objects") + "    objects/info/commit-graph\n", 1},
 		{"an index that lies", unread("index", "index"), 0, refused("index", "its index doesn't pass the check") + "    index\n", 1},
 		{"objects elsewhere", unread("elsewhere", ""), 0, refused("elsewhere", "its objects are in another place"), 1},
 		{"SHA-256", unread("format", ""), 0, refused("format", "its ids are SHA-256 ones, which agentbox doesn't read"), 1},
@@ -208,6 +210,40 @@ func TestReviewHistoryLines(t *testing.T) {
 		if page != c.page || p.highRisk != c.items || p.notShown != c.items {
 			t.Errorf("%s: %d high-risk items and %d not shown, want %d, and the page is\n%s\nwant\n%s", c.name, p.highRisk, p.notShown, c.items, page, c.page)
 		}
+	}
+}
+
+// #964, #910: what changed since a review that a person read has files only. With a list of commits on the page it says that it doesn't
+// compare those: a commit comes with no more than git's own files, and a staged file gets into the list once its work file is gone.
+func TestReviewHistorySince(t *testing.T) {
+	for name, then := range map[string]func(t *testing.T, r *clearRig){
+		"a commit that no branch reaches": func(t *testing.T, r *clearRig) {
+			r.put(t, "a/hidden.txt", "hidden\n")
+			r.commits(t, "a", "hide it")
+			gitIn(t, r.ws+"/a", "reset", "-q", "--hard", "HEAD~1")
+		},
+		"a staged file whose work file is gone": func(t *testing.T, r *clearRig) { must(t, os.Remove(r.ws+"/a/staged.txt")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newClearRig(t)
+			clock := r.clocked()
+			r.inRepo(t, "a")
+			r.put(t, "a/staged.txt", "staged\n")
+			gitIn(t, r.ws+"/a", "add", "staged.txt")
+			first := r.review(t)
+			id := pendingID(t, first.pend(first.head.ControlDigest))
+			at := clock.at()
+			moveTo(t, r.s.db, id, "denied")
+			then(t, r)
+			clock.set(at + 1000)
+			v := r.review(t)
+			v.hangUp()
+			since, rest, _ := strings.Cut(v.page, "\n== changed control paths: ")
+			if !strings.HasPrefix(since, "== changed since the review that you read at ") || !strings.HasSuffix(since, "\ncommits and staged files: not compared with that review, so read the lists of commits below again") ||
+				!strings.Contains(rest, "\n== commits that no branch reaches: ") {
+				t.Errorf("the page:\n%s", v.page)
+			}
+		})
 	}
 }
 

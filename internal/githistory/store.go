@@ -18,13 +18,14 @@ import (
 	"agentbox/internal/depreport"
 	"agentbox/internal/gitdir"
 	"agentbox/internal/shown"
+	"agentbox/internal/treediff"
+	"agentbox/internal/wsfs"
 )
 
 // check finds out whether each file of s that git goes by says the truth, and what is in s. The objects with a file of their own have been
 // checked by the walk.
 func (r *run) check(s *store) {
-	ok := func(bad, at, objects string, read func(io.Reader) error, args ...string) bool {
-		why, err := r.git(bad, objects, nil, read, args...)
+	ok := func(at, why string, err error) bool {
 		if err == nil {
 			return true
 		}
@@ -35,9 +36,9 @@ func (r *run) check(s *store) {
 		r.tell("%q: %v", s.path, err)
 		return false
 	}
-	silent := func(out io.Reader) error {
-		_, err := io.Copy(io.Discard, out)
-		return err
+	git := func(bad, at string, read func(io.Reader) error, args ...string) bool {
+		why, err := r.git(bad, s.path, nil, read, args...)
+		return ok(at, why, err)
 	}
 	switch {
 	case s.unread != "":
@@ -47,17 +48,61 @@ func (r *run) check(s *store) {
 		return
 	}
 	for _, name := range slices.Sorted(maps.Keys(s.packs)) {
-		if s.packs[name] == 3 && !ok(depreport.BadObjects, "objects/pack/"+name+".idx", r.ours(), silent, "index-pack", "--verify", filepath.Join(s.path, "pack", name+".pack")) {
-			return
+		if s.packs[name] == 3 {
+			if why, err := r.pack(s, name); !ok("objects/pack/"+name+".idx", why, err) {
+				return
+			}
 		}
 	}
-	if s.midx && !ok(depreport.BadObjects, "objects/pack/multi-pack-index", s.path, silent, "multi-pack-index", "verify") ||
-		s.graph != "" && !ok(depreport.BadObjects, s.graph, s.path, silent, "commit-graph", "verify") {
+	if s.midx && !git(depreport.BadTable, "objects/pack/multi-pack-index", silent, "multi-pack-index", "verify") ||
+		s.graph != "" && !git(depreport.BadTable, s.graph, silent, "commit-graph", "verify") {
 		return
 	}
-	if !ok(depreport.GitFailed, "", s.path, s.list, "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)") {
+	if !git(depreport.GitFailed, "", s.list, "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)") {
 		s.commits, s.tags, s.trees = nil, nil, nil
 	}
+}
+
+func silent(out io.Reader) error {
+	_, err := io.Copy(io.Discard, out)
+	return err
+}
+
+// checked is a pack that git checked for the store s, and what is wrong with it as run.git has it.
+type checked struct {
+	s   *store
+	why string
+	err error
+}
+
+// pack checks the pack name of s, with its index. git needs minutes for a large one, and the snapshot mostly has the packs of the base. So one with
+// the same bytes as a pack that passed isn't checked again. Neither is one by the name of a pack that git needed too long for.
+func (r *run) pack(s *store, name string) (why string, err error) {
+	was, ok := r.packs[name]
+	if at := "objects/pack/" + name; ok && (was.why == depreport.GitFailed || was.err == nil && r.same(was.s, s, at+".idx") && r.same(was.s, s, at+".pack")) {
+		return was.why, was.err
+	}
+	why, err = r.git(depreport.BadObjects, r.ours(), nil, silent, "index-pack", "--verify", filepath.Join(s.path, "pack", name+".pack"))
+	r.packs[name] = checked{s, why, err}
+	return why, err
+}
+
+// same reports whether the git dirs of a and b have the same bytes in the file rel.
+func (r *run) same(a, b *store, rel string) bool {
+	x, err := wsfs.Open(a.in.root, filepath.Join(a.name, rel))
+	if err != nil {
+		return false
+	}
+	defer x.Close()
+	y, err := wsfs.Open(b.in.root, filepath.Join(b.name, rel))
+	if err != nil {
+		return false
+	}
+	defer y.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), r.left())
+	defer cancel()
+	same, err := treediff.Equal(&wsfs.Limit{Ctx: ctx}, b.in.root, filepath.Join(b.name, rel), x, y)
+	return err == nil && same
 }
 
 // list reads what each object is.
@@ -98,19 +143,16 @@ type reader struct {
 	end   func()
 }
 
-const maxReaders = 8
-
-// reader is the one of s. The gits may take gitTime until somebody asks for it again.
+// reader is the one of s. The gits may take gitTime until somebody asks for it again. Only one is open, so whoever goes from repo to repo and
+// back starts two gits each time.
 func (r *run) reader(s *store) *reader {
-	if x := r.open[s]; x != nil {
-		x.timer.Reset(gitTime)
+	if x := r.open; x != nil && x.s == s && x.timer.Stop() { // else nobody asked for too long, and its gits are gone
+		x.timer.Reset(r.left())
 		return x
 	}
-	if len(r.open) == maxReaders {
-		r.close()
-	}
+	r.close()
 	ctx, cancel := context.WithCancel(context.Background())
-	x := &reader{s: s, sums: &r.sums, timer: time.AfterFunc(gitTime, cancel)}
+	x := &reader{s: s, sums: &r.sums, timer: time.AfterFunc(r.left(), cancel)}
 	var gits []*exec.Cmd
 	start := func(how string) (io.Writer, io.Reader) {
 		c := r.command(ctx, r.objects(s), "cat-file", how)
@@ -135,15 +177,15 @@ func (r *run) reader(s *store) *reader {
 			c.Wait()
 		}
 	}
-	r.open[s] = x
+	r.open = x
 	return x
 }
 
 func (r *run) close() {
-	for _, x := range r.open {
-		x.end()
+	if r.open != nil {
+		r.open.end()
+		r.open = nil
 	}
-	clear(r.open)
 }
 
 // lost is a *failure once x can read nothing any more.

@@ -92,9 +92,10 @@ func TestStaged(t *testing.T) {
 			b.write("sub/.git", "gitdir: ../.git/modules/sub\n")
 			b.git("", "add", "sub")
 		}, "", 0},
-		{"a file that only another directory with this git dir has", func(b *box) {
+		{"files that only one of two directories with this git dir has", func(b *box) {
 			b.write("b", "seen\n")
-			b.git("", "add", "b")
+			b.write("c", "seen\n")
+			b.git("", "add", "b", "c")
 			b.no(os.Mkdir(b.at("other"), 0o755), os.Rename(b.at("b"), b.at("other/b")))
 			b.write("other/.git", "gitdir: ../.git\n")
 		}, "", 0},
@@ -104,6 +105,10 @@ func TestStaged(t *testing.T) {
 		}, "directory that isn't here, content not shown: docs/\n", 1},
 		{"no index at all", func(b *box) {
 			b.no(os.Remove(b.at(".git/index")), os.RemoveAll(b.at("ci")))
+		}, "", 0}, // nothing is staged there, as in a bare repo that has work trees beside it
+		{"an empty index", func(b *box) {
+			b.git("", "read-tree", "--empty")
+			b.no(os.RemoveAll(b.at("ci")))
 		}, none + "delete: docs/samples/x\n" + none + "delete: docs/y\n" + none + "delete: vendor/x\n" + none + "delete: z\n", 0},
 		{"a large file", func(b *box) {
 			b.write("large", strings.Repeat("0123456789abcde\n", 70_000))

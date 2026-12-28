@@ -150,6 +150,8 @@ func TestDepcheckUnit(t *testing.T) {
 		{"a byte more", "head -c 16777217 /dev/zero", time.Hour, time.Hour, 0, "size", "", nil},
 		{"an error", `printf 'no \033[2J\n' >&2; exit 1`, time.Hour, time.Hour, 0, "exit", `depcheck of snap_2 said "no \x1b[2J\n"` + "\ndepcheck of snap_2: exit status 1\n", nil},
 		{"one with a credential", `printf 'ghp_0123456789abcdefghijABCDEFGHIJ012345' >&2; exit 1`, time.Hour, time.Hour, 0, "exit", `depcheck of snap_2 said "(a name holding a github-pat)"` + "\ndepcheck of snap_2: exit status 1\n", nil},
+		{"a report of a unit that says more than the journal takes", `head -c 20000 /dev/zero | tr '\0' x >&2; printf '{}'`, time.Hour, time.Hour, 2, "", // #964: a line for each git dir
+			`depcheck of snap_2 said "` + strings.Repeat("x", 4096) + "\"\n", nil},
 		{"a report, and then an error", `printf '{}'; exit 1`, time.Hour, time.Hour, 0, "exit", "depcheck of snap_2: exit status 1\n", nil},
 		{"a unit that its limit ended", "exit 1", 0, time.Hour, 0, "timeout", "", nil},
 		{"one that nothing ends", "exec sleep 1000", 0, time.Millisecond, 0, "timeout", "", []string{stop, stop}},

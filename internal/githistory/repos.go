@@ -7,6 +7,7 @@ import (
 	"crypto/sha1"
 	"errors"
 	"io"
+	"io/fs"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -52,8 +53,8 @@ func (p *repo) fail(why, at string) {
 	}
 }
 
-// repos finds the git dirs of the tree at root, and checks each object that has a file of its own.
-func repos(root string) (*tree, error) {
+// repos finds the git dirs of the tree at root, and checks each object that has a file of its own. It reads none past end.
+func repos(root string, end time.Time) (*tree, error) {
 	l := &wsfs.Limit{Ctx: context.Background(), Entries: wsfs.MaxEntries}
 	roots, err := controlpaths.FindRootsIn(l, root, func(string, int) error { return nil })
 	if err != nil {
@@ -61,7 +62,7 @@ func repos(root string) (*tree, error) {
 	}
 	t := &tree{root: root, at: map[string]*repo{}, roots: roots}
 	var in []*repo // that the walk is in now
-	z := &inflater{from: bufio.NewReader(nil), buf: make([]byte, 64<<10)}
+	z := &inflater{from: bufio.NewReader(nil), buf: make([]byte, 64<<10), end: end}
 	err = l.Walk(root, func(e wsfs.Entry) error {
 		for len(in) > 0 {
 			if _, below := controlpaths.Under(e.Rel, in[len(in)-1].dir); below {
@@ -79,7 +80,7 @@ func repos(root string) (*tree, error) {
 			return nil
 		}
 		p := &repo{dir: e.Rel, number: len(t.repos)}
-		p.common, p.own = p, store{name: e.Rel, path: filepath.Join(root, e.Rel, "objects")}
+		p.common, p.own = p, store{in: t, name: e.Rel, path: filepath.Join(root, e.Rel, "objects")}
 		t.at[e.Rel], t.repos, in = p, append(t.repos, p), append(in, p)
 		return e.Keep(len(e.Rel) + controlpaths.EntryCost)
 	})
@@ -123,9 +124,11 @@ func (p *repo) take(e wsfs.Entry, rest string, z *inflater) error {
 
 // store is the objects of a git dir. commits, tags and trees are the ids of what it has, sorted.
 type store struct {
+	in         *tree
 	name, path string // of the git dir in its tree, and of the objects on the disk
 	there      bool
 	packs      map[string]int // by their names less the ending: 1 for the index of a pack, and 2 more for the pack
+	size       int64          // of all these
 	midx       bool           // there is an index of several packs, and here
 	graph      string         // a table of commits
 	spent      time.Duration  // on objects that have a file of their own
@@ -159,6 +162,8 @@ func (s *store) take(e wsfs.Entry, rest string, z *inflater) error {
 	regular := e.Mode.IsRegular()
 	switch {
 	case s.unread != "":
+	case e.Mode&fs.ModeSymlink != 0:
+		s.fail(depreport.Elsewhere, name)
 	case !e.IsDir() && !regular, rest == "" && regular:
 		s.fail(depreport.BadObjects, name)
 	case rest == "":
@@ -172,8 +177,10 @@ func (s *store) take(e wsfs.Entry, rest string, z *inflater) error {
 		default:
 			return s.object(e, dir+file, name, z)
 		}
-	case rest == "pack/multi-pack-index.d", rest == "info/alternates" && !regular:
-		s.fail(depreport.BadObjects, name) // git 2.47 and later can keep several there, which nothing here checks
+	case rest == "pack/multi-pack-index.d":
+		s.fail(depreport.BadTable, name) // git 2.47 and later can keep several there, which nothing here checks
+	case rest == "info/alternates" && !regular:
+		s.fail(depreport.BadObjects, name)
 	case rest == "info/alternates":
 		if e.Size > 0 {
 			s.fail(depreport.Elsewhere, name)
@@ -199,6 +206,7 @@ func (s *store) take(e wsfs.Entry, rest string, z *inflater) error {
 			bit = 2
 		}
 		s.packs[m[1]] |= bit
+		s.size += e.Size
 		return e.Keep(len(m[1]) + controlpaths.EntryCost)
 	}
 	return nil
@@ -213,6 +221,9 @@ func (s *store) object(e wsfs.Entry, id, name string, z *inflater) error {
 	defer f.Close()
 	begin := time.Now()
 	end := begin.Add(gitTime - s.spent)
+	if z.end.Before(end) {
+		end = z.end
+	}
 	switch got, err := z.sum(f, end); {
 	case errors.Is(err, errSlow):
 		s.fail(depreport.GitFailed, "")
@@ -228,6 +239,7 @@ type inflater struct {
 	from *bufio.Reader
 	z    io.ReadCloser
 	buf  []byte
+	end  time.Time // it reads none past that
 }
 
 var (

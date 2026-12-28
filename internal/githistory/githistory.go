@@ -24,8 +24,15 @@ import (
 	"agentbox/internal/git"
 )
 
-// gitTime is what one git may take, and what one commit may take of the git that reads it (a var: tests shorten it).
-var gitTime = 2 * time.Minute
+// gitTime is what one git may take, and what one commit may take of the git that reads it. depcheck's unit ends after 5 minutes, and then there
+// is no answer at all. So a run ends before that by itself: past checkTime it checks nothing more, past textTime it makes no more texts, and
+// past readTime no git reads. A git dir that it hasn't checked by then is unread, and a commit without a text is left out. (vars: tests shorten them)
+var (
+	gitTime   = 2 * time.Minute
+	checkTime = 3 * time.Minute
+	textTime  = 4 * time.Minute
+	readTime  = textTime + 30*time.Second
+)
 
 // ourConfig is all that git reads of settings. A pack is checked against its index alone, and with one more thread or with blobs of over 1 MiB
 // in memory that takes hundreds of MB.
@@ -41,15 +48,19 @@ const ourConfig = `[core]
 
 // run is one Report.
 type run struct {
-	own  string // our git dir
-	said io.Writer
-	open map[*store]*reader
+	own   string // our git dir
+	said  io.Writer
+	begin time.Time
+	end   time.Time // of all gits
+	packs map[string]checked
+	open  *reader // the last one
 
 	// what history starts anew
 	news     map[oid]*commit
 	notShown int64
-	sums     int64 // what is left of maxSums
-	compared int64 // and of maxCompared
+	sums     int64 // what is left of maxSums,
+	compared int64 // of maxCompared
+	looks    int   // and of maxLooks
 }
 
 // Report compares the git dirs of the tree at snapshot with those of the one at base, an empty directory if there is none. cleared are
@@ -60,26 +71,24 @@ func Report(base, snapshot string, cleared []string, said io.Writer) (*depreport
 		return nil, err
 	}
 	defer end()
-	was, err := repos(base)
+	was, err := repos(base, r.end)
 	if err != nil {
 		return nil, err
 	}
-	now, err := repos(snapshot)
+	now, err := repos(snapshot, r.end)
 	if err != nil {
 		return nil, err
 	}
 	var old known
-	for _, s := range was.stores {
-		r.check(s) // an unread one has no commits then, which can only make the lists longer
-		old.commits, old.tags = append(old.commits, s.commits...), append(old.tags, s.tags...)
-		s.commits, s.tags, s.trees = nil, nil, nil
-	}
-	for _, l := range []*[]oid{&old.commits, &old.tags} {
-		slices.SortFunc(*l, oid.compare)
-		*l = slices.Compact(*l)
-	}
-	for _, s := range now.stores {
+	all := slices.Concat(was.stores, now.stores)
+	slices.SortStableFunc(all, func(a, b *store) int { return cmp.Compare(a.size, b.size) }) // so a large one takes no time from the small ones
+	for _, s := range all {
 		r.check(s)
+		if s.in == was { // an unread one has no commits, which can only make the lists longer
+			old.commits, old.tags = append(old.commits, s.commits...), append(old.tags, s.tags...)
+			s.commits, s.tags, s.trees = nil, nil, nil
+			continue
+		}
 		for _, p := range s.users {
 			switch {
 			case s.unread == "":
@@ -90,13 +99,18 @@ func Report(base, snapshot string, cleared []string, said io.Writer) (*depreport
 				p.fail(s.unread, "")
 			}
 		}
+		s.trees, s.treeSet = nil, nil
+	}
+	for _, l := range []*[]oid{&old.commits, &old.tags} {
+		slices.SortFunc(*l, oid.compare)
+		*l = slices.Compact(*l)
 	}
 	for _, p := range now.repos {
 		if p.unread != "" {
 			r.tell("snapshot %q is unread: %s %q", p.dir, p.unread, p.at)
 		}
 	}
-	for {
+	for r.end = r.begin.Add(readTime); ; {
 		h, err := r.history(was, now, &old, cleared)
 		if err == nil {
 			return h, nil
@@ -106,8 +120,11 @@ func Report(base, snapshot string, cleared []string, said io.Writer) (*depreport
 			return nil, err
 		}
 		r.tell("snapshot %q: %v", bad.store.name, err)
-		for _, p := range bad.store.users { // git stopped in the middle, so everything is listed again, without these
-			p.fail(depreport.GitFailed, "")
+		late := r.left() <= 0
+		for _, p := range now.repos { // git stopped in the middle, so everything is listed again, without these
+			if late || p.store() == bad.store {
+				p.fail(depreport.GitFailed, "")
+			}
 		}
 	}
 }
@@ -124,7 +141,8 @@ func newRun(said io.Writer) (r *run, end func(), err error) {
 	for name, text := range map[string]string{"HEAD": "ref: refs/heads/none\n", "config": ourConfig} {
 		err = cmp.Or(err, os.WriteFile(filepath.Join(own, name), []byte(text), 0o600))
 	}
-	r = &run{own: own, said: said, open: map[*store]*reader{}}
+	r = &run{own: own, said: said, begin: time.Now(), packs: map[string]checked{}}
+	r.end = r.begin.Add(checkTime)
 	end = func() {
 		r.close()
 		os.RemoveAll(own)
@@ -142,6 +160,9 @@ type failure struct {
 }
 
 func (f *failure) Unwrap() error { return f.error }
+
+// left is what a git that starts now may take.
+func (r *run) left() time.Duration { return min(gitTime, time.Until(r.end)) }
 
 // tell writes a line for the log.
 func (r *run) tell(format string, args ...any) { fmt.Fprintf(r.said, format+"\n", args...) }
@@ -168,7 +189,7 @@ func (r *run) objects(s *store) string {
 // git runs git and gives read all that it prints. Of an error, why is what it makes of a git dir: bad if git itself or read says that
 // something is wrong, and GitFailed if git was stopped or didn't start.
 func (r *run) git(bad, objects string, env []string, read func(io.Reader) error, args ...string) (why string, err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), gitTime)
+	ctx, cancel := context.WithTimeout(context.Background(), r.left())
 	defer cancel()
 	c, said := r.command(ctx, objects, args...), &strings.Builder{}
 	c.Env, c.Stderr = append(c.Env, env...), &start{to: said, left: 1000}

@@ -99,7 +99,7 @@ func (s *server) runUnit(ctx context.Context, control, id string, argv func(root
 	defer cancel()
 	line := argv(root, exe)
 	cmd := exec.CommandContext(ctx, line[0], line[1:]...)
-	out, said := &capped{max: depreport.MaxReport}, &capped{max: 4096}
+	out, said := &capped{max: depreport.MaxReport}, &head{max: 4096}
 	cmd.Stdout, cmd.Stderr = out, said
 	cmd.Cancel = func() error { // the unit would go on without systemd-run
 		err := cmd.Process.Kill()

@@ -37,6 +37,7 @@ func TestHistory(t *testing.T) {
 		"none left out":       func(h *History) { h.Dirs[0].Left = nil },
 		"nothing at all":      func(h *History) { h.Dirs[0] = GitDir{Dir: ".git", Alone: &Commits{}, Other: &Commits{}} },
 		"unread, and no file": func(h *History) { h.Dirs[1].Unread, h.Dirs[1].At = GitFailed, "" },
+		"unread for a table":  func(h *History) { h.Dirs[1].Unread, h.Dirs[1].At = BadTable, "objects/info/commit-graph" },
 		"as many left out as may be, and more in another git dir": func(h *History) {
 			h.Dirs[0].Alone.Commits, h.Dirs[0].Left = MaxLeft, slices.Repeat([]LeftOut{{one, 1}}, MaxLeft)
 			h.Dirs[1] = GitDir{Dir: "site/.git", Alone: &Commits{Commits: 7}, Other: &Commits{}, More: 7}

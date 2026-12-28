@@ -67,6 +67,20 @@ func TestInFiles(t *testing.T) {
 			put(b, "tree", "b", bin)
 			b.write("tree/.git", "gitdir: /workspace/.git/worktrees/tree\n") // as a task's git writes it
 		}, 0},
+		{"in the work trees of nine branches", func(b *box) {
+			for i := range 9 {
+				tree := fmt.Sprint("tree", i)
+				b.git("", "worktree", "add", "-q", "-b", "side"+tree, tree)
+				put(b, tree, tree, bin+tree)
+				b.write(tree+"/.git", "gitdir: /workspace/.git/worktrees/"+tree+"\n")
+			}
+		}, 0},
+		{"in a clone of the bare repo that has it first", func(b *box) {
+			b.git("", "clone", "-q", "--bare", ".", "bare")
+			b.git("", "clone", "-q", "bare", "clone")
+			put(b, "clone", "b", bin)
+			b.git("clone", "push", "-q", "origin", "main")
+		}, 0},
 		{"in another repo", func(b *box) {
 			b.repo("else")
 			put(b, "else", "b", bin)
@@ -209,6 +223,29 @@ func TestLongestGoes(t *testing.T) {
 	}
 }
 
+// #964: whatever their order, those hidden commits stay that take the least room in the answer, where a quote takes two bytes.
+func TestLeastRoomStays(t *testing.T) {
+	quotes, plain := strings.Repeat(`"`, 63)+"\n", strings.Repeat("a", 63)+"\n"
+	texts := []string{strings.Repeat(quotes, 100), strings.Repeat(quotes, 110), strings.Repeat(plain, 120)}
+	for _, order := range [][]int{{0, 1, 2}, {2, 1, 0}, {1, 2, 0}} {
+		b := newBox(t)
+		b.repo("")
+		b.reviewed()
+		var ids [3]string
+		for _, i := range order {
+			tree := b.feed("", "100644 blob "+b.feed("", texts[i], "hash-object", "-w", "--stdin")+"\tf\n", "mktree")
+			ids[i] = b.git("", "commit-tree", "-m", "hidden", tree)
+		}
+		lower(t, &maxText, 1<<20+23_000) // for the first and the third
+		h, _ := b.report()
+		for i, id := range ids {
+			if strings.Contains(h.Dirs[0].Alone.Text, "commit "+id+"\n") == (i == 1) {
+				t.Errorf("made as %v, and number %d is wrong:\n%+v", order, i, h.Dirs[0].Left)
+			}
+		}
+	}
+}
+
 // #964: of the commits that a branch reaches the page has none that is older than one without room, but for those that no page has room for.
 func TestOldestGo(t *testing.T) {
 	b := newBox(t)
@@ -269,6 +306,51 @@ func TestLargeFiles(t *testing.T) {
 	want(2, says("x", 1120000, sha(large))+says("y", 1120002, sha(large+"y\n")))
 	lower(t, &maxSums, 2_000_000)
 	want(2, says("x", 1120000, sha(large))+says("y", 1120002, ""))
+	maxCompared, maxSums = 8<<30, 2<<30
+	b.tried()
+	b.write("x", large)
+	b.tried()
+}
+
+// tried compares the answer of a try after one that used up every limit, before something stopped it, with that of a new run.
+func (b *box) tried() {
+	b.t.Helper()
+	r, now := b.run()
+	for _, p := range now.repos {
+		r.checkIndex(now, p)
+	}
+	r.notShown, r.sums, r.compared, r.looks = 5, 0, 0, -1
+	h, err := r.history(&tree{}, now, &known{}, nil)
+	b.no(err)
+	if want, _ := b.compare(b.t.TempDir(), b.ws); page(h) != page(want) {
+		b.t.Errorf("a second try says\n%s\nand a new run\n%s", page(h), page(want))
+	}
+}
+
+// #964: a task can make any number of work trees. After so many looks at them all that is staged shows, and each file of a commit without its
+// content counts.
+func TestManyLooks(t *testing.T) {
+	b := newBox(t)
+	b.repo("")
+	b.commit("", "z", "z\n")
+	b.reviewed()
+	b.write("b", "\x00\xff\n")
+	b.git("", "add", "b")
+	b.git("", "commit", "-qm", "an image")
+	id := b.git("", "rev-parse", "HEAD")
+	b.git("", "rm", "-q", "z") // the work tree lacks it too
+	b.write("new", "new\n")
+	b.git("", "add", "new")
+	sum := fmt.Sprintf("add mode 0644, 3 bytes, sha256 %x, content not shown: b\n", sha256.Sum256([]byte("\x00\xff\n")))
+	h, _ := b.report()
+	shows(t, h, 0, lists(".git", 0, "", 1, b.says("", id, sum), 0))
+	b.tried()
+	lower(t, &maxLooks, 2)
+	h, _ = b.report() // new and z: none is left for b
+	shows(t, h, 1, lists(".git", 0, "", 1, b.says("", id, sum), 0))
+	lower(t, &maxLooks, 0)
+	h, _ = b.report()
+	shows(t, h, 1, lists(".git", 0, "staged, "+added("new", "new\n")+"staged, delete: z\n", 1, b.says("", id, sum), 0))
 }
 
 // #964: a text takes in the answer what cost says, so the answer has room for all that was taken.
