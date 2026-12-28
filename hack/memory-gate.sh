@@ -561,11 +561,11 @@ postinstall)
   policy ia
   box "keep P '$P'" || :
   vcheck "postinstall: ia has the app shop, a commit, and the registry's CA in its workspace. rootd launches its tasks in containers" <<'EOF'
-printf '[Service]\nEnvironment=AGENTBOX_TEST_APPS=ia/shop\n' > $RS/agentbox-rootd.service.d/60-apps.conf && loads ia && launches && keep O "$(gcommit ia first)" && runuser -u ag-ia -- sh -c 'mkdir "$1/app" && cat > "$1/ca.pem"' sh $WS/ia < /run/cg/reg-ca.pem &&
+printf '[Service]\nEnvironment=AGENTBOX_TEST_APPS=ia/shop\n' > $RS/agentbox-rootd.service.d/60-apps.conf && loads ia && launches && keep R "first-$(date +%s)" && keep O "$(gcommit ia "$R")" && runuser -u ag-ia -- sh -c 'mkdir "$1/app" && cat > "$1/ca.pem"' sh $WS/ia < /run/cg/reg-ca.pem &&
   keep N "$(sq "select m from apps where owner = 'ia' and name = 'shop' and state != 'retired'")" && ls -ld "/srv/app-$N"
 EOF
   vcheck "postinstall: a clean task pushes that commit to GitHub as a new branch, with no signature, by the push policy" <<'EOF'
-keep R "first-$(date +%s)" && run ia first <<S && unasked ia first 1 $R $O $P
+run ia first <<S && unasked ia first 1 $R $O $P
 theirs $R $O
 S
 EOF
