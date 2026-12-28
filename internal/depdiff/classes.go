@@ -173,7 +173,7 @@ func (d *diff) versions(dir string) (some bool, err error) {
 		if len(now) == 0 || now[0].at != "" || !d.goCode[1][i] || d.goCode[0][i] && kept(base, now) {
 			continue
 		}
-		if _, known := d.goes[[2]string{dir, module(now[0])}]; !known { // the Go version of its zip
+		if _, known := d.goes[[3]string{dir, module(now[0]), now[0].hash}]; !known { // the Go version of its zip
 			if _, err := d.compare(&pkg{id: i}, "", now[0]); err != nil {
 				return some, err
 			}
@@ -273,7 +273,8 @@ func (d *diff) goVersions(p string) (odd bool, err error) {
 		if had && (y.Go != before || x != nil && x.Go != y.Go) {
 			return true, nil
 		}
-		inZip, known := d.goes[[2]string{dir, module(pin{name: y.Name, version: y.Version})}]
+		pinned := d.pins[1][i][0] // the only one, as sole says
+		inZip, known := d.goes[[3]string{dir, module(pinned), pinned.hash}]
 		if known && !(had && kept(d.pins[0][i], d.pins[1][i])) && y.Go != inZip && (y.Go != depcheck.DefaultGo || noted) {
 			return true, nil
 		}
@@ -588,9 +589,9 @@ func (d *diff) answer(a ask) *pin {
 	}
 }
 
-// replaces adds an entry for each replace of go's that is new or gone and that no require of its file has in its version. The module can
-// be one that another one requires, so its code comes from elsewhere now. If the line is as it was, only another hash of what it leads to
-// is odd, unless the item of its code says it: once nothing needs the module, "go mod tidy" takes the hash away and leaves the line.
+// replaces adds an entry for each replace of go's that is new or gone, unless the entry of a pin beside it says so. The module can be one
+// that another one requires, so its code comes from elsewhere now. If the line is as it was, only another hash of what it leads to is odd,
+// unless the item of its code says it: once nothing needs the module, "go mod tidy" takes the hash away and leaves the line.
 func (d *diff) replaces() {
 	line := func(t int, a ask, like pin) *pin {
 		for i, p := range d.swaps[t][a] {
