@@ -742,6 +742,7 @@ func TestOwners(t *testing.T) {
 		}},
 		{"no pins", nil, map[string]string{"a": "", "": ""}},
 	} {
+		two := map[string]string{"vendor/a.b/c/d/x.go": "vendor/a.b/c/d/", "vendor/a.b/c/d": "vendor/a.b/c/d/", "lib/python3.14/site-packages/both.py": "lib/python3.14/site-packages/both.py"}
 		for _, order := range []string{"as read", "reversed"} {
 			owner := Owners(c.pins)
 			slices.Reverse(c.pins) // which changes nothing for this owner
@@ -749,6 +750,9 @@ func TestOwners(t *testing.T) {
 				p, ok := owner(path)
 				if got := strings.TrimSpace(p.Name + " " + p.Version); got != want || ok != (want != "") {
 					t.Errorf("%s, %s: %q belongs to %q, %v, want %q", c.name, order, path, got, ok, want)
+				}
+				if !ok && p.File != two[path] {
+					t.Errorf("%s, %s: two pins have %q as %q, want %q", c.name, order, path, p.File, two[path])
 				}
 			}
 		}
