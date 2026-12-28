@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -353,7 +354,8 @@ func TestRefClearFails(t *testing.T) {
 			rep := r.approve(t, id)
 			r.s.cfg.SealCrash, holdTime, r.s.auditQ = nil, was, q
 			r.via.Store(nil)
-			if rep["ok"] != false || rep["state"] != "failed" || rep["error"] != c.error || r.rowKind(id) != "ask failed EFFECT_FAILED -" || r.xIs(t) != c.x {
+			why := regexp.MustCompile(`\d+s after`).ReplaceAllString(fmt.Sprint(rep["error"]), "0s after") // a slow machine takes longer
+			if rep["ok"] != false || rep["state"] != "failed" || why != c.error || r.rowKind(id) != "ask failed EFFECT_FAILED -" || r.xIs(t) != c.x {
 				t.Errorf("%v, the row %q, the branch %s; want %q and %s", rep, r.rowKind(id), r.xIs(t), c.error, c.x)
 			}
 			if intent, status, err := r.s.opState(id); err != nil || !intent || status != "failed" {

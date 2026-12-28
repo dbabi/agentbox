@@ -311,8 +311,7 @@ func TestRefReviewEndsEarly(t *testing.T) {
 		made{name: "big", parents: []string{"main"}, files: map[string]string{"100644 a.txt": strings.Repeat("0123456789abcdef\n", 60000)}})
 	sub, big := r.push(t, "app", claudeRef+"x", ids["bad"], ids["bad"]), r.push(t, "app", claudeRef+"big", ids["big"], ids["big"])
 	t.Run("the client takes nothing", func(t *testing.T) {
-		for head, send := "", 50*time.Millisecond; head == ""; send *= 2 { // on a busy machine that can be over before the head is out
-			short(t, &reviewSend, send)
+		runsOut(t, &reviewSend, 50*time.Millisecond, func() bool {
 			v := keepsConn(t, peer{uid: r.reader, pid: r.pid}, func(c net.Conn, p peer) {
 				r.s.review(c, p, request{Op: "taint.review", Subject: big}, encode(reply{"pend": true}))
 			})
@@ -320,11 +319,11 @@ func TestRefReviewEndsEarly(t *testing.T) {
 			if r.clears(t) != nil || r.left(t) != nothingLeft {
 				t.Errorf("clears %q, left %s", r.clears(t), r.left(t))
 			}
-			cut := v.read()
-			if head = v.head.Subject; cut != "closed" {
-				t.Fatalf("the page has to be cut off: a head of %q, and at its end %q", head, cut)
+			if cut := v.read(); cut != "closed" {
+				t.Fatalf("the page has to be cut off: a head of %q, and at its end %q", v.head.Subject, cut)
 			}
-		}
+			return v.head.Subject != ""
+		})
 	})
 	t.Run("the timer is late", func(t *testing.T) {
 		b, _ := branchOf(sub)
@@ -353,12 +352,12 @@ func TestRefReviewEndsEarly(t *testing.T) {
 			if got := v.last(); got != refusal("review_ended", "") {
 				t.Errorf("a newer review: %s", got)
 			}
-			for limit := 20 * time.Millisecond; len(waits) == 0; limit *= 2 { // on a busy machine that can be over before this call comes
-				short(t, &reviewTime, limit)
+			runsOut(t, &reviewTime, 20*time.Millisecond, func() bool {
 				if got, want := r.refused(t, sub), refusal("too_many_paths", "the branch "+wsfs.TooSlow+smaller); got != want || r.clears(t) != nil || r.left(t) != nothingLeft {
 					t.Fatalf("%s\nwant %s; clears %q, left %s", got, want, r.clears(t), r.left(t))
 				}
-			}
+				return len(waits) > 0
+			})
 		})
 	}
 }
