@@ -83,7 +83,8 @@ func main() {
 }
 
 // modules: the warm-start set, example.com/w/m01..m64 at v1.0.0, each with incompressible data so a fill takes real
-// bytes; example.com/m at three versions for go get and the takedown; a +incompatible and a pseudo-version.
+// bytes; example.com/m at three versions for go get and the takedown; a +incompatible and a pseudo-version; example.com/two,
+// whose second package go mod vendor brings later than its first (hack/clear-gate.sh deps, #35).
 func modules(data int) []goproxytest.Module {
 	r := mrand.New(mrand.NewPCG(1, 2)) // the same bytes, so the same hashes, every run
 	var mods []goproxytest.Module
@@ -106,6 +107,9 @@ func modules(data int) []goproxytest.Module {
 		"inc.go": "package inc\n\n// V is the version.\nconst V = 2\n"}})
 	mods = append(mods, goproxytest.Module{Path: "example.com/pseudo", Version: "v0.0.0-20260101000000-abcdefabcdef", Files: map[string]string{
 		"go.mod": "module example.com/pseudo\n\ngo 1.21\n", "p.go": "package pseudo\n"}})
+	mods = append(mods, goproxytest.Module{Path: "example.com/two", Version: "v1.0.0", Files: map[string]string{
+		"go.mod": "module example.com/two\n\ngo 1.21\n", "one/one.go": "package one\n\n// N is this package's number.\nconst N = 1\n",
+		"two/two.go": "package two\n\n// N is this package's number.\nconst N = 2\n", "two/more.go": "package two\n\n// More is in a second file.\nconst More = 3\n"}})
 	return mods
 }
 

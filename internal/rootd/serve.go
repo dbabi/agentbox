@@ -106,7 +106,7 @@ func tailscale(path string, d time.Duration, args ...string) ([]byte, error) {
 	return out.b, err
 }
 
-// head keeps the first max bytes written to it and takes the rest: a reader of stderr that stopped early would end the CLI
+// head keeps the first max bytes written to it and takes the rest: a reader of stderr that stopped early would end the program
 // by SIGPIPE.
 type head struct {
 	b   []byte

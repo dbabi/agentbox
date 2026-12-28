@@ -56,7 +56,7 @@ const (
 )
 
 // ReviewHead is the first message of a review: what it is about, and its numbers. The times are Unix ms. Snapshot, GitMoves and
-// NewObjects are a workspace's, OID and Commits a branch's.
+// NewObjects are a workspace's, OID a branch's.
 type ReviewHead struct {
 	Subject       string          `json:"subject"`
 	Snapshot      string          `json:"snapshot,omitempty"`
@@ -76,7 +76,7 @@ type ReviewHead struct {
 	NewObjects    *int64          `json:"newObjects,omitempty"`
 	Commits       *int64          `json:"commits,omitempty"`
 	HighRisk      int64           `json:"highRisk"` // the number that the approver types
-	Mismatch      int64           `json:"mismatch"` // 0 until #35
+	Mismatch      int64           `json:"mismatch"` // and the second one: of these, the signs of an attack in the packages
 	Branches      []TaintedBranch `json:"branches"` // the agent's; nil if one can be missing
 }
 
@@ -523,13 +523,22 @@ func (s *server) showReview(v *openReview, acct Account, ws, snap, human string,
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(v.ctx, reviewTime)
-	defer cancel()
+	defer func() { cancel() }()
 	l := &wsfs.Limit{Ctx: ctx, Entries: reviewEntries, Lines: reviewLines}
+	check := func(base, at string, files []depreport.File, gits []string) (*depreport.Report, *depreport.History, error) { // for which l stands still: it has limits of its own
+		end, _ := ctx.Deadline()
+		left := time.Until(end)
+		cancel()
+		r, h, err := s.depChecks(v.ctx, accounts.Agent{N: int(acct.UID) - accounts.UIDBase, Name: acct.Name}, snap, base, at, files, gits)
+		ctx, cancel = context.WithTimeout(v.ctx, left)
+		l.Ctx = ctx
+		return r, h, err
+	}
 	commits, err := s.readCommits(v, acct.Name)
 	if err != nil {
 		return nil, err
 	}
-	page, base, err := readSnapshots(l, acct, snap, bases, commits)
+	page, base, err := readSnapshots(l, acct, snap, bases, commits, check)
 	if err := cmp.Or(context.Cause(v.ctx), err); err != nil {
 		return nil, err
 	}
@@ -541,10 +550,12 @@ func (s *server) showReview(v *openReview, acct Account, ws, snap, human string,
 	for i, b := range page.branches {
 		page.branches[i].Read = read[b.Subject].oid == b.OID
 	}
+	s.notesPart(page, acct, taint.Epoch)
+	inGit := page.commits[0] + page.commits[1]
 	head := ReviewHead{Subject: ws, Snapshot: snap, Base: base.id, BaseClearedAt: base.cleared, Epoch: taint.Epoch, Since: taint.Since,
 		Source: taintSource(taint.Source), Added: page.added, Changed: page.changed, Deleted: page.deleted, NotShown: page.notShown,
-		ControlPaths: int64(len(page.control)), ControlDigest: page.controlDigest, GitMoves: &page.moves, NewObjects: &page.objects,
-		HighRisk: page.highRisk}
+		ControlPaths: int64(len(page.control)), ControlDigest: page.controlDigest, GitMoves: &page.moves, NewObjects: &page.objects, Commits: &inGit,
+		HighRisk: page.highRisk, Mismatch: page.mismatch}
 	if !page.unknown {
 		head.Branches = append([]TaintedBranch{}, page.branches...)
 	}
@@ -574,9 +585,9 @@ func (v *openReview) show(head ReviewHead, page paged) error {
 
 // sinceRead gives page the part that goes before all others (since) if human read a review of ws already: its clear, the newest of ws,
 // ended without effect less than readTime ago (#910). A person who has to read the same text twice reads nothing the second time. If
-// that clear bound the same tree and the same numbers, its page was this one, so the part is all of it but for the tainted branches. Else
-// it is what changed from that S to snap, and the page follows whole, as it also does alone with an error. root is whoever used sudo, so
-// what root read counts for nobody.
+// that clear bound the same tree and the same numbers, its page was this one, so the part is all of it but for the tainted branches and
+// the notes. Else it is what changed from that S to snap, and the page follows whole, as it also does alone with an error. root is
+// whoever used sudo, so what root read counts for nobody.
 func (s *server) sinceRead(l *wsfs.Limit, acct Account, ws, snap, human string, page *reviewed, bound map[string]any, commits map[string]readCommit) error {
 	if human == "root" {
 		return nil
@@ -600,10 +611,16 @@ func (s *server) sinceRead(l *wsfs.Limit, acct Account, ws, snap, human string, 
 	same := true
 	for k, v := range bound {
 		switch k {
-		case "epoch", "report", "diff": // the first moves with no change of a file, the next names S, and the row has a hash of the last
+		case "epoch", "report", "diff": // the first moves with no change of a file, the next is looked at below, and the row has a hash of the last
 		default:
 			same = same && fmt.Sprint(p.bound[k]) == fmt.Sprint(v)
 		}
+	}
+	if same { // the report names S. The proxy's store can have gained or lost a module since, and then the report says something else of the same files
+		was := *page.deps
+		was.Snapshot = c.snap
+		digest, err := was.Digest()
+		same = err == nil && digest == p.bound["report"]
 	}
 	if same {
 		again := "to see the whole page again, with all that you skipped: sudo agentbox taint review " + acct.Name + "\n"
@@ -620,17 +637,21 @@ func (s *server) sinceRead(l *wsfs.Limit, acct Account, ws, snap, human string, 
 			return err
 		}
 	}
-	d, err := readReview(l, old, new, trees, commits)
+	d, err := readReview(l, old, new, trees, commits, counted)
 	if err != nil {
 		return err
 	}
-	page.since = &part{name: "changed" + at, lines: d.differences()}
+	lines := d.differences()
+	if len(page.lists[0])+len(page.lists[1]) > 0 { // to compare them too, depcheck would have to run once more
+		lines = joined(lines, slices.Values([]string{"commits and staged files: not compared with that review, so read the lists of commits below again\n"}))
+	}
+	page.since = &part{name: "changed" + at, lines: lines}
 	return nil
 }
 
 // readSnapshots reads what changed in snap since the newest of bases that can be read, which it returns. One whose subvolume is
 // gone, or whose control paths can't be listed any more, is none, and without one all is new.
-func readSnapshots(l *wsfs.Limit, acct Account, snap string, bases []baseline, commits map[string]readCommit) (*reviewed, baseline, error) {
+func readSnapshots(l *wsfs.Limit, acct Account, snap string, bases []baseline, commits map[string]readCommit, check depCheck) (*reviewed, baseline, error) {
 	at := func(id string) string { return filepath.Join(acct.Snaps, id) }
 	var trees [2]attach.Tree
 	var err error
@@ -649,12 +670,11 @@ func readSnapshots(l *wsfs.Limit, acct Account, snap string, bases []baseline, c
 		}
 		log.Printf("taint.review: snapshot %s is no base any more: it is gone, or its control paths can't be listed", b.id)
 	}
-	page, err := readReview(l, old, at(snap), trees, commits)
+	page, err := readReview(l, old, at(snap), trees, commits, check)
 	if err != nil {
 		return nil, baseline{}, unread(err, acct, at(snap), "")
 	}
-	page.report, err = depreport.New(base.id, snap, page.items).Digest()
-	return page, base, err
+	return page, base, nil
 }
 
 // inError is a path in an error, as %q writes it, or else a word up to a colon: a *fs.PathError has its path there.
@@ -685,7 +705,7 @@ func unread(err error, acct Account, snap, word string) error {
 		if te.Root != snap {
 			live.Path = "."
 		}
-		if word == "" || slices.Contains([]string{wsfs.TooMany, wsfs.TooMuch, wsfs.TooLong, wsfs.TooSlow}, te.Why) {
+		if word == "" || slices.Contains([]string{wsfs.TooMany, wsfs.TooMuch, wsfs.TooLong, wsfs.TooSlow, tooManyListed}, te.Why) {
 			word = "too_many_paths"
 		}
 		err = live

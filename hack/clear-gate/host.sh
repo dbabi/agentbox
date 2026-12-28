@@ -17,11 +17,11 @@ failed() { grep -q '^[0-9:]* FAIL' "$OUT"; }
 sign() { printf %s "$(box "h $1")" | ssh-keygen -q -Y sign -n agentbox-approve-v1 -f "$VM/id_vm" > "$L/$1.sig"; }
 submit() { hack/vm.sh ssh "$A pending approve --id $1" < "$L/$1.sig" 2>>"$LOG" || :; }
 approved() { echo "$1"; [ "$1" = '{"ok":true,"state":"approved"}' ]; }
-# laptop "ID..." TYPED: the laptop's own agentbox approve of these rows, with the lines TYPED at its prompts, one for each. Its exit
-# code, and its output in $L/out too
+# laptop "ID..." TYPED: the laptop's own agentbox approve of these rows, with the lines TYPED at its prompts, one for each; a comma in one
+# of them is a line end too. Its exit code, and its output in $L/out too
 laptop() {
   # shellcheck disable=SC2086 # an argument per id
-  printf '%s\n' "$2" | env -i PATH=/usr/bin:/bin HOME="$L/home" TERM=dumb "$L/agentbox" approve --box clearbox --ssh-config "$L/ssh.conf" --key "$VM/id_vm" $1 > "$L/out" 2>&1
+  printf '%s\n' "$2" | tr , '\n' | env -i PATH=/usr/bin:/bin HOME="$L/home" TERM=dumb "$L/agentbox" approve --box clearbox --ssh-config "$L/ssh.conf" --key "$VM/id_vm" $1 > "$L/out" 2>&1
   r=$?; cat "$L/out"; return $r
 }
 # cleans SUBJECT...: the laptop signs the clears P, and says of each SUBJECT that it is clean. left [SUBJECT...]: what it named after
@@ -32,8 +32,10 @@ left() { ! grep -F "couldn't tell for everything" "$L/out" && [ "$(sed -n '/^sti
 refuses() { ! laptop "$P" "$N" && case $(tail -n 1 "$L/out") in "$1"*) ;; *) return 1 ;; esac; }
 wrong() { ! laptop "$P" "$1" && grep 'typed_mismatch: ' "$L/out" | grep -q 'nothing was signed$'; }
 # review AGENT|SUBJECT [OPTION]: taint review on the box. P is the pending clears that it made, in the order of their pages, "" for
-# none, and N what the laptop asks for, a line for each. pick N...: P and N are the Nth of them alone
-review() { r=$(box "review $*") || :; P=$(printf '%s\n' "$r" | cut -d ' ' -f 1 | tr '\n' ' ') N=$(printf '%s\n' "$r" | cut -s -d ' ' -f 2); P=${P% }; }
+# none, and N what the laptop asks for, a line for each. takes LINES: P and N, from what the box half's review printed. pick N...: P and
+# N are the Nth of them alone
+review() { takes "$(box "review $*")"; }
+takes() { P=$(printf '%s\n' "$1" | cut -d ' ' -f 1 | tr '\n' ' ') N=$(printf '%s\n' "$1" | cut -s -d ' ' -f 2); P=${P% }; }
 pick() {
   p='' typed=''
   for i; do p="$p $(echo "$P" | cut -d ' ' -f "$i")" typed="$typed$(echo "$N" | sed -n "${i}p")
@@ -98,11 +100,12 @@ github() {
 setup && for a in gg gt go gr; do $B agent remove --name $a >/dev/null || exit 1; done
 EOF
 }
-# image: hack/gate-image, which has git, node and npm, built on the box with the box's own resolver, and once more after a failed try
+# image: hack/gate-image, which has git, node, npm, Go and uv, built on the box with the box's own resolver, and once more after a failed
+# try. With deps it trusts the CA of the fake proxy.golang.org
 image() {
   tar -cf - -C "$ROOT/image" task -C "$ROOT/hack" gate-image | hack/vm.sh ssh 'rm -rf /tmp/cg-image && mkdir /tmp/cg-image && tar -C /tmp/cg-image -xf -' || die "copy the image's files"
-  vcheck "setup: the gate's task image, with git, node and npm, builds on the box" <<'EOF'
+  vcheck "setup: the gate's task image, with git, node, npm, Go and uv, builds on the box" <<'EOF'
 build() { podman build -q --network=host -t $IMG -f /tmp/cg-image/gate-image/Containerfile /tmp/cg-image/task </dev/null; }
-within 60 getent hosts registry-1.docker.io && { build || { sleep 10; build; }; } && rm -f $TAR && podman save -o $TAR $IMG && chmod 0644 $TAR
+within 60 getent hosts registry-1.docker.io && { build || { sleep 10; build; }; } && { [ ! -e /run/gc/ca.pem ] || trusts; } && rm -f $TAR && podman save -o $TAR $IMG && chmod 0644 $TAR
 EOF
 }

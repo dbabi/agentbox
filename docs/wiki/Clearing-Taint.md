@@ -29,6 +29,9 @@ Pick a time when no task and no session of the agent runs. Otherwise the box ref
    It shows each tainted branch of the agent, and the workspace last. It takes 50 branches in one go, and says at the end if there are more.
    [Approvals](Approvals.md#how-to-read-it) says how to read a page, and how to leave one.
 
+   The page of the workspace also shows [what only its git repos hold](Approvals.md#what-only-git-holds).
+   That is a commit that no branch reaches, a staged file, or the text of a tag.
+
    If control paths changed in the workspace, the command asks for their number at the end.
    The `.git/config` of a new clone is one, so expect the question after a task cloned a repo.
    Any other answer makes nothing pending, also not for the branches.
@@ -76,6 +79,16 @@ So the page of the workspace only counts the files that are the same as in a bra
 
 - **What it counts.** All files of that commit, also those that the branch had before its changes. The page of the branch doesn't show these: a clean push brought them, or you cleared them earlier.
 - **What still shows in full.** A file with other bytes or another mode, and each control path, such as `CLAUDE.md`. A file whose content the page of the branch left out shows until you clear the branch.
+
+## Which package changes need a look
+
+After a download, most of what changed is installed packages. The page of the workspace sorts them for you:
+
+- **The suspicious ones come first.** They are marked `drift` or `anomaly`: a package that changed without a new version, code that no lockfile names, or an odd change of a lockfile. Read each one. On a normal day there is none. If there are some, the laptop asks for their number on its own.
+- **New and updated packages come next.** They are marked `new` or `changed`. Check their names and versions. The box can't tell if their authors are honest.
+- **Everything `routine` needs no look.** It brings no code that you haven't accepted before.
+
+[Approvals](Approvals.md#installed-packages) shows such a list, and says what to do about each kind.
 
 ## Clear one branch or one workspace
 
@@ -126,7 +139,7 @@ A task that read tainted content stays tainted, also after the clear, because it
 
 **Clear once a week, when no task is due.** Then each page stays short. `agentbox status` reminds you when an agent's workspace has been tainted for seven days.
 The cost is one slow Go build: clearing a workspace also empties the agent's Go module cache.
-It also hides the [notes that tainted tasks left](Architecture.md#notes-of-a-tainted-task) for the agent's later tasks. They need nothing from you, and the box deletes them about 30 days later.
+It also hides the [notes that tainted tasks left](Architecture.md#notes-of-a-tainted-task) for the agent's later tasks. The page of the workspace [lists them](Approvals.md#look-at-the-notes-of-a-tainted-workspace) first. They need nothing from you, and the box deletes them about 30 days later.
 
 **Clear agents that work together in one sitting,** and not while one still works for another. A message from a tainted agent taints the agent that reads it.
 
@@ -139,10 +152,12 @@ With the modules in the repo, a build needs no download. Have a task run this in
 go mod vendor
 ```
 
-Your next review lists those modules as packages. After its clear, the agent's Go tasks stay clean.
+Your next review lists those modules as `new` packages. After its clear, the agent's Go tasks stay clean.
+When a task runs `go mod vendor` again later, more files of the same versions are `routine`, if they are the same as in the module that the box fetched. A module with a new version is on the list again.
 
 ## See also
 
 - [Approvals](Approvals.md#review-a-tainted-workspace): the review and the clear of a workspace, step by step
+- [Approvals](Approvals.md#installed-packages): how to read the list of installed packages
 - [Git and GitHub](Git-and-GitHub.md#taint-and-git): what taints a branch, and what its review shows
 - [Architecture](Architecture.md#taint): the taint model

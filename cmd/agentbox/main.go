@@ -88,6 +88,8 @@ const usage = `usage:
   agentbox app-exec [--egress-listen ADDR] COMMAND   (an app container's entrypoint: the boundary check, then the image's command)
   agentbox app-shim --port P [--egress-listen ADDR --egress SOCK]   (an app pod's shim: the boundary check, then in.sock to the app's port, and its egress to the proxy's socket)
   agentbox secretscan --dir D   (rootd's workspace credential scan, in its no-network unit: a JSON report on stdout)
+  agentbox depcheck --base DIR --snapshot DIR [--cache DIR]   (rootd's comparison of the installed packages of two snapshots, in its no-network unit: a JSON report on stdout)
+  agentbox depcheck --history --base DIR --snapshot DIR [--cleared COMMIT,...]   (what only the git dirs of the second one hold, in the same unit: a JSON answer on stdout)
   agentbox devcontainer parse   (a devcontainer.json on stdin, in rootd's no-network unit: a JSON report on stdout)
   agentbox proxy   (agentbox-proxy.service: the tasks' CONNECT egress, on the box)
   agentbox keys   (agentbox-keys.service: the LLM broker, on the box)
@@ -112,6 +114,7 @@ const usage = `usage:
   agentbox procedural set --file F | show   (admin: procedural.set, F becomes the standing text that every task and session starts with; --file /dev/null: no text; show prints the text)
   agentbox taint review AGENT|SUBJECT [--ack-control-changes=DIGEST]   (admin: all that is tainted of an agent: what each of its branches holds, commit by commit, then what changed in its workspace since the last clear, control paths first; or only the subject workspace:… or ref:AGENT/PROJECT:refs/heads/BRANCH; then a pending clear for each, an approver runs agentbox approve on the laptop)
   agentbox memory review [--agent A] [--all]   (admin: the notes in shared memory that wait for a human; --agent: what that agent wrote; --all: every note, in every state)
+  agentbox memory review --bound [--agent A] [--text]   (admin: the notes that the tasks of a tainted workspace left for later ones, until its next clear, by hash and size; --text: each with its text)
   agentbox memory review --id FACT [--release | --reject] | purge --id FACT   (admin: one note with its text; let agents read it, or take it from them for good; or delete it. A release and a purge wait for an approver's agentbox approve on the laptop)
   agentbox pending list | get --id ID [--json] | approve --id ID < SIG | deny --id ID [--strike K,... | --all]   (admin: the asks waiting for a human; SIG is an approver's ssh-keygen -Y sign over H; a batch's deny strikes its pages K, from 1, or all)
   agentbox op resolve --id ID --outcome executed|failed   (admin: op.resolve, settles an indeterminate write as you found it on the remote)
@@ -264,6 +267,8 @@ func run(args []string) error {
 		return cmdTask(args[1:])
 	case "secretscan":
 		return cmdSecretscan(args[1:])
+	case "depcheck":
+		return cmdDepcheck(args[1:])
 	case "devcontainer":
 		return cmdDevcontainer(args[1:])
 	case "taskrun":

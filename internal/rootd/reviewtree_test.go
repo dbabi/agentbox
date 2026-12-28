@@ -20,6 +20,7 @@ import (
 	"agentbox/internal/escape"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/task"
+	"agentbox/internal/treediff"
 	"agentbox/internal/wsfs"
 
 	"golang.org/x/sys/unix"
@@ -30,8 +31,15 @@ func reviewLimit(t *testing.T) *wsfs.Limit {
 	return &wsfs.Limit{Ctx: t.Context(), Entries: wsfs.MaxEntries, Lines: wsfs.MaxLines}
 }
 
-// reviewOf reads the review of the tree at snap against the one at base, "" for the empty one, within l, and gives its page too.
+// reviewOf reads the review of the tree at snap against the one at base, "" for the empty one, within l, and gives its page too. It asks
+// no depcheck.
 func reviewOf(t *testing.T, l *wsfs.Limit, base, snap string) (*reviewed, string, error) {
+	t.Helper()
+	return reviewBy(t, l, base, snap, counted)
+}
+
+// reviewBy is reviewOf with the report of check.
+func reviewBy(t *testing.T, l *wsfs.Limit, base, snap string, check depCheck) (*reviewed, string, error) {
 	t.Helper()
 	var trees [2]attach.Tree
 	for i, root := range []string{base, snap} {
@@ -43,12 +51,12 @@ func reviewOf(t *testing.T, l *wsfs.Limit, base, snap string) (*reviewed, string
 			return nil, "", err
 		}
 	}
-	return pageOf(l, base, snap, trees)
+	return pageOf(l, base, snap, trees, check)
 }
 
 // pageOf leaves out what the page says of the packages when none changed. The digest of a report is REPORT.
-func pageOf(l *wsfs.Limit, base, snap string, trees [2]attach.Tree) (*reviewed, string, error) {
-	p, err := readReview(l, base, snap, trees, nil)
+func pageOf(l *wsfs.Limit, base, snap string, trees [2]attach.Tree, check depCheck) (*reviewed, string, error) {
+	p, err := readReview(l, base, snap, trees, nil, check)
 	if err != nil {
 		return nil, "", err
 	}
@@ -392,7 +400,7 @@ func TestReviewSameBytes(t *testing.T) {
 	stamps := func(root string) (ino, ctime string) {
 		must(t, wsfs.Walk(root, func(e wsfs.Entry) error {
 			if e.Rel == "same.txt" {
-				s, err := stamp(e)
+				s, err := treediff.Stamp(e)
 				ino, ctime, _ = strings.Cut(s, " ")
 				return err
 			}
@@ -504,6 +512,9 @@ func TestReviewGitLine(t *testing.T) {
 			"    -" + strings.TrimPrefix(shows(line("three")), "    ") + "    +make evil\n" +
 			"change: .git/logs/notes.txt\n    @@ -1,2 +1,1 @@\n     one\n    -two\n" +
 			"add mode 0644, 10 bytes: .git/logs/refs/heads/x\n    @@ -0,0 +1,1 @@\n    +#!/bin/sh\n"},
+		{"code where a branch can have that name", func(t *testing.T, _, git string) { putIn(t, git, "refs/heads/node_modules/evil/index.js", "evil()\n") },
+			"== git: 1 ref moved, 0 new objects; their content is not shown here ==\ngit dir: .git/\n    can't be read as git writes it, so it counts as moved: refs/heads/node_modules/evil/index.js\n" +
+				"== files ==\nadd mode 0644, 7 bytes: .git/refs/heads/node_modules/evil/index.js\n    @@ -0,0 +1,1 @@\n    +evil()\n"},
 		{"a file that git names for what it fetched", func(t *testing.T, _, git string) { putIn(t, git, "FETCH_HEAD", fetched) },
 			none + "git dir, changed *HEAD files: .git/\n== git logs: 1 new line ==\nlog: .git/FETCH_HEAD\n" + shows(fetched)},
 		{"a new log and a new object", func(t *testing.T, _, git string) {
@@ -628,9 +639,9 @@ func (endless) Read(b []byte) (int, error) { clear(b); return len(b), nil }
 // #165: what a review keeps of the files that it reads after its walk counts in the 64 MiB of that walk: 1,500 files that were
 // touched, with paths of 50,000 bytes, are too many for it.
 func TestReviewManyTouched(t *testing.T) {
-	was, n := stamp, 0
-	t.Cleanup(func() { stamp = was })
-	stamp = func(wsfs.Entry) (string, error) { n++; return fmt.Sprint(n), nil } // each time another one
+	was, n := treediff.Stamp, 0
+	t.Cleanup(func() { treediff.Stamp = was })
+	treediff.Stamp = func(wsfs.Entry) (string, error) { n++; return fmt.Sprint(n), nil } // each time another one
 	ws := t.TempDir()
 	at, err := os.OpenRoot(ws)
 	must(t, err)
@@ -648,64 +659,6 @@ func TestReviewManyTouched(t *testing.T) {
 	}
 	if p, _, err := reviewOf(t, reviewLimit(t), ws, ws); err == nil || !strings.HasSuffix(err.Error(), wsfs.TooMany) {
 		t.Errorf("%v, %+v", err, p)
-	}
-}
-
-// #165: what a review says of an entry beside its content. An attribute's name and value end their lines, escaped, and a value
-// shows whole, however long it is. A path with more than 1 MiB of them has no review.
-func TestReviewSaid(t *testing.T) {
-	owner := [2]uint32{2003, 2003}
-	of := func(mode fs.FileMode, target string, attrs ...string) *meta {
-		m := &meta{mode: mode, uid: owner[0], gid: owner[1], target: target}
-		for i := 0; i < len(attrs); i += 2 {
-			must(t, m.attr(attrs[i], []byte(attrs[i+1])))
-		}
-		return m
-	}
-	root := func(m *meta) *meta { m.uid, m.gid = 0, 0; return m }
-	names := func(n uint64, m *meta) *meta { m.links = n; return m } // as a control path's file has them
-	const dir, link, hostile = fs.ModeDir | 0o755, fs.ModeSymlink | 0o777, "\x1b[2J\u202e\n== files ==\xff"
-	safe := must1(escape.String(hostile))
-	for _, c := range []struct {
-		name        string
-		old, new    *meta
-		words, more string
-		same        bool
-	}{
-		{name: "nothing", old: of(0o644, "", "user.a", "1"), new: of(0o644, "", "user.a", "1"), same: true},
-		{name: "a new file", new: of(0o644, ""), words: "mode 0644"},
-		{name: "a new file of root's", new: root(of(0o644, "")), words: "mode 0644, owner 0:0"},
-		{name: "setuid", old: of(0o755, ""), new: of(0o755|fs.ModeSetuid, ""), words: "mode 4755, was 0755"},
-		{name: "setgid", old: of(dir, ""), new: of(dir|fs.ModeSetgid, ""), words: "directory, mode 2755, was 0755"},
-		{name: "sticky", old: of(dir|fs.ModeSticky, ""), new: of(dir, ""), words: "directory, mode 0755, was 1755"},
-		{name: "owner", old: of(0o644, ""), new: root(of(0o644, "")), words: "owner 0:0, was 2003:2003"},
-		{name: "a second name", old: names(1, of(0o644, "")), new: names(2, of(0o600, "")), words: "mode 0600, was 0644, 2 hard links, was 1"},
-		{name: "one name again", old: names(2, of(0o644, "")), new: names(1, of(0o644, "")), words: "1 hard link, was 2"},
-		{name: "two names as before", old: names(2, of(0o644, "")), new: names(2, of(0o644, "")), words: "2 hard links", same: true},
-		{name: "a new file with two names", new: names(2, of(0o644, "")), words: "mode 0644, 2 hard links"},
-		{name: "a new file with one", new: names(1, of(0o644, "")), words: "mode 0644"},
-		{name: "a new link", new: of(link, hostile), words: "link", more: "    to: !" + safe + "\n"},
-		{name: "a moved link", old: of(link, "a"), new: of(link, hostile), words: "link", more: "    to: !" + safe + "\n    was to: a\n"},
-		{name: "a file for a link", old: of(link, "a"), new: of(0o600, ""), words: "now a file, mode 0600, was a link", more: "    was to: a\n"},
-		{name: "a FIFO for a directory", old: of(dir, ""), new: of(fs.ModeNamedPipe|0o644, ""), words: "now a FIFO, mode 0644, was a directory"},
-		{name: "a new socket", new: of(fs.ModeSocket|0o600, ""), words: "socket, mode 0600"},
-		{name: "a new device", new: of(fs.ModeDevice|fs.ModeCharDevice|0o600, ""), words: "device, mode 0600"},
-		{name: "attributes", old: of(0o644, "", "user.gone", "1", "user.same", "2", "user.was", "3"), new: of(0o644, "", "user."+hostile, hostile, "user.same", "2", "user.was", "4"), words: "attributes",
-			more: "    attribute, new: !user." + safe + "\n        " + fmt.Sprint(len(hostile)) + " bytes: " + safe + "\n    attribute, changed: user.was\n        1 byte: 4\n    attribute, gone: user.gone\n"},
-		{name: "one that reads as if escaped", new: of(0o644, "", `user.\u{41}`, `\u{41}`), words: "mode 0644", more: "    attribute, new: !user.\\u{005C}u{41}\n        6 bytes: \\u{005C}u{41}\n"},
-		{name: "a long value that differs at its end", old: of(0o644, "", "user.a", strings.Repeat("x", 9000)+"y"), new: of(0o644, "", "user.a", strings.Repeat("x", 9000)+"z"), words: "attributes",
-			more: "    attribute, changed: user.a\n        9001 bytes: " + strings.Repeat("x", 9000) + "z\n"},
-	} {
-		if words, more, moved := said(c.old, c.new, owner); words != c.words || more != c.more || moved == c.same {
-			t.Errorf("%s: %q, %v, and below it\n%s\nwant %q\n%s", c.name, words, moved, more, c.words, c.more)
-		}
-	}
-	if got, want := linkTo(hostile), "    to: !"+safe+"\n"; got != want {
-		t.Errorf("a link that is as it was: %q, want %q", got, want)
-	}
-	full := of(0o644, "", "user.a", strings.Repeat("x", 1<<20-12), "user.b", "") // 1 MiB with the names
-	if err := full.attr("", []byte{0}); err != unix.E2BIG {
-		t.Errorf("attributes of more than 1 MiB: %v", err)
 	}
 }
 
@@ -744,9 +697,9 @@ func TestReviewSecondName(t *testing.T) {
 // it: in the clock's same tick, or in what neither of them holds. One that is too large for that is listed each time, and as a
 // change only if the walk or its mode says so.
 func TestReviewControlInFull(t *testing.T) {
-	was := stamp
-	t.Cleanup(func() { stamp = was })
-	stamp = func(wsfs.Entry) (string, error) { return "", nil }
+	was := treediff.Stamp
+	t.Cleanup(func() { treediff.Stamp = was })
+	treediff.Stamp = func(wsfs.Entry) (string, error) { return "", nil }
 	review := func(name string, change func(p string) error) (*reviewed, string) {
 		base := t.TempDir()
 		putIn(t, base, "CLAUDE.md", "be brief\n")
@@ -754,7 +707,7 @@ func TestReviewControlInFull(t *testing.T) {
 		must(t, change(filepath.Join(snap, "CLAUDE.md")))
 		tree, err := attach.ReviewTree(reviewLimit(t), snap)
 		must(t, err)
-		p, page, err := pageOf(reviewLimit(t), base, snap, [2]attach.Tree{tree, tree})
+		p, page, err := pageOf(reviewLimit(t), base, snap, [2]attach.Tree{tree, tree}, counted)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -782,7 +735,7 @@ func TestReviewControlInFull(t *testing.T) {
 	}{
 		{"nothing, but too large", "too large to compare, 9 bytes", "too large to compare: CLAUDE.md", 0, nothing},
 		{"setuid, and too large", "change mode 4644, was 0644, 9 bytes, was 9 bytes", "change CLAUDE.md", 1, func(p string) error { return os.Chmod(p, 0o644|fs.ModeSetuid) }},
-		{"touched, and too large", "change 9 bytes, was 9 bytes", "change CLAUDE.md", 1, func(string) error { stamp = was; return nil }},
+		{"touched, and too large", "change 9 bytes, was 9 bytes", "change CLAUDE.md", 1, func(string) error { treediff.Stamp = was; return nil }},
 	} {
 		p, page := review(c.name, c.change)
 		want := "== content not shown: 1 high-risk item ==\n" + c.line + ": CLAUDE.md\n== changed control paths: 1 ==\n" + c.line + ", content not shown: CLAUDE.md\ndigest: " + p.controlDigest + "\n"
@@ -796,8 +749,8 @@ func TestReviewControlInFull(t *testing.T) {
 // whether the file that something names now is the very one of the base, or was written again with the same bytes, or has other
 // bytes and the walk can't tell: two writes in one tick of the clock can leave one ctime.
 func TestReviewControlByContent(t *testing.T) {
-	was := stamp
-	t.Cleanup(func() { stamp = was })
+	was := treediff.Stamp
+	t.Cleanup(func() { treediff.Stamp = was })
 	base := t.TempDir()
 	const git = "[core]\n\trepositoryformatversion = 0\n"
 	for rel, content := range map[string]string{
@@ -827,7 +780,7 @@ func TestReviewControlByContent(t *testing.T) {
 		{"an old config in what is a bare repo now", "bare/HEAD", "ref: refs/heads/main\n", "bare/config", "same bytes, now a control path"},
 		{"a lockfile", "package-lock.json", "{\"a\": 1}\n", "", ""},
 	} {
-		for _, stamp = range []func(wsfs.Entry) (string, error){was, contentStamp, func(wsfs.Entry) (string, error) { return "", nil }} {
+		for _, treediff.Stamp = range []func(wsfs.Entry) (string, error){was, contentStamp, func(wsfs.Entry) (string, error) { return "", nil }} {
 			snap := copied(t, base)
 			putIn(t, snap, c.rel, c.content)
 			if c.rel == "bare/HEAD" {

@@ -723,7 +723,8 @@ func TestRunAsBounded(t *testing.T) {
 // #950: a dispatch waits longer than the 60 s that agentboxd gives task.start in it (cmd/agentbox, forwardWait) and the
 // 10 s that it gives each of its two writes to state.db (internal/gate, storeWait), so agentboxd's answer comes first. So
 // does a setup, which starts a task too (#132). A purge of a fact waits up to a minute for its turn there (internal/gate, purgeWait)
-// and then writes up to 128 MiB anew (#958). Any other call to a service has 60 s.
+// and then writes up to 128 MiB anew (#958). The calls about notes last no longer than what waits for them (#963). Any other call to a
+// service has 60 s.
 func TestSvcWait(t *testing.T) {
 	for _, call := range []string{"dispatch", "setup"} {
 		if d := svcWait(map[string]any{"call": call}); d < 85*time.Second {
@@ -732,6 +733,11 @@ func TestSvcWait(t *testing.T) {
 	}
 	if d := svcWait(map[string]any{"call": "memory.purge"}); d < 3*time.Minute {
 		t.Errorf("a purge waits %v", d)
+	}
+	for call := range noteCalls {
+		if d := svcWait(map[string]any{"call": call}); d != notesWait {
+			t.Errorf("%s waits %v", call, d)
+		}
 	}
 	if d := svcWait(map[string]any{"call": "revoke"}); d != time.Minute {
 		t.Errorf("a revoke waits %v", d)

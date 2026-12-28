@@ -572,6 +572,11 @@ func FuzzControl(f *testing.F) {
 	for _, id := range facts {
 		stock(f, id)
 	}
+	const note = "fact_01JF0000000000000000000005" // of claude's workspace (#963)
+	if full, err := s.memory.Put(memory.Fact{ID: note, Scope: "agent/claude#1", State: memory.Active, Tainted: true, Author: "claude#1", First: "claude", Title: "t", Body: "b",
+		BoundTo: "workspace:claude#1", BoundEpoch: 7}, memory.Limits{Rows: 9, Bytes: 100, File: fileMax, Bound: 1}); full != nil || err != nil {
+		f.Fatal(full, err)
+	}
 	for _, l := range []string{`{"call":"register","task":"T1","agent":"claude","chain":["T0"]}`, `{"call":"revoke","task":"T1"}`,
 		`{"call":"setup","request":"req_1","human":"boxadmin","agent":"claude","prompt":"make"}`, // #132
 		`{"call":"list"}`, `{"call":"register","task":"../x","agent":"a"}`, `{"call":"list","x":1}`,
@@ -588,9 +593,10 @@ func FuzzControl(f *testing.F) {
 	check := func(t testing.TB, line []byte) (ok bool) {
 		rep := s.Control(line)
 		var r struct {
-			Call, Task, Agent            string
-			N                            int
-			FactID, BodyHash, ApprovedBy string
+			Call, Task, Agent                   string
+			N                                   int
+			FactID, BodyHash, ApprovedBy, After string
+			Epoch                               int64
 		}
 		json.NewDecoder(bytes.NewReader(line)).Decode(&r)
 		has := func(key string) bool { _, ok := rep[key]; return ok }
@@ -601,6 +607,8 @@ func FuzzControl(f *testing.F) {
 		case !ok, r.Call == "list" && has("tasks"), r.Call == "agent.retire" && agentRe.MatchString(r.Agent) && r.N >= 0,
 			r.Call == "task.result" && r.Task == "T1" && rep["state"] != "",
 			r.Call == "memory.list" && has("facts") && (r.Agent == "" || agentRe.MatchString(r.Agent)), r.Call == "memory.counts" && has("authors"),
+			r.Call == "memory.bound" && agentRe.MatchString(r.Agent) && r.N >= 1 && r.N <= 999 && r.Epoch >= 1 && has("facts"),
+			r.Call == "memory.digest" && agentRe.MatchString(r.Agent) && r.N >= 1 && r.N <= 999 && (r.After == "" || ops.KindFact.Valid(r.After)) && has("count") && has("facts"),
 			r.Call == "memory.get" && there && fact.ID == r.FactID,
 			r.Call == "memory.purge" && !there && ops.KindFact.Valid(r.FactID) && ops.KindDigest.Valid(r.BodyHash): // as one that the sweep took
 		case r.Call == "memory.release" && right && strings.HasSuffix(r.ApprovedBy, ":ssh"), r.Call == "memory.reject" && right, r.Call == "memory.purge" && right:
@@ -615,6 +623,7 @@ func FuzzControl(f *testing.F) {
 	}
 	of, hash := func(i int) string { return `"factId":"` + facts[i] + `"` }, `"bodyHash":"`+sum("b")+`"`
 	for _, l := range []string{`{"call":"memory.list","agent":"claude","all":true,"after":"` + facts[0] + `"}`, `{"call":"memory.counts"}`, `{"call":"memory.get",` + of(0) + `}`,
+		`{"call":"memory.bound","agent":"claude","n":1,"epoch":7}`, `{"call":"memory.digest","agent":"claude","n":1}`, `{"call":"memory.digest","agent":"claude","n":1,"after":"` + facts[0] + `"}`,
 		`{"call":"memory.release",` + of(1) + `,` + hash + `,"approvedBy":"boxadmin:ssh"}`, `{"call":"memory.reject",` + of(2) + `,` + hash + `}`, `{"call":"memory.purge",` + of(3) + `,` + hash + `}`} {
 		if !check(f, []byte(l)) { // a seed that is refused covers nothing
 			f.Fatalf("%s is refused", l)

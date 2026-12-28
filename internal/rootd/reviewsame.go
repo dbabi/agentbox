@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"agentbox/internal/gitdir"
+	"agentbox/internal/shown"
 )
 
 // The review of a workspace doesn't show a second time what a human has read in the review of a branch (#959). A task that pushed a
@@ -119,12 +120,12 @@ func (r *reading) inCommits() error {
 			if err != nil {
 				return err
 			}
-			if p.path.cut() || c.out[p.path.text] || p.mode[1] != gitdir.ModeFile|0o644 && p.mode[1] != gitdir.ModeFile|0o755 {
+			if p.Path.Cut() || c.out[p.Path.Text] || p.NewMode != gitdir.ModeFile|0o644 && p.NewMode != gitdir.ModeFile|0o755 {
 				return nil
 			}
-			i, changed := slices.BinarySearchFunc(r.jobs, path.Join(t.dir, p.path.text), func(j job, rel string) int { return order(j.rel, rel) })
+			i, changed := slices.BinarySearchFunc(r.jobs, path.Join(t.dir, p.Path.Text), func(j job, rel string) int { return order(j.rel, rel) })
 			if changed && r.jobs[i].class == project {
-				r.inCommit[r.jobs[i].rel] = sameFile{t, refMode(p.mode[1]), p.id[1]}
+				r.inCommit[r.jobs[i].rel] = sameFile{t, shown.Mode(p.NewMode), p.NewID}
 			}
 			return nil
 		}))
@@ -144,7 +145,7 @@ func (r *reading) unsaid(err error) {
 // nothing else about it is out of the ordinary. git's id for the bytes doesn't settle that, because two files can be made with the same one.
 func (r *reading) asRead(j *job, m *meta, sum string) *sameTree {
 	f, in := r.inCommit[j.rel]
-	if !in || sum == "" || j.turned != asBefore || m.mode != f.mode || [2]uint32{m.uid, m.gid} != r.owner || len(m.attrs) > 0 {
+	if !in || sum == "" || j.turned != asBefore || m.Mode != f.mode || [2]uint32{m.UID, m.GID} != r.owner || len(m.Attrs) > 0 {
 		return nil
 	}
 	b, err := f.git.blob(f.id, true)
@@ -152,7 +153,7 @@ func (r *reading) asRead(j *job, m *meta, sum string) *sameTree {
 		r.unsaid(err)
 		r.inCommit = nil // it isn't asked again
 	}
-	if b.sum != sum {
+	if b.Sum != sum {
 		return nil
 	}
 	return f.sameTree

@@ -25,6 +25,7 @@ import (
 	"agentbox/internal/render"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
+	"agentbox/internal/treediff"
 	"agentbox/internal/webauthn"
 	"agentbox/internal/wsfs"
 )
@@ -252,15 +253,18 @@ func newUndoRig(t *testing.T) *undoRig {
 	tk.cfg.Seccomp, tk.cfg.Image = "/s.json", "img"
 	tk.cfg.Launch = func([]string) error { return nil }
 	tk.cfg.MakeDir = func(string, string, uint32) error { return nil }
-	tk.cfg.Svc = func(svc string, _ map[string]any) (map[string]any, error) {
+	tk.cfg.Svc = func(svc string, req map[string]any) (map[string]any, error) {
 		if svc != "gate" {
 			return nil, ErrNoSvc
 		}
+		if req["call"] == "memory.bound" {
+			return map[string]any{"ok": true, "facts": []any{}}, nil
+		}
 		return map[string]any{"ok": true}, nil
 	}
-	saved := stamp
-	stamp = contentStamp
-	t.Cleanup(func() { stamp = saved })
+	saved := treediff.Stamp
+	treediff.Stamp = contentStamp
+	t.Cleanup(func() { treediff.Stamp = saved })
 	x.s.db.Exec(`UPDATE task_registry SET ended_at=1, end_reason='completed' WHERE task=?`, x.task)
 	return u
 }
@@ -563,8 +567,8 @@ func TestUndoP(t *testing.T) {
 }
 
 // seq is a walk of the nodes ns, as nodes would give them.
-func seq(ns ...node) iter.Seq2[node, error] {
-	return func(yield func(node, error) bool) {
+func seq(ns ...treediff.Node) iter.Seq2[treediff.Node, error] {
+	return func(yield func(treediff.Node, error) bool) {
 		for _, n := range ns {
 			if !yield(n, nil) {
 				return
@@ -613,7 +617,7 @@ func TestRestoreDiff(t *testing.T) {
 	mk(cur, "z.txt", "two")
 	gh := "gh" + "p_Xy7Qm2Lk9Pz4Rt8Wv1Bn6Hj3Gf5Dc0Sa2Ee4" // a token in a name shows as the credential scan shows it (#224)
 	mk(cur, gh+".txt", "x")
-	d, err := diffTrees(nodes(cur), nodes(snap))
+	d, err := diffTrees(treediff.Nodes(nil, cur, nil), treediff.Nodes(nil, snap, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,7 +629,7 @@ func TestRestoreDiff(t *testing.T) {
 	if d.text != want || d.controlPaths != 4 || d.deletes != 6 || d.adds != 5 || d.changes != 3 || d.cur != dc || d.snap != ds || dc == ds {
 		t.Errorf("diff:\n%s\ncounts %d %d %d %d, digests %v %v", d.text, d.controlPaths, d.deletes, d.adds, d.changes, d.cur == dc, d.snap == ds)
 	}
-	if same, _ := diffTrees(nodes(snap), nodes(snap)); same.text != "" || same.deletes+same.adds+same.changes != 0 {
+	if same, _ := diffTrees(treediff.Nodes(nil, snap, nil), treediff.Nodes(nil, snap, nil)); same.text != "" || same.deletes+same.adds+same.changes != 0 {
 		t.Errorf("a tree against itself: %+v", same)
 	}
 	// a walk that fails names its path without a name that holds a token: with the way out for the live tree, and none
@@ -634,7 +638,7 @@ func TestRestoreDiff(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(deep, gh, strings.Repeat("d/", 260)), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = diffTrees(nodes(deep), nodes(snap)); err == nil {
+	if _, err = diffTrees(treediff.Nodes(nil, deep, nil), treediff.Nodes(nil, snap, nil)); err == nil {
 		t.Fatal("a walk past 256 dirs passed")
 	}
 	for live, want := range map[string]string{
@@ -647,12 +651,12 @@ func TestRestoreDiff(t *testing.T) {
 	}
 
 	// the 1 MiB cut: 6000 lines of 250-byte names, then a control path last in walk order
-	root := node{rel: ".", dir: true, meta: "d"}
-	ns := []node{root}
+	root := treediff.Node{Rel: ".", Dir: true, Meta: "d"}
+	ns := []treediff.Node{root}
 	for i := range 6000 {
-		ns = append(ns, node{rel: fmt.Sprintf("f%05d-%s", i, strings.Repeat("n", 244)), meta: "f"})
+		ns = append(ns, treediff.Node{Rel: fmt.Sprintf("f%05d-%s", i, strings.Repeat("n", 244)), Meta: "f"})
 	}
-	ns = append(ns, node{rel: "zz", dir: true, meta: "d"}, node{rel: "zz/CLAUDE.md", meta: "f"})
+	ns = append(ns, treediff.Node{Rel: "zz", Dir: true, Meta: "d"}, treediff.Node{Rel: "zz/CLAUDE.md", Meta: "f"})
 	d, err = diffTrees(seq(ns...), seq(root))
 	lines := strings.Split(d.text, "\n")
 	if err != nil || len(d.text) > maxDiff || lines[0] != "delete 2 entries, 1 control paths: zz/" || !strings.HasPrefix(lines[1], "delete f00000-") ||

@@ -31,6 +31,7 @@ import (
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/rootd/quota"
+	"agentbox/internal/treediff"
 	"agentbox/internal/webauthn"
 	"agentbox/internal/wsfs"
 )
@@ -408,8 +409,8 @@ func TestClearAcceptsForNoOther(t *testing.T) {
 // replaced has the account steps in after run once the clear looked the agent up, while it reads the live tree.
 func (r *clearRig) replaced(t *testing.T, after func(Accounts) Accounts) {
 	t.Helper()
-	was := stamp
-	lower(t, &stamp, func(e wsfs.Entry) (string, error) {
+	was := treediff.Stamp
+	lower(t, &treediff.Stamp, func(e wsfs.Entry) (string, error) {
 		if r.block() != "" { // so the clear has looked
 			r.s.tasks.cfg.Accounts = after(dirAccounts{r.ws, r.snaps})
 		}
@@ -428,8 +429,8 @@ func (r *clearRig) refusedWrite(t *testing.T) {
 	t.Cleanup(func() { f.Close() })
 	fi, err := f.Stat()
 	must(t, err)
-	ino, was := fi.Sys().(*syscall.Stat_t).Ino, stamp
-	lower(t, &stamp, func(e wsfs.Entry) (string, error) {
+	ino, was := fi.Sys().(*syscall.Stat_t).Ino, treediff.Stamp
+	lower(t, &treediff.Stamp, func(e wsfs.Entry) (string, error) {
 		s, err := was(e)
 		if e.Ino == ino {
 			s = "later " + s
@@ -486,8 +487,8 @@ func TestClearRefusedWrite(t *testing.T) {
 					t.Errorf("%s outside the lock of the account steps", what)
 				}
 			}
-			looks, was := 0, stamp
-			lower(t, &stamp, func(e wsfs.Entry) (string, error) {
+			looks, was := 0, treediff.Stamp
+			lower(t, &treediff.Stamp, func(e wsfs.Entry) (string, error) {
 				if copies, _ := filepath.Glob(r.ws + ".undo-*"); len(copies) > 0 {
 					looks++
 					locked("a look at the second snapshot")
@@ -1904,8 +1905,8 @@ func TestReviewReadBefore(t *testing.T) {
 	nothing := func(*testing.T, *clearRig, string) {}
 	change := func(t *testing.T, r *clearRig, _ string) { r.put(t, "a.txt", "two\n") }
 	touch := func(t *testing.T, r *clearRig, _ string) { // as a reinstall does
-		was := stamp
-		lower(t, &stamp, func(e wsfs.Entry) (string, error) { s, err := was(e); return "later " + s, err })
+		was := treediff.Stamp
+		lower(t, &treediff.Stamp, func(e wsfs.Entry) (string, error) { s, err := was(e); return "later " + s, err })
 	}
 	says := func(old, new string) func(*testing.T, *clearRig, string) { // the clear before, with its hash
 		return func(t *testing.T, r *clearRig, _ string) {
@@ -1984,7 +1985,7 @@ func TestReviewReadBefore(t *testing.T) {
 			theirs, _ := noPackages("", other.head.Snapshot)
 			page := strings.Replace(other.page, theirs, mine, 1)
 			if c.part != whole {
-				page = "== " + c.part + " since the review that you read at " + time.UnixMilli(at).UTC().Format(time.RFC3339) + " ==\n" + c.lines + map[bool]string{false: page}[c.part == short]
+				page = "== " + c.part + " since the review that you read at " + time.UnixMilli(at).UTC().Format(time.RFC3339) + " ==\n" + c.lines + map[bool]string{false: page, true: noNotes}[c.part == short]
 			}
 			if v.page != page {
 				t.Errorf("the page:\n%s\nwant\n%s", v.page, page)
@@ -2059,7 +2060,7 @@ func TestReviewReadBeforeBranches(t *testing.T) {
 	} {
 		v := r.review(t)
 		v.hangUp()
-		if want := short + "== tainted branches: " + want; v.page != want || !exists(filepath.Join(r.snaps, snap)) {
+		if want := short + "== tainted branches: " + want + noNotes; v.page != want || !exists(filepath.Join(r.snaps, snap)) {
 			t.Errorf("the page:\n%s\nwant\n%s\nthe snapshot of the review before is there: %v", v.page, want, exists(filepath.Join(r.snaps, snap)))
 		}
 		lower(t, &svcDir, sockDir(t)) // agentbox-git is stopped
@@ -2119,8 +2120,9 @@ func TestReviewReadBeforeHostile(t *testing.T) {
 	}
 	packages := 0
 	for l := range strings.Lines(since + "\n") {
-		l, ok := strings.CutPrefix(l, "package, ")
-		if ok {
+		l, ok := strings.CutPrefix(l, "package, 1 added: ")
+		if ok { // the part has the count of what changed in it, and the page its line in the report
+			l = "new, 1 added (new code): " + l
 			packages++
 		}
 		if inPart[l]++; inPart[l] > onPage[l] || strings.HasPrefix(l, "== ") || strings.HasPrefix(l, ControlsLast) {
@@ -2136,8 +2138,9 @@ func TestReviewReadBeforeHostile(t *testing.T) {
 			only = append(only, l)
 		}
 	}
-	if want := []string{"== changed control paths: ", ControlsLast, "== git: 0 refs moved, 0 new objects; ", "== dependency packages: 1, all high-risk ==\n", "report ", "no lockfile was read, ", "== files ==\n",
-		"add mode 0644, 4 bytes: a.txt\n", "    @@ -0,0 +1,1 @@\n", "    +one\n", "== git logs: 1 new line ==\n", "== files of dependency packages ==\n"}; !slices.EqualFunc(only, want, strings.HasPrefix) {
+	if want := []string{"== changed control paths: ", ControlsLast, "== git: 0 refs moved, 0 new objects; ", "== dependency packages: 1 high-risk; 0 routine ==\n", "report ", noNotes, "== files ==\n",
+		"add mode 0644, 4 bytes: a.txt\n", "    @@ -0,0 +1,1 @@\n", "    +one\n", "== git logs: 1 new line ==\n", "== files of new and changed packages ==\n", "new, 1 added (new code): !k==",
+		"== the rest of the dependency trees ==\n"}; !slices.EqualFunc(only, want, strings.HasPrefix) {
 		t.Errorf("the page has besides the part %q", only)
 	}
 

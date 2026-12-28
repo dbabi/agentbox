@@ -1,22 +1,31 @@
 package rootd
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"agentbox/internal/depdiff"
+	"agentbox/internal/depreport"
+	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/quota"
+	"agentbox/internal/treediff"
 	"agentbox/internal/wsfs"
 )
 
@@ -181,11 +190,42 @@ func (realSnapshots) Snapshot(src, dst, _ string, _ bool) error {
 
 func (realSnapshots) Delete(p string) error { return btrfsCmd{}.Delete(p) }
 
+// depcheckApart is depcheckHere in a process of its own, as on a box: so what that one takes isn't rootd's. It stays below the limits of
+// its unit.
+func depcheckApart(t *testing.T) func(context.Context, accounts.Agent, string, string, string) ([]byte, string) {
+	empty := t.TempDir()
+	return func(ctx context.Context, _ accounts.Agent, _, base, snapshot string) ([]byte, string) {
+		cmd, out := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestReviewBounds$"), &capped{max: depreport.MaxReport}
+		cmd.Env = append(os.Environ(), "DEPCHECK_BASE="+cmp.Or(base, empty), "DEPCHECK_SNAPSHOT="+snapshot)
+		cmd.Stdout, cmd.Stderr = out, os.Stderr
+		start := time.Now()
+		err := cmd.Run()
+		took, kib := time.Since(start), cmd.ProcessState.SysUsage().(*syscall.Rusage).Maxrss
+		t.Logf("its check: %v, and %d MiB at most; %d bytes, over the limit: %v", took, kib>>10, len(out.b), out.over)
+		if err != nil && !out.over || kib >= 1536<<10 || took >= depTime {
+			t.Errorf("its check: %v, %v, %d KiB", err, took, kib)
+		}
+		if out.over {
+			return nil, "size"
+		}
+		return out.b, ""
+	}
+}
+
 // #165: a review of a million files, 100,000 of them refs, ends within its time and 512 MiB, and shows the one that changed, which
 // is the last that it comes to. One of an install of 950,000 files, beside 50,000 of the project's, ends in a clear that waits for
-// a signature (#955). If all are the project's, it ends for their number. A hole of 8 TiB isn't read, whatever file it is. More than
-// 1 MiB of attributes on one file or directory ends the review, which names it.
+// a signature (#955), also if depcheck's report of them is as large as rootd takes it, or larger (#35). It gets 768 MiB, because rootd
+// has a list of them then. If all are the project's, it ends for their number. A hole of 8 TiB isn't read, whatever file it is. More
+// than 1 MiB of attributes on one file or directory ends the review, which names it.
 func TestReviewBounds(t *testing.T) {
+	if snapshot := os.Getenv("DEPCHECK_SNAPSHOT"); snapshot != "" { // depcheckApart's process
+		r, err := depdiff.Report(os.Getenv("DEPCHECK_BASE"), snapshot, "")
+		must(t, err)
+		b, err := json.Marshal(r)
+		must(t, err)
+		os.Stdout.Write(b)
+		os.Exit(0)
+	}
 	ws, snapshot := onBtrfs(t)
 	gitIn(t, ws, "init", "-q", "-b", "main", "app")
 	var wg sync.WaitGroup
@@ -296,54 +336,67 @@ func installed(t *testing.T, ws string) {
 	}
 	must(t, os.RemoveAll(ws+"/app"), os.RemoveAll(ws+"/zz"))
 
-	was := stamp
+	was := treediff.Stamp
 	r := newReviewRig(t)
-	stamp = was // the rig's reads each file once more
+	treediff.Stamp = was // the rig's reads each file once more
 	snaps := ws + ".snapshots"
-	r.s.tasks.cfg.Accounts, r.s.tasks.cfg.Btrfs = dirAccounts{ws, snaps}, realSnapshots{}
+	r.s.tasks.cfg.Accounts, r.s.tasks.cfg.Btrfs, r.s.depcheck = dirAccounts{ws, snaps}, realSnapshots{}, depcheckApart(t)
 	t.Cleanup(func() {
 		left, _ := filepath.Glob(snaps + "/*")
 		for _, p := range left {
 			realSnapshots{}.Delete(p)
 		}
 	})
-	var head *ReviewHead
-	var list strings.Builder // of the packages: the page is too long to keep here
-	var last string
-	took, kib := measured(t, func() {
-		v := r.start(t, "claude")
-		m := v.next()
-		if head = m.Head; head == nil {
-			t.Fatal(m.raw)
+	for _, c := range []struct {
+		dir, page string // of the page, how the part of the packages starts
+		fold      string // what the line of a package stands for beside its files
+		mismatch  int64
+	}{
+		{"node_modules", `== dependency packages: 951, all high-risk ==\nreport \w{64}\ncheck failed: size\nanomaly \(check failed\): depcheck\n1000 added`, " and 1 directory", 1}, // the paths alone are over 16 MiB
+		{"vendor", `== dependency packages: 950 high-risk; 0 routine ==\nreport \w{64}\nnew, 1000 added`, "", 0},
+	} {
+		if c.dir != "node_modules" {
+			must(t, os.Rename(ws+"/node_modules", ws+"/"+c.dir))
+			r.reader++ // the page of the same person would start with what changed since the first one
 		}
-		part := ""
-		for m = v.next(); m.Part != "" || m.Text != ""; m = v.next() {
-			if m.Part != "" {
-				part = m.Part
+		var head *ReviewHead
+		var list strings.Builder // of the packages: the page is too long to keep here
+		var last string
+		took, kib := measured(t, func() {
+			v := r.start(t, "claude")
+			m := v.next()
+			if head = m.Head; head == nil {
+				t.Fatal(m.raw)
 			}
-			if part == "dependency packages" {
-				list.WriteString(m.Text)
+			part := ""
+			for m = v.next(); m.Part != "" || m.Text != ""; m = v.next() {
+				if m.Part != "" {
+					part = m.Part
+				}
+				if part == "dependency packages" {
+					list.WriteString(m.Text)
+				}
 			}
+			last = v.pend("")
+		})
+		t.Logf("950,000 files in %s/: %v, and %d MiB at most; %d files not shown", c.dir, took, kib>>10, head.NotShown)
+		pendingID(t, last)
+		files, folded := 0, 0
+		for l := range strings.Lines(list.String()) {
+			var n int
+			if fmt.Sscanf(strings.TrimPrefix(l, "new, "), "%d added", &n); strings.Contains(l, ", 1000 files"+c.fold+" not shown, 41000 bytes, sha256 ") {
+				folded++
+			}
+			files += n
 		}
-		last = v.pend("")
-	})
-	t.Logf("an install of 950,000 files: %v, and %d MiB at most; %d files not shown", took, kib>>10, head.NotShown)
-	pendingID(t, last)
-	lines := strings.Split(list.String(), "\n")
-	files, folded := 0, 0
-	for _, l := range lines {
-		var n int
-		if fmt.Sscanf(l, "%d added", &n); strings.Contains(l, ", 1000 files and 1 directory not shown, 41000 bytes, sha256 ") {
-			folded++
+		if files != 950_000 || head.HighRisk != 950+c.mismatch || head.Mismatch != c.mismatch || !regexp.MustCompile("^"+c.page).MatchString(list.String()) || folded == 0 || folded == 950 || kib >= 768<<10 || took >= 10*time.Minute {
+			t.Errorf("%d files in the items, %d of which have no lines of their own; %d KiB, %v; %+v\n%.2000s", files, folded, kib, took, head, list.String())
 		}
-		files += n
-	}
-	if files != 950_000 || head.HighRisk != 950 || lines[0] != "== dependency packages: 950, all high-risk ==" || folded == 0 || folded == 950 || kib >= 512<<10 || took >= 10*time.Minute {
-		t.Errorf("%d files in the items, %d of which have no lines of their own; %d KiB, %v; %+v\n%.2000s", files, folded, kib, took, head, list.String())
 	}
 
-	must(t, os.Rename(ws+"/node_modules", ws+"/lib"))
-	took, kib = measured(t, func() { last = r.refused(t, "claude") })
+	must(t, os.Rename(ws+"/vendor", ws+"/lib"))
+	var last string
+	took, kib := measured(t, func() { last = r.refused(t, "claude") })
 	t.Logf("a million files of the project's: %v, and %d MiB at most: %s", took, kib>>10, last)
 	if want := `"reason":"too_many_paths"`; !strings.Contains(last, want) {
 		t.Errorf("a million files of the project's: %s, want %s", last, want)
