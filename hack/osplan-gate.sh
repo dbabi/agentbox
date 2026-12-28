@@ -33,18 +33,18 @@
 #           don't change.
 # maint     agentbox-maint.timer is enabled, at 03:00, not persistent; agentbox-maint.service ends success; with the
 #           mirror unreachable it still does, and the snapshot stays; an admin's maint.run is refused.
-# fill      ARCH15-3: with about 1 GiB left under 2/0, a
-#           tainted agent's 200 refused asks and three 1 GiB pushes into its local repo run, each push into 2/0's
-#           limit, while a signed taint.clear INTENT every 2 s is ACKed within 1 s. Meanwhile a person reviews and clears
-#           two other agents' workspaces, one among the asks and one in each push, and a third one with nothing left under
-#           2/0, where a write of 1 MiB fails. There a task cancels the one that it sent to another agent too, and the
-#           person purges a fact (#967). At most 32 MiB of unwritten data
-#           waits for the disk (#878), and an ACK waits for that twice, so run this on an SSD and with no other load on the host's disk; the log says how much of the slowest ACK the disk took to flush its cache. The VM's
-#           writes go past this host's memory (AGENTBOX_VM_CACHE=none): a flush would wait for gigabytes there, and no
-#           real disk's cache holds that much. Small programs still finish: in a slice of 400 MiB that cached files fill,
-#           as an agent's is after a build, SQLite commits 100 times within 30 s, alone and beside another slice's writer.
-#           Once reconcile gives 2/0 its limit back, agent remove executes, and audit verify passes. The tainted agent's
-#           ask.status doesn't say since when it is tainted (#951).
+# fill      ARCH15-3: with about 1 GiB left under 2/0, a tainted agent's 200 refused asks and three 1 GiB pushes into its
+#           local repo run, each push into 2/0's limit, while a signed taint.clear INTENT every 2 s is ACKed within 1 s.
+#           Meanwhile a person reviews and clears two other agents' workspaces, one among the asks and one in each push,
+#           and a third one with nothing left under 2/0, where a write of 1 MiB fails. There a task cancels the one that
+#           it sent to another agent too, and the person purges a fact (#967). At most 32 MiB of unwritten data waits for
+#           the disk (#878), and an ACK waits for that twice, so run this on an SSD and with no other load on the host's
+#           disk; the log says how much of the slowest ACK the disk took to flush its cache. The VM's writes go past this
+#           host's memory (AGENTBOX_VM_CACHE=none): a flush would wait for gigabytes there, and no real disk's cache holds
+#           that much. Small programs still finish: in a slice of 400 MiB that cached files fill, as an agent's is after a
+#           build, SQLite commits 100 times within 30 s, alone and beside another slice's writer. Once reconcile gives 2/0
+#           its limit back, agent remove executes, and audit verify passes. The tainted agent's ask.status doesn't say
+#           since when it is tainted (#951).
 # PASS/FAIL lines go to .vm/osplan-gate.txt, command output to .vm/osplan-gate.log; exit 1 on any FAIL or ABORT.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -448,9 +448,10 @@ check "the agent's task is tainted, and its ask.status doesn't say since when, t
 # about 1 GiB left under 2/0, for the whole run: a filler in git/of takes the rest of 2/0's limit L0. A limit lowered
 # instead would not hold: rootd's qgroup check moves it back up within 5 min (quota.Refresh), while bytes written into
 # 2/0 leave its bound, and so its limit, as they were. Bytes outside 2/0 lower it, so the repository that the pushes come
-# from is there before the filler, and stays until the end. agentbox-git owns git/of and writes in it, as the service does:
-# agent remove has agentbox-git move git/of to git/.retired, and a rename to another dir needs write access to the dir
-# moved. Its git runs as the service's does, with no system or global config.
+# from is there before the filler, and stays until the end. statfs counts it only once btrfs has committed it: without the
+# sync, rootd's next check would set a limit below what 2/0 holds. agentbox-git owns git/of and writes in it, as the
+# service does: agent remove has agentbox-git move git/of to git/.retired, and a rename to another dir needs write access
+# to the dir moved. Its git runs as the service's does, with no system or global config.
 qg() { btrfs --format=json qgroup show -p -r -e $M | python3 -c "import json,sys; r=[q for q in json.load(sys.stdin)[\"qgroup-show\"] if q[\"qgroupid\"]==sys.argv[1]]; print(r[0][sys.argv[2]])" "$1" "$2"; }
 room() { btrfs filesystem sync $M >/dev/null && echo $(( $(qg 2/0 max_referenced) - $(qg 2/0 referenced) )); }
 R=$M/git/of/fill.git W=/var/tmp/osplan-fill F=$M/git/of/filler
@@ -462,7 +463,7 @@ rm -f $G/filled; python3 $G/aud.py clears $G/filled > $G/clears.out &
 CP=$!
 rm -rf $W && asgit sh -c "git init -q $W && head -c $((1 << 30)) /dev/urandom > $W/blob && git -C $W -c core.compression=0 add blob &&
   git -C $W -c user.email=g@g.example -c user.name=g commit -qm fill"
-$A quota check > /dev/null
+btrfs filesystem sync $M; $A quota check > /dev/null
 n=$(( $(room) - (1 << 30) ))
 [ $n -le 0 ] || asgit fallocate -l $n $F
 echo "2/0: limit $L0, $(qg 2/0 max_referenced) with the repository beside it, filler $n bytes, $(room) bytes left"

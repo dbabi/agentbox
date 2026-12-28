@@ -38,7 +38,7 @@ echo "$*" >> "$0.asked"
 case "$1 $2" in
 "approver add") echo '{"ok":true}' ;;
 "taint review") printf 'workspace:claude#1 is tainted since 2026-12-28\npending `+id+`, expires 2026-12-28\napprove: agentbox approve `+id+`\n' ;;
-"pending approve") cat > "$0.sig"; echo '{"ok":true,"state":"approved"}' ;;
+"pending approve") cat > "$0.sig"; [ "$4" = `+id+` ] && echo '{"ok":true,"state":"approved"}' || echo '{"ok":true,"state":"denied"}' ;;
 *) echo '{"ok":false}' ;;
 esac
 `, 0o755)
@@ -83,7 +83,11 @@ esac
 		t.Errorf("an ask that leaves nothing to sign: %q", out)
 	}
 	asked()
-	db("rootd.db", `INSERT INTO pending VALUES('`+id+`', '`+h+`', 'pending', NULL, NULL, '{}')`)
+	db("rootd.db", `INSERT INTO pending VALUES('`+id+`', '`+h+`', 'pending', NULL, NULL, '{}'), ('`+other+`', '`+h+`', 'pending', NULL, NULL, '{}')`)
+	if out, err := person("sign", other); err == nil {
+		t.Errorf("an approval that ends denied: %q", out)
+	}
+	asked()
 	if out, err := person("sign", id); err != nil || asked() != "pending approve --id "+id+"\n" {
 		t.Fatalf("sign: %q, %v", out, err)
 	}
@@ -106,9 +110,10 @@ esac
 		{"a clear", "executed", clear, rec("INTENT", other, "", 1100) + intent + result, 0, 5, true},
 		{"a purge", "executed", purge, intent + result, 1, 4, true},
 		{"a row that waits", "approved", clear, "", 1, 4, false},
+		{"a row that still runs", "executing", clear, intent + result, 0, 5, false},
 		{"a refusal", "refused", clear, intent + rec("RESULT", id, "failed", 1300), 1, 4, false},
 		{"no RESULT", "executed", clear, intent, 0, 5, false},
-		{"another op's RESULT", "executed", clear, intent + rec("RESULT", other, "executed", 1300), 0, 5, false},
+		{"another op's RESULT", "executed", clear, intent + strings.Replace(rec("RESULT", other, "executed", 1300), `"seq":1`, `"of":"`+id+`"`, 1), 0, 5, false},
 		{"a RESULT that failed", "executed", clear, intent + rec("RESULT", id, "failed", 1300), 0, 5, false},
 		{"two INTENTs", "executed", clear, intent + intent + result, 0, 5, false},
 		{"a minute and a millisecond", "executed", clear, intent + rec("RESULT", id, "executed", 61001), 0, 5, false},
@@ -117,7 +122,7 @@ esac
 		{"the same epoch", "executed", clear, intent + result, 0, 4, false},
 	} {
 		write("audit/seg-000001.jsonl", c.recs, 0o600)
-		db("rootd.db", `UPDATE pending SET state='`+c.state+`', approved_at=1000, op='`+c.op+`'`)
+		db("rootd.db", `UPDATE pending SET state='`+c.state+`', approved_at=1000, op='`+c.op+`' WHERE id='`+id+`'`)
 		db("audit/taint.db", `DELETE FROM taint`, fmt.Sprintf(`INSERT INTO taint VALUES('%s', %d, %d)`, sub, c.tainted, c.epoch))
 		out, err := person("ends", id)
 		if (err == nil) != c.ends || c.ends && out != "1200 61000\n" {
