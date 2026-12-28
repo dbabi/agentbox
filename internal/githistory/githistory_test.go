@@ -50,9 +50,10 @@ func (b *box) no(errs ...error) {
 // at is a path of the workspace.
 func (b *box) at(name string) string { return filepath.Join(b.ws, name) }
 
-// try runs the real git in the directory dir of the workspace, as a task would.
+// try runs the real git in the directory dir of the workspace, as a task would, but without the maintenance that a commit
+// leaves running in the background: that one keeps objects/maintenance.lock for a moment.
 func (b *box) try(dir, in string, args ...string) (string, error) {
-	c := exec.Command("git", args...)
+	c := exec.Command("git", append([]string{"-c", "maintenance.auto=false"}, args...)...)
 	c.Dir, c.Stdin = b.at(dir), strings.NewReader(in)
 	b.n++
 	when := fmt.Sprintf("%d +0000", 1700000000+b.n)

@@ -512,8 +512,9 @@ func TestExportRefusals(t *testing.T) {
 					return
 				}
 				<-begun
+				x := r.s.exporting.Load() // nil once the export has ended, which can be right after the client goes
 				close(v.gone)
-				<-r.s.exporting.Load().ctx.Done()
+				<-x.ctx.Done()
 			}
 			r.fb.before = func(call string) {
 				if call == at {

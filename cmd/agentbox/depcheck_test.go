@@ -65,7 +65,8 @@ func TestDepcheckHistory(t *testing.T) {
 	t.Chdir(dir)
 	git := func(args ...string) string {
 		t.Helper()
-		c := exec.Command("git", append([]string{"-C", "snap", "-c", "user.name=T", "-c", "user.email=t@x"}, args...)...)
+		// without maintenance: a commit leaves it running in the background, and it keeps objects/maintenance.lock for a moment
+		c := exec.Command("git", append([]string{"-C", "snap", "-c", "user.name=T", "-c", "user.email=t@x", "-c", "maintenance.auto=false"}, args...)...)
 		c.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 		out, err := c.CombinedOutput()
 		if err != nil {
