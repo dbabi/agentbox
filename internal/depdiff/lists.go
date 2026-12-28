@@ -61,6 +61,7 @@ type lists struct {
 
 	modules map[string]map[string]bool // the modules of each directory with a go.mod or a vendor/, in either tree
 	names   map[string]map[string]bool // that the package.json of a directory names, in S
+	tracked map[string]bool            // each node_modules/, vendor/ and site-packages/ of which a list of either tree names a package
 }
 
 // pin is what a list says of a package.
@@ -122,7 +123,7 @@ func (d *diff) readLists() error {
 			return err
 		}
 	}
-	d.modules, d.names = map[string]map[string]bool{}, map[string]map[string]bool{}
+	d.modules, d.names, d.tracked = map[string]map[string]bool{}, map[string]map[string]bool{}, map[string]bool{}
 	for t := range 2 {
 		d.owners[t], d.pins[t], d.asks[t], d.swaps[t], d.sums[t] = map[id]func(string) (depcheck.Pin, bool){}, map[id][]pin{}, map[ask][]pin{}, map[ask][]pin{}, map[string][]*file{}
 		d.npmPins(t)
@@ -284,7 +285,7 @@ func (d *diff) npmPins(t int) {
 			q := pin{eco: "npm", name: p.Name, version: p.Version, hash: p.Hash, at: f.path}
 			if p.File != "" {
 				i := id{eco: "npm", dir: path.Join(dir, p.File)}
-				d.pins[t][i] = append(d.pins[t][i], q)
+				d.pins[t][i], d.tracked[i.in()] = append(d.pins[t][i], q), true
 				continue
 			}
 			_, source := depcheck.Split(p.Version)
@@ -312,6 +313,7 @@ func (d *diff) goPins(t int) {
 		for _, p := range f.pins {
 			if p.File == "vendor/"+p.Name+"/" {
 				put(dir, d.goPin(t, dir, "", p.Name, p.Version))
+				d.tracked[path.Dir(f.path)] = true
 			}
 		}
 	}
@@ -433,12 +435,25 @@ func (d *diff) pythonPins(t int) {
 		i, p := id{eco: "python", dir: tree}, f.pins[0]
 		if path.Base(f.path) == "RECORD" {
 			i.name, all[tree] = p.Name, append(all[tree], f.pins...)
+			d.tracked[path.Dir(path.Dir(f.path))] = true
 		}
 		d.pins[t][i] = append(d.pins[t][i], pin{eco: "python", name: p.Name, version: p.Version})
 	}
 	for tree, pins := range all {
 		d.owners[t][id{eco: "python", dir: tree}] = depcheck.Owners(pins)
 	}
+}
+
+// shared is whether two packages of a Python environment of S have the file at rel, as the __init__.py of a namespace can be in two RECORD
+// files. Then it has no owner.
+func (d *diff) shared(rel string) bool {
+	_, tree, _ := d.venvs.Of(d.roots[1], rel, false, false)
+	own := d.owners[1][id{eco: "python", dir: tree}]
+	if own == nil {
+		return false
+	}
+	p, _ := own(below(tree, rel))
+	return p.File != ""
 }
 
 // listed is the package that has the file at rel in the dependency tree at the directory tree, by the lists of tree t: npm's lockfile

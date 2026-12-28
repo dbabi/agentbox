@@ -5,7 +5,8 @@
 // Two rules hold wherever a task could have made two files disagree. A package whose files changed counts as one whose version is the
 // same if any list of the snapshot still gives it a version that a list of the base gives it: so a second lockfile, nearer to the
 // package, hides nothing. But a module that the snapshot's modules.txt names goes by modules.txt alone, because a go.mod can require
-// another version than vendor/ has. And what no list names goes by its directory.
+// another version than vendor/ has. And what no list names goes by its directory: beside packages that a list names, it is no new one, but
+// drift.
 package depdiff
 
 import (
@@ -39,6 +40,17 @@ func (i id) at() string {
 		return path.Join(i.dir, "vendor", i.name)
 	}
 	return i.dir
+}
+
+// in is the node_modules/, the vendor/ or the site-packages/ that i is right in.
+func (i id) in() string {
+	if i.eco == "go" && !i.file {
+		return path.Join(i.dir, "vendor")
+	}
+	if at := strings.LastIndex("/"+i.dir, "/node_modules/"); i.eco == "npm" && at >= 0 {
+		return i.dir[:at+len("node_modules")]
+	}
+	return path.Dir(i.dir)
 }
 
 // verb is how a file changed.
