@@ -1,0 +1,360 @@
+package rootd
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"iter"
+	"log"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"agentbox/internal/controlpaths"
+	"agentbox/internal/depcheck"
+	"agentbox/internal/depreport"
+	"agentbox/internal/gitdir"
+	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/rootd/attach"
+	"agentbox/internal/treediff"
+	"agentbox/internal/wsfs"
+)
+
+// The check before an attach (#453; ARCHITECTURE.md §4.2). A task can change a file that steers the CLI or git, and it can change an
+// installed package that the admin's session then runs. So rootd compares the control paths and the packages of the workspace with the
+// reviewed snapshot, which is the workspace as the admin last accepted it, at an attach or by a clear. Both checks always run, each has
+// a digest of its own, and the session starts once the admin has passed the digest of each check that found something.
+
+// attachCheck is what the two checks found.
+type attachCheck struct {
+	step string // what rootd was at, for an error
+
+	named string            // the reviewed snapshot by attach_baseline, "" for none
+	base  string            // named, or "" if rootd can't read it: then nothing is accepted but the list
+	paths map[string]string // the control paths as they are now: the next list
+
+	changed []string // the control paths that changed
+	control string   // their digest, "" for none
+
+	report depreport.Report // of the packages
+	deps   string           // the digest of their check, "" if nothing in it is high-risk
+}
+
+// Names of the two checks in an error.
+const (
+	stepControl  = "control paths"
+	stepPackages = "installed packages"
+)
+
+// checkAttach compares the tree at p.Workspace, a snapshot of acct's workspace or that itself, and the session-home with what the admin
+// last accepted. id names the unit that looks at the packages. It waits until no other check of the agent runs: the agent picks how much one
+// reads and holds (#920). It ends with an error once ctx does.
+//
+// A reviewed snapshot that is gone or that can't be read counts as none, which only asks for more. So an error of any kind, while there is
+// one, has rootd compare once more without it.
+func (s *server) checkAttach(ctx context.Context, acct Account, p attach.Paths, id string) (*attachCheck, error) {
+	f := &attachCheck{step: stepControl}
+	unlock := s.checks.take(acct.Name, ctx.Done())
+	if unlock == nil {
+		return f, context.Cause(ctx)
+	}
+	defer unlock()
+	list, named, err := attach.Baseline(s.db, acct.Name)
+	if err != nil {
+		return f, err
+	}
+	f.named, f.base = named, named
+	err = s.compareAttach(ctx, f, acct, p, id, list)
+	if err != nil && f.base != "" && ctx.Err() == nil {
+		log.Printf("attach check of %s: %s: %s: it counts as none", acct.Name, f.base, escaped(masked(err.Error())))
+		f.base = ""
+		err = s.compareAttach(ctx, f, acct, p, id, list)
+	}
+	if err != nil && ctx.Err() != nil {
+		err = context.Cause(ctx)
+	}
+	return f, inWorkspace(err, p.Workspace, acct.Workspace)
+}
+
+// compareAttach does both checks against f.base.
+func (s *server) compareAttach(ctx context.Context, f *attachCheck, acct Account, p attach.Paths, id string, list map[string]string) error {
+	f.step = stepControl
+	roots, trees := [2]string{"", p.Workspace}, [2]attach.Tree{}
+	var reviewed map[string]string
+	if f.base != "" {
+		roots[0] = filepath.Join(acct.Snaps, f.base)
+	}
+	for t, root := range roots {
+		if root == "" {
+			continue
+		}
+		var err error
+		if trees[t], err = attach.ControlTree(ctx, attach.Paths{Workspace: root, SessionHome: p.SessionHome}); err != nil {
+			return err
+		}
+	}
+	if f.base != "" {
+		reviewed = trees[0].Paths
+	}
+	f.paths, f.control = trees[1].Paths, ""
+	if f.changed = attach.ControlChanges(list, reviewed, f.paths); len(f.changed) > 0 {
+		f.control = attach.Digest(f.changed, f.paths)
+	}
+
+	f.step = stepPackages
+	within, cancel := context.WithTimeout(ctx, reviewTime)
+	defer cancel()
+	files, sum, err := changedPackages(&wsfs.Limit{Ctx: within, Entries: reviewEntries}, roots, trees)
+	if err != nil {
+		return err
+	}
+	if f.report, err = s.depReport(ctx, accounts.Agent{N: int(acct.UID) - accounts.UIDBase, Name: acct.Name}, id, roots[0], roots[1], files); err != nil {
+		return err
+	}
+	if in, err := f.report.Covers(files); err != nil { // no report gets here that doesn't
+		return err
+	} else if f.report.By != "count" {
+		for n, file := range files {
+			if file.Unsure && in[n] < 0 { // nobody says that it is as it was
+				log.Printf("depcheck of %s: rootd had no room left to compare every file, and its report leaves one of those out", id)
+				f.report = *depreport.Count(treeID(roots[0]), id, files)
+				f.report.Fail("size")
+				break
+			}
+		}
+	}
+	f.deps = ""
+	if len(f.report.High) == 0 {
+		return nil
+	}
+	r := f.report // the id is another one at each try, and a check can fail in another way
+	r.Snapshot, r.Failed = "", ""
+	digest, err := r.Digest()
+	if err != nil {
+		return err
+	}
+	both := sha256.Sum256([]byte(digest + "\n" + sum + "\n"))
+	f.deps = hex.EncodeToString(both[:])
+	return nil
+}
+
+// changedPackages walks the trees at roots in step, whose control paths are trees, and gives rootd's own list of what changed in their
+// dependency trees. sum is over each file and link of the second one's dependency trees and each of its lockfiles, with the metadata that
+// moves whenever one changes: a report has only names and numbers, so a second edit of a file could leave it as it is.
+func changedPackages(l *wsfs.Limit, roots [2]string, trees [2]attach.Tree) (files []depreport.File, sum string, err error) {
+	venvs := venvsOf(trees)
+	link := func(n *treediff.Node) bool { return n != nil && n.E.Mode&fs.ModeSymlink != 0 }
+	h := sha256.New()
+	var old iter.Seq2[treediff.Node, error] = func(func(treediff.Node, error) bool) {}
+	if roots[0] != "" {
+		old = treediff.Nodes(l, roots[0], nil)
+	}
+	now := func(yield func(treediff.Node, error) bool) {
+		for n, err := range treediff.Nodes(l, roots[1], nil) {
+			if err == nil && !n.Dir {
+				if _, _, in := venvs.Of(trees[1].Roots, n.Rel, false, link(&n)); in || isLockfile(trees[1].Roots, n.Rel) {
+					fmt.Fprintf(h, "%s\x00%s\x00", n.Rel, n.Meta) // neither can end in another way (treediff.InStep)
+				}
+			}
+			if !yield(n, err) {
+				return
+			}
+		}
+	}
+	var list changedFiles
+	var content int64
+	of := map[string]*depreport.Package{}
+	_, err = treediff.InStep(old, now, func(a, b *treediff.Node) error {
+		n, t := b, 1
+		if b == nil {
+			n, t = a, 0
+		}
+		p, _, in := venvs.Of(trees[t].Roots, n.Rel, n.Dir, link(a) || link(b))
+		if !in || n.Dir {
+			return nil
+		}
+		f, changed, err := changeOf(l, roots[1], a, b, func() bool {
+			size, _ := toRead(a, b)
+			fits := 0 <= size && size <= reviewContent-content // holes can add up to more than an int64 holds
+			if fits {
+				content += size
+			}
+			return fits
+		})
+		if err != nil || !changed {
+			return err
+		}
+		if of[p.Dir] == nil {
+			of[p.Dir] = &p
+		}
+		f.Of = of[p.Dir]
+		return list.add(roots[1], f)
+	})
+	slices.SortFunc(list.files, func(a, b depreport.File) int { return strings.Compare(a.Path, b.Path) })
+	return list.files, hex.EncodeToString(h.Sum(nil)), err
+}
+
+// isLockfile is whether the file at rel is a lockfile by its name, also one of a kind that depcheck can't read yet (#969). roots are the
+// git dirs of its tree: a branch can have such a name.
+func isLockfile(roots controlpaths.Roots, rel string) bool {
+	if _, rest := roots.InGit(rel); gitdir.IsGits(rest) {
+		return false
+	}
+	switch name := path.Base(rel); name {
+	case "Cargo.lock", "uv.lock", "yarn.lock":
+		return true
+	default:
+		return depcheck.Reader(name) != nil || strings.HasPrefix(name, "requirements") && strings.HasSuffix(name, ".txt")
+	}
+}
+
+// inWorkspace is err, of a reader of the tree at dir, with the workspace in its place: what someone has to delete is there, and nobody can
+// change a snapshot.
+func inWorkspace(err error, dir, workspace string) error {
+	var te *wsfs.TreeError
+	switch {
+	case err == nil || dir == workspace:
+		return err
+	case errors.As(err, &te) && te.Root == dir:
+		return &wsfs.TreeError{Root: workspace, Path: te.Path, Why: te.Why}
+	}
+	return errors.New(strings.ReplaceAll(err.Error(), dir, workspace))
+}
+
+// against is the reviewed snapshot that the check compared with, for the journal.
+func (f *attachCheck) against() string {
+	if f.base == "" {
+		return "no accepted snapshot"
+	}
+	return f.base
+}
+
+// routine is how many of the packages' changes are routine.
+func (f *attachCheck) routine() int { return len(f.report.Routine.Direct) + len(f.report.Routine.Rest) }
+
+// The flags of agentbox attach that take the digest of what the admin accepts.
+const (
+	ackControlFlag = "--ack-control-changes"
+	ackDepsFlag    = "--ack-dependency-changes"
+)
+
+// refusal is the answer to an attach of agent that passed the digests control and deps, or nil if it may start: each check that found
+// something needs its own. The answer has a part for each check that refuses, and ends with every flag that the next try needs, also one
+// that was right this time.
+func (f *attachCheck) refusal(agent, control, deps string) reply {
+	noControl, noDeps := f.control != "" && control != f.control, f.deps != "" && deps != f.deps
+	if !noControl && !noDeps {
+		return nil
+	}
+	rep, parts := reply{"ok": false}, []string{}
+	if noControl {
+		rep["digest"] = f.control
+		parts = append(parts, "workspace or session-home control paths changed since the last accepted state: "+firstOf(quoted(f.changed)))
+		if control != "" {
+			parts = append(parts, "the "+ackControlFlag+" digest does not match this list")
+		}
+	}
+	if noDeps {
+		rep["dependencyDigest"], rep["report"] = f.deps, f.report
+		parts = append(parts, "high-risk dependency changes since the last accepted state: "+firstOf(HighRisk(f.report)))
+		if f.base == "" {
+			parts = append(parts, "there is no accepted snapshot to compare with, so every installed package is new")
+		}
+		if f.report.Failed != "" {
+			parts = append(parts, "the check of the packages failed ("+f.report.Failed+"), so every one that changed is high-risk")
+		}
+		if deps != "" {
+			parts = append(parts, "the "+ackDepsFlag+" digest does not match this check")
+		}
+	}
+	if n := f.routine(); n > 0 {
+		parts = append(parts, "an acknowledgement also accepts "+many(int64(n), "routine dependency change")+f.pins())
+	}
+	rep["error"] = strings.Join(append(parts, f.next(agent, noControl, noDeps)), "; ")
+	return rep
+}
+
+// next is what the admin does next, once one of the checks refused. A digest accepts all that its check found, so there is none if the list
+// of one that refused has only the first of them (#210).
+func (f *attachCheck) next(agent string, noControl, noDeps bool) string {
+	var flags, digests []string
+	n := 0
+	if f.control != "" {
+		flags, digests, n = append(flags, ackControlFlag), append(digests, ackControlFlag+"="+f.control), len(f.changed)
+	}
+	if f.deps != "" {
+		flags, digests, n = append(flags, ackDepsFlag), append(digests, ackDepsFlag+"="+f.deps), n+len(f.report.High)
+	}
+	if noControl && len(f.changed) > namedChanges || noDeps && len(f.report.High) > namedChanges {
+		word := "digest"
+		if len(flags) > 1 {
+			word = "digests"
+		}
+		return fmt.Sprintf("agentbox attach status --agent %s --changes lists all %d, with the %s for %s", agent, n, word, strings.Join(flags, " and "))
+	}
+	review := "review them"
+	if noDeps {
+		review += " (agentbox taint review " + agent + " shows their files)"
+	}
+	return review + ", then attach with " + strings.Join(digests, " ")
+}
+
+// pins names the new and changed pins of Go modules among the routine changes: once one is accepted, vendored code that fits it can be
+// routine at a later attach.
+func (f *attachCheck) pins() string {
+	var pins []string
+	for _, i := range slices.Concat(f.report.Routine.Direct, f.report.Routine.Rest) {
+		if i.Eco == "go" && i.Why == depreport.NoCode {
+			pins = append(pins, itemOf(i, ""))
+		}
+	}
+	if len(pins) == 0 {
+		return ""
+	}
+	return ", with these pins of Go modules, whose vendored code can then be routine: " + firstOf(pins)
+}
+
+// HighRisk names each high-risk item of r in a few words, as a refusal and agentbox attach list them.
+func HighRisk(r depreport.Report) []string {
+	out := make([]string, 0, len(r.High))
+	for _, i := range r.High {
+		why := i.Why
+		if i.Class == depreport.Tree { // whose words are about a review
+			why = many(i.Files, "file")
+		}
+		out = append(out, itemOf(i, why))
+	}
+	return out
+}
+
+// itemOf is an item in a sentence. The agent chose its name, which is quoted, and its versions, which are in one word each.
+func itemOf(i depreport.Item, why string) string {
+	words := []string{strconv.QuoteToASCII(i.Name)}
+	switch {
+	case i.From != "":
+		words = append(words, versionOf(i.From), "to", cmp.Or(versionOf(i.Version), "no version"))
+	case i.Version != "":
+		words = append(words, versionOf(i.Version))
+	}
+	if why != "" {
+		words = append(words, "("+why+")")
+	}
+	return strings.Join(words, " ")
+}
+
+// namedChanges is how many changes a list in a refusal names (#210).
+const namedChanges = 50
+
+// firstOf is the first namedChanges of items, and how many more there are.
+func firstOf(items []string) string {
+	if more := len(items) - namedChanges; more > 0 {
+		items = append(slices.Clone(items[:namedChanges]), fmt.Sprintf("... %d more", more))
+	}
+	return strings.Join(items, ", ")
+}

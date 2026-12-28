@@ -185,9 +185,10 @@ func OpenDB(path string) (*sql.DB, error) {
 		{"pending", "label", pendingLabel},                                                                                                 // #31
 		{"task_registry", "result_sha256", "TEXT"}, {"task_registry", "result_len", resultLen}, {"task_registry", "reported", reportedCol}, // #355
 		{"task_registry", "commits", commitsCol}, {"task_registry", "boot", "TEXT"}, {"task_registry", "alerted", alertedCol}, // #136
-		{"task_denials", "n", denialsN},         // #355
-		{"task_requests", "taint", "TEXT"},      // #132
-		{"delegations", "tainted", sentTaint}} { // #33
+		{"task_denials", "n", denialsN},                            // #355
+		{"task_requests", "taint", "TEXT"},                         // #132
+		{"delegations", "tainted", sentTaint},                      // #33
+		{"attach_baseline", "snapshot", attach.BaselineSnapshot}} { // #453
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()
 			return nil, err
@@ -912,10 +913,12 @@ type request struct {
 	Cols      int      `json:"cols,omitempty"`
 	Term      string   `json:"term,omitempty"`
 	UTF8      bool     `json:"utf8,omitempty"` // agentbox attach saw the terminal decode UTF-8 (#497)
-	// agent.attach --ack-control-changes (§4.2): the digest of the changes the admin accepts; attach.rescan --ack-restart
-	AckControlChanges string `json:"ackControlChanges,omitempty"`
-	AckRestart        bool   `json:"ackRestart,omitempty"`
-	Subject           string `json:"subject,omitempty"` // taint.review: an agent, or its workspace (#165)
+	// agent.attach --ack-control-changes and --ack-dependency-changes (§4.2, #453): the digests of the changes the admin accepts;
+	// attach.rescan --ack-restart
+	AckControlChanges    string `json:"ackControlChanges,omitempty"`
+	AckDependencyChanges string `json:"ackDependencyChanges,omitempty"`
+	AckRestart           bool   `json:"ackRestart,omitempty"`
+	Subject              string `json:"subject,omitempty"` // taint.review: an agent, or its workspace (#165)
 	// go.private.set (§5.3)
 	Patterns *string `json:"patterns,omitempty"`
 	// budget.set (§5.3): the whole budgets.toml, which rootd parses into the op's budgets arg, an integer per key

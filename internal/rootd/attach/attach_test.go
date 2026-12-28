@@ -340,13 +340,13 @@ func TestControlChanges(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c, err := ControlChanges(db, "a", m)
+		list, _, err := Baseline(db, "a")
 		if err != nil {
 			t.Fatal(err)
 		}
-		return c
+		return ControlChanges(list, nil, m)
 	}
-	accept := func() { m, _ := Manifest(ws); SaveBaseline(db, "a", m) }
+	accept := func() { m, _ := Manifest(ws); SaveBaseline(db, "a", m, "") }
 	if c := changes(); len(c) != 0 {
 		t.Fatalf("empty workspace: %q", c)
 	}
@@ -382,6 +382,73 @@ func TestControlChanges(t *testing.T) {
 	}
 }
 
+// #453: a reviewed snapshot gives the accepted state of each path of the workspace that the list names. One that the list lacks is new,
+// even if both trees have the same file, since nobody was ever shown it. session-home's paths are in no snapshot, so the list has theirs.
+func TestControlChangesReviewed(t *testing.T) {
+	const home, env = "/home/agent/.npmrc", "/home/agent/.claude.json"
+	list := map[string]string{"same": "1", "changed": "1", "gone": "1", "back": "1", "never": "1", home: "1", env: "1"}
+	reviewed := map[string]string{"same": "2", "changed": "2", "gone": "2", "unnamed": "2", home: "3"}
+	cur := map[string]string{"same": "2", "changed": "1", "unnamed": "2", "back": "1", home: "1", env: "2"}
+	if got, want := ControlChanges(list, reviewed, cur), []string{env, "back", "changed", "gone", "unnamed"}; !slices.Equal(got, want) {
+		t.Errorf("with a snapshot: %q, want %q", got, want)
+	}
+	if got, want := ControlChanges(list, nil, cur), []string{env, "gone", "never", "same", "unnamed"}; !slices.Equal(got, want) {
+		t.Errorf("with the list alone: %q, want %q", got, want)
+	}
+	// a snapshot with no control path is not the same as none
+	if got, want := ControlChanges(map[string]string{"a": "1"}, map[string]string{}, map[string]string{"a": "1"}), []string{"a"}; !slices.Equal(got, want) {
+		t.Errorf("with a snapshot of nothing: %q, want %q", got, want)
+	}
+}
+
+// #453: the row has the list and the reviewed snapshot, and both change in one statement. A clear keeps session-home's part of the list and
+// says which snapshot was the reviewed one. A row of an older release has the column too, empty.
+func TestAcceptedState(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "r.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	has := func(when, snapshot string, want map[string]string) {
+		t.Helper()
+		list, s, err := Baseline(db, "a")
+		if one, err := Reviewed(db, "a"); one != s || err != nil {
+			t.Errorf("%s: the snapshot alone is %q %v", when, one, err)
+		}
+		if err != nil || s != snapshot || !maps.Equal(list, want) {
+			t.Errorf("%s: %q %v %v, want %q %v", when, s, list, err, snapshot, want)
+		}
+	}
+	exec(`CREATE TABLE attach_baseline(agent TEXT PRIMARY KEY, manifest TEXT NOT NULL CHECK(json_valid(manifest))) STRICT`)
+	exec(`INSERT INTO attach_baseline VALUES('a', '{"x":"1"}')`)
+	exec(`ALTER TABLE attach_baseline ADD COLUMN snapshot ` + BaselineSnapshot)
+	exec(BaselineSchema)
+	has("an older release's row", "", map[string]string{"x": "1"})
+	const home = "/home/agent/.npmrc"
+	if err := SaveBaseline(db, "a", map[string]string{"y": "1", home: "1"}, "snap_1"); err != nil {
+		t.Fatal(err)
+	}
+	has("an attach", "snap_1", map[string]string{"y": "1", home: "1"})
+	if before, err := SaveWorkspace(db, "a", map[string]string{"z": "1"}, "snap_2"); before != "snap_1" || err != nil {
+		t.Errorf("a clear: %q %v", before, err)
+	}
+	has("a clear", "snap_2", map[string]string{"z": "1", home: "1"})
+	if err := ForgetBaseline(db, "a"); err != nil {
+		t.Fatal(err)
+	}
+	has("a removal", "", map[string]string{})
+	if before, err := SaveWorkspace(db, "a", map[string]string{"z": "1"}, "snap_3"); before != "" || err != nil {
+		t.Errorf("a first clear: %q %v", before, err)
+	}
+	has("a first clear", "snap_3", map[string]string{"z": "1"})
+}
+
 func TestBlock(t *testing.T) {
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "r.db"))
 	if err != nil {
@@ -408,6 +475,18 @@ func TestBlock(t *testing.T) {
 	}
 	if b, ok, _ := Blocked(db, "a"); !ok || b.Reason != Live {
 		t.Fatalf("live attach must block tasks: %+v", b)
+	}
+	// #453: a check's block becomes its session's, and only its own
+	for _, from := range []string{"ses_2", "ses_1"} {
+		if err := Rename(db, "a", from, "ses_3"); (err == nil) != (from == "ses_1") {
+			t.Fatalf("%s's block for ses_3: %v", from, err)
+		}
+	}
+	if b, _, _ := Blocked(db, "a"); b.Session != "ses_3" || b.Reason != Live || b.Started != now.UnixMilli() {
+		t.Fatalf("the renamed block: %+v", b)
+	}
+	if err := Rename(db, "a", "ses_3", "ses_1"); err != nil {
+		t.Fatal(err)
 	}
 	End(db, "a", "ses_1", []Hit{{Path: "x"}, {Path: "y\x1b[2K z"}}) // #198: the agent names the files, so the detail quotes them
 	if b, ok, _ := Blocked(db, "a"); !ok || b.Reason != Token || b.Detail != `"x" "y\x1b[2K z"` {
@@ -733,6 +812,12 @@ func TestPodmanRunImage(t *testing.T) {
 
 // #153: the instruction files a session leaves in session-home need an ack before the next attach, like the
 // workspace's control paths; the rest of session-home (credentials, history, shell files) does not.
+// Controls is the paths of ControlTree alone.
+func Controls(ctx context.Context, p Paths) (map[string]string, error) {
+	t, err := ControlTree(ctx, p)
+	return t.Paths, err
+}
+
 func TestHomeControls(t *testing.T) {
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "r.db"))
 	if err != nil {
@@ -748,11 +833,11 @@ func TestHomeControls(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c, err := ControlChanges(db, "a", m)
+		list, _, err := Baseline(db, "a")
 		if err != nil {
 			t.Fatal(err)
 		}
-		return c
+		return ControlChanges(list, nil, m)
 	}
 	for _, d := range []string{".claude/skills/x", ".claude/projects", ".config"} {
 		os.MkdirAll(filepath.Join(h, d), 0o700)
@@ -800,7 +885,7 @@ func TestHomeControls(t *testing.T) {
 		t.Fatalf("planted:\n got %q\nwant %q", c, want)
 	}
 	m, _ := Controls(t.Context(), p)
-	SaveBaseline(db, "a", m)
+	SaveBaseline(db, "a", m, "")
 	if c := changes(); len(c) != 0 {
 		t.Fatalf("after the ack: %q", c)
 	}
