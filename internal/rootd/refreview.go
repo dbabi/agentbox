@@ -1001,9 +1001,9 @@ func (r *refReading) commitLines(yield func(string) bool) {
 	switch {
 	case len(r.log) > 0:
 	case r.ref == "refs/heads/main": // only a merge moves it
-		yield("no new commit: a merge tainted main, but each commit of main that came from a tainted task has been reviewed\n")
+		yield("no new commit: a merge or an import tainted main, but each commit of main that came from a tainted task has been reviewed\n")
 	default:
-		yield("no new commit: a tainted push only made this branch or moved it, and the box doesn't record where it pointed before\n")
+		yield("no new commit: a tainted push only made this branch or moved it, or it came with an import. The box doesn't record where it pointed before\n")
 	}
 	for _, c := range r.log {
 		own := c.own.text

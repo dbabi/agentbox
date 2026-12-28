@@ -325,8 +325,11 @@ func EnsureStore(a Agent, limit uint64) error {
 	if err := writeIfChanged(a.XDG()+"/config/containers/storage.conf", a.StorageConf()); err != nil {
 		return err
 	}
+	if err := quota.EnsureAgent(a.N, limit); err != nil { // before the stores, which are in 1/N from the start
+		return err
+	}
 	for _, p := range stores {
-		if err := quota.EnsureSubvol(p); err != nil {
+		if err := quota.EnsureSubvol(p, a.N); err != nil {
 			return err
 		}
 	}
@@ -367,7 +370,7 @@ func ensureRootStores(a Agent) error {
 				}
 			}
 		}
-		if err := quota.EnsureSubvol(p); err != nil {
+		if err := quota.EnsureSubvol(p, a.N); err != nil {
 			return err
 		}
 	}
@@ -408,6 +411,28 @@ func removeRootStores(a Agent) error {
 		}
 	}
 	return nil
+}
+
+// DropStore deletes what EnsureStore made for a, whom this box then doesn't get: an import that failed (#117).
+func DropStore(a Agent) error {
+	for _, p := range append([]string{a.Workspace(), a.Storage(), a.SessionHome()}, a.rootStores()...) {
+		if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if err := quota.DeleteSubvol(p); err != nil {
+			return err
+		}
+	}
+	if err := errors.Join(os.RemoveAll(a.Dir()), os.RemoveAll(a.XDG())); err != nil {
+		return err
+	}
+	size, _, err := quota.Space()
+	if err != nil {
+		return err
+	}
+	return quota.EnsureAgent(a.N, quota.AgentMax(size)) // so that a later agent with this number starts with the limit of a new one
 }
 
 // snapshots are a's workspace snapshots and undo leftovers (§5.3) whose root a's uid owns: each went into 1/N with
