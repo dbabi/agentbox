@@ -169,8 +169,10 @@ func Write(ctx context.Context, w io.Writer, name string, args ...string) error 
 func ensureSubvol(p string, options ...string) error {
 	var st syscall.Stat_t
 	if err := syscall.Stat(p, &st); errors.Is(err, fs.ErrNotExist) {
-		_, err := run("btrfs", append(append([]string{"subvolume", "create"}, options...), p)...)
-		return err
+		return PastIfFull(func() error {
+			_, err := run("btrfs", append(append([]string{"subvolume", "create"}, options...), p)...)
+			return err
+		})
 	} else if err != nil {
 		return err
 	}
@@ -206,7 +208,7 @@ func Past(f func() error) error {
 		if eerr := end(); eerr != nil {
 			return errors.Join(err, eerr)
 		}
-		if !errors.Is(err, syscall.EDQUOT) || i == pastTries {
+		if !Full(err) || i == pastTries {
 			return err
 		}
 	}
@@ -214,14 +216,24 @@ func Past(f func() error) error {
 
 const pastTries = 30
 
-// PastIfFull runs f, and once more past the quota limits if one stops it. btrfs refuses root too a rename or a chown in a full
-// quota, so without this whoever fills one could hold up what rootd does there (§4.1).
+// PastIfFull runs f, one step, and past the limits (Past) only if one of them stops it. In a full quota btrfs refuses root too any
+// change but the removal of a file or a dir, so without this whoever fills one could hold up what rootd does there (§4.1).
 func PastIfFull(f func() error) error {
 	err := f()
-	if errors.Is(err, syscall.EDQUOT) {
+	if Full(err) {
 		err = Past(f)
 	}
 	return err
+}
+
+// Full reports whether err says that a quota is full: a system call's EDQUOT, or the words of the btrfs command.
+func Full(err error) bool {
+	return errors.Is(err, syscall.EDQUOT) || err != nil && strings.Contains(err.Error(), "Disk quota exceeded")
+}
+
+// DeleteSubvol deletes the subvolume p, also from a full quota.
+func DeleteSubvol(p string) error {
+	return PastIfFull(func() error { _, err := run("btrfs", "subvolume", "delete", p); return err })
 }
 
 var override struct {

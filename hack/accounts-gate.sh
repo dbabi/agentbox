@@ -17,7 +17,8 @@
 #          in its own mount namespace), and the real one, under 5%, ends the condition (#218). Workspace, storage and
 #          session-home subvolumes owned by the agent in qgroup 1/N under 2/0 with the requested limit. An agent at its quota gets
 #          EDQUOT, also in its storage, while system state keeps writing and 2/0's limit still leaves the reserve. With the
-#          agent over its quota, reconcile still sets its workspace back to 0700 (#741). With drop_subtree_threshold 1
+#          agent over its quota, reconcile and agentbox-accounts.service still set its workspace back to 0700 (#741), and
+#          with 2/0 full an agent can still be removed and another added. With drop_subtree_threshold 1
 #          a snapshot delete makes qgroups inconsistent: rootd freezes the agent's user manager, refuses file.write
 #          through the task gate and task new with BUSY and alerts; after its rescan the flag is 0, the user manager
 #          thaws and 1/N gives EDQUOT again (#79). The fence freezes the running agentbox-proxy and agentbox-git too, and
@@ -201,6 +202,9 @@ check "#741 an agent goes over its own 64 MiB quota: a snapshot, then deletes; b
   qg 1/$NA exclusive && [ "$(qg 1/$NA exclusive)" -gt $((64 << 20)) ] && [ "$(stat -c "%u %a" $W)" = "$UA 755" ]'
 check "  ... reconcile still passes and makes it 0700 again; then the quotas hold root and the agent as before" '$A reconcile &&
   [ "$(stat -c "%u %a" $W)" = "$UA 700" ] && grep -qx 0 /sys/fs/btrfs/*-*/quota_override && ! runuser -u ag-$QA -- touch $W/more'
+echo 1 | tee /sys/fs/btrfs/*-*/quota_override >/dev/null; chmod 0755 $W; echo 0 | tee /sys/fs/btrfs/*-*/quota_override >/dev/null
+check "  ... and so does agentbox-accounts.service, which every agent add, agent remove and app start waits for" '[ "$(stat -c "%u %a" $W)" = "$UA 755" ] &&
+  systemctl start agentbox-accounts.service && [ "$(stat -c "%u %a" $W)" = "$UA 700" ] && grep -qx 0 /sys/fs/btrfs/*-*/quota_override && ! runuser -u ag-$QA -- touch $W/more'
 rm -rf $W/d $W/fill && btrfs subvolume delete $D/agents/$QA/gate-snap >/dev/null && btrfs subvolume sync $D
 # #79: a snapshot drop past qgroups/drop_subtree_threshold makes qgroups inconsistent; rootd fences the 2/0 writers until
 # a rescan. The hold file keeps the fence up while the checks look; rootd restarts once to read its env, which also
@@ -360,6 +364,16 @@ check "  ... agent remove $QF moves them to data/archive/agent-$NF" 'ag remove -
   [ ! -e $D/workspaces/$QF ] && [ ! -e $D/agents/$QF ] && qg "$(qid $a/agent/storage)" parents | tr , "\n" | grep -qx 1/$NF'
 check "  ... and agent add $QF again makes it new stores, in its new 1/N alone" 'ag add --name $QF && n=$(f n) && [ $n -gt $NF ] &&
   [ "$(qg "$(qid $D/workspaces/$QF)" parents)" = 1/$n ] && [ "$(stat -c %u $D/workspaces/$QF)" = $((70000 + n)) ]'
+# the agents together can fill 2/0. Btrfs then refuses root too a new dir, a rename and the delete of a subvolume in data/
+QG=qg$X
+nomore() { e=$(mkdir $D/gate-more 2>&1) && { rmdir $D/gate-more; return 1; }; echo "$e" | grep "Disk quota exceeded"; }
+check "agent add $QG, and then 2/0 may hold no more than it does: root can make no dir in data/" 'ag add --name $QG && sync && btrfs filesystem sync $M &&
+  btrfs qgroup limit $(qg 2/0 referenced) 2/0 $M && nomore'
+NG=$(f n)
+check "  ... agent remove $QG archives its stores all the same, and agent add $QG makes those of a new agent" 'ag remove --name $QG &&
+  [ "$(stat -c "%i %u" $D/archive/agent-$NG/workspace $D/archive/agent-$NG/agent/storage)" = "$(printf "256 $((70000 + NG))\n256 $((70000 + NG))")" ] && [ ! -e $D/cache/$QG ] &&
+  ag add --name $QG && [ "$(stat -c "%i %u" $D/workspaces/$QG)" = "256 $((70000 + $(f n)))" ] && nomore'
+check "  ... and a quota check gives 2/0 its limit back" '$A quota check && leaves && ag remove --name $QG'
 # #209: quotas lost, then turned back on by reconcile. $QA first gets a workspace snapshot and an undo leftover, made
 # as rootd makes them (in 1/N)
 SN=$D/agents/$QA/snapshots

@@ -128,16 +128,7 @@ func newBareRig(t *testing.T) *bareRig {
 			return errors.Join(r.step("unstore "+a.Name), os.RemoveAll(filepath.Join(r.root, "data/workspaces", a.Name)), os.RemoveAll(filepath.Join(r.root, "data/agents", a.Name)))
 		},
 	}
-	over := false
-	r.s.past = func(step func() error) error {
-		over = true
-		defer func() { over = false }()
-		return step()
-	}
 	r.s.store = func(a accounts.Agent, disk uint64) error {
-		if !over {
-			t.Errorf("%s gets its stores within its limit, and its workspace can be over that", a.Name)
-		}
 		if err := r.step(fmt.Sprintf("store %s#%d %d", a.Name, a.N, disk)); err != nil {
 			return err
 		}

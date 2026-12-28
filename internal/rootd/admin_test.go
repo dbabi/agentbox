@@ -190,20 +190,9 @@ func TestAgentDiskBytesKept(t *testing.T) {
 	}
 	defer db.Close()
 	var limits []uint64
-	over, storeErr := false, errors.New("btrfs qgroup limit: no space left on device")
+	storeErr := errors.New("btrfs qgroup limit: no space left on device")
 	s := &server{db: db, audit: func(map[string]any) error { return nil },
-		store: func(_ accounts.Agent, l uint64) error {
-			if !over {
-				t.Error("rootd's own steps are held to the agent's limit, and the agent can hold more than that")
-			}
-			limits = append(limits, l)
-			return storeErr
-		},
-		past: func(step func() error) error {
-			over = true
-			defer func() { over = false }()
-			return step()
-		},
+		store:   func(_ accounts.Agent, l uint64) error { limits = append(limits, l); return storeErr },
 		applyOS: func() error { return nil }}
 	call := func(args string) reply { return s.admin(request{Op: "agent.add", Args: json.RawMessage(args)}, peer{}) }
 	if rep := call(`{"name":"a","diskBytes":67108864}`); rep["ok"] != false {

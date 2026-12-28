@@ -87,8 +87,7 @@ func (s *server) agentOp(r request) reply {
 	if r.Op == "agent.add" {
 		if err = s.leftovers(name); err == nil {
 			if a, err = accounts.Add(s.db, name, limit, time.Now()); err == nil {
-				// a rerun can set a limit that is below what the agent holds, and one that raises such a limit has to work too
-				if err = s.overQuota(func() error { return s.store(a, a.Disk) }); err == nil {
+				if err = s.store(a, a.Disk); err == nil {
 					s.testApps(name, false) // a test box's apps of the agent (#746), whose OS half the add's makes too
 					err = s.applyOS()
 				}

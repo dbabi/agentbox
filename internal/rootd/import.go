@@ -566,8 +566,7 @@ func (s *server) importWorkspace(a export.Agent) error {
 		return err
 	}
 	ag := agentOf(a)
-	// on a smaller disk than the other box had, the workspace can be over the agent's limit
-	if err := s.overQuota(func() error { return s.store(ag, a.Disk) }); err != nil {
+	if err := s.store(ag, a.Disk); err != nil { // on a smaller disk than the other box had, the workspace can be over the limit
 		return err
 	}
 	return s.audit(map[string]any{"type": "TAINT", "subject": accounts.WorkspaceSubject(a.Name, ag.UID()), "source": "import"})
