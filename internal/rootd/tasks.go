@@ -1367,7 +1367,10 @@ func svcCallFor(svc string, req map[string]any, timeout time.Duration) (map[stri
 		return nil, err
 	}
 	var rep map[string]any
-	return rep, json.Unmarshal(line, &rep)
+	if json.Unmarshal(line, &rep) != nil {
+		return nil, errors.New("the reply is no JSON object") // the decoder's own error can hold a part of the reply
+	}
+	return rep, nil
 }
 
 // svcLineFor is svcCallFor's reply line, for a caller that decodes it itself.

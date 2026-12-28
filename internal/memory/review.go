@@ -183,7 +183,8 @@ func (s *Store) Notes(workspace string, epoch int64) (all []Note, imports int64,
 }
 
 // since is the condition of a fact with a binding to a workspace that was stored after the fact :after. If that one is gone, the
-// times in the ids say it, to the millisecond: an id is made as its fact is stored, and created_at is from before that.
+// times in the ids say it, to the millisecond: an id is made as its fact is stored, and created_at is from before that. So one that
+// was stored since then by a clock that had gone back isn't counted.
 const since = `ws_subject = :ws AND ws_epoch IS NOT NULL AND NOT (` + imported + `)
 	AND CASE WHEN EXISTS(SELECT 1 FROM facts WHERE id = :after)
 	THEN n > (SELECT n FROM facts WHERE id = :after) ELSE substr(id, 1, 15) >= substr(:after, 1, 15) END`

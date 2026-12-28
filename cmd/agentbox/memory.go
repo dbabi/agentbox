@@ -201,6 +201,10 @@ func memoryList(agent string, all bool) error {
 	return showDoc(d, nil)
 }
 
+// lostWait is how long memoryBound asks for texts in vain: with an agentboxd that hangs, each question takes a minute. A var: a test
+// lowers it.
+var lostWait = time.Minute
+
 // memoryBound prints the notes that count for the present taint of each tainted workspace, or of agent's alone, the newest first (#963):
 // by hash and size, as the review of that workspace has them, or with text as --id shows each, in one pager. It decides nothing.
 func memoryBound(agent string, text bool) error {
@@ -227,6 +231,7 @@ func memoryBound(agent string, text bool) error {
 		in = os.Stdin
 	}
 	var unknown error
+	var lost time.Duration // in questions for a text that failed
 	has := false
 	for _, a := range rep.Agents {
 		d.Parts = append(d.Parts, render.Part{Name: a.Agent, Text: a.Agent + ": " + a.Line + "\n"})
@@ -237,11 +242,16 @@ func memoryBound(agent string, text bool) error {
 			has = true
 			shows := n.String()
 			if text {
-				f, err := memoryFact(n.ID)
+				began := time.Now()
+				var f fact
+				if lost < lostWait { // else err is still that of the last question
+					f, err = memoryFact(n.ID)
+				}
 				if err == nil {
 					p, _ := f.page()
 					shows = strings.Join(slices.Concat(p.Header, p.Fields, p.Text, p.Footer), "\n")
 				} else { // one that can't be read hides no other
+					lost += time.Since(began)
 					shows, unknown = n.ID+" can't be shown: "+err.Error(), exitCode(1)
 				}
 			}

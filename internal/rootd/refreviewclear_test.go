@@ -274,7 +274,7 @@ func TestRefReviewWrongAnswers(t *testing.T) {
 		answer func(b []byte) []byte
 		want   string
 	}{
-		"no JSON":      {func([]byte) []byte { return []byte("no\n") }, refusal("git_unavailable", "invalid character 'o' in literal null (expecting 'u')")},
+		"no JSON":      {func([]byte) []byte { return []byte("no\n") }, refusal("git_unavailable", "the reply is no JSON object")},
 		"over 1 MiB":   {func(b []byte) []byte { return append(slices.Repeat([]byte(" "), 1<<20), b...) }, refusal("git_unavailable", "reply over 1 MiB")},
 		"none":         {func([]byte) []byte { return nil }, refusal("git_unavailable", "EOF")},
 		"a hostile no": {func([]byte) []byte { return encode(reply{"ok": false, "error": "\x1b[2J \u202e\n== files =="}) }, refusal("git_unavailable", `\x1b[2J \u202e\n== files ==`)},

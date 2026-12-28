@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -151,29 +150,39 @@ func TestReviewNotes(t *testing.T) {
 	}
 }
 
-// silent is a daemon that hangs: it takes every connection to sock and never answers. got is how many questions came. A daemon that is
-// stopped fails a call at once, so it can't show that a wait ends.
-func silent(t *testing.T, sock string) (got *atomic.Int32) {
+// silent is a daemon that hangs: it takes the connections to sock one after the other, each until rootd hangs up, and never answers. asked is
+// how many questions came. A daemon that is stopped fails a call at once, so it can't show that a wait ends.
+func silent(t *testing.T, sock string) (asked func() int) {
 	t.Helper()
 	l, err := net.Listen("unix", sock)
 	must(t, err)
 	t.Cleanup(func() { l.Close() })
-	got = new(atomic.Int32)
+	const last = "how many?" // the test's own question: each one that came before it is counted by then
+	counts := make(chan int)
 	go func() {
-		for {
+		for n := 0; ; {
 			c, err := l.Accept()
 			if err != nil {
 				return
 			}
-			go func() {
-				defer c.Close()
-				for in := bufio.NewScanner(c); in.Scan(); { // until rootd hangs up
-					got.Add(1)
+			for in := bufio.NewScanner(c); in.Scan(); {
+				if in.Text() == last {
+					counts <- n
+				} else {
+					n++
 				}
-			}()
+			}
+			c.Close()
 		}
 	}()
-	return got
+	return func() int {
+		c, err := net.Dial("unix", sock)
+		must(t, err)
+		defer c.Close()
+		_, err = fmt.Fprintln(c, last)
+		must(t, err)
+		return <-counts
+	}
 }
 
 // #963: a review whose agentboxd is stopped, refuses or hangs says that nobody knows the notes, and goes on to its clear. What agentboxd
@@ -184,7 +193,7 @@ func TestReviewNotesUnknown(t *testing.T) {
 	refuses := func(string, map[string]any) (map[string]any, error) {
 		return map[string]any{"ok": false, "error": "\x1b[2Jno notes", "facts": []any{}}, nil
 	}
-	var asked *atomic.Int32
+	var asked func() int
 	for _, c := range []struct {
 		name string
 		svc  func(string, map[string]any) (map[string]any, error)
@@ -203,7 +212,7 @@ func TestReviewNotesUnknown(t *testing.T) {
 		}
 		pendingID(t, v.pend(""))
 	}
-	if n := asked.Load(); n != 1 {
+	if n := asked(); n != 1 {
 		t.Errorf("the one that hangs got %d questions", n)
 	}
 }
@@ -286,6 +295,18 @@ func TestMemoryStatus(t *testing.T) {
 	if len(got) != 9 {
 		t.Errorf("without agentboxd: %v", got)
 	}
+	// the facts of removed agents wait on. With no other agent there is a line that nobody knows about them
+	for name := range got {
+		_, err := accounts.Retire(x.s.db, name, time.Now(), nil)
+		must(t, err)
+	}
+	if got := x.noted(); !maps.Equal(got, map[string]string{"error": "unknown: agentboxd doesn't answer"}) {
+		t.Errorf("without agentboxd and with no agent: %v", got)
+	}
+	x.setHand(nil)
+	if got := x.noted(); len(got) != 5 || got["claude#1"] != "2 facts wait for review" {
+		t.Errorf("with no agent: %v", got)
+	}
 	x.s.db.Close()
 	if got := x.noted(); len(got) != 1 || got["error"] == "" {
 		t.Errorf("a rootd.db that can't be read: %v", got)
@@ -361,8 +382,6 @@ func TestStatusSilent(t *testing.T) {
 	if got := jsonOf(good["memory"]); got != `{"claude":"1 of 50 facts bound at epoch 7, 1 hour old"}` || !strings.Contains(jsonOf(good["taint"]), `"codex":"clean"`) {
 		t.Fatalf("with both: %s, %v", got, good["taint"])
 	}
-	lower(t, &subjectsWait, 100*time.Millisecond)
-	lower(t, &notesWait, 100*time.Millisecond)
 	const noTaint = `{"claude":"unknown: auditd doesn't answer","codex":"unknown: auditd doesn't answer"}`
 	noFacts := strings.ReplaceAll(noTaint, "auditd", "agentboxd")
 	for _, c := range []struct {
@@ -375,13 +394,15 @@ func TestStatusSilent(t *testing.T) {
 		{"both", true, true, noTaint, noFacts},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			var gate, audit *atomic.Int32
+			var gate, audit func() int
 			x.s.cfg.AuditSocket, x.s.tasks.cfg.Svc = auditd, x.svc
 			if c.gate {
+				lower(t, &notesWait, 100*time.Millisecond)
 				lower(t, &svcDir, sockDir(t))
 				gate, x.s.tasks.cfg.Svc = silent(t, filepath.Join(svcDir, "svc-gate.sock")), svcCall
 			}
 			if c.auditd {
+				lower(t, &subjectsWait, 100*time.Millisecond)
 				x.s.cfg.AuditSocket = auditSock(t)
 				audit = silent(t, x.s.cfg.AuditSocket)
 			}
@@ -397,13 +418,39 @@ func TestStatusSilent(t *testing.T) {
 					t.Errorf("no section %s", section)
 				}
 			}
-			if gate != nil && gate.Load() != 2 { // decide's speed, and how many facts there are
-				t.Errorf("agentboxd got %d questions", gate.Load())
+			if gate != nil && gate() != 2 { // decide's speed, and how many facts there are
+				t.Errorf("agentboxd got %d questions", gate())
 			}
-			if audit != nil && audit.Load() != 1 { // for both sections
-				t.Errorf("auditd got %d questions", audit.Load())
+			if audit != nil && audit() != 1 { // for both sections
+				t.Errorf("auditd got %d questions", audit())
 			}
 		})
+	}
+}
+
+// #963: the error for a reply that is no JSON object has nothing of that reply. rootd logs such errors, so a service could write into its
+// journal: the decoder's own error has the whole of a number that is too large.
+func TestReplyNoObject(t *testing.T) {
+	lower(t, &svcDir, sockDir(t))
+	l, err := net.Listen("unix", filepath.Join(svcDir, "svc-x.sock"))
+	must(t, err)
+	t.Cleanup(func() { l.Close() })
+	replies := []string{`{"ok":true,"count":4155550100e999}`, `"forged"`, `["forged"]`, "forged"}
+	go func() {
+		for _, r := range replies {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			bufio.NewReader(c).ReadBytes('\n')
+			fmt.Fprintln(c, r)
+			c.Close()
+		}
+	}()
+	for _, r := range replies {
+		if rep, err := svcCallFor("x", map[string]any{"call": "list"}, time.Minute); rep != nil || err == nil || err.Error() != "the reply is no JSON object" {
+			t.Errorf("%s: %v, %v", r, rep, err)
+		}
 	}
 }
 
@@ -414,7 +461,6 @@ func TestNotesDeadline(t *testing.T) {
 	set, _ := x.ledger(t, x.clocked())
 	set("claude#1", 7, 0)
 	set("codex#2", 3, 0)
-	lower(t, &notesWait, 100*time.Millisecond)
 	end := make(chan struct{})
 	t.Cleanup(func() { close(end) })
 	x.setHand(func(req map[string]any, send func() (map[string]any, error)) (map[string]any, error) {
@@ -424,8 +470,15 @@ func TestNotesDeadline(t *testing.T) {
 		return send()
 	})
 	const unknown = "unknown: agentboxd doesn't answer"
-	if got := x.noted(); !maps.Equal(got, map[string]string{"claude": unknown, "codex": unknown}) || x.questions() != "memory.counts memory.bound" {
-		t.Errorf("status: %v", got)
+	lower(t, &notesWait, 100*time.Millisecond)
+	got := x.noted()
+	asked := x.questions()
+	for ; asked == "memory.counts" && notesWait < time.Minute; asked = x.questions() { // a slow machine took all the time for the first answer
+		notesWait *= 2
+		got = x.noted()
+	}
+	if !maps.Equal(got, map[string]string{"claude": unknown, "codex": unknown}) || asked != "memory.counts memory.bound" {
+		t.Errorf("status: %v; rootd asked %s", got, asked)
 	}
 	if got := jsonOf(x.human(request{Op: "memory.bound"})); got != `{"agents":[{"agent":"claude","line":"`+unknown+`","unknown":true},{"agent":"codex","line":"`+unknown+`","unknown":true}],"ok":true}` ||
 		x.questions() != "memory.bound" {

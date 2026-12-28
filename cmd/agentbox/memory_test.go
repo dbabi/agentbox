@@ -404,7 +404,7 @@ func TestMemoryListPages(t *testing.T) {
 
 // #963: agentbox memory review --bound has none of a note's words. With --text it has each note as --id shows it, one after the other and
 // the newest first, so nothing of one gets out of its marks. Neither sends a decision. A note that can't be read hides no other, and
-// then the command fails.
+// then the command fails. With an agentboxd that hangs each question takes a minute, so after one of these nobody asks for the next note.
 func TestMemoryBoundTexts(t *testing.T) {
 	const end = "\n== end of the agent's text ==\n"
 	release := "agentbox memory review --id " + noteOf(9).ID + " --release"
@@ -439,10 +439,11 @@ func TestMemoryBoundTexts(t *testing.T) {
 		}
 	}
 
+	two := `{"ok":true,"agents":[{"agent":"claude","line":"2 of 50 facts bound at epoch 7, 3 days old","facts":[{"id":"` + notes[1].ID + `"},{"id":"` + notes[0].ID + `"}]}]}` + "\n"
 	fakeAdminFunc(t, func(line string) string {
 		switch {
 		case strings.Contains(line, "memory.bound"):
-			return `{"ok":true,"agents":[{"agent":"claude","line":"2 of 50 facts bound at epoch 7, 3 days old","facts":[{"id":"` + notes[1].ID + `"},{"id":"` + notes[0].ID + `"}]}]}` + "\n"
+			return two
 		case strings.Contains(line, notes[1].ID):
 			return string(encodeLine(refuse("no_fact", ops.MemoryRefusals["no_fact"])))
 		}
@@ -451,5 +452,24 @@ func TestMemoryBoundTexts(t *testing.T) {
 	if s := seen(t, "agentbox memory review --bound --text"); !strings.Contains(unwrap(s), "\n"+notes[1].ID+" can't be shown: memory review: refused: no_fact: "+ops.MemoryRefusals["no_fact"]+"\n"+notes[0].ID+" active\n") ||
 		!strings.Contains(s, "kestrel") || !strings.HasSuffix(s, "(exit 1)\n\n") {
 		t.Errorf("with a note that is gone:\n%s", s)
+	}
+
+	was := lostWait
+	t.Cleanup(func() { lostWait = was })
+	lostWait = 1
+	got = fakeAdminFunc(t, func(line string) string {
+		if strings.Contains(line, "memory.bound") {
+			return two
+		}
+		return string(encodeLine(refuse("gate_unavailable", ops.MemoryRefusals["gate_unavailable"])))
+	})
+	s := unwrap(seen(t, "agentbox memory review --bound --text"))
+	for _, f := range notes[:2] {
+		if !strings.Contains(s, "\n"+f.ID+" can't be shown: memory review: refused: gate_unavailable: "+ops.MemoryRefusals["gate_unavailable"]+"\n") {
+			t.Errorf("without agentboxd, the note %s:\n%s", f.ID, s)
+		}
+	}
+	if asked := got(); len(asked) != 2 {
+		t.Errorf("rootd got %q", asked)
 	}
 }

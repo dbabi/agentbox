@@ -1405,7 +1405,7 @@ The [notes of a tainted task](Architecture.md#notes-of-a-tainted-task) (#961) ra
 - A person released one of them with a signature. A clean task's read then gave the same bytes as before, and a task that asked for tainted facts got it.
 - Over the limit on number or age, under a policy against such notes, and while auditd was stopped, a note waited for a review instead.
 
-What you [see of these notes](Approvals.md#look-at-the-notes-of-a-tainted-workspace) (#963) has its checks in [`m9-import`](#milestone-9-gates): the page of the review, `agentbox status`, the message for the phone, and the texts. After the clear, none of them is there any more.
+What you [see of these notes](Approvals.md#look-at-the-notes-of-a-tainted-workspace) (#963) has its checks in [`m9-import`](#milestone-9-gates): the page of the review, `agentbox status`, the message for the phone, and the texts. After the clear, the command says that no fact is bound, and `agentbox status` counts none.
 
 The suite `m8-memory` will do all of this, and it comes with #965.
 

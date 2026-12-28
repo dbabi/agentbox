@@ -158,8 +158,8 @@ func age(d time.Duration) string {
 }
 
 // memoryStatus is agentbox status's section memory: a line for each tainted agent, for each with facts that wait for a person, and
-// for each whose own tasks have used 80% of what it can store. A removed agent's facts wait under its name and number. rows and err
-// are activeRows'.
+// for each whose own tasks have used 80% of what it can store. A removed agent's facts wait under its name and number. Without
+// agentboxd each active agent's line says so. If there is none, but there was one, a line of its own does. rows and err are activeRows'.
 func (s *server) memoryStatus(rows []agentRow, err error) map[string]string {
 	if err != nil {
 		return map[string]string{"error": err.Error()}
@@ -170,6 +170,9 @@ func (s *server) memoryStatus(rows []agentRow, err error) map[string]string {
 		log.Print(err)
 		for _, r := range rows {
 			st[r.Name] = noAgentboxd
+		}
+		if all, err := accounts.List(s.db); len(rows) == 0 && (err != nil || len(all) > 0) {
+			st["error"] = noAgentboxd
 		}
 		return st
 	}
