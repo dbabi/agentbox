@@ -260,23 +260,17 @@ func (f *attachCheck) refusal(agent, control, deps string) reply {
 			parts = append(parts, "the "+ackControlFlag+" digest does not match this list")
 		}
 	}
+	high, notes := DependencyChanges(f.report)
 	if noDeps {
 		rep["dependencyDigest"], rep["report"] = f.deps, f.report
-		parts = append(parts, "high-risk dependency changes since the last accepted state: "+firstOf(HighRisk(f.report)))
-		if f.base == "" {
-			parts = append(parts, "there is no accepted snapshot to compare with, so every installed package is new")
-		}
-		if f.report.Failed != "" {
-			parts = append(parts, "the check of the packages failed ("+f.report.Failed+"), so every one that changed is high-risk")
-		}
+		parts = append(parts, "high-risk dependency changes since the last accepted state: "+firstOf(high))
 		if deps != "" {
 			parts = append(parts, "the "+ackDepsFlag+" digest does not match this check")
 		}
+	} else {
+		notes = slices.DeleteFunc(notes, func(n string) bool { return !strings.HasPrefix(n, routineNote) })
 	}
-	if n := f.routine(); n > 0 {
-		parts = append(parts, "an acknowledgement also accepts "+many(int64(n), "routine dependency change")+f.pins())
-	}
-	rep["error"] = strings.Join(append(parts, f.next(agent, noControl, noDeps)), "; ")
+	rep["error"] = strings.Join(append(append(parts, notes...), f.next(agent, noControl, noDeps)), "; ")
 	return rep
 }
 
@@ -305,33 +299,42 @@ func (f *attachCheck) next(agent string, noControl, noDeps bool) string {
 	return review + ", then attach with " + strings.Join(digests, " ")
 }
 
-// pins names the new and changed pins of Go modules among the routine changes: once one is accepted, vendored code that fits it can be
-// routine at a later attach.
-func (f *attachCheck) pins() string {
-	var pins []string
-	for _, i := range slices.Concat(f.report.Routine.Direct, f.report.Routine.Rest) {
-		if i.Eco == "go" && i.Why == depreport.NoCode {
-			pins = append(pins, itemOf(i, ""))
-		}
-	}
-	if len(pins) == 0 {
-		return ""
-	}
-	return ", with these pins of Go modules, whose vendored code can then be routine: " + firstOf(pins)
-}
-
-// HighRisk names each high-risk item of r in a few words, as a refusal and agentbox attach list them.
-func HighRisk(r depreport.Report) []string {
-	out := make([]string, 0, len(r.High))
+// DependencyChanges is r in words, for a refusal and for agentbox attach on a terminal: each high-risk item, and what else the admin has
+// to know who accepts them. Of the routine changes it names the pins of Go modules: once one is accepted, vendored code that fits it can
+// be routine at a later attach.
+func DependencyChanges(r depreport.Report) (high, notes []string) {
 	for _, i := range r.High {
 		why := i.Why
 		if i.Class == depreport.Tree { // whose words are about a review
 			why = many(i.Files, "file")
 		}
-		out = append(out, itemOf(i, why))
+		high = append(high, itemOf(i, why))
 	}
-	return out
+	if r.Base == "" {
+		notes = append(notes, "there is no accepted snapshot to compare with, so every installed package is new")
+	}
+	if r.Failed != "" {
+		notes = append(notes, "the check of the packages failed ("+r.Failed+"), so every one that changed is high-risk")
+	}
+	routine := slices.Concat(r.Routine.Direct, r.Routine.Rest)
+	if len(routine) == 0 {
+		return high, notes
+	}
+	var pins []string
+	for _, i := range routine {
+		if i.Eco == "go" && i.Why == depreport.NoCode {
+			pins = append(pins, itemOf(i, ""))
+		}
+	}
+	note := routineNote + many(int64(len(routine)), "routine dependency change")
+	if len(pins) > 0 {
+		note += ", with these pins of Go modules, whose vendored code can then be routine: " + firstOf(pins)
+	}
+	return high, append(notes, note)
 }
+
+// routineNote starts the note about routine changes, which an acknowledgement of control paths accepts too.
+const routineNote = "an acknowledgement also accepts "
 
 // itemOf is an item in a sentence. The agent chose its name, which is quoted, and its versions, which are in one word each.
 func itemOf(i depreport.Item, why string) string {

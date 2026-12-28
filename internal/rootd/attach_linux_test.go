@@ -1160,7 +1160,8 @@ func TestAttachImagePending(t *testing.T) {
 	quickStop(t, os.Getuid(), os.Getgid())
 	fr := &fakeRunner{run: func(attach.Session) error { t.Error("a refused attach ran"); return nil }}
 	s := &server{db: r.db, tasks: r.t, audit: r.t.audit, cfg: Config{AttachRoot: t.TempDir(), Attach: fr}}
-	attachable(t, s)
+	fb := &copyBtrfs{}
+	r.t.cfg.Btrfs = fb
 	for _, tc := range []struct{ kernel, reason, has string }{
 		{"", "task_image_pending", "agentbox status"},
 		{"no agent starts until agentbox os update", "kernel_stale", "agentbox os update"},
@@ -1175,8 +1176,8 @@ func TestAttachImagePending(t *testing.T) {
 		if !strings.Contains(string(out), `"reason":"`+tc.reason+`"`) || !strings.Contains(string(out), `"ok":false`) || !strings.Contains(string(out), tc.has) {
 			t.Errorf("%s: got %s", tc.reason, out)
 		}
-		if b, on, err := attach.Blocked(r.db, "claude"); on || err != nil || len(r.recs()) != 0 {
-			t.Errorf("%s: a refused attach left block %+v, %v, records %v", tc.reason, b, err, r.recs())
+		if b, on, err := attach.Blocked(r.db, "claude"); on || err != nil || len(r.recs()) != 0 || fb.count("") != 0 {
+			t.Errorf("%s: a refused attach left block %+v, %v, records %v, and called btrfs %d times", tc.reason, b, err, r.recs(), fb.count(""))
 		}
 	}
 }
@@ -1192,8 +1193,9 @@ func TestAttachRebootPending(t *testing.T) {
 	defer db.Close()
 	quickStop(t, os.Getuid(), os.Getgid())
 	fr := &fakeRunner{run: func(attach.Session) error { t.Error("an attach ran while the box waits to reboot"); return nil }}
-	s := &server{db: db, audit: func(r map[string]any) error { t.Errorf("a record: %v", r); return nil }, cfg: Config{AttachRoot: root, Attach: fr}}
-	attachable(t, s)
+	s := &server{db: db, tasks: &tasks{db: db, cfg: TaskConfig{Accounts: anyAccount{Name: "at"}}}, audit: func(r map[string]any) error { t.Errorf("a record: %v", r); return nil },
+		cfg: Config{AttachRoot: root, Attach: fr}}
+	fb := attachable(t, s)
 	s.rebooting.Store(true)
 	cli, srv := pair(t)
 	go func() {
@@ -1205,7 +1207,7 @@ func TestAttachRebootPending(t *testing.T) {
 		t.Errorf("got %s", out)
 	}
 	_, live := s.live.Load("at")
-	if b, on, err := attach.Blocked(db, "at"); on || err != nil || live {
-		t.Errorf("a refused attach left block %+v, %v, live %v", b, err, live)
+	if b, on, err := attach.Blocked(db, "at"); on || err != nil || live || fb.count("snapshot") != 0 {
+		t.Errorf("a refused attach left block %+v, %v, live %v, and took %d snapshots", b, err, live, fb.count("snapshot"))
 	}
 }
