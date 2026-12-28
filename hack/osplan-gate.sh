@@ -33,9 +33,12 @@
 #           don't change.
 # maint     agentbox-maint.timer is enabled, at 03:00, not persistent; agentbox-maint.service ends success; with the
 #           mirror unreachable it still does, and the snapshot stays; an admin's maint.run is refused.
-# fill      ARCH15-3 (auditd's half; rootd's taint.clear reruns in milestone 8): with about 1 GiB left under 2/0, a
+# fill      ARCH15-3: with about 1 GiB left under 2/0, a
 #           tainted agent's 200 refused asks and three 1 GiB pushes into its local repo run, each push into 2/0's
-#           limit, while a signed taint.clear INTENT every 2 s is ACKed within 1 s. At most 32 MiB of unwritten data
+#           limit, while a signed taint.clear INTENT every 2 s is ACKed within 1 s. Meanwhile a person reviews and clears
+#           two other agents' workspaces, one among the asks and one in each push, and a third one with nothing left under
+#           2/0, where a write of 1 MiB fails. There a task cancels the one that it sent to another agent too, and the
+#           person purges a fact (#967). At most 32 MiB of unwritten data
 #           waits for the disk (#878), and an ACK waits for that twice, so run this on an SSD and with no other load on the host's disk; the log says how much of the slowest ACK the disk took to flush its cache. The VM's
 #           writes go past this host's memory (AGENTBOX_VM_CACHE=none): a flush would wait for gigabytes there, and no
 #           real disk's cache holds that much. Small programs still finish: in a slice of 400 MiB that cached files fill,
@@ -375,7 +378,7 @@ EOF
   ;;
 fill)
   up
-  sed -n '/^clearrec() {/,/^}/p' hack/pending-gate/lib.sh | hack/vm.sh ssh 'cat > /tmp/clearrec.sh' || die "copy clearrec"
+  sed -n -e '/^clearrec() {/,/^}/p' -e '/^person() {/,/^}/p' hack/pending-gate/lib.sh | hack/vm.sh ssh 'cat > /tmp/clearrec.sh' || die "copy clearrec and person"
   { printf '%s\n' "$PRELUDE"; cat <<'EOF'; } | guest
 setup || echo "FAIL setup"
 $A maint >/dev/null
@@ -419,6 +422,24 @@ else: # clears FILE: a signed taint.clear INTENT every 2 s, at least 101 and unt
     print("intents", n, "worst", round(worst, 3), "nacks", nacks, "- the disk flushed for", disk, "ms of the worst")
 P
 python3 $G/aud.py taint "workspace:of#$N" > $G/taint.out
+# #967: a person's clears while of fills the box: of ca's workspace in the asks, of cb's in each push, of cc's with nothing left.
+# Each is reviewed right before, since an approval lasts 15 minutes. With nothing left a task of oa also cancels the task that it
+# sent to ob, and the person purges its fact: all three are there before that, since no task starts on a full disk (#741)
+. /tmp/clearrec.sh
+ms() { echo $(( $(date +%s%N) / 1000000 )); }
+dirty() { runuser -u "ag-$1" -- sh -c "echo \"$2\" > $M/data/workspaces/$1/notes" && python3 $G/aud.py taint "workspace:$1#$(( $(id -u "ag-$1") - 70000 ))"; }
+for a in ca cb cc; do $A agent list | grep -q "\"name\":\"$a\",\"active\":true" || $A agent add --name $a >/dev/null; done
+person key
+S=$(tnew oa) TEXT="kestrel-$(od -An -N8 -tx1 /dev/urandom | tr -d " \n")"
+rpc oa $S bus.task.send "{\"to\":\"ob\",\"message\":{\"parts\":[{\"text\":\"wait for more\"}]}}" > $G/send.out
+C=$(sed -n "s/.*\"taskId\":\"\(task_[0-9A-Z]*\)\".*/\1/p" $G/send.out)
+rpc oa $S memory.write "{\"scope\":\"agent/oa\",\"title\":\"Port\",\"body\":\"$TEXT\"}" > $G/write.out
+FACT=$(sed -n "s/.*\"id\":\"\(fact_[0-9A-Z]*\)\".*/\1/p" $G/write.out)
+# child: how task C stands in agentboxd's rows and in rootd's registry
+child() { python3 -c "import sqlite3,sys; print(*sqlite3.connect(\"file:\"+sys.argv[1]+\"?mode=ro\",uri=True).execute(\"select state from tasks where id=?\",sys.argv[2:]).fetchone())" $M/state/state.db $C
+  sq "select iif(ended_at is null, \"live\", end_reason) from task_registry where task=?" $C; }
+check "a task of oa has sent a task to ob, which runs, and has stored a fact" 'cat $G/send.out $G/write.out
+  for i in $(seq 50); do [ "$(child | tr "\n" " ")" = "working live " ] && break; sleep 0.2; done; child; [ "$(child | tr "\n" " ")" = "working live " ] && grep -rqF $TEXT $M/memory'
 check "the agent's task is tainted, and its ask.status doesn't say since when, though auditd's answer does (#951)" 'rpc of $T ask.status "{}" > $G/st.out; cat $G/st.out
   s=$($A audit send --socket /run/agentbox-audit/rootd.sock "{\"type\":\"taint.get\",\"holder\":\"task:$T\"}" |
     sed -n "s/.*\"tainted\":true,\"epoch\":[0-9]*,\"since\":\([0-9]*\)[0-9][0-9][0-9]}.*/\1/p"); echo "auditd: tainted since $s, in seconds"
@@ -440,26 +461,52 @@ echo "2/0: limit $L0, filler $n bytes, $(room) bytes left"
 check "2/0 has about 1 GiB left" 'h=$(room); [ $h -gt $((768 << 20)) ] && [ $h -le $(((1 << 30) + (128 << 20))) ]'
 rm -f $G/filled; python3 $G/aud.py clears $G/filled > $G/clears.out &
 CP=$!
-# its one pending ask, then 200 more, each refused
+# its one pending ask, then 200 more, each refused, and more until the clear that the person approves after the 50th has ended
+dirty ca "among the asks"; P=$(person ask taint review ca)
 rpc of $T os.pkg.install "{\"packages\":[\"hello\"]}" > $G/f0.out
-i=0 refused=0
-while [ $i -lt 200 ]; do i=$((i + 1))
+i=0 refused=0 t50=0 last=0
+while [ $i -lt 200 ] || { [ $i -lt 1000 ] && [ "$(sq "select state from pending where id=?" $P | grep -c -x -e approved -e executing)" = 1 ]; }; do i=$((i + 1)) last=$(ms)
   rpc of $T os.pkg.install "{\"packages\":[\"jq\"]}" > $G/f.out && grep -q "\"code\":\"ADMISSION_REJECTED\"" $G/f.out && refused=$((refused + 1))
+  [ $i != 50 ] || { t50=$(ms); person sign $P; }
 done
-check "200 asks of the tainted agent, each refused" '[ $refused = 200 ]'
+echo "asks: $i, the 50th answered at $t50, the last sent at $last"
+check "200 asks of the tainted agent, each refused" '[ $i -ge 200 ] && [ $refused = $i ]'
+check "  ... a person clears workspace ca, approved after the 50th ask: executed within 60 s, its INTENT and RESULT before the last ask, the workspace clean and one epoch up" '
+  t=$(person ends $P) && set -- $t && echo "INTENT at $1, RESULT at $2" && [ $1 -ge $t50 ] && [ $2 -le $last ]'
 # three 1 GiB pushes into its local repo in git/, which 2/0 holds: each runs into the limit
-p=0
+p=0 cleared=0 within=0
 for k in 1 2 3; do
   rm -rf $W && asgit sh -c "git init -q $W && head -c $((1 << 30)) /dev/urandom > $W/blob$k && git -C $W -c core.compression=0 add blob$k &&
-    git -C $W -c user.email=g@g.example -c user.name=g commit -qm fill$k" &&
-    asgit git -C $W -c pack.compression=0 push -q $R HEAD:refs/heads/agent/of/fill$k > $G/push$k.out 2>&1 && p=$((p + 1))
+    git -C $W -c user.email=g@g.example -c user.name=g commit -qm fill$k"
+  dirty cb "in push $k"; P=$(person ask taint review cb); rm -f $G/pushed; from=$(ms)
+  ( asgit git -C $W -c pack.compression=0 push -q $R HEAD:refs/heads/agent/of/fill$k > $G/push$k.out 2>&1; r=$?; ms > $G/pushed; exit $r ) &
+  push=$!
+  # approved once the push has written 1 MiB, or has ended
+  until [ -s $G/pushed ] || [ "$(find $R/objects -path "*/tmp_objdir-incoming-*" -type f -printf "%s\n" 2>/dev/null | awk "{s += \$1} END {print s + 0}")" -ge 1048576 ]; do sleep 0.05; done
+  person sign $P; t=$(person ends $P) && cleared=$((cleared + 1))
+  wait $push && p=$((p + 1))
+  to=$(cat $G/pushed); echo "push $k from $from to $to, INTENT and RESULT of the clear at $t"
+  set -- $t; [ $# = 2 ] && [ $1 -ge $from ] && [ $2 -le $to ] && within=$((within + 1))
   echo "push $k: $(grep -i -m 1 -E "quota|no space" $G/push$k.out || tail -c 200 $G/push$k.out | tr "\n" " ")"
 done
 echo "pushes that landed: $p"
 check "  ... each 1 GiB push ran into 2/0's limit: none landed, each refused for the quota" '[ $p = 0 ] && [ "$(grep -l -i -E "quota|no space" $G/push1.out $G/push2.out $G/push3.out | wc -l)" -eq 3 ]'
+check "  ... in each of them a person clears workspace cb, tainted and reviewed anew: each executed within 60 s of its approval, the workspace clean and one epoch up" '[ $cleared = 3 ]'
+check "  ... at least one of these has its INTENT and RESULT while its push runs" 'echo "$within of 3"; [ $within -ge 1 ]'
 touch $G/filled; wait $CP
 cat $G/clears.out
 check "ARCH15-3: every taint.clear INTENT, one every 2 s through the asks and pushes, was ACKed within 1 s" 'awk "{ok = \$2 > 100 && \$4 < 1.0 && \$6 == 0} END {exit !ok}" $G/clears.out'
+# with nothing left: the filler takes the rest of 2/0, whose limit rootd sets anew first. none: a write of 1 MiB fails for the quota
+$A quota check > /dev/null; dirty cc "with nothing left"
+for i in 1 2; do n=$((1 << 29)); while [ $n -ge 4096 ]; do asgit fallocate -o "$(stat -c %s $F)" -l $n $F 2>/dev/null || n=$((n / 2)); done; btrfs filesystem sync $M; done
+echo "2/0: $(room) bytes left"
+none() { asgit dd if=/dev/urandom of=$F bs=1M count=1 oflag=append conv=notrunc,fsync 2> $G/dd.out; r=$?; cat $G/dd.out; [ $r != 0 ] && grep -q "Disk quota exceeded" $G/dd.out; }
+check "#967: with nothing left under 2/0, where a write of 1 MiB fails right before and right after, a person reviews and clears workspace cc: executed within 60 s of the approval, clean and one epoch up" '
+  none && P=$(person ask taint review cc) && none && person sign $P && person ends $P && none'
+check "  ... a task cancels the one that it sent to another agent, which ends canceled" 'none && rpc oa $S bus.task.cancel "{\"taskId\":\"$C\"}"
+  for i in $(seq 50); do [ "$(child | tr "\n" " ")" = "canceled canceled " ] && break; sleep 0.2; done; child; [ "$(child | tr "\n" " ")" = "canceled canceled " ]'
+check "  ... and the person purges a fact: executed within 60 s of the approval, and its text is in no file of memory/" 'none && grep -rqF $TEXT $M/memory &&
+  P=$(person ask memory purge --id $FACT) && person sign $P && person ends $P && ! grep -rlF $TEXT $M/memory'
 # #878: with the limit of one filesystem (strict_limit) a small program in a full slice got no room, and a commit took minutes
 cat > $G/small.py <<'P'
 import os, sqlite3, time
