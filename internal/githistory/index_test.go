@@ -14,6 +14,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"agentbox/internal/depreport"
+	"agentbox/internal/gitdir"
 )
 
 // tree makes a directory of git's with one file, which nothing names, and is its id.
@@ -354,6 +357,10 @@ func TestIndexesOfGit(t *testing.T) {
 			b.git("", "rm", "-q", "z")
 			has(b, ".git/index", "link")
 		}, "", 0},
+		{"split, and a copy of it", func(b *box) {
+			b.git("", "update-index", "--split-index")
+			b.no(os.CopyFS(b.at("copy/.git"), os.DirFS(b.at(".git"))))
+		}, "", 0},
 		{"split and in version 4", func(b *box) {
 			b.git("", "update-index", "--index-version=4")
 			b.git("", "update-index", "--split-index")
@@ -408,10 +415,12 @@ func TestIndexesOfGit(t *testing.T) {
 			b.dirs("")
 			x.run(b)
 			h, said := b.report()
-			d := h.Dirs[0]
-			if d.Unread != "" {
-				t.Fatalf("unread: %s", said)
+			for _, d := range h.Dirs {
+				if d.Unread != "" {
+					t.Fatalf("unread: %s", said)
+				}
 			}
+			d := h.Dirs[0]
 			_, text, _ := strings.Cut("\n"+d.Alone.Text, "\nstaged")
 			if text != "" {
 				text = "staged" + text
@@ -483,6 +492,7 @@ func TestParseIndex(t *testing.T) {
 		{"with a name of 5000 bytes", first(made(2, strings.Repeat("a", 5000))), ""},
 		{"with tables for threads", with(two, "TREE", "x", "IEOT", num(1, at[0], 2, at[2], 1), "EOIE", num(at[3])+none), ""},
 		{"with tables for threads in version 4", with(four, "IEOT", num(1, at4[0], 2, at4[2], 1), "EOIE", num(at4[3])+none), ""},
+		{"with no entries at all", first(made(2)), ""},
 		{"with a few bytes that git doesn't read", append(bytes.Clone(two), "1234567"...), ""},
 		{"something else", set(two, 0, "DIRD"), "no index"},
 		{"too short", nil, "no index"},
@@ -522,6 +532,31 @@ func TestParseIndex(t *testing.T) {
 
 func first(s []byte, _ []int) []byte { return s }
 
+// #964: an index takes at most so much memory, and a split one no more.
+func TestLargeIndex(t *testing.T) {
+	b := newBox(t)
+	b.dirs("")
+	size := func(name string) int64 {
+		st, err := os.Stat(b.at(name))
+		b.no(err)
+		return st.Size()
+	}
+	check := func(whole int64) {
+		t.Helper()
+		lower(t, &maxIndex, whole)
+		if h, said := b.report(); h.Dirs[0].Unread != "" {
+			t.Errorf("unread with just enough room: %s", said)
+		}
+		lower(t, &maxIndex, whole-1)
+		if h, _ := b.report(); h.Dirs[0].Unread != depreport.BadIndex {
+			t.Error("not unread with one byte less")
+		}
+	}
+	check(size(".git/index"))
+	b.git("", "update-index", "--split-index")
+	check(size(".git/index") + size(b.one(".git/sharedindex.*")))
+}
+
 // #964: what git lists has to be what the file has, and what an index of git's can have.
 func TestDirs(t *testing.T) {
 	file := func(name string, stage int) entry {
@@ -555,6 +590,8 @@ func TestDirs(t *testing.T) {
 		{files("./a"), nil, "no path"},
 		{files("a/../b"), nil, "no path"},
 		{files("a", "a-b", "a/c"), nil, `"a/" is a file and a directory`},
+		{[]entry{{name: "a/", mode: gitdir.ModeDir}}, files("a/b"), ""},
+		{[]entry{{name: "a", mode: gitdir.ModeDir}}, files("ab"), `another file than "a"`},
 	} {
 		lists := x.lists
 		if lists == nil {
@@ -563,6 +600,9 @@ func TestDirs(t *testing.T) {
 		if _, err := (&parsed{entries: x.has}).dirs(lists); (err == nil) != (x.want == "") || err != nil && !strings.Contains(err.Error(), x.want) {
 			t.Errorf("%v listed as %v: %v, want %q", x.has, lists, err, x.want)
 		}
+	}
+	if _, err := (&parsed{split: true, entries: []entry{{name: "a/", mode: gitdir.ModeDir}}}).dirs(files("a/b")); err == nil {
+		t.Error("a split index has a whole directory")
 	}
 }
 
