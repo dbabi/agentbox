@@ -234,6 +234,8 @@ func TestRefReviewWrongAnswers(t *testing.T) {
 			{"no parents", first("commits", drop("parents")), "commit"}, {"a parent that is none", first("commits", set("parents", []any{ids["main"], "HEAD"})), "commit"},
 			{"fewer parents than it has", first("commits", set("parentsSize", 1)), "commit"},
 			{"no time", first("commits", drop("authorTime")), "authorTime"}, {"a word for it", first("commits", set("authorTime", "now")), "authorTime"},
+			{"a text for its time zone", first("commits", set("authorTime", "1798099000 +text")), "authorTime"},
+			{"a text after it", first("commits", set("authorTime", "1798099000 +0000 text")), "authorTime"},
 			{"no author", first("commits", drop("author")), "author"}, {"a committer that is none", first("commits", set("committer", 1)), "committer"},
 			{"headers that are none", first("commits", set("headersB64", "?")), "headers"}, {"no message", first("commits", drop("message")), "message"},
 			{"the last commit twice", func(m map[string]any) { l := m["commits"].([]any); m["commits"] = []any{l[1], l[1]} }, "list of commits"},
