@@ -1,7 +1,7 @@
 #!/bin/sh
-# The cross-cutting ask gates (PLAN.md rows 9-10 and 11-12; ARCHITECTURE.md §4.2, §5.2-§5.6, §9, §10; issues #26, #32) on
-# the local QEMU VM, none mode, through the real rootd, agentboxd, auditd, agentbox-git, apps and decide, on the
-# merged head and with no other VM up: what a task sees of its asks, of another agent and of its own denials.
+# The cross-cutting ask gates (PLAN.md rows 9-10, 11-12 and 13-14; ARCHITECTURE.md §4.2, §5.2-§5.6, §7-§10; issues #26,
+# #32, #966) on the local QEMU VM, none mode, through the real rootd, agentboxd, auditd, agentbox-git, apps and decide, on
+# the merged head and with no other VM up: what a task sees of its asks, of another agent and of its own denials.
 #   hack/v53-gate.sh [install|release|setup|asks|isolation|oracle|latency|slowwriter|decode|apps|applatency|decide|deploy ...]
 #   default: install setup asks isolation oracle latency slowwriter decode apps applatency decide deploy
 # install    hack/gate.sh none: the unattended install and the release pipeline.
@@ -12,10 +12,12 @@
 #            for every approval (approver #1, the VM key), and hack/phone-gate's stand-in for the tailscale CLI. Then
 #            hack/v53-gate/checks.sh setup: tasks that rootd starts with no launch (AGENTBOX_TEST_NO_LAUNCH), rootd's own
 #            file.write, the app other missing for agentboxd's Cedar pass, so a write there asks for want of a Run permit
-#            (AGENTBOX_TEST_MISSING_APPS), rootd's pad log (AGENTBOX_TEST_PAD_LOG), ntfy stopped, the agents va (A) and vb
-#            (B) and their remotes, a commit in each local repo, and room for many asks. Each agent deploys the apps its
-#            writes name, and B two apps with canary names, one a Service and one on its tailnet port, all on the
-#            release's own base, which rootd pulls from Docker Hub; B takes two snapshots of its workspace. Every in-task
+#            (AGENTBOX_TEST_MISSING_APPS), rootd's and agentboxd's pad logs (AGENTBOX_TEST_PAD_LOG), ntfy stopped, the
+#            agents va (A) and vb (B) and their remotes, a commit in each local repo, and room for many asks. Each agent
+#            deploys the apps its writes name, and B two apps with canary names, one a Service and one on its tailnet
+#            port, all on the release's own base, which rootd pulls from Docker Hub; B takes two snapshots of its
+#            workspace. A task of B sends vt a task, which gives a status, an artifact and a message to B, and writes a
+#            fact to its own scope and one to a project, which waits in quarantine, all with canaries. Every in-task
 #            call runs as the in-task probe, hack/v53-gate/probe.py: as the agent's uid, with the task's gate, egress and
 #            git sockets, its witness and a home at their in-task paths, in a mount namespace of its own, through the real
 #            agentbox mcp. Every later stage needs setup in the same run. No model is installed before the decide stage:
@@ -40,20 +42,27 @@
 #            gets denials of requests carrying ESC/CSI, U+009B, U+202E, U+2066-U+2069, U+0336, U+3164 and
 #            <img src=x onerror=alert(1)>, writes lines carrying them to its witness and reports denials carrying them
 #            at its stop. pending.get, P, H, the box CLI's rendered approval and the ntfy texts are byte-identical once
-#            ids, nonces, expiry and auditHead are masked.
-# oracle     C-G7: B differs from A in egress lists, remotes, apps, workspaces, taint, asks and spend, with canaries in
-#            its host, remote id, app names, task, pending and snapshot ids, ref, an approver's name, its CONNECT host, a
-#            custom @id and decide's label for its asks. A's own work (asks, quotes, ask.status, a fetch, a CONNECT, its
-#            app's status, a snapshot, a file) shows none of them, no IP literal and no app's number, uid or port; A's
-#            probes that name each of B's items get the bytes they get for a missing one.
-# latency    C-G7: 50 concurrent tasks of A send 10,000 probes of each of repo.push{remote}, ask.status{id} and a git
-#            fetch, each naming B's live item or a missing one at random: every miss leaves 200-215 ms after its request
-#            and the pad log has it 200-205 ms after receipt; per op, a two-sample KS test (hack/v53-gate/ks.py) of the
-#            two kinds gives p > 0.01. 102 NEEDS_SIGNATURE each from risk-ask, a missing permit and budget-ask, in two
+#            ids, nonces, expiry and auditHead are masked. C-G7: each task writes a fact too, and once the chain has the
+#            DENY, WITNESS and GATE_MISMATCH records of the second task, a new task's memory.read, with their words as the
+#            query and with none, gives those facts at most and nothing of the records, and view: ops is INVALID_ARGS.
+# oracle     C-G7: B differs from A in egress lists, remotes, apps, workspaces, taint, asks, spend, bus tasks, messages and
+#            facts, with canaries in its host, remote id, app names, task, trace, pending, snapshot, message and fact ids,
+#            the texts of its bus tasks, messages and facts, ref, an approver's name, its CONNECT host, a custom @id and
+#            decide's label for its asks; B itself reads each one that a reply can hold. A's own work (asks, quotes,
+#            ask.status, a fetch, a CONNECT, its app's status, a snapshot, a file, and each op of the bus and memory, which
+#            has to succeed) shows none of them, no IP literal and no app's number, uid or port; A's probes that name each
+#            of B's items get the bytes they get for a missing one, and so does a task that vc sent A and that names the
+#            task A sent vc. agentboxd's pad log has each of the 18 misses of the bus and memory at 200 ms or more, and B
+#            reads the same bytes before and after them.
+# latency    C-G7: 50 concurrent tasks of A send 10,000 probes of each of repo.push{remote}, ask.status{id}, a git fetch,
+#            memory.forget{factId} and bus.task.get{taskId}, each naming B's live item or a missing one at random: every
+#            miss leaves 200-215 ms after its request and the pad log of rootd or agentboxd has it 200-205 ms after
+#            receipt; per op, a two-sample KS test (hack/v53-gate/ks.py) of the two kinds gives p > 0.01; B reads its task
+#            and its fact before and after. 102 NEEDS_SIGNATURE each from risk-ask, a missing permit and budget-ask, in two
 #            rounds, the second in the first's reverse order, leave at 2 s or more, 2000-2005 ms in the pad log, KS
 #            p > 0.01 of risk-ask against each; and 0 PAD_OVERRUN. Here and in the two stages below, a KS test that fails
-#            is run once more, with all its set's samples, and passes only if the second run does (the gate's nine tests
-#            at p > 0.01 fail an honest run about 9% of the time), and a SCHED_IDLE loop on each VM CPU keeps it from
+#            is run once more, with all its set's samples, and passes only if the second run does (the gate's eleven tests
+#            at p > 0.01 fail an honest run about 10% of the time), and a SCHED_IDLE loop on each VM CPU keeps it from
 #            idling: an idle VM CPU on a Mac host wakes late, by up to 15 ms, which would put the host's timing in every
 #            floor.
 # slowwriter #623: each commit to rootd.db takes 50 ms more, as on a slow disk (AGENTBOX_TEST_COMMIT_DELAY). The latency
