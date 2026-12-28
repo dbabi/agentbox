@@ -510,8 +510,7 @@ func TestParseIndex(t *testing.T) {
 			t.Errorf("%s: %v, want %q", x.name, err, x.want)
 		}
 	}
-	old := maxIndex
-	t.Cleanup(func() { maxIndex = old })
+	lower(t, &maxIndex, 0)
 	for maxIndex = range int64(5) { // the names have 4 bytes, in version 4 too
 		for _, s := range [][]byte{two, four} {
 			if _, err := parseIndex(append(bytes.Clone(s), none...)); (err == nil) != (maxIndex == 4) {

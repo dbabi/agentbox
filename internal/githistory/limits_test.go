@@ -1,6 +1,7 @@
 package githistory
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -175,8 +176,8 @@ func TestLongestGoes(t *testing.T) {
 	short := append(b.chain("", "side", 1, 1), b.chain("", "side", 1, 1)...)
 	b.git("", "branch", "-D", "side")
 	b.commit("", "b", "x\n")
-	old, shown, made := maxText, maxShown, maxMade
-	t.Cleanup(func() { maxText, maxShown, maxMade = old, shown, made })
+	whole, most := maxText, maxShown
+	lower(t, &maxMade, maxMade)
 	state := func() (alone, other, left int) {
 		h, _ := b.report()
 		d := h.Dirs[0]
@@ -186,20 +187,101 @@ func TestLongestGoes(t *testing.T) {
 		return strings.Count(d.Alone.Text, "commit "), strings.Count(d.Other.Text, "commit "), len(d.Left)
 	}
 	// the second one takes all of the long text away again
-	maxText = 1<<20 + 60_000
+	lower(t, &maxText, 1<<20+60_000)
 	h, _ := b.report()
 	d := h.Dirs[0]
 	if l := d.Left; len(l) != 1 || l[0].OID != long && l[0].OID != short[0] || l[0].Size < 40_000 || !strings.Contains(d.Alone.Text, "commit "+short[1]+"\n") || !strings.Contains(d.Other.Text, "commit ") {
 		t.Errorf("left out %+v; the texts have %d and %d bytes", l, len(d.Alone.Text), len(d.Other.Text))
 	}
-	maxText = old
-	maxShown = 2
+	maxText = whole
+	lower(t, &maxShown, 2)
 	if a, o, l := state(); a != 2 || o != 0 || l != 2 {
 		t.Errorf("of two that show, %d in the first list and %d in the second, and %d left out", a, o, l)
 	}
-	maxShown, maxMade = shown, 1
+	maxShown, maxMade = most, 1
 	if a, o, l := state(); a != 1 || o != 1 || l != 2 {
 		t.Errorf("with one patch made, %d in the first list and %d in the second, and %d left out", a, o, l)
+	}
+}
+
+// #964: of the commits that a branch reaches the page has none that is older than one without room, but for those that no page has room for.
+func TestOldestGo(t *testing.T) {
+	b := newBox(t)
+	b.repo("")
+	b.reviewed()
+	const line = "0123456789abcde\n" // 22 bytes of an answer, and as many in the message
+	old := b.commit("", "old", "x\n")
+	long := b.commit("", "long", strings.Repeat(line, 1000))
+	id := b.commit("", "new", strings.Repeat(line, 500))
+	for room, want := range map[int]string{
+		90_000: id + long + old,
+		60_000: id,
+		40_000: id + old,
+	} {
+		lower(t, &maxText, 1<<20+room)
+		h, _ := b.report()
+		d, shown, left := h.Dirs[0], "", ""
+		for _, id := range []string{id, long, old} {
+			if strings.Contains(d.Other.Text, "commit "+id+"\n") {
+				shown += id
+			} else {
+				left += id
+			}
+		}
+		named := ""
+		for _, l := range d.Left {
+			named += l.OID
+		}
+		if shown != want || named != left || d.Other.Commits != 3 || h.NotShown != 0 {
+			t.Errorf("with room for %d bytes it shows %s and names %s", room, shown, named)
+		}
+	}
+}
+
+// #964: a file that is too large to show has its sum, and one that is staged isn't there again if a work tree has it. A run reads only so
+// much for that, and what it doesn't read it says.
+func TestLargeFiles(t *testing.T) {
+	b := newBox(t)
+	b.repo("")
+	b.reviewed()
+	large := strings.Repeat("0123456789abcde\n", 70_000)
+	b.write("x", large)
+	b.write("y", large+"y\n")
+	b.git("", "add", ".")
+	says := func(name string, size int, sum string) string {
+		return fmt.Sprintf("staged, add mode 0644, %d bytes, %scontent not shown: %s\n", size, sum, name)
+	}
+	sha := func(s string) string { return fmt.Sprintf("sha256 %x, ", sha256.Sum256([]byte(s))) }
+	want := func(not int, text string) {
+		t.Helper()
+		h, _ := b.report()
+		shows(t, h, not, lists(".git", 0, text, 0, "", 0))
+	}
+	want(0, "")
+	lower(t, &maxCompared, 2_000_000)
+	want(1, says("y", 1120002, sha(large+"y\n")))
+	b.no(os.Remove(b.at("x")), os.Remove(b.at("y")))
+	want(2, says("x", 1120000, sha(large))+says("y", 1120002, sha(large+"y\n")))
+	lower(t, &maxSums, 2_000_000)
+	want(2, says("x", 1120000, sha(large))+says("y", 1120002, ""))
+}
+
+// #964: a text takes in the answer what cost says, so the answer has room for all that was taken.
+func TestCost(t *testing.T) {
+	size := func(text string) int {
+		h := &depreport.History{Dirs: []depreport.GitDir{{Dir: "a", Alone: &depreport.Commits{Text: text}, Other: &depreport.Commits{}}}}
+		s, err := h.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(s)
+	}
+	text := "\n→"
+	for c := byte(' '); c <= '~'; c++ {
+		text += string(c)
+	}
+	if got, want := cost(text), size(text+"x")-size("x"); got != want {
+		t.Errorf("%d, and the encoder needs %d", got, want)
 	}
 }
 
@@ -211,9 +293,7 @@ func TestNamesOfLeft(t *testing.T) {
 	b.reviewed()
 	b.chain("a", "main", depreport.MaxLeft-3, 1)
 	b.chain("b", "main", 10, 1)
-	old := maxShown
-	t.Cleanup(func() { maxShown = old })
-	maxShown = 2
+	lower(t, &maxShown, 2)
 	h, _ := b.report()
 	a, z := h.Dirs[0], h.Dirs[1]
 	if named, all := len(a.Left)+len(z.Left), a.Other.Commits+z.Other.Commits; named != depreport.MaxLeft || all != depreport.MaxLeft+7 || a.More+z.More != 5 {

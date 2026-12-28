@@ -353,13 +353,13 @@ func (e *extra) tag(id string) error {
 	if of != "" {
 		line += " " + of + ", " + shown.Not
 	}
-	not := of != ""
 	if t.Cut() {
 		line += fmt.Sprintf(", the first %d of %d bytes", len(t.Text.Text), t.Size)
-		e.notShown++
 	}
-	if !e.add(line+":\n"+shown.Indent(t.Text.Text), not) {
+	if !e.add(line+":\n"+shown.Indent(t.Text.Text), of != "") {
 		e.must(fmt.Sprintf("tag %s, %d bytes, %s\n", id, t.Size, shown.Not), true)
+	} else if t.Cut() {
+		e.notShown++
 	}
 	return nil
 }

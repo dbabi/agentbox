@@ -30,6 +30,13 @@ func newBox(t *testing.T) *box {
 	return b
 }
 
+// lower sets a limit for the rest of the test, which has no t.Parallel.
+func lower[T any](t *testing.T, limit *T, to T) {
+	old := *limit
+	t.Cleanup(func() { *limit = old })
+	*limit = to
+}
+
 // no ends the test at the first error.
 func (b *box) no(errs ...error) {
 	b.t.Helper()

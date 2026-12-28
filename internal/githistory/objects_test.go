@@ -430,9 +430,7 @@ func TestSlowGit(t *testing.T) {
 	b := newBox(t)
 	b.repo("")
 	b.repo("beside")
-	old := gitTime
-	t.Cleanup(func() { gitTime = old })
-	gitTime = time.Nanosecond
+	lower(t, &gitTime, time.Nanosecond)
 	h, _ := b.report()
 	shows(t, h, 0, "== .git unread: git \n", "== beside/.git unread: git \n")
 }

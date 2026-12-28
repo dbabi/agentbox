@@ -86,6 +86,22 @@ func TestStaged(t *testing.T) {
 			b.repo("sub")
 			b.git("", "add", "sub")
 		}, "", 0},
+		{"a submodule whose git dir is elsewhere", func(b *box) {
+			b.repo("sub")
+			b.no(os.MkdirAll(b.at(".git/modules"), 0o755), os.Rename(b.at("sub/.git"), b.at(".git/modules/sub")))
+			b.write("sub/.git", "gitdir: ../.git/modules/sub\n")
+			b.git("", "add", "sub")
+		}, "", 0},
+		{"a file that only another directory with this git dir has", func(b *box) {
+			b.write("b", "seen\n")
+			b.git("", "add", "b")
+			b.no(os.Mkdir(b.at("other"), 0o755), os.Rename(b.at("b"), b.at("other/b")))
+			b.write("other/.git", "gitdir: ../.git\n")
+		}, "", 0},
+		{"a directory of HEAD that isn't here", func(b *box) {
+			b.git("", "rm", "-q", "docs/y")
+			b.no(os.Remove(b.at(".git/" + loose(b.git("", "rev-parse", "HEAD:docs")))))
+		}, "directory that isn't here, content not shown: docs/\n", 1},
 		{"no index at all", func(b *box) {
 			b.no(os.Remove(b.at(".git/index")), os.RemoveAll(b.at("ci")))
 		}, none + "delete: docs/samples/x\n" + none + "delete: docs/y\n" + none + "delete: vendor/x\n" + none + "delete: z\n", 0},
@@ -183,6 +199,7 @@ func TestTags(t *testing.T) {
 	b := newBox(t)
 	b.dirs("")
 	b.git("", "tag", "-am", "an old one", "old")
+	b.git("", "tag", "before", "HEAD:z")
 	b.reviewed()
 	head := b.git("", "rev-parse", "HEAD")
 	hidden := b.git("", "commit-tree", "-m", "tagged alone", "HEAD^{tree}")
@@ -207,7 +224,7 @@ func TestTags(t *testing.T) {
 		id := b.git("", "rev-parse", name)
 		more[id], ids = says, append(ids, id)
 	}
-	b.git("", "tag", "-d", "none")
+	b.git("", "tag", "-d", "none", "one") // only the tag of it leads to the hidden commit now
 	slices.Sort(ids)
 	text := ""
 	for _, id := range ids {
@@ -222,6 +239,17 @@ func TestTags(t *testing.T) {
 	if head == hidden {
 		t.Error("the commit is an old one")
 	}
+
+	// one that two repos have shows once
+	b = newBox(t)
+	b.repo("a")
+	b.git("", "clone", "-q", "a", "b")
+	b.reviewed()
+	b.git("a", "tag", "-am", "a word", "one")
+	b.git("b", "fetch", "-q", "--tags", "../a")
+	id := b.git("b", "rev-parse", "one")
+	h, _ = b.report()
+	shows(t, h, 0, lists("a/.git", 0, "tag "+id+":\n"+shown.Indent(b.git("a", "cat-file", "tag", id)+"\n"), 0, "", 0), lists("b/.git", 0, "", 0, "", 0))
 }
 
 // #964: what there is no room for is counted.
@@ -241,9 +269,7 @@ func TestExtraRoom(t *testing.T) {
 			b.no(os.Remove(b.at(filepath.Join(dir, fmt.Sprint(i)))))
 		}
 	}
-	old := maxText
-	t.Cleanup(func() { maxText = old })
-	maxText = 1<<20 + 40_000 // and half of what is left is for this
+	lower(t, &maxText, 1<<20+40_000) // and half of what is left is for this
 	h, _ := b.report()
 	sum := sha256.Sum256([]byte(much))
 	want := "staged, add mode 0644, 32000 bytes, sha256 " + hex.EncodeToString(sum[:]) + ", content not shown: 0\n"
@@ -254,4 +280,12 @@ func TestExtraRoom(t *testing.T) {
 	if h.Dirs[0].Alone.Text != want+fmt.Sprintf(rest, 4) || h.Dirs[1].Alone.Text != fmt.Sprintf(rest, 9) || h.NotShown != 1+4+9 {
 		t.Errorf("%d not shown, and\n%s", h.NotShown, strings.ReplaceAll(h.Dirs[0].Alone.Text+h.Dirs[1].Alone.Text, "    +0123456789abcde\n", ""))
 	}
+
+	b = newBox(t)
+	b.repo("")
+	b.reviewed()
+	b.git("", "tag", "-am", strings.Repeat("0123456789abcde\n", 5000), "long")
+	id := b.git("", "rev-parse", "long")
+	h, _ = b.report()
+	shows(t, h, 1, lists(".git", 0, "tag "+id+", "+b.git("", "cat-file", "-s", id)+" bytes, content not shown\n", 0, "", 0))
 }
