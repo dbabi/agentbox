@@ -289,7 +289,8 @@ EOF
 [ "$(systemctl is-system-running)" = running ] && within 60 blank && setup && $B audit verify
 EOF
   vcheck "import: the agents' data together are at their limit, as rootd's quota check can leave it while a large file comes in" <<'EOF'
-o=$(qg 2/0 referenced) && [ "$o" -gt 0 ] && btrfs qgroup limit "$o" 2/0 $M && echo "$o of $(qg 2/0 max_referenced)" && [ "$(qg 2/0 max_referenced)" = "$o" ]
+# btrfs frees a deleted subvolume only later, which would make room again
+btrfs subvolume sync $M && btrfs filesystem sync $M && o=$(qg 2/0 referenced) && [ "$o" -gt 0 ] && btrfs qgroup limit "$o" 2/0 $M && echo "$o of $(qg 2/0 max_referenced)" && [ "$(qg 2/0 max_referenced)" = "$o" ]
 EOF
   T=$(date +%s)
   hcheck "import: the box takes the file as the laptop decrypts it" imports cat
