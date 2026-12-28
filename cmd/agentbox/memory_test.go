@@ -408,6 +408,7 @@ func TestMemoryListPages(t *testing.T) {
 // #963: agentbox memory review --bound has none of a note's words. With --text it has each note as --id shows it, one after the other and
 // the newest first, so nothing of one gets out of its marks. Neither sends a decision. A note that can't be read hides no other, and
 // then the command fails. With an agentboxd that hangs each question takes a minute, so after one of these nobody asks for the next note.
+// 17 agents with 1,000 notes each have more than one list takes, and the error names the way out.
 func TestMemoryBoundTexts(t *testing.T) {
 	const end = "\n== end of the agent's text ==\n"
 	release := "agentbox memory review --id " + noteOf(9).ID + " --release"
@@ -472,5 +473,10 @@ func TestMemoryBoundTexts(t *testing.T) {
 	}
 	if asked := got(); len(asked) != 2 {
 		t.Errorf("rootd got %q", asked)
+	}
+
+	fakeAdminFunc(t, func(string) string { return `{"ok":true,"agents":[]` + strings.Repeat(" ", maxReply) + "}\n" })
+	if s := seen(t, "agentbox memory review --bound"); !strings.HasSuffix(s, "\nagentbox: memory review: too many notes for one list; ask for one agent's: --agent A\n(exit 1)\n\n") {
+		t.Errorf("with too many notes:\n%s", s)
 	}
 }

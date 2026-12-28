@@ -217,7 +217,10 @@ func memoryBound(agent string, text bool) error {
 		Agents []rootd.BoundAgent `json:"agents"`
 	}
 	line, err := memoryCall(req, "memory review")
-	if err == nil {
+	switch {
+	case err == nil && len(line) > maxReply: // 17 agents can have as many, and one can't
+		err = errors.New("memory review: too many notes for one list; ask for one agent's: --agent A")
+	case err == nil:
 		err = decodeLine(line, &rep, false)
 	}
 	if err != nil {
