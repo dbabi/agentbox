@@ -3,7 +3,7 @@
 # #910 and #959) on the local QEMU VM, none mode, through the real rootd, auditd, agentboxd, agentbox-git and proxy: a human reviews
 # what changed in a tainted workspace (#165) or what a tainted branch holds (#956), signs its clear with the laptop's own agentbox
 # approve, and the next task is clean.
-#   hack/clear-gate.sh [install|release|review|ack|stale|holders|crash|restore|disk-full|deps|npm|npm-push|branches|big|ids ...]
+#   hack/clear-gate.sh [install|release|review|ack|stale|holders|crash|restore|disk-full|deps|npm|npm-push|branches|history|big|ids ...]
 #   default: all but release
 # install    hack/gate.sh none: the unattended install and the release pipeline.
 # release    installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box that
@@ -12,7 +12,7 @@
 # port 7900+ID) and the proxy gate's npm registry (hack/proxy-gate/registry, 7950+ID), and with deps among them the Go cache gate's
 # fake proxy.golang.org and sum.golang.org (hack/gocache-gate/upstream, 7800+ID and 7850+ID). One gate-dns answers for the names of
 # all. Each stage has agents of its own. Its tasks start with no launch (AGENTBOX_TEST_NO_LAUNCH), as the workspace gate's,
-# but for those of deps, npm, npm-push and branches, which run in containers.
+# but for those of deps, npm, npm-push, branches and history, which run in containers.
 # review     A task taints a workspace and a review with no clear before it lists all of it, against the empty tree. Signed, the
 #            next task is clean, and its own taint.clear is UNKNOWN_OP. It taints itself, plants a file and takes a snapshot of
 #            its own. The next review names the first one's snapshot as its base, lists the planted file and not one that
@@ -62,6 +62,11 @@
 #            and a push to it lands. Two tainted branches, and only one cleared with the workspace: the next task can push that one's
 #            commit to GitHub, asks for the other's, and is tainted once it lists the repo. A tainted branch that was merged: main is
 #            tainted, and a clone taints until main is cleared too.
+# history    What only a repo's git dir holds (#964). A task makes a repo with three commits, and the workspace is cleared. The next one
+#            commits a file with a random word and takes the commit off its branch: the review lists that commit alone, with its message and
+#            the word in its patch, while no file of the workspace and no other line of the page has the word. The laptop shows the number 1,
+#            and the clear runs. The review after a third task lists none. The unit that runs git has one capability, no network, no other
+#            process, and no place to write but its own /tmp. A SIGKILL ends it: the page says that the git dir is unread, and asks for 1.
 # big        300,000 files in 300 packages. After a review and a clear the next task starts: the clear keeps the mark that the
 #            workspace was scanned for credentials. With that mark gone, task new ends secret_scan_failed. The stage prints how
 #            long the review and the clear's own digest took.
@@ -75,7 +80,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-[ $# -gt 0 ] || set -- install review ack stale holders crash restore disk-full deps npm npm-push branches big ids
+[ $# -gt 0 ] || set -- install review ack stale holders crash restore disk-full deps npm npm-push branches history big ids
 STAGES=" $* "
 OUT="$VM/clear-gate.txt" LOG="$VM/clear-gate.log"
 RP=$((7950 + ${AGENTBOX_VM_ID:-0}))
@@ -124,7 +129,7 @@ ready() {
   CHECKED=1
   halves "RP=$RP RT=$RT GOP=${GOP:-} GOS=${GOS:-} GOT=${GOT:-}" pending:pg workspace:wg clear:cg gocache:gc
   [ -z "${GOP:-}" ] || for f in ca.pem vkey gosum; do put "$D/go/$f" "/run/gc/$f" 0644; done
-  case $STAGES in *" deps "*|*" npm "*|*" npm-push "*|*" branches "*) image ;; esac # before gate-dns answers for github.com, which the image's build downloads from
+  case $STAGES in *" deps "*|*" npm "*|*" npm-push "*|*" branches "*|*" history "*) image ;; esac # before gate-dns answers for github.com, which the image's build downloads from
   github
   put "$D/reg-ca.pem" /run/cg/reg-ca.pem 0644
   ! failed || die "the box setup failed; see $OUT and $LOG"
@@ -492,7 +497,7 @@ EOF
   vcheck "deps, the sandbox: a SIGSTOP stops the depcheck of a review of them" <<'EOF'
 catches dp && depunit > $G/deps.unit
 EOF
-  # systemd makes the empty directories of a root. In each new /proc it also mounts the kernel's list of interpreters, which root alone can write
+  # systemd and rootd make the empty directories of a root, rootd usr, lib and lib64 for the check of the git dirs. In each new /proc it also mounts the kernel's list of interpreters, which root alone can write
   vcheck "  ... its one capability is CAP_DAC_READ_SEARCH, it can't get more, its one interface is lo, /proc has no process but its own, the host's shared memory isn't there, and each mount but /proc is closed or read-only" <<'EOF'
 probe "$(cat $G/deps.pid)" > $G/unit; cat $G/unit; cmp - $G/unit <<'T'
 CapEff 4
@@ -501,7 +506,7 @@ interfaces lo
 processes 1
 shared memory of its own
 root agentbox base cache dev proc snapshot var
-empty etc root usr
+empty etc lib lib64 root usr
 disks / /agentbox /base /cache /snapshot
 closed /dev/hugepages /dev/mqueue /dev/pts /dev/shm /run /sys /tmp /var/tmp
 writable /proc /proc/sys/fs/binfmt_misc
@@ -789,6 +794,88 @@ EOF
 setup
 EOF
   stop cm ;;
+history)
+  begin hi
+  vcheck "history: rootd launches tasks in the gate's image, and reg.gate.test is the registry stand-in, which any agent may reach" <<'EOF'
+loads hi && launches && registry && runuser -u ag-hi -- sh -c 'cat > "$1"' sh $WS/hi/ca.pem < /run/cg/reg-ca.pem
+EOF
+  vcheck "history 1: a task makes a repo with three commits in the workspace and downloads a package into /tmp, which taints the workspace" <<EOF
+run hi base <<'S' && [ "\$(taint $W)" = 1 ]
+git init -qb main /workspace/site && cd /workspace/site && made one && made two && made three && pack
+S
+EOF
+  review hi
+  review hi "--ack-control-changes=$(box digest)" # the config of a new repo is a control path
+  hcheck "history 1: it is reviewed, and $W is cleared" cleans "$W"
+  WORD=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  vcheck "history 2: the next task downloads a package too, commits a file with a random word, and takes that commit off its branch: the workspace is tainted, and no file of it has the word" <<EOF
+run hi hide <<'S' && [ "\$(taint $W)" = 1 ] && grep -rF "\$(sed -n 's/^id //p' \$G/hide.out)" \$WS/hi && ! grep -rF $WORD \$WS/hi
+pack && cd /workspace/site && echo $WORD > secret.txt && git add . && git commit -qm 'hide it' && git log -1 --format='id %H%nparent %P%nat %at' && git reset -q --hard HEAD~1
+S
+EOF
+  review hi
+  vcheck "history 3: the review lists that commit and no other one, with its message, and the word in its patch" <<EOF
+said() { sed -n "s/^\$1 //p" \$G/hide.out; }
+sed -n '/^== commits that no branch reaches: /,/^== /p' \$RV | sed '\$d' > \$G/part; cat \$G/part; cmp - \$G/part <<T
+== commits that no branch reaches: 1 ==
+not listed: new objects that no commit, tag or staged file here uses
+git dir, 1 commit: site/.git/
+    commit \$(said id)
+    author, at \$(date -u -d "@\$(said at)" +%Y-%m-%dT%H:%M:%SZ), time zone +0000:
+        t <t@t.example>
+    message:
+        hide it
+    patch against its parent \$(said parent):
+    add mode 0644, 33 bytes: secret.txt
+        @@ -0,0 +1,1 @@
+        +$WORD
+T
+EOF
+  vcheck "  ... the word is nowhere else on the page, so not in the list of files" <<EOF
+[ "\$(grep -cF $WORD \$RV)" = 1 ] && grep -x '== files ==' \$RV && ! grep '^== other commits' \$RV
+EOF
+  hcheck "history 4: the laptop signs the clear, and $W is clean" cleans "$W"
+  hcheck "  ... after it showed the number of these commits, 1" grep -x ' *bound commits: 1' "$L/out"
+  vcheck "history 5: a third task downloads a package too, and the workspace is tainted" <<EOF
+run hi next <<'S' && [ "\$(taint $W)" = 1 ]
+pack
+S
+EOF
+  review hi
+  vcheck "history 5: the next review reads the git dir and lists no commit, and the clear has the number 0" <<EOF
+logged "\$(reviewed)-history: 1 git dir, 0 unread; 0 commits listed, 0 left out, 0 cleared" && ! grep -e '^== commits that' -e '^== other commits' \$RV && [ "\$(bnd $P commits)" = 0 ]
+EOF
+
+  # --- that run while it runs, and killed ---
+  vcheck "history, the sandbox: a SIGSTOP stops the depcheck for the git dirs of the next review" <<'EOF'
+catches hi --history && depunit | tee $G/deps.unit | grep -e '-history\.service$'
+EOF
+  # /lib64 is there on amd64 alone
+  vcheck "  ... its one capability is CAP_DAC_READ_SEARCH, it can't get more, its one interface is lo, /proc has no process but its own; it has git, and can write only into a /tmp of its own" <<'EOF'
+probe "$(cat $G/deps.pid)" | sed 's, /*lib64,,' > $G/unit; cat $G/unit; cmp - $G/unit <<'T'
+CapEff 4
+NoNewPrivs 1 Seccomp 2
+interfaces lo
+processes 1
+shared memory of its own
+root agentbox base dev lib proc snapshot usr var
+empty cache etc root tmp
+disks / /agentbox /base /lib /snapshot /usr
+closed /dev/hugepages /dev/mqueue /dev/pts /dev/shm /run /sys /usr/local /var/tmp
+writable /proc /proc/sys/fs/binfmt_misc /tmp
+T
+EOF
+  vcheck "  ... a SIGKILL ends it: the page says that the git dir is unread, as its one high-risk item, and the clear waits" <<'EOF'
+kill -KILL "$(cat $G/deps.pid)" && bgdone deps 300 && grep -x 'git dir, unread, the check failed (exit): site/\.git/' $RV
+EOF
+  takes "$(box 'cat $G/deps.rev')"
+  hcheck "  ... for that number" test "$N" = 1
+  hcheck "  ... and $W is cleared" cleans "$W"
+  log "history: $(box "journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -F ' left out, ' | tail -n 1")"
+  vcheck "history: rootd starts tasks with no launch again" <<'EOF'
+setup
+EOF
+  stop hi ;;
 big)
   begin cg
   vcheck "big: a task taints itself, makes 300,000 files in 300 packages below node_modules, and ends" <<EOF
@@ -817,7 +904,7 @@ EOF
 idforms task pnd snap dn
 EOF
   stop ci ;;
-*) die "unknown stage $S (install, release, review, ack, stale, holders, crash, restore, disk-full, deps, npm, npm-push, branches, big, ids)" ;;
+*) die "unknown stage $S (install, release, review, ack, stale, holders, crash, restore, disk-full, deps, npm, npm-push, branches, history, big, ids)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 echo 'journalctl -b -u agentbox-rootd -u agentbox-accounts -u agentboxd -u agentbox-git -u agentbox-auditd -o short-precise --no-pager | tail -n 3000' | root > "$VM/clear-gate-journal.txt" 2>&1 || :

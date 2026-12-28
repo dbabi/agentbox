@@ -8,25 +8,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"iter"
 	"log"
 	"net"
-	"path"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"agentbox/internal/controlpaths"
-	"agentbox/internal/escape"
 	"agentbox/internal/git"
 	"agentbox/internal/gitdir"
-	"agentbox/internal/linediff"
 	"agentbox/internal/rootd/accounts"
-	"agentbox/internal/secrets"
+	"agentbox/internal/shown"
 	"agentbox/internal/wsfs"
 )
 
@@ -44,10 +38,7 @@ var (
 	maxBranches = 1 << 14          // that it asks auditd about
 )
 
-const (
-	maxTarget = 4095    // bytes of a link's target that shows: the kernel makes no longer one
-	maxSummed = 1 << 30 // bytes of a blob whose SHA-256 shows: agentbox-git has 2 minutes for one
-)
+const maxSummed = 1 << 30 // bytes of a blob whose SHA-256 shows: agentbox-git has 2 minutes for one
 
 // branch is a branch of an agent's local repo.
 type branch struct{ subject, agent, project, ref string }
@@ -232,71 +223,49 @@ func number(m map[string]any, name string) (int64, error) {
 	return 0, notRight(name)
 }
 
-// gitText is a text of a task's, or its start. size is how many bytes all of it has.
-type gitText struct {
-	text string
-	size int64
-}
-
-func (t gitText) cut() bool { return t.size > int64(len(t.text)) }
-
 // textIn is the text name of m: base64 in name+"B64" if it isn't UTF-8, and with its size in name+"Size" if it is cut.
-func textIn(m map[string]any, name string) (gitText, error) {
+func textIn(m map[string]any, name string) (gitdir.Text, error) {
 	text, ok := m[name].(string)
 	if m[name+"B64"] != nil {
 		b64, coded := m[name+"B64"].(string)
 		b, err := base64.StdEncoding.DecodeString(b64)
 		text, ok = string(b), coded && err == nil && m[name] == nil
 	}
-	t := gitText{text, int64(len(text))}
+	t := gitdir.Text{Text: text, Size: int64(len(text))}
 	if ok && m[name+"Size"] != nil {
 		n, err := number(m, name+"Size")
-		t.size, ok = n, err == nil && n > t.size
+		t.Size, ok = n, err == nil && n > t.Size
 	}
 	if !ok {
-		return gitText{}, notRight(name)
+		return gitdir.Text{}, notRight(name)
 	}
 	return t, nil
 }
 
-// refPath is a path that two commits don't have alike. The side of one that lacks it has no mode and no id.
-type refPath struct {
-	path gitText
-	mode [2]uint32
-	id   [2]string
-}
-
-// listCost is what the line of a path counts before anything else is known of it.
-func (p *refPath) listCost() int { return len(p.path.text) + lineCost }
-
-// refChange is a refPath on the page.
+// refChange is a path that two commits don't have alike, on the page.
 type refChange struct {
-	refPath
+	gitdir.Change
 	bytes int64  // of its new side, once that is read
 	again bool   // a commit's: the files have it too
 	item  string // why it is a high-risk item, even if its text shows
 }
 
-const (
-	recodes = "can recode files at checkout"
-	oddMode = "in a form git never writes"
-	inName  = "a name that isn't shown in full"
-)
-
-// isAttributes is whether a checkout of the side t of p can take it for a .gitattributes: a link too, and on some disks one in capitals.
-func isAttributes(p *refChange, t int) bool {
-	kind := p.mode[t] & gitdir.ModeType
-	return (kind == gitdir.ModeFile || kind == gitdir.ModeLink) && strings.EqualFold(path.Base(p.path.text), ".gitattributes")
-}
+// listCost is what the line of a path counts before anything else is known of it.
+func (p *refChange) listCost() int { return len(p.Path.Text) + lineCost }
 
 // pathIn is an entry of ref.files.
 func pathIn(m map[string]any) (*refChange, error) {
 	path, err := textIn(m, "path")
-	if err != nil || path.text == "" {
+	if err != nil || path.Text == "" {
 		return nil, notRight("path")
 	}
-	p := &refChange{refPath: refPath{path: path}}
-	for t, side := range []string{"old", "new"} {
+	p := &refChange{Change: gitdir.Change{Path: path}}
+	for _, at := range []struct {
+		side string
+		mode *uint32
+		id   *string
+	}{{"old", &p.OldMode, &p.OldID}, {"new", &p.NewMode, &p.NewID}} {
+		side := at.side
 		if m[side+"Mode"] == nil && m[side+"Oid"] == nil {
 			continue
 		}
@@ -306,31 +275,12 @@ func pathIn(m map[string]any) (*refChange, error) {
 		if err != nil || !git.ValidOID(id) {
 			return nil, notRight(side + " side of a path")
 		}
-		p.mode[t], p.id[t] = uint32(n), id
+		*at.mode, *at.id = uint32(n), id
 	}
-	if p.id == [2]string{} {
+	if p.OldID+p.NewID == "" {
 		return nil, notRight("side of a path")
 	}
 	return p, nil
-}
-
-// refMode is a mode of a git tree as the page takes one: of a file, a directory, a link, or else a submodule.
-func refMode(m uint32) fs.FileMode {
-	mode := fs.FileMode(m & 0o777)
-	for i, b := range []fs.FileMode{fs.ModeSticky, fs.ModeSetgid, fs.ModeSetuid} {
-		if m&(0o1000<<i) != 0 {
-			mode |= b
-		}
-	}
-	switch m & gitdir.ModeType {
-	case gitdir.ModeFile:
-		return mode
-	case gitdir.ModeDir:
-		return mode | fs.ModeDir
-	case gitdir.ModeLink:
-		return mode | fs.ModeSymlink
-	}
-	return fs.ModeIrregular
 }
 
 // refCommit is a commit on the page.
@@ -348,9 +298,6 @@ const (
 	ownText = "its author, headers and message" // what a line calls all that a commit says of itself
 	asAbove = "as in the files above"           // and a change of it that the page has already
 )
-
-// commitTime is a time as git writes it: seconds since 1970, and a time zone.
-var commitTime = regexp.MustCompile(`^(-?[0-9]{1,20}) ([+-][0-9]{4})$`)
 
 // commitIn is an entry of ref.log, and the id of the commit's first parent, "" for none.
 func commitIn(m map[string]any) (c *refCommit, parent string, err error) {
@@ -376,75 +323,38 @@ func commitIn(m map[string]any) (c *refCommit, parent string, err error) {
 	if c.line = "commit " + c.oid + ", which no tainted push brought in\n"; tainted {
 		c.line = "commit " + c.oid + ", which a tainted push brought in\n"
 	}
-	switch n {
-	case 0:
-		c.above = "patch against the empty tree"
-	case 1:
-		c.above = "patch against its parent " + parent
-	default:
-		c.above = fmt.Sprintf("patch against the first of its %d parents, %s", n, parent)
-	}
+	c.above = shown.Against(n, parent)
 	return c, parent, c.says(m)
 }
 
-// says takes what the commit m says of itself. All of that is a task's, so each text is indented, below a line of the page's.
-func (c *refCommit) says(m map[string]any) error {
-	when, ok := m["authorTime"].(string)
-	parts := commitTime.FindStringSubmatch(when)
-	if !ok || when != "" && parts == nil {
-		return notRight("authorTime")
-	}
-	author := "author, with no time as git writes it"
-	if parts != nil {
-		at := parts[1] + " seconds after 1970 began"
-		if sec, err := strconv.ParseInt(parts[1], 10, 64); err == nil && sec >= 0 && sec < 253402300800 { // the year 10000
-			at = time.Unix(sec, 0).UTC().Format(time.RFC3339)
+// says takes what the commit m says of itself.
+func (c *refCommit) says(m map[string]any) (err error) {
+	var says shown.Commit
+	if says.When, _ = m["authorTime"].(string); m["authorTime"] != "" {
+		if _, ok := shown.Time(says.When); !ok {
+			return notRight("authorTime")
 		}
-		author = "author, at " + at + ", time zone " + parts[2]
 	}
-	var b strings.Builder
-	for _, t := range []struct {
-		name, title string
-		must        bool
-	}{{"author", author, true}, {"committer", "committer", false}, {"headers", "other header lines", false}, {"message", "message", true}} {
-		if !t.must && m[t.name] == nil && m[t.name+"B64"] == nil {
+	if says.Author, err = textIn(m, "author"); err != nil {
+		return err
+	}
+	for i, name := range []string{"committer", "headers"} {
+		if m[name] == nil && m[name+"B64"] == nil {
 			continue
 		}
-		text, err := textIn(m, t.name)
+		text, err := textIn(m, name)
 		if err != nil {
 			return err
 		}
-		c.ownBytes += text.size
-		switch {
-		case text.cut():
-			c.cut = true
-			fmt.Fprintf(&b, "%s, the first %d of %d bytes:\n", t.title, len(text.text), text.size)
-		case text.size == 0:
-			b.WriteString(t.title + ": none\n")
-		default:
-			b.WriteString(t.title + ":\n")
-		}
-		for line := range strings.Lines(text.text) {
-			b.WriteString("    " + escape.Text(strings.TrimSuffix(line, "\n")) + "\n")
-		}
-		if t.name == "headers" && recoded(text.text) {
-			c.coded = true
-			b.WriteString("git log reads the whole commit in the encoding above, so it can show other texts than this page\n")
-		}
+		*[]**gitdir.Text{&says.Committer, &says.Headers}[i] = &text
 	}
-	c.own = &pathChange{text: b.String(), file: &sides{words: ownText, size: [2]int64{-1, c.ownBytes}}}
+	if says.Message, err = textIn(m, "message"); err != nil {
+		return err
+	}
+	c.own = &pathChange{}
+	c.own.text, c.ownBytes, c.cut, c.coded = says.Own()
+	c.own.file = &sides{Words: ownText, Size: [2]int64{-1, c.ownBytes}}
 	return nil
-}
-
-// recoded is whether a commit with these header lines names an encoding that isn't UTF-8. git goes by the first such line.
-func recoded(headers string) bool {
-	for line := range strings.Lines(headers) {
-		if name, is := strings.CutPrefix(line, "encoding "); is {
-			name = strings.TrimSuffix(name, "\n")
-			return !strings.EqualFold(name, "UTF-8") && !strings.EqualFold(name, "UTF8")
-		}
-	}
-	return false
 }
 
 // refReading is the review of a branch while it reads.
@@ -613,7 +523,7 @@ func (r *refReading) paths(from, to string, each func(p *refChange) error) error
 // between lists what the commit to has changed since from.
 func (r *refReading) between(from, to string) (cs []*pathChange, err error) {
 	err = r.paths(from, to, func(p *refChange) error {
-		cs = append(cs, &pathChange{rel: p.path.text, class: project, ref: p})
+		cs = append(cs, &pathChange{rel: p.Path.Text, class: project, ref: p})
 		return r.take(p.listCost())
 	})
 	return cs, err
@@ -624,7 +534,8 @@ type inherited struct{ path, id, words string }
 
 // inherits notes one, the side t of p, with the words for a page that has to name it.
 func (r *refReading) inherits(p *refChange, t int, words string) error {
-	r.attributes = append(r.attributes, inherited{p.path.text, p.id[t], words})
+	_, id := p.Side(t)
+	r.attributes = append(r.attributes, inherited{p.Path.Text, id, words})
 	return r.take(p.listCost())
 }
 
@@ -645,17 +556,17 @@ func (r *refReading) sort() error {
 	var failed error
 	roots, err := controlpaths.RootsOf(func(yield func(string) bool) {
 		see := func(p *refChange) error {
-			if !yield(p.path.text) {
+			if !yield(p.Path.Text) {
 				return enough
 			}
 			return nil
 		}
 		for _, c := range r.files {
-			if isAttributes(c.ref, 1) {
+			if shown.IsAttributes(c.ref.Change, 1) {
 				changed[c.rel] = true
 			}
-			if isAttributes(c.ref, 0) && r.commits > 1 {
-				if failed = r.inherits(c.ref, 0, "old version, "+recodes+" of an earlier commit"); failed != nil {
+			if shown.IsAttributes(c.ref.Change, 0) && r.commits > 1 {
+				if failed = r.inherits(c.ref, 0, "old version, "+shown.Recodes+" of an earlier commit"); failed != nil {
 					return
 				}
 			}
@@ -665,8 +576,8 @@ func (r *refReading) sort() error {
 		}
 		if r.base != "" { // else these are all
 			failed = r.paths("", r.oid, func(p *refChange) error {
-				if isAttributes(p, 1) && !changed[p.path.text] {
-					if err := r.inherits(p, 1, "unchanged, "+recodes); err != nil {
+				if shown.IsAttributes(p.Change, 1) && !changed[p.Path.Text] {
+					if err := r.inherits(p, 1, "unchanged, "+shown.Recodes); err != nil {
 						return err
 					}
 				}
@@ -698,7 +609,7 @@ func (r *refReading) show(cs []*pathChange) error {
 			return err
 		}
 		if c.words = comma(c.words, c.ref.item); c.file != nil { // whose words stay if its text has to go
-			c.file.words = comma(c.file.words, c.ref.item)
+			c.file.Words = comma(c.file.Words, c.ref.item)
 		}
 		r.texts.take(c, func(_ *pathChange, n int) { r.lines -= n })
 		c.hidden = c.hidden || c.ref.item != ""
@@ -713,149 +624,51 @@ func (r *refReading) show(cs []*pathChange) error {
 // already, and says so. An empty directory that took a file's name, or gave it one, comes after that file and shows again.
 func (r *refReading) inFiles(c *pathChange) bool {
 	i, found := slices.BinarySearchFunc(r.files, c.rel, func(f *pathChange, rel string) int { return strings.Compare(f.rel, rel) })
-	return found && r.files[i].ref.refPath == c.ref.refPath
+	return found && r.files[i].ref.Change == c.ref.Change
 }
 
-// look reads the two sides of c. The new side of a file or a link shows whole, or as what it changed. The id of a submodule is a
-// commit's in some other repo: nothing here knows what that holds.
+// look finds out what the page shows of c.
 func (r *refReading) look(c *pathChange) error {
 	p := c.ref
-	var ms [2]*meta
-	for t, id := range p.id {
-		if id != "" {
-			ms[t] = &meta{mode: refMode(p.mode[t])}
-			c.dir = ms[t].mode.IsDir() // the new side's comes last
-		}
-	}
-	switch c.verb = "change"; {
-	case ms[0] == nil:
-		c.verb = "add"
-	case ms[1] == nil:
-		c.verb = "delete"
-	}
-	if p.path.cut() {
-		c.words, c.hidden = fmt.Sprintf("the start of a path of %d bytes, %s", p.path.size, notShown), true
-		return nil
-	}
-	if ms[1] == nil {
-		return nil
-	}
-	if p.again {
-		c.verb, c.words = c.verb+",", asAbove
-		return nil
-	}
-	if p.mode[1]&gitdir.ModeOdd != 0 {
-		p.item = oddMode
-	}
-	reads := func(new gitBlob) {
-		if isAttributes(p, 1) && new.recodes() {
-			p.item = comma(p.item, recodes)
-		}
-	}
-	for t, m := range ms {
-		switch {
-		case m == nil:
-		case m.mode.Type() == fs.ModeIrregular:
-			m.target = p.id[t]
-		case m.mode.Type() == fs.ModeSymlink:
-			b, err := r.blob(p.id[t], true)
-			if err != nil {
-				return err
-			}
-			if t == 1 {
-				reads(b)
-			}
-			if b.size > 0 && b.size <= maxTarget {
-				m.target = b.text
-			} else if t == 1 { // no link can have it
-				p.bytes, c.hidden = b.size, true
-				c.file = &sides{size: [2]int64{-1, b.size}, sum: [2]string{1: b.sum}}
-			}
-		}
-	}
-	if whole := func(name string) bool { return secrets.Clean(name) == name }; !whole(p.path.text) || !whole(ms[1].target) {
-		p.item = comma(p.item, inName)
-	}
-	words, more, moved := said(ms[0], ms[1], [2]uint32{})
-	if c.words, c.more = words, more; !moved && ms[1].target != "" {
-		c.more = linkTo(ms[1].target) // only its mode is another one, which means nothing
-	}
-	switch mode := ms[1].mode; {
-	case mode.Type() == fs.ModeIrregular:
-		c.words, c.hidden = comma(words, notShown), true
-		return nil
-	case !mode.IsRegular():
-		if c.file != nil {
-			c.file.words = words
-		}
-		return nil
-	case ms[0] != nil && ms[0].mode.IsRegular() && p.id[0] == p.id[1]:
-		c.words = comma(words, "same bytes")
-		if isAttributes(p, 1) {
-			b, err := r.blob(p.id[1], false)
-			if err != nil {
-				return err
-			}
-			reads(b)
+	if p.again && p.NewID != "" && !p.Path.Cut() {
+		c.verb, c.words, c.dir = "change,", asAbove, shown.Mode(p.NewMode).IsDir()
+		if p.OldID == "" {
+			c.verb = "add,"
 		}
 		return nil
 	}
-	c.file = &sides{words: words, size: [2]int64{-1, -1}}
-	var text [2]string
-	for t, m := range ms {
-		if m == nil || !m.mode.IsRegular() {
-			continue
-		}
-		b, err := r.blob(p.id[t], true)
-		if err != nil {
-			return err
-		}
-		if t == 1 {
-			reads(b)
-		}
-		c.file.size[t], c.file.sum[t], text[t] = b.size, b.sum, b.text
-		c.hidden = c.hidden || b.size > reviewFile || !utf8.ValidString(b.text)
+	got, err := shown.ChangeOf(p.Change, r.blob)
+	if err != nil {
+		return err
 	}
-	if p.bytes = c.file.size[1]; !c.hidden {
-		c.text = indented(linediff.Diff(text[0], text[1]), false)
-	}
+	c.verb, c.words, c.more, c.text, c.file, c.dir, c.hidden = got.Verb, got.Words, got.More, got.Text, got.Sides, got.Dir, got.Hidden
+	p.item, p.bytes = got.Item, got.Bytes
 	return nil
 }
 
-// gitBlob is a blob. One of over 1 MiB has no text here, and no sum either if that would take too long.
-type gitBlob struct {
-	size      int64
-	sum, text string
-}
-
-// recodes is whether b, as a .gitattributes, can name an encoding in which a checkout writes a file: a text that means nothing on the
-// page can be plain English there. One that is too large to read can.
-func (b gitBlob) recodes() bool {
-	return b.size > reviewFile || strings.Contains(b.text, "working-tree-encoding")
-}
-
 // blob reads the blob id. Without sum there is none for one of over 1 MiB.
-func (r *refReading) blob(id string, sum bool) (b gitBlob, err error) {
+func (r *refReading) blob(id string, sum bool) (b shown.Blob, err error) {
 	m, err := r.g.ask(r.call("ref.blob", "oid", id), 2*maxReply)
 	if err != nil {
 		return b, err
 	}
-	if b.size, err = number(m, "size"); err != nil {
+	if b.Size, err = number(m, "size"); err != nil {
 		return b, err
 	}
-	if b64, sent := m["data"].(string); sent || b.size <= maxReply {
+	b.Large = b.Size > reviewFile
+	if b64, sent := m["data"].(string); sent || b.Size <= maxReply {
 		data, err := base64.StdEncoding.DecodeString(b64)
-		if err != nil || !sent || int64(len(data)) != b.size {
+		if err != nil || !sent || int64(len(data)) != b.Size {
 			return b, notRight("data")
 		}
 		sum := sha256.Sum256(data)
-		b.sum, b.text = string(sum[:]), string(data)
+		b.Sum, b.Text = string(sum[:]), string(data)
 		return b, nil
 	}
-	if !sum || b.size > min(maxSummed, r.content) {
+	if !sum || b.Size > min(maxSummed, r.content) {
 		return b, nil
 	}
-	r.content -= b.size
+	r.content -= b.Size
 	if m, err = r.g.ask(r.call("ref.blob", "oid", id, "sum", true), maxReply); err != nil {
 		return b, err
 	}
@@ -864,7 +677,7 @@ func (r *refReading) blob(id string, sum bool) (b gitBlob, err error) {
 	if err != nil || len(raw) != sha256.Size {
 		return b, notRight("sha256")
 	}
-	b.sum = string(raw)
+	b.Sum = string(raw)
 	return b, nil
 }
 
@@ -891,10 +704,10 @@ func (r *refReading) readLog() error {
 		if !seen[parent] && !older[parent] { // it starts from a commit that the base has too
 			older[parent] = true
 			if err := r.paths(r.base, parent, func(p *refChange) error {
-				if !isAttributes(p, 1) {
+				if !shown.IsAttributes(p.Change, 1) {
 					return nil
 				}
-				return r.inherits(p, 1, "unchanged since commit "+parent+", "+recodes)
+				return r.inherits(p, 1, "unchanged since commit "+parent+", "+shown.Recodes)
 			}); err != nil {
 				return err
 			}
@@ -932,8 +745,8 @@ func (r *refReading) finish() error {
 		default:
 			r.changed++
 		}
-		if p := c.ref.path; p.cut() {
-			verb = fmt.Sprintf("%s, the start of a path of %d bytes:", verb, p.size)
+		if p := c.ref.Path; p.Cut() {
+			verb = fmt.Sprintf("%s, the start of a path of %d bytes:", verb, p.Size)
 		}
 		r.diff.add(c.class == control, verb+" "+c.path())
 	}
@@ -946,7 +759,7 @@ func (r *refReading) finish() error {
 			if err != nil {
 				return err
 			}
-			does = b.recodes()
+			does = b.Recodes()
 			recode[a.id] = does
 		}
 		if does {

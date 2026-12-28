@@ -472,6 +472,11 @@ func TestScanTime(t *testing.T) {
 	if err := scan(time.Minute); !reflect.DeepEqual(err, &wsfs.TreeError{Root: "/w", Path: "a/big", Why: wsfs.TooMany}) {
 		t.Errorf("one that stopped at a dir: %v", err)
 	}
+	rep, _ = json.Marshal(secrets.Report{Netdevs: []string{"lo"}})
+	unit("head -c 20000 /dev/zero | tr '\\0' x >&2\ncat <<'END'\n" + string(rep) + "\nEND")
+	if err := scan(time.Minute); err != nil {
+		t.Errorf("one that says more than its error takes: %.200v", err)
+	}
 }
 
 // #224 R62: a grant's drop of the acks waits for a scan of the same workspace that is under way. Otherwise that scan,

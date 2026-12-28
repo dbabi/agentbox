@@ -85,9 +85,48 @@ func (b body) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// Lost is why no object can be read any more, nil if one can.
+func (o *Objects) Lost() error { return o.lost }
+
+// Tree gives visit each entry of the tree id, in the order of git.
+func (o *Objects) Tree(id string, visit func(name string, mode uint32, id string) error) error {
+	t, err := o.tree(id, maxTrees)
+	for err == nil {
+		var e treeEntry
+		if e, err = t.next(); err != nil || e.name == "" {
+			break
+		}
+		err = visit(e.name, e.mode, e.id)
+	}
+	return err
+}
+
+// tree is the tree id, of which room holds all.
+func (o *Objects) tree(id string, room int64) (t tree, err error) {
+	size, err := o.open(id, "tree")
+	if err != nil {
+		return t, err
+	}
+	if size > room {
+		return t, TooMuch(fmt.Sprintf("has directories whose lists take over %d MiB", maxTrees>>20))
+	}
+	t = tree{b: make([]byte, size), n: len(id) / 2}
+	if _, err := io.ReadFull(body{o}, t.b); err != nil {
+		o.lost = fmt.Errorf("tree %s: %w", id, err)
+		return t, o.lost
+	}
+	return t, nil
+}
+
 // Blob is the size of the blob id, and what reads it until the next object is asked for.
 func (o *Objects) Blob(id string) (int64, io.Reader, error) {
 	size, err := o.open(id, "blob")
+	return size, body{o}, err
+}
+
+// Tag is Blob for the object of a tag.
+func (o *Objects) Tag(id string) (int64, io.Reader, error) {
+	size, err := o.open(id, "tag")
 	return size, body{o}, err
 }
 
@@ -116,6 +155,15 @@ type Commit struct {
 	AllParents        int      // how many it has
 	Author, Committer Text
 	Headers, Message  Text
+}
+
+// Who is the author without the time, and the time (Ident). There is none in a line that is cut.
+func (c *Commit) Who() (who Text, when string) {
+	if c.Author.Cut() {
+		return c.Author, ""
+	}
+	name, when := Ident(c.Author.Text)
+	return Text{name, int64(len(name))}, when
 }
 
 // Commit reads the commit id.
@@ -307,6 +355,24 @@ type Change struct {
 	OldID, NewID     string
 }
 
+// Side is what the old tree, 0, or the new one, 1, has of c.
+func (c Change) Side(t int) (mode uint32, id string) {
+	if t == 0 {
+		return c.OldMode, c.OldID
+	}
+	return c.NewMode, c.NewID
+}
+
+// Broken is the error of a directory that isn't there, or that is only readable up to one of its entries.
+type Broken struct {
+	Path Text // as a Change has it
+	ID   string
+	Err  error // it can have a name that a task chose
+}
+
+func (b *Broken) Error() string { return b.Err.Error() }
+func (b *Broken) Unwrap() error { return b.Err }
+
 const (
 	MaxPath  = 4 << 10
 	maxTrees = 64 << 20 // what a comparison holds of trees at once
@@ -319,16 +385,44 @@ type TooMuch string
 func (e TooMuch) Error() string { return string(e) }
 
 // Changes gives visit each path that the trees old and new don't have alike, sorted by path. An empty id is no tree, so all of
-// the other one's paths are new or gone. It reads a directory only if it differs, and a renamed file is one gone and one new.
-// An error of visit's ends it.
+// the other one's paths are new or gone. It reads a directory only if it differs, and a renamed file is one gone and one new. Two
+// directories with the same entries can differ too, in zeros before a mode: then the path is the directory's, "." for the trees
+// themselves. An error of visit's ends it, and so does a directory that can't be read (Broken).
 func (o *Objects) Changes(old, new string, visit func(Change) error) error {
-	return o.changes(nil, [2]treeEntry{{mode: ModeDir, id: old}, {mode: ModeDir, id: new}}, 0, maxTrees, visit)
+	return o.AllChanges(old, new, visit, func(b *Broken) error { return b })
 }
 
-// changes compares one directory. dir is its path with a "/" after it, and depth is how many it is in. All that are open share one
+// AllChanges is Changes, but broken gets each directory that can't be read. If that gives no error, it goes on after the directory.
+func (o *Objects) AllChanges(old, new string, visit func(Change) error, broken func(*Broken) error) error {
+	c := comparison{o: o, visit: visit, broken: broken}
+	return c.dir(nil, [2]treeEntry{{mode: ModeDir, id: old}, {mode: ModeDir, id: new}}, 0, maxTrees)
+}
+
+// comparison is one run of AllChanges.
+type comparison struct {
+	o      *Objects
+	visit  func(Change) error
+	broken func(*Broken) error
+	told   int // how often it called one of them
+}
+
+// pathOf is the path of what the comparison has at p, the start of it if it is long.
+func pathOf(p []byte) Text {
+	if len(p) == 0 {
+		return Text{".", 1} // no entry has that name
+	}
+	return Text{string(p[:min(len(p), MaxPath)]), int64(len(p))}
+}
+
+// dir compares one directory. dir is its path with a "/" after it, and depth is how many it is in. All that are open share one
 // array for their paths: 2048 names of 4 KiB in each other would take 8 GiB if each had its own.
-func (o *Objects) changes(dir []byte, dirs [2]treeEntry, depth int, room int64, visit func(Change) error) error {
-	old, new := dirs[0], dirs[1]
+func (c *comparison) dir(dir []byte, dirs [2]treeEntry, depth int, room int64) error {
+	o, old, new, before := c.o, dirs[0], dirs[1], c.told
+	self := bytes.TrimSuffix(dir, []byte{'/'})
+	broken := func(id string, err error) error {
+		c.told++
+		return c.broken(&Broken{pathOf(self), id, err})
+	}
 	if depth > maxDepth {
 		return TooMuch(fmt.Sprintf("has directories that are more than %d deep in each other", maxDepth))
 	}
@@ -338,18 +432,14 @@ func (o *Objects) changes(dir []byte, dirs [2]treeEntry, depth int, room int64, 
 			if d.id == "" {
 				continue
 			}
-			size, err := o.open(d.id, "tree")
-			if err != nil {
-				return err
+			var err error
+			if trees[i], err = o.tree(d.id, room); err != nil {
+				if _, much := err.(TooMuch); much || o.lost != nil {
+					return err
+				}
+				return broken(d.id, err)
 			}
-			if size > room {
-				return TooMuch(fmt.Sprintf("has directories whose lists take over %d MiB", maxTrees>>20))
-			}
-			room -= size
-			trees[i] = tree{b: make([]byte, size), n: len(d.id) / 2}
-			if _, err := io.ReadFull(body{o}, trees[i].b); err != nil {
-				return fmt.Errorf("tree %s: %w", d.id, err)
-			}
+			room -= int64(len(trees[i].b))
 		}
 	}
 	own := old.mode != new.mode
@@ -357,10 +447,11 @@ func (o *Objects) changes(dir []byte, dirs [2]treeEntry, depth int, room int64, 
 		own = old.mode|new.mode != ModeDir || len(trees[0].b)+len(trees[1].b) == 0
 	}
 	tell := func(path []byte, old, new treeEntry) error {
-		return visit(Change{Text{string(path[:min(len(path), MaxPath)]), int64(len(path))}, old.mode, new.mode, old.id, new.id})
+		c.told++
+		return c.visit(Change{pathOf(path), old.mode, new.mode, old.id, new.id})
 	}
 	if own && depth > 0 {
-		if err := tell(dir[:len(dir)-1], old, new); err != nil {
+		if err := tell(self, old, new); err != nil {
 			return err
 		}
 	}
@@ -371,8 +462,10 @@ func (o *Objects) changes(dir []byte, dirs [2]treeEntry, depth int, room int64, 
 		}
 		return err
 	}
-	if err := errors.Join(step(0), step(1)); err != nil {
-		return err
+	for i := range at {
+		if err := step(i); err != nil {
+			return broken(dirs[i].id, err)
+		}
 	}
 	for at[0].name != "" || at[1].name != "" {
 		pair := at // the entries of one name and kind
@@ -385,7 +478,7 @@ func (o *Objects) changes(dir []byte, dirs [2]treeEntry, depth int, room int64, 
 		for i, e := range pair {
 			if e.name != "" {
 				if err := step(i); err != nil {
-					return err
+					return broken(dirs[i].id, err)
 				}
 			}
 		}
@@ -395,13 +488,16 @@ func (o *Objects) changes(dir []byte, dirs [2]treeEntry, depth int, room int64, 
 		p := append(dir, cmp.Or(pair[0].name, pair[1].name)...)
 		var err error
 		if pair[0].isDir() || pair[1].isDir() {
-			err = o.changes(append(p, '/'), pair, depth+1, room, visit)
+			err = c.dir(append(p, '/'), pair, depth+1, room)
 		} else {
 			err = tell(p, pair[0], pair[1])
 		}
 		if err != nil {
 			return err
 		}
+	}
+	if c.told == before && old.id != new.id && old.id != "" && new.id != "" {
+		return tell(self, old, new)
 	}
 	return nil
 }
