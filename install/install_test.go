@@ -153,7 +153,8 @@ func TestModprobe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, l := range []string{"Slice=-.slice\n", " kernel.modprobe=/var/lib/agentbox/current/kernel/modprobe\n"} { // where the script and its cgroup are
+	// where the script and its cgroup are; systemd deletes the cgroup of a unit that has no process
+	for _, l := range []string{"\nExecStart=/usr/bin/sleep infinity\n", "Slice=-.slice\n", " kernel.modprobe=/var/lib/agentbox/current/kernel/modprobe\n"} {
 		if !strings.Contains(string(unit), l) {
 			t.Errorf("the unit lacks %q", l)
 		}

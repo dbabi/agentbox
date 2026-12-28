@@ -44,12 +44,13 @@
 #          - a task opens only AF_UNIX, AF_INET, AF_INET6 and NETLINK_ROUTE sockets, on the low 32 bits of the family,
 #            and AF_UNIX socketpairs; it can't make namespaces with clone, unshare or setns, and clone3 gets ENOSYS
 #            (#155);
-#          - of AF_INET and AF_INET6 a task opens only TCP, MPTCP, UDP and ICMP sockets, and it has no keyctl. The kernel
-#            looks for no module for what a task asks for, and it does for the same calls by root outside a container. Two
-#            loops in a task, one that asks for an unknown protocol and one of a program that crashes, leave a busy unit of
-#            system.slice about half of the CPU. The first of them outside a container, which has no profile, leaves it
-#            more: each modprobe runs in agentbox-modprobe.service. A crash starts no program: apport.service is masked,
-#            and core_pattern is a file. The box still loads a module on demand, also with that unit stopped (#995);
+#          - of AF_INET and AF_INET6 a task opens only TCP, MPTCP, UDP and ICMP sockets, and it has no keyctl and no
+#            TCP_AO_ADD_KEY. The kernel looks for no module for what a task asks for, and it does for such calls by root
+#            outside a container. Two loops in a task, one that asks for an unknown protocol and one of a program that
+#            crashes, leave a busy unit of system.slice about half of the CPU. The first of them outside a container,
+#            which has no profile, leaves it more: each modprobe runs in agentbox-modprobe.service. A crash starts no
+#            program: apport.service is masked, and core_pattern is a file. The box still loads a module on demand, also
+#            with that unit stopped (#995);
 #          - the agent's podman reads only its root-owned storage.conf, also with storage.conf.d drop-ins planted (#124);
 #          - after its user manager restarts under a running rootd, the next 3 tasks start and stop cleanly with the
 #            pause process in the user manager (#149);
@@ -525,8 +526,8 @@ check "  ... the workspace is btrfs, and from the host (no task profile) GET_FEA
 # sys.py: raw syscalls with full 64-bit args, each printing "<label> <ret> <errno>"; a child from clone exits at once
 cat > /tmp/tg-sys.py <<'PY'
 import ctypes, os
-nr = {"aarch64": dict(socket=198, socketpair=199, clone=220, unshare=97, setns=268, clone3=435, keyctl=219),
-      "x86_64": dict(socket=41, socketpair=53, clone=56, unshare=272, setns=308, clone3=435, keyctl=250)}[os.uname().machine]
+nr = {"aarch64": dict(socket=198, socketpair=199, clone=220, unshare=97, setns=268, clone3=435, keyctl=219, setsockopt=208),
+      "x86_64": dict(socket=41, socketpair=53, clone=56, unshare=272, setns=308, clone3=435, keyctl=250, setsockopt=54)}[os.uname().machine]
 libc = ctypes.CDLL(None, use_errno=True)
 sv = (ctypes.c_int * 2)()
 def call(label, name, *a):
@@ -546,7 +547,9 @@ call("setns", "setns", 0, 0); call("clone3", "clone3", 0, 0)
 call("proto200", "socket", 2, 1, 200); call("proto200-6", "socket", 10, 0x80001, 0x1000000c8); call("sctp", "socket", 2, 1, 132)
 call("raw", "socket", 2, 3, 1); call("seqpacket", "socket", 2, 5, 0); call("keyctl", "keyctl", 0, 0xfffffffffffffffd, 0)
 call("mptcp", "socket", 2, 1, 262); call("icmp", "socket", 2, 2, 1)
-import fcntl, struct
+import fcntl, socket, struct
+s = socket.socket() # TCP_NODELAY, and TCP_AO_ADD_KEY with no key, which is EINVAL (22) where the kernel sees it
+call("nodelay", "setsockopt", s.fileno(), 6, 1, (ctypes.c_int * 1)(1), 4); call("ao", "setsockopt", s.fileno(), 6, 38, 0, 0)
 try:
     fcntl.ioctl(os.openpty()[1], 0x5423, struct.pack("i", 29)); print("setd 0 0")
 except OSError as e:
@@ -569,14 +572,15 @@ check "  ... the gate socket still answers, and git still runs (the toolchains: 
 
 # --- #995: the kernel starts modprobe and a crash handler as root, in no slice ---
 cp $TR/trace /tmp/tg-mr
-check "#995: an INET socket of an unknown protocol, of SCTP, a raw and a SOCK_SEQPACKET one, and keyctl get ENOSYS (38); MPTCP and ICMP don't" '
+check "#995: an INET socket of an unknown protocol, of SCTP, a raw and a SOCK_SEQPACKET one, and keyctl get ENOSYS (38), and TCP_AO_ADD_KEY ENOPROTOOPT (92); MPTCP and ICMP sockets don't, and TCP_NODELAY works" '
   for l in proto200 proto200-6 sctp raw seqpacket keyctl; do grep -qx "$l -1 38" $W/t14.sys || exit 1; done
-  for l in mptcp icmp; do grep -q "^$l " $W/t14.sys && ! grep -qx "$l -1 38" $W/t14.sys || exit 1; done'
+  for l in mptcp icmp; do grep -q "^$l " $W/t14.sys && ! grep -qx "$l -1 38" $W/t14.sys || exit 1; done
+  grep -qx "ao -1 92" $W/t14.sys && grep -qx "nodelay 0 0" $W/t14.sys'
 check "  ... a task can't have an unknown line discipline looked for (EPERM), and the kernel looked for no module while the task ran" '
   grep -qx "setd -1 1" $W/t14.sys && { ! grep module_request: /tmp/tg-mr; }'
-check "  ... for the same calls by root outside a container it did: for the protocol, SCTP and the line discipline" '
-  echo > $TR/trace; python3 /tmp/tg-sys.py; grep module_request: $TR/trace > /tmp/tg-mr
-  cat /tmp/tg-mr; for m in net-pf-2-proto-200 net-pf-10-proto-200 net-pf-2-proto-132 tty-ldisc-29; do grep -q "module_request: $m" /tmp/tg-mr || exit 1; done'
+check "  ... for the same calls by root outside a container it did: for the protocol and the line discipline; TCP_AO_ADD_KEY gets EINVAL (22) there" '
+  echo > $TR/trace; python3 /tmp/tg-sys.py > /tmp/tg-sys.out; grep module_request: $TR/trace > /tmp/tg-mr; cat /tmp/tg-sys.out; grep -qx "ao -1 22" /tmp/tg-sys.out || exit 1
+  cat /tmp/tg-mr; for m in net-pf-2-proto-200 net-pf-10-proto-200 tty-ldisc-29; do grep -q "module_request: $m" /tmp/tg-mr || exit 1; done'
 echo 0 > $TR/events/module/module_request/enable
 check "  ... a crash starts no program: apport.service is masked, and core_pattern names a file" '
   [ "$(systemctl is-enabled apport.service)" = masked ] && cat /proc/sys/kernel/core_pattern && [ "$(cat /proc/sys/kernel/core_pattern)" = core ]'

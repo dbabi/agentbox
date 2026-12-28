@@ -32,8 +32,9 @@ const (
 )
 
 const (
-	eperm  = 1
-	enosys = 38
+	eperm       = 1
+	enosys      = 38
+	enoprotoopt = 92
 	// int arguments are compared on their low 32 bits: the kernel ignores the rest, so a rule on all 64 bits can be
 	// sidestepped with high bits set (socket(0x100000028, ...) is AF_VSOCK).
 	low32 = 0xffffffff
@@ -70,10 +71,19 @@ const (
 	sockType   = 0xf
 )
 
+// TCP_AO_ADD_KEY, an option of a TCP socket, can make the kernel look for a module by a name of the caller's, as keyctl can
+// (#995). No level has more than 9 bits, and no option of TCP more than 8.
+const (
+	solTCP      = 6
+	tcpAOAddKey = 38
+	levelMask   = 0x1ff
+	optionMask  = 0xff
+)
+
 // plain names the syscalls Task takes out of the profile's one unconditional allow rule. socketcall and ipc stay out:
 // they take their real arguments from memory, which seccomp can't read, so the default ENOSYS is their only rule. keyctl
 // stays out too, as in Docker's profile: it can make the kernel look for a module by a name of the caller's (#995).
-var plain = []string{"ioctl", "clone", "clone3", "setns", "unshare", "socketcall", "ipc", "copy_file_range", "keyctl"}
+var plain = []string{"ioctl", "clone", "clone3", "setns", "unshare", "socketcall", "ipc", "copy_file_range", "keyctl", "setsockopt"}
 
 // Path is where install.sh puts the profile and rootd's task launch reads it.
 const Path = "/var/lib/agentbox/control/seccomp-task.json"
@@ -149,19 +159,11 @@ func Task() ([]byte, error) {
 	}) {
 		return nil, fmt.Errorf("common.json: socket rules this package doesn't expect")
 	}
-	// One allow rule per type bit: a command is allowed when that bit differs from BTRFS_IOCTL_MAGIC's.
-	for bit := uint(8); bit < 16; bit++ {
-		m := uint64(1) << bit
-		want := m
-		if btrfsMagic<<8&m != 0 {
-			want = 0
-		}
-		p.Syscalls = append(p.Syscalls, Syscall{Names: []string{"ioctl"}, Action: "SCMP_ACT_ALLOW",
-			Args: []Arg{{Index: 1, Value: m, ValueTwo: want, Op: "SCMP_CMP_MASKED_EQ"}}, Comment: fmt.Sprintf("ioctl: type bit %d differs from 0x94", bit)})
-	}
-	e := uint(eopnotsupp)
-	p.Syscalls = append(p.Syscalls, Syscall{Names: []string{"ioctl"}, Action: "SCMP_ACT_ERRNO", ErrnoRet: &e, Errno: "EOPNOTSUPP",
-		Args: []Arg{{Index: 1, Value: typeMask, ValueTwo: btrfsMagic << 8, Op: "SCMP_CMP_MASKED_EQ"}}, Comment: "btrfs ioctls (type 0x94): EOPNOTSUPP"})
+	p.Syscalls = append(p.Syscalls, except(deny("ioctl", eopnotsupp, "EOPNOTSUPP", "btrfs ioctls (type 0x94): EOPNOTSUPP",
+		Arg{Index: 1, Value: typeMask, ValueTwo: btrfsMagic << 8, Op: "SCMP_CMP_MASKED_EQ"}))...)
+	p.Syscalls = append(p.Syscalls, except(deny("setsockopt", enoprotoopt, "ENOPROTOOPT", "setsockopt: no TCP_AO_ADD_KEY, as on a kernel without TCP-AO",
+		Arg{Index: 1, Value: levelMask, ValueTwo: solTCP, Op: "SCMP_CMP_MASKED_EQ"},
+		Arg{Index: 2, Value: optionMask, ValueTwo: tcpAOAddKey, Op: "SCMP_CMP_MASKED_EQ"}))...)
 	for _, s := range sockets {
 		args := []Arg{{Index: 0, Value: low32, ValueTwo: s.family, Op: "SCMP_CMP_MASKED_EQ"}}
 		comment := fmt.Sprintf("socket: family %d", s.family)
@@ -209,6 +211,21 @@ func Task() ([]byte, error) {
 		return nil, err
 	}
 	return b.Bytes(), nil
+}
+
+// except returns no and an allow rule for every other call of its syscall: one for each bit that no compares, for the calls
+// that differ in it. seccomp can't ask whether some bits of an argument are not equal.
+func except(no Syscall) []Syscall {
+	var rules []Syscall
+	for _, a := range no.Args {
+		for bit := uint(0); bit < 64; bit++ {
+			if m := uint64(1) << bit; a.Value&m != 0 {
+				rules = append(rules, allow(no.Names[0], fmt.Sprintf("%s: bit %d of argument %d differs from %#x", no.Names[0], bit, a.Index, a.ValueTwo),
+					Arg{Index: a.Index, Value: m, ValueTwo: a.ValueTwo&m ^ m, Op: "SCMP_CMP_MASKED_EQ"}))
+			}
+		}
+	}
+	return append(rules, no)
 }
 
 func allow(name, comment string, args ...Arg) Syscall {

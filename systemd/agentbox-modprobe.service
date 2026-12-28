@@ -9,11 +9,14 @@
 Description=agentbox limit on the modprobes that the kernel starts
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/sbin/sysctl -qw kernel.modprobe=/var/lib/agentbox/current/kernel/modprobe
+# systemd deletes the cgroup of a unit with no process, also of an active oneshot
+ExecStart=/usr/bin/sleep infinity
+ExecStartPost=/usr/sbin/sysctl -qw kernel.modprobe=/var/lib/agentbox/current/kernel/modprobe
 # a shutdown unmounts /var/lib/agentbox after this, and the kernel may still need a module
-ExecStop=/usr/sbin/sysctl -qw kernel.modprobe=/sbin/modprobe
+ExecStopPost=/usr/sbin/sysctl -qw kernel.modprobe=/sbin/modprobe
+Restart=always
+# a stop lets a modprobe that runs finish
+KillMode=process
 Slice=-.slice
 CPUWeight=10
 MemoryMax=256M

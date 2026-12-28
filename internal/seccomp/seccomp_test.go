@@ -73,7 +73,7 @@ func eval(t *testing.T, p Profile, name string, args ...uint64) string {
 
 // #155: only AF_UNIX, AF_INET, AF_INET6 and NETLINK_ROUTE sockets, on the low 32 bits; socketpair AF_UNIX only; no
 // namespaces from clone, unshare or setns; clone3 ENOSYS. #995: of AF_INET and AF_INET6 only TCP, MPTCP, UDP and ICMP; no
-// keyctl.
+// keyctl; every socket option but TCP_AO_ADD_KEY.
 func TestTaskSocketsAndNamespaces(t *testing.T) {
 	p := task(t)
 	if p.DefaultAction != "SCMP_ACT_ERRNO" || p.DefaultErrnoRet == nil || *p.DefaultErrnoRet != enosys {
@@ -148,9 +148,21 @@ func TestTaskSocketsAndNamespaces(t *testing.T) {
 		{"socketcall", []uint64{1, 0}, "default"}, // #181: its args are in memory, out of seccomp's reach
 		{"ipc", []uint64{23, 0}, "default"},
 		{"copy_file_range", []uint64{3, 0, 4, 0, 1 << 30, 0}, "ENOSYS"}, // #205: a reflink across qgroups
+		{"setsockopt", []uint64{3, hi | 6, hi | 38}, "ENOPROTOOPT"},     // the kernel sees TCP and TCP_AO_ADD_KEY
 	} {
 		if got := eval(t, p, c.name, c.args...); got != c.want {
 			t.Errorf("%s(%#x): %s, want %s", c.name, c.args, got, c.want)
+		}
+	}
+	for level := uint64(0); level < 1<<9; level++ {
+		for option := uint64(0); option < 1<<8; option++ {
+			want := "allow"
+			if level == 6 && option == 38 {
+				want = "ENOPROTOOPT"
+			}
+			if got := eval(t, p, "setsockopt", 3, level, option); got != want {
+				t.Fatalf("setsockopt(3, %d, %d): %s, want %s", level, option, got, want)
+			}
 		}
 	}
 	// each single flag bit: EPERM for a CLONE_NEW* bit, allowed otherwise
@@ -224,9 +236,9 @@ func TestTaskIoctl(t *testing.T) {
 	// every other syscall rule stays as upstream ships it
 	var src Profile
 	json.Unmarshal(common, &src)
-	// the ioctl rules, 14 socket, 1 socketpair, 2 clone/unshare allows, 7 + 8 EPERMs, clone3 and copy_file_range, for
-	// upstream's 7 socket rules
-	if len(p.Syscalls) != len(src.Syscalls)+9+14+1+2+15+1+1-7 || p.DefaultAction != src.DefaultAction {
+	// the ioctl rules, 9 + 8 + 1 setsockopt, 14 socket, 1 socketpair, 2 clone/unshare allows, 7 + 8 EPERMs, clone3 and
+	// copy_file_range, for upstream's 7 socket rules
+	if len(p.Syscalls) != len(src.Syscalls)+9+18+14+1+2+15+1+1-7 || p.DefaultAction != src.DefaultAction {
 		t.Fatalf("%d rules from %d, default %s", len(p.Syscalls), len(src.Syscalls), p.DefaultAction)
 	}
 }
