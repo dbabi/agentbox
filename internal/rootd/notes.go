@@ -243,7 +243,7 @@ func (s *server) factBound(r request) reply {
 }
 
 // digestSchema is memory_digest: for agent n when agentboxd last said what is new, in Unix ms, and the newest fact that was counted so
-// far, or ”. A removed agent's row stays: no other gets its number.
+// far, empty for none. A removed agent's row stays: no other gets its number.
 const digestSchema = `CREATE TABLE IF NOT EXISTS memory_digest(n INTEGER PRIMARY KEY, asked_at INTEGER NOT NULL, last TEXT NOT NULL) STRICT`
 
 // digestState is what digests keeps between two ticks: which agents' digests failed at the last one.

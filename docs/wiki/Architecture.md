@@ -1503,7 +1503,30 @@ So what others send to an agent uses up nothing of its own.
 ## Shared memory
 
 **Status:** Built in part (milestone 8). An agent can store notes, find them and hide them. Each note is called a fact.
-You look at the facts in quarantine, and release, reject or delete each one ([Approvals](Approvals.md#review-the-facts-in-shared-memory)).
+
+### What you do about it
+
+- **Every day: nothing.** If tainted tasks left new notes, your phone gets [one message a day](Phone.md#a-message-about-new-notes) for each agent. It needs no answer.
+- **Before you clear a workspace:** look at the notes that its [review](Approvals.md#how-to-read-it) lists, because the clear ends them. Put what should stay into the [standing instructions](#standing-instructions).
+- **When `agentbox status` says that facts wait for review:** run `agentbox memory review` on the box. Release, reject or delete each one ([Approvals](Approvals.md#review-the-facts-in-shared-memory)), or leave them: the box deletes a fact after 30 days in quarantine.
+
+You can't release a [note of a tainted task](#notes-of-a-tainted-task) before the clear. Every task that may use it reads it already.
+A release never makes a tainted fact clean, so a clean task skips it even then. The standing instructions reach every task.
+
+The `memory` part of `agentbox status` names an agent only if there is something to see:
+
+```text
+memory
+  claude: 12 of 50 facts bound at epoch 7, 3 days old; 2 facts wait for review
+  codex: 1 fact waits for review
+  web: 1640 of 2000 facts stored: agentbox memory review --all --agent web
+```
+
+- **Bound** are the notes of tainted tasks, out of the most that the workspace takes. The age says how long the workspace has been tainted.
+- **Stored** shows once an agent has used 80% of one of its two limits ([below](#storing-a-fact)).
+- If a service doesn't answer, the line says `unknown`, never 0.
+
+### The layers
 
 | Layer | Store | Writer | Status |
 |---|---|---|---|
@@ -1536,7 +1559,7 @@ Almost everything that a tainted task asks for needs your signature. A note for 
 - A clear or a restore of the workspace ends that at once and for good. The note goes into quarantine.
 - At most 50 notes can be bound to a workspace at a time, also counting those that a task has hidden. A workspace that has been tainted for over 7 days takes no more.
   Any further note goes into quarantine, as every other one does. You can change the two limits in the box's `budgets.toml`: `memory.bound_max_per_epoch` and `memory.bound_stale_ms`.
-  The agent's own notes that came with an [import](Encryption-and-Recovery.md#import-it-on-the-new-box) are bound too. Of those, only the ones that a tainted task had written count here.
+  The agent's own notes that came with an [import](Encryption-and-Recovery.md#import-it-on-the-new-box) are bound too. Of those, only the ones that a tainted task had written count here. The review and `agentbox status` say how many others there are.
 - A task whose own workspace is clean can't leave such a note, also if another agent's tainted task sent it.
 
 `ask.status` shows a task `workspaceBound: true` while its own workspace is tainted, also when a limit is reached. A planted note could mislead the agent's next tasks until you clear the workspace. If you want to see each note first, [one line in your policy](Approvals.md#look-at-each-note-of-a-tainted-task-first) does that.
@@ -1567,10 +1590,6 @@ Almost everything that a tainted task asks for needs your signature. A note for 
 - `memory.db` has no encryption of its own. In the modes `tpm2` and `tpm2+tang` it lies on the encrypted disk. In the mode `none`, anyone who holds the disk can read it.
 - The audit log has only the length and the hash of a title and a body.
 - With the audit service down, no task reads or hides a fact, and each new one goes into quarantine. You can still look at the facts, but every decision about one fails.
-
-### Planned
-
-- The review of a tainted workspace lists the notes that are bound to it, and the box tells you once a day about new ones (issue #963).
 
 ## Audit
 
