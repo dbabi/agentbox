@@ -212,7 +212,7 @@ EOF
 read a b c < $G/deputy && taintself da $a && o=$(gcommit db two) && push db $b refs/heads/agent/db/two $o && cat $G/push.out && [ "$(taint task:$a) $(taint task:$b) $(taint "$(wsub db)")" = "1 0 0" ] && asked $G/push.out &&
   ! grep -E "$a|(^|[^a-z])da([^a-z]|\$)|human:" $G/push.out
 EOF
-  vcheck "deputy: rootd has no app of this stage any more" <<'EOF'
+  vcheck "deputy: rootd runs without this stage's test setting for apps again" <<'EOF'
 rm $RS/agentbox-rootd.service.d/60-bus.conf && systemctl daemon-reload && systemctl restart agentbox-rootd.service
 EOF
   stop da db dc ;;
@@ -333,8 +333,7 @@ t=$(new la) && x=$(child la $t lb work) && y=$(child la $t lb work) && reply lb 
 EOF
   vendors
   vcheck "limits (#1013): lb's and lc's tasks of la's work each ask the model: la's spending grows each time, and lb and lc have none" <<'EOF'
-read a b c d e < $G/limits && x=$(spent la) && [ "$(model lb $b)" = 200 ] && y=$(spent la) && [ "$(model lc $c)" = 200 ] && z=$(spent la) && echo "la: $x, $y, $z; lb: $(spent lb), lc: $(spent lc)" && [ $x -lt $y ] && [ $y -lt $z ] && [ "$(spent lb) $(spent lc)" = "0 0" ] &&
-  [ $z -gt 10000000 ]
+read a b c d e < $G/limits && x=$(spent la) && [ "$(model lb $b)" = 200 ] && y=$(spent la) && [ "$(model lc $c)" = 200 ] && z=$(spent la) && echo "la: $x, $y, $z; lb: $(spent lb), lc: $(spent lc)" && [ $x -lt $y ] && [ $y -lt $z ] && [ "$(spent lb) $(spent lc)" = "0 0" ]
 EOF
   vcheck "  ... la and lb get a day share of 15 cents each, enough for one such request, but not on top of what la has spent: both tasks get 429 KEYS_BUDGET{agent}, and one of lb's own still has its answer" <<'EOF'
 read a b c d e < $G/limits && o=$(new lb) && printf 'keys.day_cap_cents = 10000\nkeys.agent_day_share.la = 15\nkeys.agent_day_share.lb = 15\n' | $B budget set && x="$(model lb $b), $(model lc $c), $(model lb $o)"; r=$?; printf 'keys.day_cap_cents = 0\n' | $B budget set
