@@ -37,7 +37,11 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	}
 	deny := func(rep reply) {
 		undo()
-		log.Printf("agent.attach %s: refused: %v: %v", r.Name, rep["reason"], rep["error"])
+		why := fmt.Sprint(rep["error"])
+		if rep["reason"] != nil {
+			why = fmt.Sprintf("%v: %s", rep["reason"], why)
+		}
+		log.Printf("agent.attach %s: refused: %s", r.Name, why)
 		c.Write(encode(rep))
 	}
 	if !agentRe.MatchString(r.Name) || r.Workspace != "" && r.Workspace != r.Name {
@@ -177,7 +181,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	if found.deps != "" {
 		args["ackDependencyChanges"] = found.deps
 	}
-	holder, ws := "session:"+id, accounts.WorkspaceSubject(r.Name, uid)
+	holder, ws := "session:"+id, accounts.WorkspaceSubject(r.Name, int(acct.UID))
 	was := s.taintOf([]string{ws})[ws] // nil if auditd doesn't say
 	// the check can take minutes: the nightly stops only a session that runs, and a removal leaves this attach's task block
 	if rep := s.rebootPending(); rep != nil {

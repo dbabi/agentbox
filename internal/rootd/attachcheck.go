@@ -117,9 +117,11 @@ func (s *server) compareAttach(ctx context.Context, f *attachCheck, acct Account
 	if f.report, err = s.depReport(ctx, accounts.Agent{N: int(acct.UID) - accounts.UIDBase, Name: acct.Name}, id, roots[0], roots[1], files); err != nil {
 		return err
 	}
-	if in, err := f.report.Covers(files); err != nil { // no report gets here that doesn't
-		return err
-	} else if f.report.By != "count" {
+	if f.report.By != "count" { // whose items have no paths
+		in, err := f.report.Covers(files)
+		if err != nil { // no report gets here that doesn't
+			return err
+		}
 		for n, file := range files {
 			if file.Unsure && in[n] < 0 { // nobody says that it is as it was
 				log.Printf("depcheck of %s: rootd had no room left to compare every file, and its report leaves one of those out", id)
@@ -300,8 +302,8 @@ func (f *attachCheck) next(agent string, noControl, noDeps bool) string {
 }
 
 // DependencyChanges is r in words, for a refusal and for agentbox attach on a terminal: each high-risk item, and what else the admin has
-// to know who accepts them. Of the routine changes it names the pins of Go modules: once one is accepted, vendored code that fits it can
-// be routine at a later attach.
+// to know who accepts them. The routine changes are only a number: none of them makes a later change routine, because depdiff asks about
+// the first code of each pin.
 func DependencyChanges(r depreport.Report) (high, notes []string) {
 	for _, i := range r.High {
 		why := i.Why
@@ -316,21 +318,10 @@ func DependencyChanges(r depreport.Report) (high, notes []string) {
 	if r.Failed != "" {
 		notes = append(notes, "the check of the packages failed ("+r.Failed+"), so every one that changed is high-risk")
 	}
-	routine := slices.Concat(r.Routine.Direct, r.Routine.Rest)
-	if len(routine) == 0 {
-		return high, notes
+	if n := len(r.Routine.Direct) + len(r.Routine.Rest); n > 0 {
+		notes = append(notes, routineNote+many(int64(n), "routine dependency change"))
 	}
-	var pins []string
-	for _, i := range routine {
-		if i.Eco == "go" && i.Why == depreport.NoCode {
-			pins = append(pins, itemOf(i, ""))
-		}
-	}
-	note := routineNote + many(int64(len(routine)), "routine dependency change")
-	if len(pins) > 0 {
-		note += ", with these pins of Go modules, whose vendored code can then be routine: " + firstOf(pins)
-	}
-	return high, append(notes, note)
+	return high, notes
 }
 
 // routineNote starts the note about routine changes, which an acknowledgement of control paths accepts too.
@@ -345,10 +336,7 @@ func itemOf(i depreport.Item, why string) string {
 	case i.Version != "":
 		words = append(words, versionOf(i.Version))
 	}
-	if why != "" {
-		words = append(words, "("+why+")")
-	}
-	return strings.Join(words, " ")
+	return strings.Join(append(words, "("+why+")"), " ")
 }
 
 // namedChanges is how many changes a list in a refusal names (#210).
