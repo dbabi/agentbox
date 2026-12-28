@@ -288,8 +288,8 @@ EOF
   vcheck "  ... the power is cut right then: the box starts with no failed unit, and what had come goes" <<'EOF'
 [ "$(systemctl is-system-running)" = running ] && within 60 blank && setup && $B audit verify
 EOF
-  vcheck "import: the agents' data together may grow by 1 MB, the limit that rootd's quota check leaves while a large file comes in" <<'EOF'
-o=$(qg 2/0 referenced) && [ "$o" -gt 0 ] && btrfs qgroup limit $((o + 1000000)) 2/0 $M && echo "$o of $(qg 2/0 max_referenced)" && [ "$(qg 2/0 max_referenced)" = $((o + 1000000)) ]
+  vcheck "import: the agents' data together are at their limit, as rootd's quota check can leave it while a large file comes in" <<'EOF'
+o=$(qg 2/0 referenced) && [ "$o" -gt 0 ] && btrfs qgroup limit "$o" 2/0 $M && echo "$o of $(qg 2/0 max_referenced)" && [ "$(qg 2/0 max_referenced)" = "$o" ]
 EOF
   T=$(date +%s)
   hcheck "import: the box takes the file as the laptop decrypts it" imports cat
