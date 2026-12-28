@@ -243,3 +243,23 @@ for place, cmd in (("export", [box, "audit", "export"]), ("journal", ["journalct
     shows(place, data)
 PY
 }
+
+# --- the quota fence, for hack/accounts-gate.sh fence (#79) ---
+# fenced true|false: rootd says so of the fence. loops AGENT: three tasks of AGENT take turns to write a fact a second to their agent, in
+# AGENT's own slice, as a task's processes do, up to the 20 facts that each task may store. looped: how many facts that has made
+fenced() { $B quota check > $G/quota.json; grep -qF "\"fenced\":$1" $G/quota.json; }
+loops() {
+  cat > $G/loop.sh <<'S'
+i=0
+while :; do
+  for task; do
+    i=$((i+1))
+    /var/lib/agentbox/current/bin/agentbox gate call --socket "/run/agentbox-gate/t/$task/gate.sock" \
+      "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"memory.write\",\"params\":{\"scope\":\"agent/$AGENT\",\"title\":\"loop\",\"body\":\"fact $i\"}}"
+    sleep 1
+  done
+done
+S
+  a=$(tnew "$1") && b=$(tnew "$1") && c=$(tnew "$1") && [ -n "$c" ] && systemd-run --user -M "ag-$1@" -q --collect --unit=gate-loop.service -p "Environment=AGENT=$1" sh $G/loop.sh "$a" "$b" "$c"
+}
+looped() { mq "select count(*) from facts where title = 'loop'"; }
