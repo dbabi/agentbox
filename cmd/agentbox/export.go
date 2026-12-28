@@ -71,7 +71,7 @@ func exportTo(out *os.File, key string) error {
 	}
 	defer c.Close()
 	// ssh doesn't tell this command that its user has ended it, and until this export ends no other one can begin. So it looks whether
-	// anybody still reads what it writes: a poll for no event finds only that nobody does.
+	// anybody still reads what it writes. A poll for a hang-up alone finds only that nobody does: Linux says so as an error.
 	over, fd := make(chan struct{}), int32(out.Fd())
 	defer close(over)
 	go func() {
@@ -80,7 +80,7 @@ func exportTo(out *os.File, key string) error {
 			case <-over:
 				return
 			case <-look:
-				if n, _ := unix.Poll([]unix.PollFd{{Fd: fd}}, 0); n > 0 {
+				if n, _ := unix.Poll([]unix.PollFd{{Fd: fd, Events: unix.POLLHUP}}, 0); n > 0 {
 					c.Close()
 					return
 				}
@@ -115,12 +115,12 @@ func exportTo(out *os.File, key string) error {
 		}
 		switch {
 		case m.Copied > 0:
-			say("the file holds the box as it is now, %s. %d tasks go on running, and what they change from now on isn't in it", utcMs(m.Copied), m.Tasks)
+			say("the file will hold the box as it is now, %s. What changes from now on isn't in it. Running tasks: %d", utcMs(m.Copied), m.Tasks)
 		case m.Part != "":
 			say("read %s: %s", m.Part, megabytes(m.Bytes))
 		case m.Pending != "":
 			manifest = m.Manifest
-			say("%d agents, %s. An approver has until %s to sign: on the laptop, run\n  agentbox approve %s", m.Agents, megabytes(m.Bytes), utcMs(m.ExpiresAt), m.Pending)
+			say("agents: %d. All parts: %s. An approver has until %s to sign: on the laptop, run\n  agentbox approve %s", m.Agents, megabytes(m.Bytes), utcMs(m.ExpiresAt), m.Pending)
 		case m.Stream:
 			say("signed. Writing the file")
 		}
