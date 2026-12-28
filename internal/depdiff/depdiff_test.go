@@ -383,6 +383,8 @@ func TestNPM(t *testing.T) {
 		{"a file right in such a node_modules/ that is new, and one in a node_modules/ that is there", base.with(files{"tools/node_modules/a/x.js": "a"}), files{"data/node_modules/c.js": "c", "tools/node_modules/c.js": "c"},
 			"drift, 1 added (files changed, in no lockfile): npm c.js, tools/node_modules/c.js: tools/node_modules/c.js\n" +
 				"new, 1 added (new code): npm c.js, data/node_modules/c.js: data/node_modules/c.js\n"},
+		{"a file in the folder of a package that had only others below it", base.with(files{"tools/node_modules/a/node_modules/b/x.js": "b"}), files{"tools/node_modules/a/x.js": "planted"},
+			"drift, 1 added (files changed, in no lockfile): npm a, tools/node_modules/a: tools/node_modules/a/x.js\n"},
 		{"a new package in one that no list names, one where a tool's links are, and what pnpm keeps", base.with(files{"node_modules/u/x.js": "u"}),
 			files{"node_modules/u/node_modules/c/x.js": "planted", "node_modules/.bin/u/node_modules/c/x.js": "planted", "node_modules/.pnpm/c@1/node_modules/c/x.js": "c"},
 			"drift, 1 added (files changed, in no lockfile): npm c, node_modules/.bin/u/node_modules/c: node_modules/.bin/u/node_modules/c/x.js\n" +
