@@ -58,9 +58,10 @@ func TestOwn(t *testing.T) {
 	if err := own(d+"/none", uid, gid, 0o700); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a dir that isn't there: %v", err)
 	}
-	if os.Geteuid() != 0 {
-		if err := own(d, uid+1, gid, 0o700); !errors.Is(err, fs.ErrPermission) {
-			t.Errorf("another owner, not as root: %v", err)
+	for _, o := range [][2]int{{uid + 1, gid}, {uid, gid + 12345}} { // only root may give these
+		err := own(d, o[0], o[1], 0o700)
+		if root := os.Geteuid() == 0; root && (err != nil || int(stat().Uid) != o[0] || int(stat().Gid) != o[1]) || !root && !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("for %v: %v, then %d %d", o, err, stat().Uid, stat().Gid)
 		}
 	}
 }
