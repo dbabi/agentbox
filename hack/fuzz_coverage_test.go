@@ -116,7 +116,9 @@ var m7Fuzz = []string{
 var m8Fuzz = []string{
 	"agentbox/cmd/agentbox FuzzPendingReply",
 	"agentbox/internal/approval FuzzParseP",
+	"agentbox/internal/audit FuzzExport",
 	"agentbox/internal/audit FuzzHandle",
+	"agentbox/internal/audit FuzzScanSegment",
 	"agentbox/internal/budgets FuzzParse",
 	"agentbox/internal/bus FuzzBusObject",
 	"agentbox/internal/controlpaths FuzzFindRoots",
@@ -131,6 +133,7 @@ var m8Fuzz = []string{
 	"agentbox/internal/gate FuzzConnAdmission",
 	"agentbox/internal/gate FuzzControl",
 	"agentbox/internal/gate FuzzSmallGrammars",
+	"agentbox/internal/git FuzzWants",
 	"agentbox/internal/gitdir FuzzGitDir",
 	"agentbox/internal/mcp FuzzServe",
 	"agentbox/internal/ops FuzzBatchArgs",
@@ -148,6 +151,7 @@ var m8Fuzz = []string{
 	"agentbox/internal/rootd FuzzBuildP",
 	"agentbox/internal/rootd FuzzRequest",
 	"agentbox/internal/rootd FuzzRootdDeny",
+	"agentbox/internal/rootd/osfloor FuzzParseStatus",
 }
 
 // fuzzListErrs says what is wrong with list, the fuzz tests of a milestone's 24 h gate, and filter, the regular

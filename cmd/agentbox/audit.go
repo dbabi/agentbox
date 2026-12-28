@@ -327,7 +327,6 @@ func auditDenial(out io.Writer, dir, id string) error {
 	// val is one value on a line: - when empty, and quoted, with every control and non-ASCII byte escaped, when it holds
 	// anything but printable ASCII, or a space, a quote or a backslash. So a detail, which can carry bytes a task chose,
 	// stays on its line, starts no field and can't drive the terminal.
-	// shortcut: %+q quoting, not milestone 6's escaper; show the values through it once it lands.
 	val := func(s string) string {
 		if s == "" {
 			return "-"
