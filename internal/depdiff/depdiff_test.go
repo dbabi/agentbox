@@ -403,6 +403,8 @@ func TestNPM(t *testing.T) {
 
 		{"what a tool made for a package", base, files{"node_modules/.bin/a": link + "../a/index.js", a: "new"}.with(lock("node_modules/a 1.3.0 3", keepB)),
 			"changed, 1 added, 1 changed (new version, changed code): npm a 1.2.0 to 1.3.0, node_modules/a: node_modules/.bin/a node_modules/a/index.js\n"},
+		{"a script in the place of a tool's link", base.with(files{"node_modules/.bin/a": link + "../a/index.js"}), files{"node_modules/.bin/a": run + "planted"},
+			"drift, 1 changed (files changed, in no lockfile): npm .bin, node_modules/.bin: node_modules/.bin/a\n"},
 		{"a link of a tool to a package in no lockfile", files{}, files{"node_modules/.bin/c": link + "../c/index.js", "node_modules/c/index.js": "c"},
 			"new, 2 added (new code): npm c, node_modules/c: node_modules/.bin/c node_modules/c/index.js\n"},
 		{"a link to a package's folder", base, files{"node_modules/.bin/c": link + "../c", "node_modules/c/index.js": "c"},
@@ -671,6 +673,9 @@ func TestGo(t *testing.T) {
 			relisted + "new, 1 added (new code, same as the cached zip): go example.com/n v1.0.0, vendor/example.com/n: vendor/example.com/n/n.go\n"},
 		{"no Go version in a project for Go 1.17", forGo("1.17", base), forGo("1.17", base.with(vendored(n, ""), withN("v1.0.0"), noted(withN("v1.0.0"), "", "example.com/n v1.0.0"))),
 			relisted + "new, 1 added (new code, same as the cached zip): go example.com/n v1.0.0, vendor/example.com/n: vendor/example.com/n/n.go\n"},
+		{"none in a project whose go.mod nobody can read", for116(base), for116(base.with(vendored(n, ""), withN("v1.0.0"))).with(files{"go.mod": "!"}),
+			relisted + "anomaly (doesn't parse): go go.mod, go.mod\n" +
+				"new, 1 added (new code, same as the cached zip): go example.com/n v1.0.0, vendor/example.com/n: vendor/example.com/n/n.go\n"},
 		{"none in a project for Go 1.16 with the go.work of another one", for116(base).with(files{"go.work": "go 1.26\n\nuse ./x\n"}), for116(base.with(vendored(n, ""), withN("v1.0.0"))),
 			"new, 1 added (new code, same as the cached zip): go example.com/n v1.0.0, vendor/example.com/n: vendor/example.com/n/n.go\n"},
 		{"none in the vendor/ of a workspace", for116(base).with(headed(for116(base))), for116(base.with(vendored(n, ""), withN("v1.0.0"))).with(headed(for116(withN("v1.0.0")))),
@@ -698,6 +703,11 @@ func TestGo(t *testing.T) {
 		{"such an upgrade to a version for another Go version, and with more packages", base.with(vendored(n, ""), withN("v1.0.0")),
 			vendored(m1, "sub").with(withN("v1.1.0"), noted(withN("v1.1.0", "example.com/n/a", "example.com/n/b", "example.com/n/c", "example.com/n/d", "example.com/n/e"), older, "example.com/n v1.1.0")),
 			"changed, 1 changed (new version, changed code): go modules.txt, vendor/modules.txt: vendor/modules.txt\n" +
+				"routine (no code changed): go example.com/n v1.0.0 to v1.1.0, go.mod\n" +
+				"routine, 2 added (same as the cached zip): " + isM + "\n"},
+		{"such an upgrade, and another require of the module that is odd", base.with(vendored(n, ""), withN("v1.0.0")),
+			vendored(m1, "sub").with(withN("v1.1.0"), noted(withN("v1.1.0"), older, "example.com/n v1.1.0"), req("require example.com/m v1.0.0", "require example.com/n v0.9.0", "require example.com/n v1.1.0")),
+			"anomaly (no hash): go example.com/n v1.0.0 to v0.9.0, go.mod\n" +
 				"routine (no code changed): go example.com/n v1.0.0 to v1.1.0, go.mod\n" +
 				"routine, 2 added (same as the cached zip): " + isM + "\n"},
 		{"such an upgrade of a module with no code", base.with(withN("v1.0.0")), vendored(m1, "sub").with(withN("v1.1.0"), noted(withN("v1.1.0"), older, "example.com/n v1.1.0")),

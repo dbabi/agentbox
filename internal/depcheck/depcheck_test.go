@@ -585,11 +585,11 @@ func TestLimits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		// lines of 4,000 bytes at most, which is below the limit of a line
+		// lines of 1,000 bytes at most, which is below the limit of a line and that of a note in a modules.txt
 		var b strings.Builder
 		b.WriteString(c.head)
 		for left := MaxFile - len(c.head) - len(c.tail); left > 0; {
-			n := min(left, 4000)
+			n := min(left, 1000)
 			if rest := left - n; rest > 0 && rest < 100 {
 				n -= 100
 			}
