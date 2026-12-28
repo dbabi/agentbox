@@ -1,0 +1,321 @@
+package githistory
+
+import (
+	"bytes"
+	"compress/zlib"
+	"crypto/sha1"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"agentbox/internal/depreport"
+)
+
+// put writes b over the file name, which git may have made read-only.
+func (b *box) put(name string, text []byte) {
+	b.t.Helper()
+	err := os.Remove(b.at(name))
+	if errors.Is(err, os.ErrNotExist) {
+		err = os.MkdirAll(filepath.Dir(b.at(name)), 0o755)
+	}
+	b.no(err, os.WriteFile(b.at(name), text, 0o644))
+}
+
+// resum changes the file name, which ends with a sum of the rest, and makes the sum right again.
+func (b *box) resum(name string, change func(s []byte)) {
+	b.t.Helper()
+	s, err := os.ReadFile(b.at(name))
+	b.no(err)
+	before := bytes.Clone(s)
+	change(s[:len(s)-sha1.Size])
+	if bytes.Equal(before, s) {
+		b.t.Fatalf("%s didn't change", name)
+	}
+	sum := sha1.Sum(s[:len(s)-sha1.Size])
+	b.put(name, append(s[:len(s)-sha1.Size], sum[:]...))
+}
+
+// one is the only file that a pattern matches.
+func (b *box) one(pattern string) string {
+	b.t.Helper()
+	l, err := filepath.Glob(b.at(pattern))
+	if err != nil || len(l) != 1 {
+		b.t.Fatalf("%s: %q, %v", pattern, l, err)
+	}
+	rel, err := filepath.Rel(b.ws, l[0])
+	b.no(err)
+	return rel
+}
+
+// chunk is the part id of a file whose table of parts begins at byte at (gitformat-chunk).
+func chunk(s []byte, at int, id string) []byte {
+	for ; ; at += 12 {
+		if string(s[at:at+4]) == id {
+			return s[binary.BigEndian.Uint64(s[at+4:]):binary.BigEndian.Uint64(s[at+16:])]
+		}
+	}
+}
+
+// swap exchanges the first n bytes of s with the next.
+func swap(s []byte, n int) {
+	for i := range n {
+		s[i], s[n+i] = s[n+i], s[i]
+	}
+}
+
+// loose is the path of an object that has a file of its own.
+func loose(id string) string { return "objects/" + id[:2] + "/" + id[2:] }
+
+func packed(kind, text string) []byte {
+	var b bytes.Buffer
+	z := zlib.NewWriter(&b)
+	fmt.Fprintf(z, "%s %d\x00%s", kind, len(text), text)
+	z.Close()
+	return b.Bytes()
+}
+
+// #964: nothing of a git dir is read that has an object which isn't what its name says, or a file that leads git to another object. A git
+// dir beside it still lists its commit.
+func TestObjectsThatLie(t *testing.T) {
+	for _, x := range []struct {
+		name   string
+		break_ func(b *box) (why, at string) // makes the git dir .git a lie; "" for why if it is none
+	}{
+		{"an object with what another one holds", func(b *box) (string, string) {
+			id := b.git("", "rev-parse", "HEAD:a")
+			b.put(".git/"+loose(id), packed("blob", "two\n"))
+			return depreport.BadObjects, loose(id)
+		}},
+		{"an object with something after it", func(b *box) (string, string) {
+			id := b.git("", "rev-parse", "HEAD:a")
+			b.put(".git/"+loose(id), append(packed("blob", "one\n"), 'x'))
+			return depreport.BadObjects, loose(id)
+		}},
+		{"an object that is longer than it says", func(b *box) (string, string) {
+			id := hex.EncodeToString(sum("blob 3\x00one\n"))
+			var s bytes.Buffer
+			z := zlib.NewWriter(&s)
+			z.Write([]byte("blob 3\x00one\n"))
+			z.Close()
+			b.put(".git/"+loose(id), s.Bytes())
+			return depreport.BadObjects, loose(id)
+		}},
+		{"junk with the name of an object", func(b *box) (string, string) {
+			at := loose(strings.Repeat("ab", 20))
+			b.put(".git/"+at, []byte("junk"))
+			return depreport.BadObjects, at
+		}},
+		{"a name that differs from its object in capitals alone", func(b *box) (string, string) {
+			id := hex.EncodeToString(sum("blob 4\x00two\n"))
+			at := "objects/" + id[:2] + "/" + strings.ToUpper(id[2:])
+			b.put(".git/"+at, packed("blob", "two\n"))
+			return depreport.BadObjects, at
+		}},
+		{"a FIFO", func(b *box) (string, string) {
+			b.no(syscall.Mkfifo(b.at(".git/objects/pack/tmp_x"), 0o644))
+			return depreport.BadObjects, "objects/pack/tmp_x"
+		}},
+		{"a link", func(b *box) (string, string) {
+			b.no(os.Symlink("../../a", b.at(".git/objects/info/x")))
+			return depreport.BadObjects, "objects/info/x"
+		}},
+		{"a link for all of them", func(b *box) (string, string) {
+			b.no(os.Rename(b.at(".git/objects"), b.at("else")), os.Symlink("../else", b.at(".git/objects")))
+			return depreport.BadObjects, "objects"
+		}},
+		{"a directory with the name of an object", func(b *box) (string, string) {
+			at := loose(strings.Repeat("ab", 20))
+			b.no(os.MkdirAll(b.at(".git/"+at), 0o755))
+			return depreport.BadObjects, at
+		}},
+		{"the index of a pack with two offsets swapped", func(b *box) (string, string) {
+			b.git("", "repack", "-adq")
+			at := b.one(".git/objects/pack/*.idx")
+			b.resum(at, func(s []byte) {
+				n := int(binary.BigEndian.Uint32(s[8+255*4:]))
+				swap(s[8+256*4+n*24:], 4)
+			})
+			return depreport.BadObjects, strings.TrimPrefix(at, ".git/")
+		}},
+		{"a changed pack", func(b *box) (string, string) {
+			b.git("", "repack", "-adq")
+			b.resum(b.one(".git/objects/pack/*.pack"), func(s []byte) { s[len(s)-1] ^= 1 })
+			return depreport.BadObjects, strings.TrimPrefix(b.one(".git/objects/pack/*.idx"), ".git/")
+		}},
+		{"an index of several packs with two offsets swapped", func(b *box) (string, string) {
+			b.git("", "repack", "-dq")
+			b.commit("", "c", "more\n")
+			b.git("", "repack", "-dq")
+			b.git("", "multi-pack-index", "write")
+			b.resum(".git/objects/pack/multi-pack-index", func(s []byte) { swap(chunk(s, 12, "OOFF"), 8) })
+			return depreport.BadObjects, "objects/pack/multi-pack-index"
+		}},
+		{"a chain of indexes of several packs", func(b *box) (string, string) {
+			b.put(".git/objects/pack/multi-pack-index.d/multi-pack-index-chain", []byte(strings.Repeat("ab", 20)+"\n"))
+			return depreport.BadObjects, "objects/pack/multi-pack-index.d"
+		}},
+		{"a commit-graph with another parent", func(b *box) (string, string) {
+			b.commit("", "c", "more\n")
+			b.git("", "commit-graph", "write", "--reachable")
+			b.resum(".git/objects/info/commit-graph", func(s []byte) {
+				for d := chunk(s, 8, "CDAT"); len(d) > 0; d = d[36:] {
+					if binary.BigEndian.Uint32(d[20:]) != 0x70000000 { // it has a parent: now it has none
+						binary.BigEndian.PutUint32(d[20:], 0x70000000)
+						return
+					}
+				}
+			})
+			return depreport.BadObjects, "objects/info/commit-graph"
+		}},
+		{"a commit-graph with another directory", func(b *box) (string, string) {
+			b.commit("", "c", "more\n")
+			b.git("", "commit-graph", "write", "--reachable")
+			b.resum(".git/objects/info/commit-graph", func(s []byte) {
+				d := chunk(s, 8, "CDAT")
+				copy(d[:20], d[36:56])
+			})
+			return depreport.BadObjects, "objects/info/commit-graph"
+		}},
+		{"a chain of commit-graphs with another parent", func(b *box) (string, string) {
+			b.commit("", "c", "more\n")
+			b.git("", "commit-graph", "write", "--reachable", "--split")
+			b.resum(b.one(".git/objects/info/commit-graphs/*.graph"), func(s []byte) {
+				d := chunk(s, 8, "CDAT")
+				copy(d[:20], d[36:56])
+			})
+			return depreport.BadObjects, "objects/info/commit-graphs/commit-graph-chain"
+		}},
+		{"objects in another place", func(b *box) (string, string) {
+			b.put(".git/objects/info/alternates", []byte("/somewhere\n"))
+			return depreport.Elsewhere, "objects/info/alternates"
+		}},
+		{"an empty list of other places", func(b *box) (string, string) {
+			b.put(".git/objects/info/alternates", nil)
+			return "", ""
+		}},
+		{"a commondir that leads out", func(b *box) (string, string) {
+			b.put(".git/commondir", []byte("../../elsewhere\n"))
+			return depreport.Elsewhere, "commondir"
+		}},
+		{"a commondir beside objects", func(b *box) (string, string) {
+			b.put(".git/commondir", []byte("../beside/.git\n"))
+			return depreport.Elsewhere, "commondir"
+		}},
+		{"SHA-256 with loose objects", func(b *box) (string, string) {
+			longIDs(b)
+			return depreport.BadFormat, ""
+		}},
+		{"SHA-256 with packed objects", func(b *box) (string, string) {
+			longIDs(b)
+			b.git("", "gc", "-q")
+			return depreport.BadFormat, ""
+		}},
+		{"a branch with an id of 64 digits", func(b *box) (string, string) {
+			b.put(".git/refs/heads/long", []byte(strings.Repeat("ab", 32)+"\n"))
+			return depreport.BadFormat, ""
+		}},
+		{"SHA-256 with packed objects, and refs that nobody reads", func(b *box) (string, string) {
+			longIDs(b)
+			b.git("", "gc", "-q")
+			b.no(os.RemoveAll(b.at(".git/packed-refs")), os.RemoveAll(b.at(".git/refs")), os.Mkdir(b.at(".git/refs"), 0o755), os.RemoveAll(b.at(".git/logs")))
+			return depreport.BadFormat, strings.TrimPrefix(b.one(".git/objects/pack/*.idx"), ".git/")
+		}},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			t.Parallel()
+			b := newBox(t)
+			b.repo("")
+			b.repo("beside")
+			b.git("", "commit", "-q", "--allow-empty", "-m", "another")
+			b.reviewed()
+			lie := b.git("", "commit-tree", "-m", "hidden", "HEAD^{tree}")
+			why, at := x.break_(b)
+			id := b.git("beside", "commit-tree", "-m", "hidden", "HEAD^{tree}")
+			h, said := b.report()
+			beside := lists("beside/.git", 1, b.says("beside", id, "patch against the empty tree", added("a", "one\n")), 0, "", 0)
+			if why == "" {
+				shows(t, h, 0, lists(".git", 1, b.says("", lie, "patch against the empty tree", added("a", "one\n")), 0, "", 0), beside)
+				return
+			}
+			shows(t, h, 0, fmt.Sprintf("== .git unread: %s %s\n", why, at), beside)
+			if want := fmt.Sprintf("snapshot \".git\" is unread: %s %q\n", why, at); !strings.Contains(said, want) || strings.Contains(said, "beside") {
+				t.Errorf("the log has %q", said)
+			}
+		})
+	}
+}
+
+func sum(s string) []byte {
+	h := sha1.Sum([]byte(s))
+	return h[:]
+}
+
+// longIDs makes the workspace's repo anew with ids of 64 digits.
+func longIDs(b *box) {
+	b.t.Helper()
+	b.no(os.RemoveAll(b.at(".git")))
+	b.git("", "init", "-q", "-b", "main", "--object-format=sha256")
+	b.commit("", "a", "one\n")
+}
+
+// #964: a lie in the base hides nothing: what it says that it had counts as new.
+func TestBaseThatLies(t *testing.T) {
+	t.Parallel()
+	b, w := newBox(t), word()
+	first := b.repo("")
+	b.reviewed()
+	id := b.commit("", "b", w)
+	b.no(os.MkdirAll(filepath.Join(b.base, ".git", filepath.Dir(loose(id))), 0o755), os.WriteFile(filepath.Join(b.base, ".git", loose(id)), []byte("junk"), 0o644))
+	h, _ := b.report()
+	shows(t, h, 0, lists(".git", 0, "", 2, b.says("", first, added("a", "one\n"))+b.says("", id, added("b", w)), 0))
+}
+
+// #964: a commit of which git can read only a part is listed, and what can't be read has a line.
+func TestBrokenCommits(t *testing.T) {
+	t.Parallel()
+	b := newBox(t)
+	first := b.repo("")
+	b.reviewed()
+	blob := b.git("", "rev-parse", "HEAD:a")
+	raw, err := hex.DecodeString(blob)
+	b.no(err)
+	object := func(kind, text string) string {
+		return b.feed("", text, "hash-object", "-w", "--literally", "-t", kind, "--stdin")
+	}
+	twice := object("tree", "100644 x\x00"+string(raw)+"100644 x\x00"+string(raw))
+	rawTwice, _ := hex.DecodeString(twice)
+	above := object("tree", "40000 sub\x00"+string(rawTwice)+"100644 z\x00"+string(raw))
+	who := "T <t@x> 1700000100 +0000"
+	bad := object("commit", "tree "+above+"\nparent "+first+"\nauthor "+who+"\ncommitter "+who+"\n\nbad\n")
+	none := object("commit", "tree "+strings.Repeat("ab", 20)+"\nauthor "+who+"\ncommitter "+who+"\n\nnone\n")
+	junk := object("commit", "junk\n")
+	h, _ := b.report()
+	texts := map[string]string{
+		bad:  b.says("", bad, "delete: a\n", "directory that isn't as git writes one, content not shown: sub/\n", added("z", "one\n")),
+		none: b.says("", none, "directory that isn't here, content not shown: ./\n"),
+	}
+	all := ""
+	for _, id := range backwards(bad, none) {
+		all += texts[id]
+	}
+	shows(t, h, 2, lists(".git", 3, all, 0, "", 0), "left "+junk+" of 0 bytes\n")
+}
+
+// #964: a git that hangs or a disk that is too slow ends with its git dir unread, and with nothing of it on the page.
+func TestSlowGit(t *testing.T) {
+	b := newBox(t)
+	b.repo("")
+	b.repo("beside")
+	old := gitTime
+	t.Cleanup(func() { gitTime = old })
+	gitTime = time.Nanosecond
+	h, _ := b.report()
+	shows(t, h, 0, "== .git unread: git \n", "== beside/.git unread: git \n")
+}

@@ -124,6 +124,12 @@ func (o *Objects) Blob(id string) (int64, io.Reader, error) {
 	return size, body{o}, err
 }
 
+// Tag is Blob for the object of a tag.
+func (o *Objects) Tag(id string) (int64, io.Reader, error) {
+	size, err := o.open(id, "tag")
+	return size, body{o}, err
+}
+
 // The most that a Commit holds of its texts, and of its parents. What is more is only counted.
 const (
 	MaxIdent   = 4 << 10

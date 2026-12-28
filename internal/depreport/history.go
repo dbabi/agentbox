@@ -91,7 +91,7 @@ func ParseHistory(b []byte, dirs []string) (*History, error) {
 	if len(h.Dirs) != len(dirs) || !counts(h.NotShown) {
 		return nil, fmt.Errorf("the answer about the git dirs has %d of them, and there are %d", len(h.Dirs), len(dirs))
 	}
-	left := 0
+	left, more := 0, false
 	for i := range h.Dirs {
 		d := &h.Dirs[i]
 		if left += len(d.Left); d.Dir != Shown(dirs[i]) || left > MaxLeft {
@@ -100,6 +100,10 @@ func ParseHistory(b []byte, dirs []string) (*History, error) {
 		if err := d.check(); err != nil {
 			return nil, fmt.Errorf("dirs[%d] of the answer: %w", i, err)
 		}
+		more = more || d.More > 0
+	}
+	if more && left < MaxLeft {
+		return nil, errors.New("the answer leaves out commits, and has room for their names")
 	}
 	return h, nil
 }
@@ -120,7 +124,7 @@ func (d *GitDir) check() error {
 	if d.At != "" || d.Alone == nil || d.Other == nil {
 		return errors.New("it has no reason and no commits")
 	}
-	if !counts(d.Alone.Commits) || !counts(d.Other.Commits) || !counts(d.Covered) || !counts(d.More) || d.More > 0 && d.Left == nil ||
+	if !counts(d.Alone.Commits) || !counts(d.Other.Commits) || !counts(d.Covered) || !counts(d.More) ||
 		int64(len(d.Left))+d.More > d.Alone.Commits+d.Other.Commits {
 		return errors.New("its numbers don't add up")
 	}

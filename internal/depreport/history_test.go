@@ -12,7 +12,7 @@ var one, two = strings.Repeat("1", 40), strings.Repeat("2", 40)
 
 func goodHistory() (*History, []string) {
 	return &History{Dirs: []GitDir{
-		{Dir: ".git", Alone: &Commits{2, "commit " + one + "\n    <a> & \\u{202e}word \\n\n"}, Other: &Commits{3, "commit " + two + "\n"}, Covered: 12, Left: []LeftOut{{two, 2 << 20}, {one, 0}}, More: 1},
+		{Dir: ".git", Alone: &Commits{2, "commit " + one + "\n    <a> & \\u{202e}word \\n\n"}, Other: &Commits{3, "commit " + two + "\n"}, Covered: 12, Left: []LeftOut{{two, 2 << 20}, {one, 0}}},
 		{Dir: "site/.git", Unread: BadObjects, At: "objects/12/799c"},
 	}, NotShown: 1}, []string{".git", "site/.git"}
 }
@@ -34,11 +34,12 @@ func TestHistory(t *testing.T) {
 	}
 	for name, change := range map[string]func(h *History){
 		"as it is":            func(*History) {},
-		"none left out":       func(h *History) { h.Dirs[0].Left, h.Dirs[0].More = nil, 0 },
+		"none left out":       func(h *History) { h.Dirs[0].Left = nil },
 		"nothing at all":      func(h *History) { h.Dirs[0] = GitDir{Dir: ".git", Alone: &Commits{}, Other: &Commits{}} },
 		"unread, and no file": func(h *History) { h.Dirs[1].Unread, h.Dirs[1].At = GitFailed, "" },
-		"as many left out as may be": func(h *History) {
+		"as many left out as may be, and more in another git dir": func(h *History) {
 			h.Dirs[0].Alone.Commits, h.Dirs[0].Left = MaxLeft, slices.Repeat([]LeftOut{{one, 1}}, MaxLeft)
+			h.Dirs[1] = GitDir{Dir: "site/.git", Alone: &Commits{Commits: 7}, Other: &Commits{}, More: 7}
 		},
 	} {
 		h, dirs := goodHistory()
@@ -72,8 +73,8 @@ func TestHistory(t *testing.T) {
 		"fewer than none, more":       func(h *History) { h.Dirs[0].More = -1 },
 		"fewer than none, not shown":  func(h *History) { h.NotShown = -1 },
 		"more than a box can hold":    func(h *History) { h.Dirs[0].Other.Commits = 1 << 38 },
-		"more left out than there":    func(h *History) { h.Dirs[0].More = 4 },
-		"more, and none by name":      func(h *History) { h.Dirs[0].Left = nil },
+		"more left out than there":    func(h *History) { h.Dirs[0].Left = slices.Repeat([]LeftOut{{one, 1}}, 6) },
+		"more, and room for the name": func(h *History) { h.Dirs[0].More = 1 },
 		"a short commit":              func(h *History) { h.Dirs[0].Left[0].OID = one[1:] },
 		"a commit in capitals":        func(h *History) { h.Dirs[0].Left[0].OID = strings.Repeat("A", 40) },
 		"a size below nothing":        func(h *History) { h.Dirs[0].Left[0].Size = -1 },
@@ -100,7 +101,7 @@ func TestHistory(t *testing.T) {
 		"a field twice":       strings.Replace(good, `"covered":12`, `"covered":12,"covered":12`, 1),
 		"a field in capitals": strings.Replace(good, `"covered":12`, `"Covered":12`, 1),
 		"a space":             strings.Replace(good, `,"notShown"`, `, "notShown"`, 1),
-		"an empty list":       strings.Replace(good, `,"leftMore":1`, `,"leftMore":0`, 1),
+		"a number for none":   strings.Replace(good, `,"covered":12`, `,"covered":12,"leftMore":0`, 1),
 		"a second document":   good + "{}\n",
 		"no last line feed":   strings.TrimSpace(good),
 		"half":                good[:len(good)/2],
