@@ -197,6 +197,17 @@ func (d *diff) versions(dir string) (some bool, err error) {
 	return some, nil
 }
 
+// lostHashes adds an item for each module with code in a vendor/ whose hash is in no go.sum any more. A hash that comes back later is no
+// change, whatever it is, and new files as in a zip with that one are routine then.
+func (d *diff) lostHashes() {
+	for i := range d.goCode[1] {
+		if why, x, y := faults(d.pins[0][i], d.pins[1][i]); why == depreport.NoHash && !d.said[i] {
+			d.item(depreport.Anomaly, why, i, x, y, nil)
+			d.said[i], d.moved[i.dir] = true, true
+		}
+	}
+}
+
 // goVersions is whether the modules.txt at p has other Go versions than it should. go compiles a package for the one of its module. In a
 // project for Go 1.22 or older it takes a package that the file doesn't name too, and compiles it for the newest one that it knows. So odd is
 //   - another one for a version of a module than in the base,
