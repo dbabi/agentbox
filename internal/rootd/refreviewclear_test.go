@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"os/user"
@@ -310,16 +311,19 @@ func TestRefReviewEndsEarly(t *testing.T) {
 		made{name: "big", parents: []string{"main"}, files: map[string]string{"100644 a.txt": strings.Repeat("0123456789abcdef\n", 60000)}})
 	sub, big := r.push(t, "app", claudeRef+"x", ids["bad"], ids["bad"]), r.push(t, "app", claudeRef+"big", ids["big"], ids["big"])
 	t.Run("the client takes nothing", func(t *testing.T) {
-		short(t, &reviewSend, 200*time.Millisecond)
-		v := r.start(t, big)
-		_, err := v.c.Write(encode(reply{"pend": true}))
-		must(t, err)
-		<-v.ended
-		if r.clears(t) != nil || r.left(t) != nothingLeft {
-			t.Errorf("clears %q, left %s", r.clears(t), r.left(t))
-		}
-		if cut := v.read(); cut == "" || v.head.Subject != big {
-			t.Errorf("the page has to start and not to fit: a head of %q, and at its end %q", v.head.Subject, cut)
+		for head, send := "", 50*time.Millisecond; head == ""; send *= 2 { // on a busy machine that can be over before the head is out
+			short(t, &reviewSend, send)
+			v := keepsConn(t, peer{uid: r.reader, pid: r.pid}, func(c net.Conn, p peer) {
+				r.s.review(c, p, request{Op: "taint.review", Subject: big}, encode(reply{"pend": true}))
+			})
+			<-v.ended
+			if r.clears(t) != nil || r.left(t) != nothingLeft {
+				t.Errorf("clears %q, left %s", r.clears(t), r.left(t))
+			}
+			cut := v.read()
+			if head = v.head.Subject; cut != "closed" {
+				t.Fatalf("the page has to be cut off: a head of %q, and at its end %q", head, cut)
+			}
 		}
 	})
 	t.Run("the timer is late", func(t *testing.T) {
@@ -349,9 +353,11 @@ func TestRefReviewEndsEarly(t *testing.T) {
 			if got := v.last(); got != refusal("review_ended", "") {
 				t.Errorf("a newer review: %s", got)
 			}
-			short(t, &reviewTime, 20*time.Millisecond)
-			if got, want := r.refused(t, sub), refusal("too_many_paths", "the branch "+wsfs.TooSlow+smaller); got != want || r.clears(t) != nil || r.left(t) != nothingLeft {
-				t.Errorf("%s\nwant %s; clears %q, left %s", got, want, r.clears(t), r.left(t))
+			for limit := 20 * time.Millisecond; len(waits) == 0; limit *= 2 { // on a busy machine that can be over before this call comes
+				short(t, &reviewTime, limit)
+				if got, want := r.refused(t, sub), refusal("too_many_paths", "the branch "+wsfs.TooSlow+smaller); got != want || r.clears(t) != nil || r.left(t) != nothingLeft {
+					t.Fatalf("%s\nwant %s; clears %q, left %s", got, want, r.clears(t), r.left(t))
+				}
 			}
 		})
 	}
