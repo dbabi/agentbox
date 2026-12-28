@@ -67,7 +67,7 @@ func (s *server) purge(agent string, wait time.Duration) error {
 	if err != nil {
 		return fmt.Errorf("cache.purge: %w", err)
 	}
-	id := newDenyID()
+	id := ids.New(ids.Op)
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": "cache.purge", "origin": "admin",
 		"args": map[string]string{"agent": a.Name}}); err != nil {
 		return fmt.Errorf("%w: the INTENT was not ACKed, nothing changed: %v", errNoACK, err)
@@ -265,7 +265,7 @@ func (s *server) budgetSet(r request) reply {
 	}
 	s.agentMu.Lock() // the day shares follow the last file, whatever agent.add or agent.remove runs beside it
 	defer s.agentMu.Unlock()
-	id := newDenyID()
+	id := ids.New(ids.Op)
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": "budget.set", "origin": "admin",
 		"args": map[string]any{"budgets": b}}); err != nil {
 		return reply{"ok": false, "error": "audit: the INTENT was not ACKed, nothing changed: " + err.Error()}
@@ -302,7 +302,7 @@ func (s *server) taskBudgetSet(r request) reply {
 	if n < used+granted || n > 10 {
 		return reply{"ok": false, "error": fmt.Sprintf("budget.set: the task's asks must be %d (%d used, %d granted) to 10", used+granted, used, granted)}
 	}
-	id := newDenyID()
+	id := ids.New(ids.Op)
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": "budget.set", "origin": "admin",
 		"args": map[string]any{"task": r.Task, "asks": n}}); err != nil {
 		return reply{"ok": false, "error": "audit: the INTENT was not ACKed, nothing changed: " + err.Error()}

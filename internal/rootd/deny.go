@@ -108,7 +108,7 @@ func denyOf(svc, entry, reason, detail string) (ops.DenyRecord, bool) {
 	}
 	host, port, _ := strings.Cut(entry, ":")
 	p, _ := strconv.ParseInt(port, 10, 64)
-	r := ops.DenyRecord{ID: newDenyID(), Code: c[0], What: c[1], By: svc, Detail: detail}
+	r := ops.DenyRecord{ID: ids.New(ids.Denial), Code: c[0], What: c[1], By: svc, Detail: detail}
 	if sub := (ops.Subject{Host: host, Port: p}).Clean(); sub != (ops.Subject{}) {
 		r.Subject = &sub
 	}
@@ -127,5 +127,3 @@ func trunc(s string, n int) string {
 	}
 	return s[:n]
 }
-
-func newDenyID() string { return ids.New(ids.Denial) }
