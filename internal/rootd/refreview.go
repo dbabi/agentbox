@@ -474,6 +474,7 @@ func (s *server) showBranch(v *openReview, b branch, human string) (*answered, e
 	}
 	ctx, cancel := context.WithTimeout(v.ctx, reviewTime)
 	defer cancel()
+	end, _ := ctx.Deadline()
 	why := func(err error) error { // what the review ends with because of err
 		var no *reviewRefusal
 		var much gitdir.TooMuch
@@ -482,7 +483,7 @@ func (s *server) showBranch(v *openReview, b branch, human string) (*answered, e
 			return err
 		case v.ctx.Err() != nil:
 			return context.Cause(v.ctx)
-		case ctx.Err() != nil:
+		case ctx.Err() != nil || time.Until(end) <= 0: // openGit goes by the clock, and ctx's timer can be late
 			return b.tooMuch(wsfs.TooSlow)
 		case errors.As(err, &much):
 			return b.tooMuch(escaped(masked(string(much))))
@@ -997,7 +998,11 @@ func (r *refReading) page(out func(part, text string) error) error {
 }
 
 func (r *refReading) commitLines(yield func(string) bool) {
-	if len(r.log) == 0 {
+	switch {
+	case len(r.log) > 0:
+	case r.ref == "refs/heads/main": // only a merge moves it
+		yield("no new commit: a merge or an import tainted main, but each commit of main that came from a tainted task has been reviewed\n")
+	default:
 		yield("no new commit: a tainted push only made this branch or moved it, or it came with an import. The box doesn't record where it pointed before\n")
 	}
 	for _, c := range r.log {
