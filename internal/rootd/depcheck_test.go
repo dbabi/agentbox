@@ -1,7 +1,6 @@
 package rootd
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,8 +32,8 @@ type depRig struct {
 }
 
 // rootdLog is what the code logs while the test runs, without the times.
-func rootdLog(t *testing.T) *bytes.Buffer {
-	says, flags := &bytes.Buffer{}, log.Flags()
+func rootdLog(t *testing.T) *logBuf {
+	says, flags := &logBuf{}, log.Flags()
 	log.SetOutput(says)
 	log.SetFlags(0)
 	t.Cleanup(func() {
@@ -54,7 +53,7 @@ func newDepRig(t *testing.T, sh string) *depRig {
 		r.asked = append(r.asked, strings.Join(args, " "))
 		return nil, err
 	}}}
-	r.depcheck = r.depcheckUnit(r.control)
+	r.depcheck, r.history = r.depcheckUnit(r.control), r.historyUnit(r.control)
 	r.runs(t, sh)
 	t.Setenv("PATH", r.dir+":"+os.Getenv("PATH"))
 	t.Setenv("DIR", r.dir)
@@ -88,6 +87,50 @@ func TestDepcheckArgv(t *testing.T) {
 	}
 }
 
+// #964: the unit that reads the git dirs is the same one, but for what git needs: the programs of the box and a /tmp in memory. It gets no
+// Go modules, and none of the programs that somebody put into /usr/local.
+func TestHistoryArgv(t *testing.T) {
+	want := depcheckArgv("/r", "/bin/agentbox", "snap_2-history", "/s/snap_1", "/s/snap_2", "/c/claude")
+	swap := func(was string, now ...string) {
+		t.Helper()
+		at := slices.Index(want, was)
+		if at < 0 {
+			t.Fatalf("%q is no argument of the report's unit", was)
+		}
+		want = slices.Replace(want, at, at+1, now...)
+	}
+	swap("InaccessiblePaths=-+/tmp -+/var/tmp -+/run -+/sys -+/dev/shm -+/dev/mqueue -+/dev/hugepages -+/dev/pts",
+		"InaccessiblePaths=-+/usr/local -+/var/tmp -+/run -+/sys -+/dev/shm -+/dev/mqueue -+/dev/hugepages -+/dev/pts")
+	swap("BindReadOnlyPaths=-/c/claude:/cache", "SecureBits=no-setuid-fixup", "-p", "PrivateTmp=disconnected", "-p", "BindReadOnlyPaths=/usr /lib -/lib64")
+	swap("--cache", "--history")
+	at := slices.Index(want, "/cache")
+	want = slices.Delete(want, at, at+1)
+	if got := historyArgv("/r", "/bin/agentbox", "snap_2-history", "/s/snap_1", "/s/snap_2", nil); !slices.Equal(got, want) {
+		t.Errorf("argv\n got %q\nwant %q", got, want)
+	}
+	if got := historyArgv("/r", "/bin/agentbox", "snap_2-history", "/s/snap_1", "/s/snap_2", []string{"1", "2"}); !slices.Equal(got, append(want, "--cleared", "1,2")) {
+		t.Errorf("with two cleared commits: %q", got)
+	}
+}
+
+// #964: it runs as the report's unit does, with a name and an output of its own.
+func TestHistoryUnit(t *testing.T) {
+	says := rootdLog(t)
+	r := newDepRig(t, `printf '%s\n' "$@"`)
+	exe, err := os.Executable()
+	must(t, err)
+	want := historyArgv(filepath.Join(r.control, "depcheck-root"), exe, "snap_2-history", "/s/snap_1", "/s/snap_2", []string{"1", "2"})[1:]
+	if out, failed := r.history(t.Context(), "snap_2-history", "/s/snap_1", "/s/snap_2", []string{"1", "2"}); string(out) != strings.Join(want, "\n")+"\n" || failed != "" {
+		t.Errorf("%q, and it got\n%s\nwant\n%s", failed, out, strings.Join(want, "\n"))
+	}
+	lower(t, &depTime, 0)
+	lower(t, &depMore, time.Millisecond)
+	r.runs(t, "echo no >&2; exec sleep 1000")
+	if out, failed := r.history(t.Context(), "snap_2-history", "", "/s/snap_2", nil); out != nil || failed != "timeout" || !slices.Contains(r.asked, "stop agentbox-depcheck@snap_2-history.service") {
+		t.Errorf("%q, %q, and systemctl got %q; the journal has %q", out, failed, r.asked, says)
+	}
+}
+
 // #35: what the unit writes comes back as it is, up to 16 MiB. Else one word says why there is no report, and the journal what the unit
 // said, with nothing in it that a terminal acts on. A unit that is still there once its time is up is stopped by its name.
 func TestDepcheckUnit(t *testing.T) {
@@ -107,6 +150,8 @@ func TestDepcheckUnit(t *testing.T) {
 		{"a byte more", "head -c 16777217 /dev/zero", time.Hour, time.Hour, 0, "size", "", nil},
 		{"an error", `printf 'no \033[2J\n' >&2; exit 1`, time.Hour, time.Hour, 0, "exit", `depcheck of snap_2 said "no \x1b[2J\n"` + "\ndepcheck of snap_2: exit status 1\n", nil},
 		{"one with a credential", `printf 'ghp_0123456789abcdefghijABCDEFGHIJ012345' >&2; exit 1`, time.Hour, time.Hour, 0, "exit", `depcheck of snap_2 said "(a name holding a github-pat)"` + "\ndepcheck of snap_2: exit status 1\n", nil},
+		{"a report of a unit that says more than the journal takes", `head -c 20000 /dev/zero | tr '\0' x >&2; printf '{}'`, time.Hour, time.Hour, 2, "", // #964: a line for each git dir
+			`depcheck of snap_2 said "` + strings.Repeat("x", 4096) + "\"\n", nil},
 		{"a report, and then an error", `printf '{}'; exit 1`, time.Hour, time.Hour, 0, "exit", "depcheck of snap_2: exit status 1\n", nil},
 		{"a unit that its limit ended", "exit 1", 0, time.Hour, 0, "timeout", "", nil},
 		{"one that nothing ends", "exec sleep 1000", 0, time.Millisecond, 0, "timeout", "", []string{stop, stop}},
@@ -125,12 +170,13 @@ func TestDepcheckUnit(t *testing.T) {
 		}
 	}
 	// the root it runs in has what a unit mounts on, which its uid can enter, and the places of what it reads
-	for name, mode := range map[string]os.FileMode{"proc": 0o755, "sys": 0o755, "dev": 0o755, "var": 0o755, "tmp": 0o777, "var/tmp": 0o777, "base": 0o755, "snapshot": 0o755, "cache": 0o755} {
+	for name, mode := range map[string]os.FileMode{"proc": 0o755, "sys": 0o755, "dev": 0o755, "var": 0o755, "tmp": 0o777, "var/tmp": 0o777, "base": 0o755, "snapshot": 0o755, "cache": 0o755,
+		"usr": 0o755, "lib": 0o755, "lib64": 0o755} {
 		if fi, err := os.Stat(filepath.Join(r.control, "depcheck-root", name)); err != nil || fi.Mode().Perm() != mode {
 			t.Errorf("%s: %v %v", name, fi, err)
 		}
 	}
-	if es, err := os.ReadDir(filepath.Join(r.control, "depcheck-root")); err != nil || len(es) != 9 {
+	if es, err := os.ReadDir(filepath.Join(r.control, "depcheck-root")); err != nil || len(es) != 12 {
 		t.Errorf("the unit's root: %v %v", es, err)
 	}
 }
@@ -358,7 +404,7 @@ printf '{}'`)
 	for _, err := range []error{nil, errors.New("busy")} {
 		r.asked, r.stopped = nil, func(string) error { return err }
 		r.sweepDepchecks()
-		if want := []string{"stop agentbox-depcheck@*.service"}; !slices.Equal(r.asked, want) || err == nil && says.Len() > 0 {
+		if want := []string{"stop agentbox-depcheck@*.service"}; !slices.Equal(r.asked, want) || err == nil && says.String() != "" {
 			t.Errorf("systemctl got %q at the start, want %q, and the journal has %q", r.asked, want, says)
 		}
 	}

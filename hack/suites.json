@@ -1,7 +1,4 @@
 [
-  {"name": "try-e", "run": "hack/accounts-gate.sh install fence"},
-  {"name": "try-f", "run": "hack/phone-gate.sh install serve memory"},
-  {"name": "try-g", "run": "hack/cli-gate.sh install checks mcp"},
-  {"name": "try-h", "run": "hack/clear-gate.sh install ids"},
-  {"name": "try-i", "run": "hack/bus-gate.sh install ids"}
+  {"name": "try-a", "run": "hack/memory-gate.sh install bound session"},
+  {"name": "try-d", "run": "hack/memory-gate.sh install note ids"}
 ]

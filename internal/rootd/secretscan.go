@@ -117,7 +117,7 @@ func runSecretScan(control string) func(Account, []byte, []string) ([]secrets.Hi
 		defer cancel()
 		argv := scanArgv(root, exe, acct.Workspace)
 		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-		out, errb := &capped{max: 16 << 20}, &capped{max: 4096}
+		out, errb := &capped{max: 16 << 20}, &head{max: 4096}
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(scanInput(key, canaries)), out, errb
 		t0 := time.Now()
 		err = cmd.Run()

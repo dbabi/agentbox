@@ -206,11 +206,11 @@ for n in os.listdir(sys.argv[1]):
 sys.exit("no zip of " + sys.argv[2])
 PY
 }
-# catches AGENT: a review of AGENT in the unit wg-deps, which writes what review prints to $G/deps.rev, and a SIGSTOP for its depcheck as soon
-# as that runs. The pid is in $G/deps.pid then. depunit: the unit of the depcheck that runs
+# catches AGENT [ARG]: a review of AGENT in the unit wg-deps, which writes what review prints to $G/deps.rev, and a SIGSTOP for its depcheck,
+# the one with ARG, as soon as that runs. The pid is in $G/deps.pid then. depunit: the unit of the depcheck that runs
 catches() {
   rm -f $G/deps.rev
-  python3 - > $G/deps.pid <<'PY' &
+  python3 - "${2:-}" > $G/deps.pid <<'PY' &
 import os, signal, sys, time
 end = time.monotonic() + 600 # what a review gets for its own walk of the trees, which comes before
 while time.monotonic() < end:
@@ -219,7 +219,7 @@ while time.monotonic() < end:
             c = open("/proc/%s/cmdline" % d, "rb").read()
         except OSError:
             continue
-        if c.startswith(b"/agentbox\0depcheck\0"):
+        if c.startswith(b"/agentbox\0depcheck\0") and sys.argv[1].encode() in c:
             os.kill(int(d), signal.SIGSTOP)
             print(d)
             sys.exit(0)
@@ -268,7 +268,7 @@ PY
 # same FILE FILE: both are one file, or one directory
 same() { [ "$(stat -Lc %d:%i "$1")" = "$(stat -Lc %d:%i "$2")" ]; }
 
-# --- tasks that rootd launches, for deps, npm, npm-push and branches ---
+# --- tasks that rootd launches, for deps, npm, npm-push, branches and history ---
 # launches: rootd starts each task in a container of the gate's image, until the next setup
 launches() {
   printf '[Service]\nEnvironment=AGENTBOX_TEST_TASK_IMAGE=%s\n' $IMG > $RS/agentbox-rootd.service.d/50-workspace.conf &&
@@ -312,6 +312,7 @@ rlog() { curl -sSf --cacert /run/cg/reg-ca.pem --resolve "ctl.$REG:$RP:10.0.2.2"
 #   ours BRANCH              pushes HEAD to agent/AGENT/BRANCH of the local repo
 #   theirs BRANCH OID        asks the gate to push OID to that branch on GitHub; merge SRC DST: asks it for a merge into app's main
 #   push BRANCH              work app, made, ours and theirs, for a new commit on main
+#   pack                     downloads gate-app from the registry stand-in into /tmp, which taints the task
 # last NAME: the gate's last answer in that output, in $G/NAME.last; nth NAME N: its Nth one, in $G/NAME.N
 last() { grep '"jsonrpc":"2.0"' "$G/$1.out" | tail -n 1 > "$G/$1.last"; }
 nth() { grep '"jsonrpc":"2.0"' "$G/$1.out" | sed -n "$2p" > "$G/$1.$2"; }
@@ -329,6 +330,7 @@ ours() { git push -q origin "HEAD:refs/heads/agent/$AGENT/$1"; }
 theirs() { call repo.push "{\"remote\":\"$AGENT-origin\",\"ref\":\"refs/heads/agent/$AGENT/$1\",\"oid\":\"$2\"}"; }
 merge() { call repo.merge "{\"p\":\"app\",\"srcOid\":\"$1\",\"dstOid\":\"$2\"}"; }
 push() { work app && made "$1" && ours "$1" && theirs "$1" "$(git rev-parse HEAD)"; }
+pack() { (cd /tmp && npm pack --silent --registry https://reg.gate.test/npm/ --cafile /workspace/ca.pem gate-app); }
 (
 S
     cat

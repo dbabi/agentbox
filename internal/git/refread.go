@@ -340,12 +340,9 @@ func refCommit(id string, c gitdir.Commit, tainted bool) map[string]any {
 	if c.AllParents > len(c.Parents) {
 		m["parentsSize"] = c.AllParents
 	}
-	who, when := c.Author.Text, ""
-	if !c.Author.Cut() {
-		who, when = gitdir.Ident(who)
-	}
+	who, when := c.Who()
 	m["authorTime"] = when
-	putText(m, "author", who, c.Author.Size-int64(len(c.Author.Text)-len(who)))
+	putText(m, "author", who.Text, who.Size)
 	if c.Committer != c.Author {
 		putText(m, "committer", c.Committer.Text, c.Committer.Size)
 	}

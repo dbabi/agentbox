@@ -423,7 +423,7 @@ func Run(cfg Config) error {
 			parse: devcontainerUnit(task.ControlDir)}}
 	s.audit = func(r map[string]any) error { return auditSend(cfg.AuditSocket, r, s.slowDisk) }
 	s.recreateCache = s.recreateCacheStore
-	s.depcheck = s.depcheckUnit(task.ControlDir)
+	s.depcheck, s.history = s.depcheckUnit(task.ControlDir), s.historyUnit(task.ControlDir)
 	s.cas = &cas.Store{DB: db, Dir: gens.CASDir, Budgets: func() (budgets.Budgets, error) { return budgets.Read(s.budgetsPath()) },
 		Space: quota.Space, Fenced: s.fenced.Load, Full: s.casFull}
 	if err := s.cas.Init(); err != nil {
@@ -653,8 +653,10 @@ type server struct {
 	// checks is agent -> one control-path check at a time (controls, #920)
 	checks  keyLocks
 	reviews reviews // the open taint.review calls (review.go, #165)
-	// depcheck compares the installed packages of two trees in a unit (depcheckUnit), and deps has one run at a time on the box (#35)
+	// depcheck compares the installed packages of two trees in a unit (depcheckUnit), and deps has one run at a time on the box (#35).
+	// history lists what only the git dirs of the second tree hold (historyUnit, #964)
 	depcheck func(ctx context.Context, a accounts.Agent, id, base, snapshot string) (out []byte, failed string)
+	history  func(ctx context.Context, id, base, snapshot string, cleared []string) (out []byte, failed string)
 	deps     keyLocks // one key, ""
 
 	// the qgroup fence (checkQuota); fenceMu also guards alerted

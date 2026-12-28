@@ -89,6 +89,7 @@ const usage = `usage:
   agentbox app-shim --port P [--egress-listen ADDR --egress SOCK]   (an app pod's shim: the boundary check, then in.sock to the app's port, and its egress to the proxy's socket)
   agentbox secretscan --dir D   (rootd's workspace credential scan, in its no-network unit: a JSON report on stdout)
   agentbox depcheck --base DIR --snapshot DIR [--cache DIR]   (rootd's comparison of the installed packages of two snapshots, in its no-network unit: a JSON report on stdout)
+  agentbox depcheck --history --base DIR --snapshot DIR [--cleared COMMIT,...]   (what only the git dirs of the second one hold, in the same unit: a JSON answer on stdout)
   agentbox devcontainer parse   (a devcontainer.json on stdin, in rootd's no-network unit: a JSON report on stdout)
   agentbox proxy   (agentbox-proxy.service: the tasks' CONNECT egress, on the box)
   agentbox keys   (agentbox-keys.service: the LLM broker, on the box)
