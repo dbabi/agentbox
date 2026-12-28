@@ -589,11 +589,13 @@ func (d *diff) answer(a ask) *pin {
 }
 
 // replaces adds an entry for each replace of go's that is new or gone and that no require of its file has in its version. The module can
-// be one that another one requires, so its code comes from elsewhere now.
+// be one that another one requires, so its code comes from elsewhere now. The version that it is for counts too, not only the hash of
+// what it leads to.
 func (d *diff) replaces() {
+	same := func(x, y pin) bool { return x.version == y.version && equal(x, y) }
 	for a, now := range d.swaps[1] {
 		for _, y := range now {
-			if y.used || slices.ContainsFunc(d.swaps[0][a], func(x pin) bool { return equal(x, y) }) {
+			if y.used || slices.ContainsFunc(d.swaps[0][a], func(x pin) bool { return same(x, y) }) {
 				continue
 			}
 			d.item(depreport.Anomaly, depreport.OtherSource, id{eco: "go", dir: a.dir, name: a.name}, nil, &y, nil)
@@ -602,7 +604,7 @@ func (d *diff) replaces() {
 	}
 	for a, base := range d.swaps[0] {
 		for _, x := range base {
-			if x.used || d.isBroken(x) || slices.ContainsFunc(d.swaps[1][a], func(y pin) bool { return equal(x, y) }) {
+			if x.used || d.isBroken(x) || slices.ContainsFunc(d.swaps[1][a], func(y pin) bool { return same(x, y) }) {
 				continue
 			}
 			d.item("", depreport.Removed, id{eco: "go", dir: a.dir, name: a.name}, &x, nil, nil)
