@@ -422,9 +422,9 @@ func TestPowercutWorkflow(t *testing.T) {
 	}
 }
 
-// TestReviewWorkflow: the two tests of a workspace review that need real btrfs snapshots need root, so the unprivileged run skips
-// them and ci-skips.txt allows that. ci.yml's root step then runs both on a btrfs image and fails unless each passed, so the skips
-// never hide them (#165).
+// TestReviewWorkflow: the two tests of a workspace review and the one of an export that need real btrfs snapshots need root, so the
+// unprivileged run skips them and ci-skips.txt allows that. ci.yml's root step then runs them on a btrfs image and fails unless each
+// passed, so the skips never hide them (#165, #117).
 func TestReviewWorkflow(t *testing.T) {
 	ci, err := os.ReadFile("../.github/workflows/ci.yml")
 	if err != nil {
@@ -432,8 +432,8 @@ func TestReviewWorkflow(t *testing.T) {
 	}
 	for _, want := range []string{
 		"          sudo mount -o loop \"$RUNNER_TEMP/review.img\" /mnt/review\n",
-		` go test -exec 'sudo env TMPDIR=/mnt/review' -count=1 -timeout 30m -v -run '^(TestReviewTable|TestReviewBounds)$' ./internal/rootd/ > review-root.log 2>&1 || { cat review-root.log; exit 1; }` + "\n",
-		"          for t in TestReviewTable TestReviewBounds; do\n            grep -q -- \"--- PASS: $t \" review-root.log || {",
+		` go test -exec 'sudo env TMPDIR=/mnt/review' -count=1 -timeout 30m -v -run '^(TestReviewTable|TestReviewBounds|TestExportBtrfs)$' ./internal/rootd/ > review-root.log 2>&1 || { cat review-root.log; exit 1; }` + "\n",
+		"          for t in TestReviewTable TestReviewBounds TestExportBtrfs; do\n            grep -q -- \"--- PASS: $t \" review-root.log || {",
 	} {
 		if !strings.Contains(string(ci), want) {
 			t.Errorf("ci.yml lacks %q", strings.TrimSpace(want))

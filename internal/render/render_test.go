@@ -58,9 +58,9 @@ var (
 	labels = []string{"Type yes to approve", "Type the host:port to allow", "Type the number of workspace credentials that work against this host",
 		"Type the first 8 hex digits of the source OID", "Type the last 8 characters of the new key's fingerprint", "Type the remote id",
 		countPrompt, numberPrompt, closurePrompt, unitPrompt, genPrompt, casPrompt, egressPrompt, secretsPrompt, exposePrompt, servicePrompt,
-		appPrompt, imagePrompt, policyPrompt, highRiskPrompt, mismatchPrompt}
+		appPrompt, imagePrompt, policyPrompt, highRiskPrompt, mismatchPrompt, exportPrompt}
 	// fixedLines are the fixed lines a template adds before a field (§5.4 step 2)
-	fixedLines = []string{deputyLine, actionsLine, rebootLine, rollbackLine, exposedLine, reusedLine, dontMatch, oneReads, allRead, taintsMain}
+	fixedLines = []string{deputyLine, actionsLine, rebootLine, rollbackLine, exposedLine, reusedLine, dontMatch, oneReads, allRead, taintsMain, exportLine}
 )
 
 // The fixed lines of milestone 8 (#949) as a human reads them, with agent claude.
@@ -291,6 +291,8 @@ func m8Fixtures() []fixture {
 			map[string]any{"bodyHash": hexOf("a"), "scope": "project/app", "state": "forgotten"})},
 		{name: "repo.merge that taints main", p: agentP("repo.merge", map[string]any{"p": "app", "srcOid": srcOid, "dstOid": oidA},
 			map[string]any{"project": "app", "srcOid": srcOid, "dstOid": oidA, "taintsMain": true})},
+		{name: "box.export", p: humanP("box.export", map[string]any{"recoveryPub": hexOf("b")}, // #117
+			map[string]any{"recoveryPub": hexOf("b"), "manifest": hexOf("c"), "agents": num(2), "bytes": num(5368709120)})},
 	}
 }
 
@@ -535,6 +537,7 @@ func TestPrompts(t *testing.T) {
 		"app.rollback":                   {{imagePrompt, "beef5678"}},
 		"repo.merge that taints main":    {{labels[3], "01234567"}},
 		"taint.clear of a workspace":     {{highRiskPrompt, "51"}, {mismatchPrompt, "1"}},
+		"box.export":                     {{exportPrompt, "bbbbbbbb"}},
 	}
 	for _, f := range fs {
 		w, ok := want[f.name]
@@ -691,6 +694,7 @@ func TestFixedLines(t *testing.T) {
 		{by("memory.review of an agent's own fact"), []string{oneReads}, "bound scope: agent/claude", "bound scope: agent/claude"},
 		{by("memory.review of a project's fact"), []string{allRead}, "bound scope: project/app", "bound scope: project/app"},
 		{by("repo.merge that taints main"), []string{taintsMain}, "bound taintsMain: true", "bound taintsMain: true"},
+		{by("box.export"), []string{exportLine}, "recoveryPub: " + hexOf("b"), "bound recoveryPub: " + hexOf("b")},
 	} {
 		d := render(t, c.f)
 		// the fixed lines, then the field's, once each

@@ -24,31 +24,72 @@ func Export(w io.Writer, dir string) error {
 	}
 	tw := tar.NewWriter(w)
 	for _, n := range ns {
-		if err := exportSeg(tw, filepath.Join(dir, SegName(n))); err != nil {
+		if err := exportSeg(tw, dir, n); err != nil {
 			return err
 		}
 	}
 	return tw.Close()
 }
 
-func exportSeg(tw *tar.Writer, p string) error {
-	f, err := openSeg(p, os.O_RDONLY)
+func exportSeg(tw *tar.Writer, dir string, n uint64) error {
+	f, fi, err := OpenSegment(dir, n)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if fi.Size() > MaxSegment {
-		return fmt.Errorf("%s holds %d bytes, over %d", fi.Name(), fi.Size(), MaxSegment)
-	}
 	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: fi.Name(), Size: fi.Size(), Mode: 0o640, ModTime: fi.ModTime()}); err != nil {
 		return err
 	}
 	_, err = io.CopyN(tw, f, fi.Size()) // the newest segment grows meanwhile: only what fstat counted
 	return err
+}
+
+// OpenSegment opens segment n of dir to read, as openSeg does. It refuses one over MaxSegment.
+func OpenSegment(dir string, n uint64) (*os.File, os.FileInfo, error) {
+	f, err := openSeg(filepath.Join(dir, SegName(n)), os.O_RDONLY)
+	if err != nil {
+		return nil, nil, err
+	}
+	fi, err := f.Stat()
+	if err == nil && fi.Size() > MaxSegment {
+		err = fmt.Errorf("%s holds %d bytes, over %d", SegName(n), fi.Size(), MaxSegment)
+	}
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return f, fi, nil
+}
+
+// ReadChain checks the chain in dir as VerifyDir does, and hands each segment's bytes up to its last whole record to seg, in order:
+// the chain as it is now (#117). What auditd is writing meanwhile, or a crash left after that record, isn't in the chain yet, and an
+// empty newest segment, which the seal made, has nothing of it. seq and hash are the last record's.
+func ReadChain(dir string, seg func(n uint64, data []byte) error) (seq uint64, hash string, err error) {
+	ns, err := Segments(dir)
+	if err != nil {
+		return 0, "", err
+	}
+	var w walk
+	for _, n := range ns {
+		f, fi, err := OpenSegment(dir, n)
+		if err != nil {
+			return 0, "", err
+		}
+		data := make([]byte, fi.Size())
+		_, err = io.ReadFull(f, data)
+		f.Close()
+		if err == nil {
+			err = w.add(n, data)
+		}
+		if err == nil && w.last.Records > 0 {
+			seq, hash = w.last.Last.Seq, w.last.LastHash
+			err = seg(n, data[:w.last.End])
+		}
+		if err != nil {
+			return 0, "", err
+		}
+	}
+	return seq, hash, w.end()
 }
 
 // ReadExport reads an export from r and hands each segment to seg, in order (#133). An export is a tar of regular

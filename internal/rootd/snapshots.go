@@ -1,10 +1,12 @@
 package rootd
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -60,8 +62,10 @@ func (t *tasks) wsLock(ws string, d time.Duration) (unlock func()) { return t.ws
 
 // Btrfs is the subvolume calls snapshots make; tests replace it.
 type Btrfs interface {
-	// Snapshot snapshots subvolume src at dst, in qgroup q.
+	// Snapshot snapshots subvolume src at dst, in qgroup q, or in none if q is "".
 	Snapshot(src, dst, q string, readOnly bool) error
+	// Send writes read-only snapshot snap to w as btrfs receive reads it, until ctx ends (#117).
+	Send(ctx context.Context, w io.Writer, snap string) error
 	// Delete deletes subvolume subvol, durably once it returns; a missing subvol is an os.ErrNotExist error.
 	Delete(subvol string) error
 	// Exchange swaps two paths in one step (renameat2 RENAME_EXCHANGE). btrfs keeps it over a power cut once it commits, which a
@@ -74,12 +78,19 @@ type Btrfs interface {
 type btrfsCmd struct{}
 
 func (btrfsCmd) Snapshot(src, dst, q string, ro bool) error {
-	args := []string{"subvolume", "snapshot", "-i", q}
+	args := []string{"subvolume", "snapshot"}
+	if q != "" {
+		args = append(args, "-i", q)
+	}
 	if ro {
 		args = append(args, "-r")
 	}
 	_, err := quota.Run("btrfs", append(args, src, dst)...)
 	return err
+}
+
+func (btrfsCmd) Send(ctx context.Context, w io.Writer, snap string) error {
+	return quota.Write(ctx, w, "btrfs", "send", "-q", snap)
 }
 
 func (btrfsCmd) Delete(p string) error {

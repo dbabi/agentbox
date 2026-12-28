@@ -228,3 +228,83 @@ func TestVerifyChainStart(t *testing.T) {
 	check("an empty newest segment", map[uint64][]byte{1: s1, 2: nil}, "")
 	check("a segment after the empty one", map[uint64][]byte{1: s1, 2: nil, 3: s3}, "seg-000002.jsonl: a segment with a successor must end in close")
 }
+
+// #117: ReadChain hands out the segments of a chain that verifies, each up to its last whole record, and the last record's number and
+// hash. A chain that doesn't verify, or a file that is no segment, is an error, and so is one of seg.
+func TestReadChain(t *testing.T) {
+	s1, h1, n1 := chainSeg(ZeroHash, 0, TypeOpen, "TAINT", TypeClose)
+	s2, h2, n2 := chainSeg(h1, n1, TypeOpen, "TAINT", TypeClose)
+	s3, h3, n3 := chainSeg(h2, n2, TypeOpen, "TAINT")
+	bad := bytes.Replace(s2, []byte(`"TAINT"`), []byte(`"TAINX"`), 1)
+	for _, c := range []struct {
+		name string
+		segs [][]byte
+		want int // of segs
+		seq  uint64
+		hash string
+		err  string
+	}{
+		{"an open one", [][]byte{s1, s2, s3}, 3, n3, h3, ""},
+		{"a record half written", [][]byte{s1, s2, append(slices.Clone(s3), `{"seq":`...)}, 3, n3, h3, ""},
+		{"lines that no record declares yet", [][]byte{s1, append(slices.Clone(s2[:len(s2)-1]), "x\ny\n"...)}, 2, 0, "", ""},
+		{"an empty newest one", [][]byte{s1, s2, nil}, 2, n2, h2, ""},
+		{"a changed record", [][]byte{s1, bad, s3}, 2, 0, "", "must end in close"}, // seg gets what comes before it
+		{"no close", [][]byte{s1[:bytes.LastIndexByte(s1[:len(s1)-1], '\n')+1], s2}, 1, 0, "", "must end in close"},
+		{"no segment", nil, 0, 0, "", "no segments"},
+	} {
+		dir := t.TempDir()
+		for i, b := range c.segs {
+			if err := os.WriteFile(filepath.Join(dir, SegName(uint64(i+1))), b, 0o640); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var got [][]byte
+		seq, hash, err := ReadChain(dir, func(n uint64, data []byte) error {
+			if n != uint64(len(got)+1) {
+				t.Errorf("%s: segment %d comes after %d", c.name, n, len(got))
+			}
+			got = append(got, slices.Clone(data))
+			return nil
+		})
+		_, verr := VerifyDir(dir)
+		if (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) || (verr == nil) != (err == nil) {
+			t.Errorf("%s: %v, and VerifyDir says %v; want %q", c.name, err, verr, c.err)
+		}
+		if len(got) != c.want {
+			t.Fatalf("%s: %d segments, want %d", c.name, len(got), c.want)
+		}
+		for i, b := range got {
+			if !bytes.HasPrefix(c.segs[i], b) || b[len(b)-1] != '\n' || bytes.HasSuffix(b, []byte("y\n")) {
+				t.Errorf("%s: segment %d is %q", c.name, i+1, b)
+			}
+		}
+		if c.hash != "" && (seq != c.seq || hash != c.hash) {
+			t.Errorf("%s: ends at %d %s, want %d %s", c.name, seq, hash, c.seq, c.hash)
+		}
+	}
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, SegName(1)), s1, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	full := errors.New("no room")
+	if _, _, err := ReadChain(dir, func(uint64, []byte) error { return full }); err != full {
+		t.Errorf("seg's error: %v", err)
+	}
+	if err := os.Link(filepath.Join(dir, SegName(1)), filepath.Join(dir, "x")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ReadChain(dir, func(uint64, []byte) error { return nil }); err == nil || !strings.Contains(err.Error(), "one link") {
+		t.Errorf("a segment with a second name: %v", err)
+	}
+	big := t.TempDir()
+	if err := os.WriteFile(filepath.Join(big, SegName(1)), nil, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(filepath.Join(big, SegName(1)), MaxSegment+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ReadChain(big, func(uint64, []byte) error { return nil }); err == nil || !strings.Contains(err.Error(), "over 134217728") {
+		t.Errorf("a segment that is too long: %v", err)
+	}
+}

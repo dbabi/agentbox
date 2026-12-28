@@ -20,6 +20,8 @@ If clevis cannot unlock, an offline recovery key opens the disk by hand.
 | Real hardware, a real TPM, a real Tang server | Not tested. The gates use swtpm (a software TPM) and a throwaway Tang container. |
 | A cleared TPM or a replaced mainboard | The disk unlock is not tested. A VM gate tests the alert for the stored keys and token, and setting them again, on a running box whose TPM it clears. |
 | Changing the mode, the Tang server or the recovery key after the install | Not built. There is no command for it. |
+| [Export of the agents' work](#export-the-agents-work) to an encrypted file | Built. Proven in a VM gate. |
+| Import of that file on a new box | Not built yet. |
 
 ## Choose a mode
 
@@ -395,6 +397,58 @@ A dummy value set with `secret set` also clears it, but then the broker sends th
 - agentbox has no command to give an installed box a new recovery key. A new key pair takes effect only at the next install, and an install wipes the disk.
 
 To get a recovery key again: copy your data off the box, make a new key pair, and reinstall.
+
+## Export the agents' work
+
+An install wipes the disk, and a new agentbox release needs one.
+`agentbox export` first writes what the agents made to one encrypted file.
+
+> No command puts that file on a new box yet. That part is being built. For now, the file is a backup that you can check, but not use.
+
+In the file:
+
+- each agent's workspace, and its git repositories on the box;
+- shared memory, and the tasks and messages between agents;
+- the audit log;
+- the names, numbers and disk limits of the agents, and their GitHub repositories.
+
+Not in the file:
+
+- API keys, tokens and logins;
+- approvers, passkeys, push policies and approvals that wait;
+- your settings, such as policies, host lists and budgets;
+- apps and their data;
+- caches, snapshots, the homes of `agentbox attach` sessions, and the kept workspaces of agents that you removed.
+
+Only the owner of a private key can open the file.
+Use the key pair of the install, or make another one [as above](#1-make-the-key-pair-before-the-install).
+You need SSH to the box as its admin, and an [approver key](Approvals.md#approver-keys).
+
+1. On your operator machine, start the export. Replace `<box>` with the box's SSH name:
+
+   ```sh
+   ssh <box> agentbox export --to - < ~/agentbox-keys/recovery.pub > box.export
+   ```
+
+   It prints the SHA-256 of `recovery.pub`, then what it has read, then the id of an approval.
+2. In a second terminal, sign that approval [as any other](Approvals.md#approve-on-your-laptop). Before the key signs, type the first 8 digits of the SHA-256 that keygen printed. If the approval shows another number, someone replaced `recovery.pub`: sign nothing.
+3. Wait for `the file is whole` in the first terminal.
+4. Check the file:
+
+   ```sh
+   ./bin/agentbox export verify --key /path/to/recovery.key --in box.export
+   ```
+
+   It reads the whole file and prints what is in it. It writes nothing to the disk.
+
+Good to know:
+
+- Agents work on meanwhile. The file has their work as it was at one moment, which the first lines name. To lose nothing, let the tasks end before you start.
+- The audit log in the file ends a little later than that moment: once the box has read all the rest.
+- The approval expires after 15 minutes. Closing the first terminal ends the export.
+- If the command ends with an error, its file is cut short. Delete it, and start again.
+- The box needs little room for an export. It keeps no copy.
+- The file is as private as the key. Anyone with both can read every agent's work.
 
 ## Test it in a VM
 

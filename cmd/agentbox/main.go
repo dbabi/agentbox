@@ -37,6 +37,8 @@ const usage = `usage:
                 [--boot uefi|bios] [--hostname agentbox] [--admin boxadmin] [--ssh-from CIDR ...] [--iso seed.iso] [--dev]
   agentbox recovery keygen --out DIR
   agentbox recovery decrypt --key recovery.key --in recovery.bin --out -   (or --out FILE: a new 0600 file)
+  agentbox export --to recovery.pub|-   (admin, on the box: once an approver signs it with agentbox approve, the agents' workspaces, repos, facts and messages and the audit log, encrypted to that key, on stdout)
+  agentbox export verify --key recovery.key --in FILE   (on the laptop: whether FILE is a whole export that this key opens, and what it holds)
   agentbox os plan --install PKG[=VER] ... | --remove PKG ...   (admin, on the box: the change runs once an approver signs it with agentbox approve)
   agentbox os unit enable|disable UNIT | rollback GEN | update   (admin: asked the same way; update installs every newer package, protected ones too)
   agentbox os update-policy --policy delta|off   (admin: update.policy.set; delta, once an approver signs it, has the box install its updates by itself at night)
@@ -203,6 +205,8 @@ func run(args []string) error {
 		return cmdSeed(args[1:])
 	case "recovery":
 		return cmdRecovery(args[1:])
+	case "export":
+		return cmdExport(args[1:])
 	case "os":
 		return cmdOS(args[1:])
 	case "version":

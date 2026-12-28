@@ -34,6 +34,16 @@ func TestKeygenEncryptDecryptRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// the same key has the same number, whatever its file looks like: the approval of an export names it (#117)
+	odd, err := ParsePublic(bytes.ReplaceAll(append([]byte("recovery.pub of box one\n"), pubPEM...), []byte("\n"), []byte("\r\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []*rsa.PublicKey{pub, odd} {
+		if got, err := SHA256(k); err != nil || got != sum {
+			t.Fatalf("SHA256 gives %s, %v; GenerateKey gave %s", got, err, sum)
+		}
+	}
 	secret := []byte("012345678901234567890123456789012345678901234567") // installer keyfile: 48 ASCII digits, no newline
 	ct, err := Encrypt(pub, secret)
 	if err != nil {

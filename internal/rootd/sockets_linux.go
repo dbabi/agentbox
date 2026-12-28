@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"agentbox/internal/approvald/wire"
+	"agentbox/internal/export"
 	"agentbox/internal/rootd/resolve"
 )
 
@@ -199,6 +200,8 @@ func (s *server) serve(name string, c *net.UnixConn) {
 					s.export(c)
 				case r.Op == "taint.review":
 					s.review(c, p, r, buf[i+1:])
+				case r.Op == export.Op:
+					s.exportBox(c, p, r)
 				default:
 					s.attach(c, r, buf[i+1:])
 				}

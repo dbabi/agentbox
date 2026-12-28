@@ -437,7 +437,8 @@ func (c checkedBtrfs) Delete(p string) error {
 	err := c.Btrfs.Delete(p)
 	if err == nil {
 		go func() {
-			if _, err := quota.Run("btrfs", "subvolume", "sync", filepath.Dir(p)); err != nil {
+			// not on p's own directory: its caller may have removed that by now, as an export does, and the check must still wait (#117)
+			if _, err := quota.Run("btrfs", "subvolume", "sync", quota.Agentbox); err != nil {
 				log.Printf("quota: subvolume sync after deleting %s: %v", p, err)
 			}
 			c.fence()

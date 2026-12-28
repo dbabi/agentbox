@@ -63,6 +63,7 @@ func TestTemplatesGolden(t *testing.T) {
 		"app.start: " + run,
 		"app.stop: " + run,
 		"approver.add: a name:ident a sshPub:sshkey b name:ident b sshPub:sshkey b fingerprint:fingerprint | footer name fingerprint | target ",
+		"box.export: a recoveryPub:digest b recoveryPub:digest b manifest:digest b agents:count b bytes:count | footer recoveryPub agents bytes | target ",
 		"file.write: a path:path b path:path b app:app b appId:number b contentSha256:digest b contentLen:count b previousSha256:prevdigest " +
 			"b previousLen:count b diff:text | footer path previousSha256 | target path",
 		"gh.issue.comment: a remote:remote a number:number " + remote + " b number:number b marker:ident b bodySha256:digest | footer remoteUrl visibility number | target remote number",
