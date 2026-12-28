@@ -386,7 +386,7 @@ func TestChangesWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	s := &server{db: db, cfg: Config{AttachRoot: root}}
+	s := &server{db: db, cfg: Config{AttachRoot: root}, tasks: &tasks{cfg: TaskConfig{Accounts: homes(root)}}, depcheck: depcheckHere(t)}
 	ask := func(agent string) (*net.UnixConn, chan struct{}) {
 		p := attach.AgentPaths(root, agent, "")
 		if err := errors.Join(os.MkdirAll(p.Workspace, 0o755), os.MkdirAll(p.SessionHome, 0o700)); err != nil {

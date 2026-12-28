@@ -239,7 +239,7 @@ Then run the review again. If you read the last one less than 24 hours ago, the 
 
 **How long it lasts.** Until the workspace gets untrusted content again. A task that downloads a package or reads an issue taints it, and so does each session that you open with `agentbox attach`. The next review then shows only what changed since this clear.
 
-**Disk space.** The box keeps the snapshot of your last clear, to compare the next review with. So a file that a task deletes still takes its disk space until your next clear.
+**Disk space.** The box keeps the snapshot of your last clear, to compare the next review with. So a file that a task deletes still takes its disk space until your next clear. After an attach in which you accepted changes, the box [keeps one more snapshot](Architecture.md#interactive-sessions) until then.
 
 **Two limits:**
 

@@ -646,10 +646,15 @@ check "#137 the --cli claude, codex and opencode tasks' requests, as the keys st
 
 # --- #77 in an attach; #123 control paths ---
 attach() { timeout 180 $B attach --agent cg "$@"; }
-digest() { sed -n 's/.*--ack-control-changes=\([0-9a-f]\{64\}\).*/\1/p' "$1" | head -1; } # the one a refusal printed
+acks() { grep -oE -e "--ack-(control|dependency)-changes=[0-9a-f]{64}" "$1" | sort -u; } # the flags that the next try needs, as a refusal printed them
+# started: 3 s after rootd started a session: what is typed before its terminal is set up is lost. rootd's checks can take seconds before
+# that, and an attach that they refuse is gone without one
+started() { t0=$(date +%s) i=0
+  until journalctl -u agentbox-rootd -o cat --since "@$t0" | grep -q "agent\.attach [a-z]*: session ses_[0-9A-Z]* on "; do
+    i=$((i+1)); [ $i -lt 300 ] && { [ $i -lt 10 ] || pgrep -f "bin/agentbox attach --agent" >/dev/null; } || return 0; sleep 0.5; done; sleep 3; }
 # the tasks above changed control paths: the first attach is refused for those, then acked with the digest it printed
-check "#77 attach refuses --dangerously-bypass-hook-trust" 'attach --cli codex -- exec --dangerously-bypass-hook-trust </dev/null >$G/a0 2>&1; r0=$? r1=1; D=$(digest $G/a0);
-  [ -z "$D" ] || { attach --cli codex --ack-control-changes=$D -- exec --dangerously-bypass-hook-trust </dev/null >$G/a0 2>&1; r1=$?; }; cat $G/a0;
+check "#77 attach refuses --dangerously-bypass-hook-trust" 'attach --cli codex -- exec --dangerously-bypass-hook-trust </dev/null >$G/a0 2>&1; r0=$? r1=1; D=$(acks $G/a0);
+  [ -z "$D" ] || { attach --cli codex $D -- exec --dangerously-bypass-hook-trust </dev/null >$G/a0 2>&1; r1=$?; }; cat $G/a0;
   [ $r0 = 1 ] && [ $r1 = 1 ] && grep -q "refused: --dangerously-bypass-hook-trust" $G/a0'
 check "#164 attach refuses --cli opencode, a task CLI alone" 'attach --cli opencode </dev/null >$G/ao 2>&1; r=$?; cat $G/ao; [ $r = 1 ] && grep -q "refused: unknown cli .opencode" $G/ao'
 cat > $G/a1 <<'IN'
@@ -660,7 +665,7 @@ IN
 # echoed exit and its request to the keys stand-in show that Codex ran: a session that never ran it passes none() too.
 k=$(n keys)
 check "#77 in an attach (codex by hand, hooks planted in its CODEX_HOME, the bypass flag): Codex runs and reaches keys, and no hook runs" '
-  { sleep 3; cat $G/a1; } | attach --cli bash > $G/a1.out 2>&1; cat $G/a1.out; tail -n +$((k + 1)) $G/keys.jsonl > $G/ka1; cut -c1-300 $G/ka1;
+  { started; cat $G/a1; } | attach --cli bash > $G/a1.out 2>&1; cat $G/a1.out; tail -n +$((k + 1)) $G/keys.jsonl > $G/ka1; cut -c1-300 $G/ka1;
   grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" $G/a1.out && grep -q "codex-exit=[0-9]" $G/a1.out &&
   grep -qi "\"user-agent: codex_exec/" $G/ka1 && sleep 2 && none'
 cat > $G/p <<'P'
@@ -676,10 +681,11 @@ P
 check "#123 a task writes .vscode/tasks.json, a nested repo sub/.git and a venv named env/; #182 a venv at the root, a bare repo and a commondir" 'sht < $G/p &&
   [ -f $W/.vscode/tasks.json ] && [ -f $W/sub/.git/config ] && [ -L $W/env/bin/python ] && [ -f $W/bin/evil.pth ] && [ -f $W/bare.git/config ] && [ -f $W/common/config ]'
 check "  ... git in the task finds no bare repo by itself (safe.bareRepository=explicit)" 'cat $W/.gate-bare; [ "$(tail -1 $W/.gate-bare)" != 0 ] && grep -q "cannot use bare repository" $W/.gate-bare'
-check "  ... the next attach is refused, naming each" 'attach --cli bash </dev/null > $G/a2 2>&1; r=$?; cat $G/a2; [ $r = 1 ] && grep -q "control paths changed" $G/a2 &&
+check "  ... the next attach is refused, naming each, and both venvs as high-risk packages (#453)" 'attach --cli bash </dev/null > $G/a2 2>&1; r=$?; cat $G/a2; [ $r = 1 ] && grep -q "control paths changed" $G/a2 &&
   for p in .vscode/tasks.json sub/.git/config env/pyvenv.cfg env/bin/python pyvenv.cfg bin/evil.pth bare.git/config common/config; do
-    grep -qE "(: |, )\"$p\"(, |;)" $G/a2 || exit 1; done && ! grep -q "sub/.git/objects\|bare.git/objects\|\.gate" $G/a2'
-check "  ... and passes with --ack-control-changes and the digest it printed" '{ sleep 3; echo "sleep 1; exit"; } | attach --cli bash --ack-control-changes=$(digest $G/a2) > $G/a3 2>&1;
+    grep -qE "(: |, )\"$p\"(, |;)" $G/a2 || exit 1; done && ! grep -q "sub/.git/objects\|bare.git/objects\|\.gate" $G/a2 &&
+  grep -qE "high-risk dependency changes since the last accepted state: .*\"env\" 3\.14 => /usr/bin \(" $G/a2 && grep -qF "\".\" => /usr/bin (" $G/a2'
+check "  ... and starts with --ack-control-changes and --ack-dependency-changes and the digests it printed" '{ started; echo "sleep 1; exit"; } | attach --cli bash $(acks $G/a2) > $G/a3 2>&1;
   cat $G/a3; grep -qF "[agentbox] session ended" $G/a3'
 
 # --- #137 in an attach: the session's env, git config and session-home, and its requests through its own keys socket ---
@@ -690,10 +696,10 @@ timeout 60 claude -p hi --dangerously-skip-permissions </dev/null >/dev/null 2>&
 echo hi | timeout 60 codex exec -C /workspace - >/dev/null 2>&1; echo "handcodex=$?"
 sleep 1; exit
 IN
-{ sleep 3; echo exit; } | attach --cli bash >$G/i0 2>&1 # a refusal's digest, if a session above changed a control path
+{ started; echo exit; } | attach --cli bash >$G/i0 2>&1 # a refusal's digests: a task or a session above can have changed a control path or a file of the venv
 ka=$(n keys)
 check "#137 an attach --cli bash session: its env, PID 1's environ, passwd entry and git config --list --show-origin in /workspace name neither the canary name nor email" '
-  { sleep 3; cat $G/i1; } | attach --cli bash --ack-control-changes=$(digest $G/i0) >$G/i1.out 2>&1; cat -v $G/i1.out; grep -qF "[agentbox] session ended" $G/i1.out &&
+  { started; cat $G/i1; } | attach --cli bash $(acks $G/i0) >$G/i1.out 2>&1; cat -v $G/i1.out; grep -qF "[agentbox] session ended" $G/i1.out &&
   grep -q "handcodex=[0-9]" $G/i1.out && grep -q "^HOME=/home/agent\$" $W/.gate/id-attach && grep -q "^command line:" $W/.gate/id-attach && id137 $W/.gate/id-attach'
 check "  ... Claude Code and Codex, run by hand there, sent their requests through the session's keys socket with their User-Agents and neither, headers included" '
   tail -n +$((ka + 1)) $G/keys.jsonl > $G/kses && grep -qi "\"user-agent: claude-cli/" $G/kses && grep -qi "\"user-agent: codex_exec/" $G/kses &&
@@ -1032,9 +1038,9 @@ check "  ... with one ALERT in the audit chain, which names the task, the CLI, i
   ntfied | tail -1 | grep -q "^claude in the task image is version 2.1.316, and release .* runs $F or later"'
 check "  ... and agentbox status says below floor" '$B status; [ "$(st claude state) $(st claude version) $(st claude floor), $(st codex state)" = "below floor 2.1.316 $F, ok" ]'
 check "  ... the next task ends the same way, with no second alert" 'run claude 3m < $G/hi && ended && sleep 3 && [ "$(new)" = "1 1" ]'
-# at OUT ARGS: an attach session, its screen in OUT: again with the digest it asks for, if a task above changed a control path
-at() { o=$1; shift; sleep 5 | timeout 180 $B attach --agent cg "$@" > $o 2>&1; D=$(sed -n 's/.*--ack-control-changes=\([0-9a-f]\{64\}\).*/\1/p' $o | head -1)
-  [ -z "$D" ] || sleep 5 | timeout 180 $B attach --agent cg --ack-control-changes=$D "$@" > $o 2>&1; }
+# at OUT ARGS: an attach session, its screen in OUT: again with the digests it asks for, if a task above changed a control path or a package
+at() { o=$1; shift; sleep 5 | timeout 180 $B attach --agent cg "$@" > $o 2>&1; D=$(grep -oE -e "--ack-(control|dependency)-changes=[0-9a-f]{64}" $o | sort -u)
+  [ -z "$D" ] || sleep 5 | timeout 180 $B attach --agent cg $D "$@" > $o 2>&1; }
 check "#122 an attach session of the pinned Codex runs it, and shows nothing of the check before it" 'at $G/a1 --cli codex -- --version; cat $G/a1; grep -qF "codex-cli $CODEX" $G/a1 && ! grep -i warning $G/a1'
 check "#122 an attach session of the same claude ends before it runs, and says why on the screen" 'at $G/a0 --cli claude; cat $G/a0;
   grep -qF "agentbox attachrun: cli_below_floor: claude is version 2.1.316, and this release runs $F or later" $G/a0 && grep -q "session exited 1" $G/a0 && none'

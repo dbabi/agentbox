@@ -323,17 +323,19 @@ func (s *server) clearSettled(id string, c clearP, clean bool, why string) reply
 		return reply{"ok": false, "id": id, "state": "failed", "reason": reason, "error": why}
 	}
 	var paths map[string]string
+	var before string // the reviewed snapshot until now (#453)
 	acct, unlock, err := s.holdAgent(c)
 	if err == nil {
 		defer unlock()
 		if paths, err = attach.Manifest(filepath.Join(acct.Snaps, c.snap)); err == nil {
-			err = attach.SaveWorkspace(s.db, c.agent, paths)
+			before, err = attach.SaveWorkspace(s.db, c.agent, paths, c.snap)
 		}
 	}
 	if err != nil {
 		log.Printf("pending %s: the control paths of %s are not accepted: %s; the next attach asks about them", id, c.snap, escaped(masked(err.Error())))
 	} else {
 		log.Printf("pending %s: accepted the %s of %s", id, many(int64(len(paths)), "control path"), c.snap)
+		s.tasks.dropLoose(acct, "pending "+id, before)
 	}
 	s.finish(id, "executed", "", nil)
 	log.Printf("pending %s: executed: %s is clean, and %s is the base of its next review", id, c.ws, c.snap)

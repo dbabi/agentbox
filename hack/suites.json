@@ -64,7 +64,7 @@
   {"name": "os-apply-proposed-tpm2", "run": "hack/apply-gate.sh tpm2 install setup proposed"},
   {"name": "w3-quota-ntfy", "run": "hack/quota-ntfy-gate.sh install quota ntfy"},
   {"name": "m7-os-rollback-tpm2", "run": "hack/unit-rollback-gate.sh tpm2 install setup rollback"},
-  {"name": "m4-attach", "run": "hack/attach-gate.sh install checks readonly"},
+  {"name": "m4-attach", "run": "hack/attach-gate.sh install checks attach-deps readonly"},
   {"name": "m6-floor", "run": "hack/git-gate.sh install floor"},
   {"name": "archive", "run": "hack/archive-gate.sh seed cut"},
   {"name": "m5-git", "run": "hack/git-gate.sh install checks"},

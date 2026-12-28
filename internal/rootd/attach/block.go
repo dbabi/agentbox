@@ -54,6 +54,18 @@ func Begin(db *sql.DB, agent, id string, start time.Time) error {
 	return ErrTaskLive
 }
 
+// Rename gives agent's block from the name to: a check's becomes its session's, once that may start (#453). It fails if the block is gone.
+func Rename(db *sql.DB, agent, from, to string) error {
+	res, err := db.Exec(`UPDATE task_block SET session=? WHERE agent=? AND session=?`, to, agent, from)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return errors.New("the task block of " + agent + " is gone")
+	}
+	return nil
+}
+
 // Execer is a *sql.DB or a *sql.Tx.
 type Execer interface {
 	Exec(query string, args ...any) (sql.Result, error)
