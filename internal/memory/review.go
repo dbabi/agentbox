@@ -185,8 +185,8 @@ func (s *Store) Notes(workspace string, epoch int64, now time.Time) (all []Note,
 
 // since is the condition of a fact with a binding to a workspace that was stored after the fact :after. If that one is gone, the
 // times in the ids say it, to the millisecond: an id is made as its fact is stored, and created_at is from before that. So one that
-// was stored since then by a clock that had gone back isn't counted.
-const since = `ws_subject = :ws AND ws_epoch IS NOT NULL AND NOT (` + imported + `)
+// was stored since then by a clock that had gone back isn't counted. The epoch 0 is of a note that had ended on another box (Import).
+const since = `ws_subject = :ws AND ws_epoch > 0 AND NOT (` + imported + `)
 	AND CASE WHEN EXISTS(SELECT 1 FROM facts WHERE id = :after)
 	THEN n > (SELECT n FROM facts WHERE id = :after) ELSE substr(id, 1, 15) >= substr(:after, 1, 15) END`
 
@@ -194,8 +194,8 @@ const newNotes = `SELECT (SELECT min(count(*), :most) FROM facts WHERE ` + since
 	WHERE n IN (SELECT n FROM facts WHERE ` + since + ` ORDER BY n DESC LIMIT 20) ORDER BY n DESC`
 
 // NewNotes counts the notes of workspace that were stored after the fact after, or all if that is empty: in every state and of
-// every epoch, but without those that a person has released, and without the facts that Import has marked. newest are the last 20
-// of them, the newest first.
+// every epoch of this box, but without those that a person has released, and without the facts that Import has marked. newest are the
+// last 20 of them, the newest first.
 func (s *Store) NewNotes(workspace, after string) (n int64, newest []Note, err error) {
 	db, done, err := s.use()
 	if err != nil {

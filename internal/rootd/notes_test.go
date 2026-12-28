@@ -379,15 +379,15 @@ func TestMemoryStatusNear(t *testing.T) {
 	}
 }
 
-// boxWait is notesWait on a box. TestMain gives the tests more.
-var boxWait = notesWait
+// boxNotes and boxSubjects are notesWait and subjectsWait on a box. TestMain gives the tests more.
+var boxNotes, boxSubjects = notesWait, subjectsWait
 
 // #963: agentboxd, auditd or both take rootd's connection and never answer. agentbox status then says unknown of what that one knows, asks
 // it nothing more, and has all its other sections. Each of the two has 3 seconds, and the CLI gives up after 10. agentboxd's are for two
 // questions: decide's speed, which gives up after 2 seconds, and how many facts there are, if any time is left then.
 func TestStatusSilent(t *testing.T) {
-	if subjectsWait > 3*time.Second || boxWait > 3*time.Second {
-		t.Errorf("agentbox status can wait %v for auditd and %v for agentboxd", subjectsWait, boxWait)
+	if boxSubjects > 3*time.Second || boxNotes > 3*time.Second {
+		t.Errorf("agentbox status can wait %v for auditd and %v for agentboxd", boxSubjects, boxNotes)
 	}
 	x := newFactRig(t)
 	set, _ := x.ledger(t, x.clocked())
@@ -413,7 +413,7 @@ func TestStatusSilent(t *testing.T) {
 		auditd        bool          // auditd hangs
 		taint, memory string
 	}{
-		{"agentboxd", boxWait, 2, false, jsonOf(good["taint"]), noFacts},
+		{"agentboxd", boxNotes, 2, false, jsonOf(good["taint"]), noFacts},
 		{"auditd", 0, 0, true, noTaint, noTaint},
 		{"both", 100 * time.Millisecond, 1, true, noTaint, noFacts},
 	} {

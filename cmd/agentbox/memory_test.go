@@ -114,7 +114,10 @@ func seen(t *testing.T, line string) string {
 	t.Helper()
 	out, err := stdout(t, func() error { return run(strings.Fields(line)[1:]) })
 	s := "$ " + line + "\n" + string(out)
+	var code exitCode
 	switch {
+	case errors.As(err, &code): // the command has said it all, and main says no more
+		s += fmt.Sprintf("(exit %d)\n", code)
 	case errors.Is(err, errUsage):
 		s += "agentbox: " + err.Error() + "\n(exit 2)\n"
 	case err != nil:

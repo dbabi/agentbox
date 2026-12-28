@@ -287,7 +287,6 @@ fact_01JF0000000000000000000001 active body 17a16493146b39e720506a1db8b44df98020
 docs: unknown: auditd doesn't answer
 to read them: agentbox memory review --bound --text
 to hide one:  agentbox memory review --id FACT --reject
-agentbox: exit status 1
 (exit 1)
 
 $ agentbox memory review --bound --agent web

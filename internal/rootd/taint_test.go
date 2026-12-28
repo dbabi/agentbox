@@ -188,6 +188,7 @@ func TestTaintUnknown(t *testing.T) {
 // #951: an auditd that never answers, or answers each question late, holds agent.list up for one deadline, not for one an agent,
 // and no row that it left open reads clean. The call lasts as long as the deadline, so it is the deadline that ended it.
 func TestTaintHungAuditd(t *testing.T) {
+	lower(t, &subjectsWait, boxSubjects)
 	stop := make(chan struct{})
 	t.Cleanup(func() { close(stop) })
 	var names []string
@@ -201,7 +202,7 @@ func TestTaintHungAuditd(t *testing.T) {
 	}{
 		{"never", func(string) string { <-stop; return "" }, 50},
 		{"late", func(sub string) string {
-			time.Sleep(subjectsWait * 2 / 5)
+			time.Sleep(boxSubjects * 2 / 5)
 			return `{"ok":true,"subject":{"subject":"` + sub + `","tainted":false,"epoch":4}}`
 		}, 48},
 	} {
@@ -211,8 +212,8 @@ func TestTaintHungAuditd(t *testing.T) {
 			s := withAgents(t, sock, names...)
 			t0 := time.Now()
 			got := agentList(s)
-			if d := time.Since(t0); d < subjectsWait || d > 5*subjectsWait { // a deadline for each question makes it a minute
-				t.Errorf("agent.list took %v, and the deadline is %v", d, subjectsWait)
+			if d := time.Since(t0); d < boxSubjects || d > 5*boxSubjects { // a deadline for each question makes it a minute
+				t.Errorf("agent.list took %v, and the deadline is %v", d, boxSubjects)
 			}
 			if n := strings.Count(got, `"active":true,"taint":{"state":"unknown"}}`); n < x.unknown {
 				t.Errorf("%d of 50 rows are unknown, want %d: %s", n, x.unknown, got)

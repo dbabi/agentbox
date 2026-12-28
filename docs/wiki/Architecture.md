@@ -1366,7 +1366,7 @@ After seven days of taint, a second line below the agent asks for the weekly cle
 ## The agent bus
 
 **Status:** Built in part (milestone 8). A task can send work to another agent, wait for the answer and read it, or cancel the work. The task that does the work answers the one that sent it. While it runs, the two agents can send each other messages.
-Only Go tests have run this so far. No box and no agent CLI has ([Testing and Gates](Testing-and-Gates.md#milestone-8-gates)).
+The box tests cover this, with a shell in place of an agent CLI ([Testing and Gates](Testing-and-Gates.md#milestone-8-gates)).
 [Planned](#planned-for-the-bus) are a claim board and leases.
 
 Agents hand work to each other over a bus inside the box.
