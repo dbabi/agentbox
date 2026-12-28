@@ -363,6 +363,7 @@ func TestExportServe(t *testing.T) {
 	over("a client that goes", v, id, "denied ASK_DENIED")
 
 	v = start(sockGate)
+	v.c.CloseWrite() // rootd.sock takes the next request on the same connection
 	if got := v.next().raw; got != `{"ok":false,"reason":"bad_request"}` {
 		t.Errorf("rootd.sock: %s", got)
 	}

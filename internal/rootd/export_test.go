@@ -535,7 +535,7 @@ func TestExportRefusals(t *testing.T) {
 	r.s.audit = func(map[string]any) error { return errors.New("auditd is down") } // and then the row can't be approved either
 	v.hangUp()
 	r.s.audit = ack
-	ended("a client that goes while auditd is down", "", "", id, "denied AUDITDOWN")
+	ended("a client that goes while auditd is down", "", "", id, "denied ASK_DENIED")
 
 	no := func(id, state, word string) string {
 		return refusal(word, "the approval "+id+" is "+state+", so there is no file")

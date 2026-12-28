@@ -932,7 +932,7 @@ func TestReviewLife(t *testing.T) {
 	}
 	r.s.reqs.Unlock()
 	ended("a stop", v.last(), stop)
-	if got := r.refused(t, "claude"); got != stop {
+	if got, want := r.refused(t, "claude"), strings.TrimSpace(string(encode(stopped(sockAdmin, request{Op: "taint.review"})))); got != want {
 		t.Errorf("a review of a rootd that stops: %s", got)
 	}
 }
