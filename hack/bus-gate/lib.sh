@@ -103,7 +103,7 @@ spent() {
 # after T0, the uptime right before OP. The gate waits at most 2 s for rootd to take its report. One that rootd didn't take it sends again
 # only after 10 s
 tainted() { [ "$(taint "$1")" = 1 ]; }
-struck() { within 30 tainted "task:$2" && w=$(when TAINT "subject=task:$2" "source=canary:$3") && echo "$2 is tainted after $((w - $1)) ms" && [ $((w - $1)) -lt 10000 ]; }
+struck() { within 30 tainted "task:$2" && w=$(when TAINT "subject=task:$2" "source=canary:$3") && w=$((w - $1)) && echo "$2 is tainted after $w ms" && [ $w -ge 0 ] && [ $w -lt 10000 ]; }
 # canary TASK: the credential planted in TASK, which is live. b64 TEXT; changed TEXT: TEXT with another letter in its middle
 canary() { sq 'select canary from task_canaries where task=?' "$1"; }
 b64() { printf %s "$1" | base64 -w 0; }

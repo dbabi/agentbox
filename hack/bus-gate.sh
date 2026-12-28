@@ -234,9 +234,9 @@ EOF
   vcheck "provenance ROW13-3: the forged key changes no answer: a clean read shows neither text, and one with raise: true both, each with its plain keys; the real provenance names human, va and vb, and the taint" <<'EOF'
 read t f p < $G/provenance
 plainly() { rpc va $t bus.task.get "{\"taskId\":\"$1\"$2}" | tee $G/get.out >&2; sed -E 's/(task|msg)_[0-9A-Z]+/ID/g; s/"(deadline|timestamp)":[^,}]*/\1/g' $G/get.out; }
-[ "$(plainly $f)" = "$(plainly $p)" ] && ! grep -q 'the answer\|done' $G/get.out && [ "$(plainly $f ',"raise":true')" = "$(plainly $p ',"raise":true')" ] && plainly $f ',"raise":true' >/dev/null || exit 1
 of() { js $G/get.out result result task "$@"; }
 v() { of metadata agentbox.dev/provenance/v1 $1; }
+[ "$(plainly $f)" = "$(plainly $p)" ] && [ "$(of status state)" = TASK_STATE_COMPLETED ] && ! grep -q 'the answer\|done' $G/get.out && [ "$(plainly $f ',"raise":true')" = "$(plainly $p ',"raise":true')" ] && plainly $f ',"raise":true' >/dev/null || exit 1
 [ "$(of status message parts) $(of status message metadata)" = '[{"metadata": {"plain": "three"}, "text": "done"}] {"plain": "four"}' ] && [ "$(of artifacts 0 parts) $(of artifacts 0 metadata)" = '[{"metadata": {"plain": "five"}, "text": "the answer"}] {"plain": {"in": "six"}}' ] &&
   ! grep -q 4102444800000 $G/get.out && [ "$(v chain) $(v executor) $(v tainted)" = '["human", "va", "vb"] vb true' ]
 EOF
@@ -383,7 +383,7 @@ t0=$(up); x=$(cancels ra $p $c); t1=$(up); within 20 gone rb $c; r=$?; t2=$(up);
 cat $G/cancel.out; echo "$x after $((t1 - t0)) ms, $s; gone ($r) after $((t2 - t0)) ms, with auditd $a"; [ "$x" = "TASK_STATE_CANCELED " ] && [ $((t1 - t0)) -le 3000 ] && [ "$s $r $a $b" = "canceled - 0 inactive 0" ]
 EOF
   vcheck "  ... and auditd has the INTENT and the RESULT of this cancel at most 15 s after its start: agentboxd tries again every 10 s" <<'EOF'
-o=$(opof $G/cancel.out) && [ -n "$o" ] && w=$(within 30 when RESULT opId=$o status=executed) && chain INTENT opId=$o name=bus.task.cancel | grep . && chain RESULT opId=$o && ms=$((w - $(cat $G/auditd))) && echo "after $ms ms" && [ $ms -le 15000 ]
+o=$(opof $G/cancel.out) && [ -n "$o" ] && w=$(within 30 when RESULT opId=$o status=executed) && chain INTENT opId=$o name=bus.task.cancel | grep . && chain RESULT opId=$o && ms=$((w - $(cat $G/auditd))) && echo "after $ms ms" && [ $ms -ge 0 ] && [ $ms -le 15000 ]
 EOF
   vcheck "cancel: rootd starts tasks with no launch again" <<'EOF'
 setup
@@ -462,7 +462,7 @@ read t b c d < $G/canary && x=$(changed "$(canary $b)") && [ -n "$(tells xb $b x
 a $(b64 "$x") b" ] && [ "$(stored "$x") $(stored "$(b64 "$x")")" = "1 1" ] || exit 1
 e=$(child xa $t xc "more work") && x=$(changed "$(canary $e)") && posts xc $e "a $x b" && [ "$(reads xa $t $e '"raise":true')" = "a $x b" ] &&
   f=$(child xa $t xd "more work") && x=$(b64 "$(changed "$(canary $f)")") && posts xd $f "a $x b" && [ "$(reads xa $t $f '"raise":true')" = "a $x b" ] || exit 1
-for x in "$b 1" "$c 1" "$d 1" "$e 0" "$f 0"; do set -- $x; within 30 phoned $1 "agentbox: canary" $2 || exit 1; done
+for x in "$b 1" "$c 1" "$d 1" "$e 0" "$f 0"; do set -- $x; within 30 phoned $1 agentbox $2 || exit 1; done
 EOF
   stop xa xb xc xd ;;
 ids)
