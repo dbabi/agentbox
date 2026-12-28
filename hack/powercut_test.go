@@ -412,7 +412,7 @@ func TestPowercutSnapshotCheck(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name  string
-		rows  string // kind:id, oldest first; t is task-start, b clean-baseline
+		rows  string // kind:id, oldest first; t is task-start, b clean-baseline, r the reviewed snapshot that attach_baseline names
 		subs  string // ids, fN a file, aN in the archive of a removed agent with the same name
 		fails bool
 	}{
@@ -424,6 +424,11 @@ func TestPowercutSnapshotCheck(t *testing.T) {
 		{"a snapshot that is no subvolume", "t:1", "f1", true},
 		{"a removed agent's", "b:1 t:2 t:3", "a1 a2 3", false},
 		{"a subvolume with no row in an archive", "t:1", "1 a8", true},
+		{"the reviewed one of an attach, which has no row", "t:1 r:5", "1 5", false},
+		{"the reviewed one is a clear's", "t:1 b:2 r:2", "1 2", false},
+		{"no reviewed one yet", "t:1 r:", "1", false},
+		{"a reviewed one that is gone", "t:1 r:5", "1", true},
+		{"one of another attach beside it", "t:1 r:5", "1 5 6", true},
 	} {
 		dir := t.TempDir()
 		code := strings.NewReplacer("/var/lib/agentbox/", dir+"/", "os.stat(subs[r]).st_ino != 256", "not os.path.isdir(subs[r])").Replace(string(m[1]))
@@ -446,8 +451,12 @@ db = sqlite3.connect(sys.argv[1])
 db.execute("CREATE TABLE workspace_snapshots(id TEXT PRIMARY KEY, workspace TEXT, agent TEXT, task TEXT, kind TEXT, tree_digest TEXT, created_at INTEGER)")
 db.execute("CREATE TABLE ids(kind TEXT, n INTEGER, name TEXT)")
 db.executemany("INSERT INTO ids VALUES(?, ?, ?)", [("app", 1, "web"), ("agent", 1, "pc"), ("agent", 2, "pc")])
+db.execute("CREATE TABLE attach_baseline(agent TEXT PRIMARY KEY, snapshot TEXT NOT NULL DEFAULT '')")
 for r in sys.argv[2:]:
     k, i = r.split(":")
+    if k == "r":
+        db.execute("INSERT INTO attach_baseline VALUES('pc', ?)", (i and "snap_" + i,))
+        continue
     db.execute("INSERT INTO workspace_snapshots VALUES(?, 'ws', 'pc', '', ?, '', 0)", ("snap_" + i, {"t": "task-start", "b": "clean-baseline"}[k]))
 db.commit()`
 		if out, err := exec.Command(py, append([]string{"-c", mk, filepath.Join(dir, "rootd.db")}, strings.Fields(c.rows)...)...).CombinedOutput(); err != nil {

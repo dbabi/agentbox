@@ -209,7 +209,7 @@ check "writes files consistent" writes
 # rootd.db came through whole. Once rootd's start has swept the snapshot subvolumes no row names (#224), every
 # snapshots/<id> has a row, and every row names a subvolume, but for one prune was deleting: a task-start snapshot past
 # its workspace's newest 5 (KeepTaskStart). Prune deletes the subvolume before the row, so a cut between leaves it (#222).
-# Those of a removed agent are in its archive
+# Those of a removed agent are in its archive. The one that an admin accepted in an attach has no row: attach_baseline names it (#453)
 snaps() {
   i=0; until systemctl is-active -q agentbox-rootd.service; do i=$((i + 1)); [ $i -lt 60 ] || return 1; sleep 5; done
   python3 - <<'P'
@@ -221,12 +221,13 @@ subs = {(p.split("/")[-3], p.split("/")[-1]): p for p in glob.glob("/var/lib/age
 names = dict(db.execute("SELECT n, name FROM ids WHERE kind='agent'"))  # an agent's removal moves its snapshots and keeps their rows
 for p in glob.glob("/var/lib/agentbox/data/archive/agent-*/agent/snapshots/snap_*"):
     subs[names.get(int(p.split("/")[-4][len("agent-"):])), p.split("/")[-1]] = p
-n, lost, pruning = {}, [], []
+kept = set(db.execute("SELECT agent, snapshot FROM attach_baseline WHERE snapshot != ''"))
+n, lost, pruning = {}, [i for a, i in kept if (a, i) not in subs], []
 for a, i, ws, kind in rows:
     n[ws] = n.get(ws, 0) + (kind == "task-start")
     if (a, i) not in subs:
         (pruning if kind == "task-start" and n[ws] > 5 else lost).append(i)
-named = {(a, i) for a, i, _, _ in rows}
+named = {(a, i) for a, i, _, _ in rows} | kept
 bad = [subs[r] for r in named & subs.keys() if os.stat(subs[r]).st_ino != 256]
 print("integrity_check %s; %d rows, %d subvolumes; rows with none: %s, of them for prune: %s; subvolumes with none: %s; not subvolumes: %s"
       % (ok, len(rows), len(subs), lost, pruning, [subs[r] for r in subs.keys() - named], bad))

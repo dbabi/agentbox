@@ -72,12 +72,13 @@
 #            long the review and the clear's own digest took.
 # ids        A task's call is denied. Then each task, pending, snapshot and denial id of this and the stages before it has its
 #            form (C-G1).
-# cuts       A power cut (ARCHITECTURE.md §11 Power loss). The box runs with every write to its disk logged (hack/powercut.sh log): a
-#            person clears a workspace, a task sends another agent work and reads its answer, a tainted task stores two facts, and
+# cuts       A power cut (ARCHITECTURE.md §11 Power loss). A person accepts a control path of a workspace in an attach, which keeps the
+#            snapshot of that attach. Then the box runs with every write to its disk logged (hack/powercut.sh log): the
+#            person clears that workspace, a task sends another agent work and reads its answer, a tainted task stores two facts, and
 #            the laptop releases one and purges the other. Then the box boots from the disk as it was at eight flushes from the
 #            clear's approval to its end, and at the last flush before each of the five other answers. Each time the databases are
 #            whole, the audit log verifies, the clear is there as a whole or not at all, and all that was answered by then is there
-#            (hack/clear-gate/cut.sh). One disk at least has the clear's INTENT and ends it failed, and one ends it executed. It comes
+#            (hack/clear-gate/cut.sh). What the next attach compares with is the clear's snapshot, or still that of the attach. One disk at least has the clear's INTENT and ends it failed, and one ends it executed. It comes
 #            last, since it leaves the box off. It needs 25 GiB free, and the podman machine on a Mac or sudo podman on Linux.
 #            The box needs a virtio disk: DISKBUS=virtio for its install. Only there does a flush follow each write that must be on
 #            the disk at once (hack/powercut.sh). With NVMe the last flush before an answer would miss that answer's last write.
@@ -918,8 +919,13 @@ cuts)
   [ "$(cat "$VM/diskbus")" = virtio ] || die "cuts: the box needs a virtio disk: DISKBUS=virtio hack/clear-gate.sh install cuts"
   r=$(hack/powercut.sh room 2>&1) || die "cuts: $r"
   begin cu cv cw
-  vcheck "cuts: tainted tasks write three files into $W" <<'EOF'
-runuser -u ag-cu -- mkdir $WS/cu/d && dirty cu a one && dirty cu b two && dirty cu d/c three
+  vcheck "cuts: a person accepts the .mcp.json of $W in an attach, and the box keeps the snapshot of that attach, which has no row" <<'EOF'
+runuser -u ag-cu -- mkdir $WS/cu/d && put cu a zero && put cu b zero && put cu d/c zero && put cu .mcp.json '{}' && barred cu .mcp.json &&
+  visit cu "$(grep -o -e '--ack-control-changes=[0-9a-f]\{64\}' $G/at.out | tail -n 1)" && s=$(accepted cu) && echo "$s" && [ -d "$AG/cu/snapshots/$s" ] && [ -z "$(srow "$s")" ]
+EOF
+  AT=$(box 'accepted cu') || :
+  vcheck "cuts: then tainted tasks change three files of it" <<'EOF'
+dirty cu a one && dirty cu b two && dirty cu d/c three
 EOF
   vm_off
   BOOT='hack/powercut.sh log boot'; up
@@ -931,8 +937,9 @@ EOF
   # answered: the log sector that the next entry goes to, noted once an answer is in. word TEXT: TEXT with 16 random digits
   answered() { hack/powercut.sh at || die "cuts: no log"; }
   word() { echo "$1-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"; }
-  # --- the clear ---
+  # --- the clear, whose review wants the digest of that .mcp.json ---
   review cu
+  review cu "--ack-control-changes=$(box digest)"
   CLEAR=$P SN=$(box reviewed) EP=$(box "epoch $W") OLD=$(box 'sub $WS/cu "Subvolume ID"') || :
   sign "$CLEAR"
   a0=$(answered)
@@ -985,7 +992,7 @@ EOF
     carries '' pending:pg workspace:wg clear:cg bus:bus
     cat <<EOF
 . $LIB
-CLEAR=$CLEAR SN=$SN EP=$EP OLD=$OLD CHILD=$CHILD KEPT=$KEPT GONE=$GONE RELEASE=$RELEASE PURGE=$PURGE ANSWER=$ANSWER TEXT1=$TEXT1 TEXT2=$TEXT2
+CLEAR=$CLEAR SN=$SN EP=$EP OLD=$OLD AT=$AT CHILD=$CHILD KEPT=$KEPT GONE=$GONE RELEASE=$RELEASE PURGE=$PURGE ANSWER=$ANSWER TEXT1=$TEXT1 TEXT2=$TEXT2
 CLEARED=${F##* } ANSWERED=$ANSWERED WROTE1=$WROTE1 WROTE2=$WROTE2 RELEASED=$RELEASED PURGED=$PURGED
 EOF
     cat hack/clear-gate/cut.sh

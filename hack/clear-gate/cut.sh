@@ -2,8 +2,8 @@
 # The checks of hack/clear-gate.sh's stage cuts on a disk as a power cut left it. hack/powercut.sh boot runs them as root on the box
 # that booted from that disk, after its own, with the log entry that the disk ends at in $entry. The stage puts before them the box
 # halves of the gates, and:
-#   CLEAR SN EP OLD       the clear of cu's workspace, the snapshot that was reviewed, the epoch that the clear is bound at, and the
-#                         workspace's subvolume before it
+#   CLEAR SN EP OLD AT    the clear of cu's workspace, the snapshot that was reviewed, the epoch that the clear is bound at, the
+#                         workspace's subvolume before it, and the snapshot of the attach that a person accepted before
 #   CHILD KEPT GONE RELEASE PURGE   cw's task, the two facts, and the rows that release the first and purge the second
 #   ANSWER TEXT1 TEXT2    what cw's task answered, and the text of each fact
 #   CLEARED ANSWERED WROTE1 WROTE2 RELEASED PURGED   for each answer the last flush before it: a disk that ends there, or later, has it
@@ -23,13 +23,15 @@ check "the audit log verifies" '$B audit verify'
 within 120 rested
 st=$(rowst "$CLEAR") told=$(chain RESULT opId="$CLEAR" | tail -n 1 | sed -n 's/.*"status": "\([a-z]*\)".*/\1/p')
 echo "clear: $st, INTENT $(intents "$CLEAR"), last RESULT ${told:-none}; the workspace is tainted $(taint "$WC") at epoch $(epoch "$WC"), and the clear is bound at $EP"
-# a disk with the clear has the copy of the reviewed snapshot in place, and every file as it was reviewed; one without has the old taint
+# a disk with the clear has the copy of the reviewed snapshot in place, and every file as it was reviewed; one without has the old taint.
+# The next attach compares with the snapshot that was accepted last (hack/powercut.sh looks if that is there, and nothing else without a row)
 applied() {
-  [ "$st $told $(taint "$WC") $(epoch "$WC")" = "executed executed 0 $((EP + 1))" ] && tree "$AG/cu/snapshots/$SN" > /run/t1 && tree "$WS/cu" > /run/t2 && cat /run/t2 && cmp /run/t1 /run/t2 &&
+  [ "$(accepted cu)" = "$SN" ] && [ "$st $told $(taint "$WC") $(epoch "$WC")" = "executed executed 0 $((EP + 1))" ] && tree "$AG/cu/snapshots/$SN" > /run/t1 && tree "$WS/cu" > /run/t2 && cat /run/t2 && cmp /run/t1 /run/t2 &&
     echo "before $OLD, now $(sub "$WS/cu" 'Subvolume ID')" && [ "$(sub "$WS/cu" 'Subvolume ID')" != "$OLD" ] && [ "$(sub "$WS/cu" 'Parent UUID')" = "$(sub "$AG/cu/snapshots/$SN" UUID)" ]
 }
-undone() { [ "$(taint "$WC") $(epoch "$WC")" = "1 $EP" ] && [ "$st" != executed ] && [ "$told" != executed ] && ! by "$CLEARED"; }
-check "the clear is there as a whole or not at all: the row, the last RESULT, the ledger and the workspace agree" 'if [ "$(taint $WC)" = 0 ]; then applied; else undone; fi'
+undone() { [ "$(accepted cu)" = "$AT" ] && [ "$(taint "$WC") $(epoch "$WC")" = "1 $EP" ] && [ "$st" != executed ] && [ "$told" != executed ] && ! by "$CLEARED"; }
+check "the clear is there as a whole or not at all: the row, the last RESULT, the ledger, the workspace and what an attach compares with agree" \
+  'echo "accepted last: $(accepted cu), in the attach before: $AT"; if [ "$(taint $WC)" = 0 ]; then applied; else undone; fi'
 check "the workspace has what the tainted tasks wrote" 'x=$(cat $WS/cu/a $WS/cu/b $WS/cu/d/c); echo "$x"; [ "$x" = onetwothree ]'
 check "no task block is left, and no copy beside the workspace" 'within 60 tidy cu || { block cu; ls -d $WS/cu*; false; }'
 ! by "$ANSWERED" || check "cw's task is completed, with its answer" \
