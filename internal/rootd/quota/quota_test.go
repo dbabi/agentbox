@@ -46,7 +46,7 @@ func TestPast(t *testing.T) {
 		err  error
 		n    int // the tries that end with err
 		runs int
-	}{{nil, 1, 1}, {syscall.EDQUOT, 2, 3}, {syscall.EDQUOT, pastTries, pastTries}, {btrfsFull, 2, 3}, {syscall.EBUSY, 1, 1}} {
+	}{{nil, 1, 1}, {syscall.EDQUOT, 2, 3}, {syscall.EDQUOT, pastTries, pastTries}, {errBtrfs, 2, 3}, {syscall.EBUSY, 1, 1}} {
 		runs := 0
 		err := Past(func() error {
 			is("1")
@@ -65,7 +65,7 @@ func TestPast(t *testing.T) {
 	for _, c := range []struct {
 		err  error
 		want string // the override in each run
-	}{{nil, "0"}, {syscall.EDQUOT, "01"}, {btrfsFull, "01"}, {syscall.EBUSY, "0"}} {
+	}{{nil, "0"}, {syscall.EDQUOT, "01"}, {errBtrfs, "01"}, {syscall.EBUSY, "0"}} {
 		var saw string
 		err := PastIfFull(func() error {
 			b, _ := os.ReadFile(override.path)
@@ -81,8 +81,8 @@ func TestPast(t *testing.T) {
 	}
 }
 
-// btrfsFull is what run returns when a full quota stops the btrfs command.
-var btrfsFull = errors.New("btrfs subvolume delete /x: exit status 1: ERROR: Could not destroy subvolume/snapshot: Disk quota exceeded")
+// errBtrfs is what run returns when a full quota stops the btrfs command.
+var errBtrfs = errors.New("btrfs subvolume delete /x: exit status 1: ERROR: Could not destroy subvolume/snapshot: Disk quota exceeded")
 
 func TestLimits(t *testing.T) {
 	const G = 1 << 30
