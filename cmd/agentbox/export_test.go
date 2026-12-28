@@ -138,7 +138,7 @@ func TestExportCommand(t *testing.T) {
 			t.Errorf("%s: requests %q", c.name, l)
 		}
 		said, _ := os.ReadFile(text)
-		for _, want := range []string{sum, "2 tasks go on running", "2027-01-15T08:00:00.000Z", "read workspace/claude: 1.5 MB", "1 agents, 1.6 MB", "\n  agentbox approve pnd_1\n", "m4n1f35t", "export verify"} {
+		for _, want := range []string{sum, "Running tasks: 2\n", "2027-01-15T08:00:00.000Z", "read workspace/claude: 1.5 MB", "agents: 1. All parts: 1.6 MB. ", "\n  agentbox approve pnd_1\n", "m4n1f35t", "export verify"} {
 			if c.err == "" && !strings.Contains(string(said), want) {
 				t.Errorf("%s: it doesn't say %q:\n%s", c.name, want, said)
 			}

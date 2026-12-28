@@ -1444,11 +1444,17 @@ The Mac is the operator machine: it holds the recovery key, runs `agentbox expor
 |---|---|---|
 | `m9-export` | `hack/export-gate.sh install export` | A box with two agents writes one file, while something writes to a workspace of over 300 MB the whole time. The approval names the recovery key, and the wrong start of the key's number signs nothing. The recovery key opens the file and finds both agents in it, the manifest that was signed and the last record of the box's audit log. A word from a workspace isn't readable in it. On the box one record names the signer, the copies are gone, the disk quotas are consistent, no agent was frozen, and a task that ran before still runs. When the SSH connection of an export ends, its approval is denied within 10 s and can't be signed any more, and the next export starts at once. A restart of rootd ends an export. After a kill of rootd, before the signature or right after the record that starts the file, no copy is left, the approval ends without a file, and the command says that it failed. Then a new export runs. |
 
+`m9-export` passed on 2026-12-27 at `b7f0f26`:
+
+- On amd64, on GitHub's runner: 43 PASS, 0 FAIL, in 19 minutes with the install (`gates` run 52188832231).
+- On arm64, in the Mac's VM: 31 PASS, 0 FAIL for the stage `export`, in 32 s. Nine faults planted in rootd each failed the check that is there for it.
+- By hand, on the same VM: a workspace of 6.4 GB in 200,000 files took 34 s to read and 97 s to write to the Mac. rootd used at most 67 MB of memory.
+
 ### What they do not prove
 
 - No box reads the file yet: the import isn't built. Go tests in CI receive the copies on a real btrfs.
 - The gate runs in `none` mode. The export's key is its own, so the disk's encryption doesn't change it.
-- No workspace of many gigabytes was exported.
+- No workspace of more than 6.4 GB was exported, and that one only by hand.
 
 ## Several VMs at once
 

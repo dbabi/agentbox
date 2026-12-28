@@ -10,7 +10,8 @@
 #            it writes one file. The recovery key opens that, and finds the two agents and the box's own audit log in it. No word of
 #            the workspace is readable. On the box one INTENT names the signer, the copies are gone, the disk quotas are consistent and
 #            the task still runs. An export ends with its ssh, and then nobody can sign it. It ends with a restart of rootd too. After
-#            a kill of rootd, before the signature or in the middle of the file, no copy is left and the approval ends without a file.
+#            a kill of rootd, before the signature or right after the record that starts the file, no copy is left and the approval
+#            ends without a file.
 #            Then a new export runs.
 # Not covered: the import of the file, which isn't built yet; an encrypted box, whose recovery key has nothing to do with the export's.
 # The stage's tasks have no container (AGENTBOX_TEST_NO_LAUNCH). It shares the clear gate's set-up, so the git gate's GitHub stand-in
