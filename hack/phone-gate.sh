@@ -71,6 +71,10 @@
 #          assertion over its H is refused for, the row as it was, with no INTENT and ALERT phone_ineligible records
 #          that count both. Then an SSH signature approves each, and its restore runs: what the task wrote is gone,
 #          and after the tainted one the workspace is tainted, at a new epoch.
+# memory   #965, shared memory and the clear, after serve, set up as undo is: the release of one fact, the purge of another and the clear of
+#          a workspace wait. For each of them approve.sock's pending.get says not_found, and a valid assertion over its H is refused, the
+#          row as it was, with no INTENT and ALERT phone_ineligible records that count all three. No message of ntfy names one or links
+#          to it. Then an SSH signature releases the fact. The same passkey approves a clean task's restore, whose message has a link.
 # page     #354, the review page, after serve, through a browser: pinned Chrome for Testing on the Mac (downloaded once
 #          beside the ISOs and checked against its SHA-256), headless, driven over a DevTools pipe by
 #          hack/phone-gate/cdp, with a virtual authenticator as its passkey. On the box, hack/phone-gate/front stands in
@@ -96,7 +100,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-[ $# -gt 0 ] || set -- install serve passkeys phone undo page
+[ $# -gt 0 ] || set -- install serve passkeys phone undo memory page
 OUT="$VM/phone-gate.txt" LOG="$VM/phone-gate.log"
 A=/var/lib/agentbox/current/bin/agentbox
 mkdir -p "$VM"
@@ -722,6 +726,61 @@ echo "fails=$fails"
 EOF
   echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
   while running; do sleep 2; done ;;
+memory)
+  up
+  CHECKED=1
+  guestbin authn
+  # in a shell of its own, since the clear gate's host half has other functions with the names of these
+  (. hack/clear-gate/host.sh; halves '' pending:pg workspace:wg clear:cg gocache:gc bus:bus memory:mg)
+  guest <<'EOF'
+no_health_timer
+: > /tmp/gate-check.log # this stage's check output goes to the log at its end; it holds no token or key
+cp $G/say.py /run/wg/ && . /run/mg/lib.sh # the memory gate's helpers win where both have one, and G is /run/wg
+KD=$G/mkeys TN=$(date +%s) && GM=gm-$TN PS=project/phone-$TN TM=$((TN * 1000))
+install -m 0755 /tmp/authn $G/authn && rm -rf $KD $G/gm $G/gm.pub && install -d -o agentbox-approve -g agentbox-approve -m 0700 $KD
+check "memory: rootd starts tasks with no launch, on the stand-in's ready phone path, and the agents pm and pn are new" 'setup && $B phone status | grep -F "\"state\":\"ready\"" && renew pm && renew pn'
+ssh-keygen -q -t ed25519 -N "" -C phone-gate-gm -f $G/gm < /dev/null
+check "memory: root adds approver $GM with a throwaway key" '$B approver add --name $GM --pub "$(cat $G/gm.pub)" | grep -qF "\"ok\":true"'
+# sshsig ID: GM's SSHSIG over row ID's H, as ssh-keygen -Y sign makes it on the laptop, through pending approve's stdin. linked ID: how many
+# messages ntfy has that name row ID or link to it
+sshsig() { printf %s "$(h "$1")" | ssh-keygen -q -Y sign -n agentbox-approve-v1 -f $G/gm > $G/msig && $B pending approve --id "$1" < $G/msig; }
+linked() { python3 -c 'import sqlite3, sys; print(sqlite3.connect("file:/var/lib/ntfy/cache.db?mode=ro", uri=True).execute("select count(*) from messages where instr(message, ?1) or instr(click, ?1)", sys.argv[1:]).fetchone()[0])' "$1"; }
+$B passkey register --name $GM > $G/mpk.json && fin -alg es256 -key "$KD/m1" "$(field $G/mpk.json url)" > $G/mpk.out
+R1=$(field $G/mpk.json regId)
+$B passkey confirm --json --reg-id "$R1" > $G/mpc.json && sshsig "$(field $G/mpc.json pending)" > $G/mpc.out
+check "memory: a passkey of $GM: register, the software authenticator's finish, and a confirm $GM signs" 'confirmed() { [ "$(pstate $R1)" = confirmed ]; }; within 15 confirmed'
+T=$(tnew pm)
+check "memory: a clean task of pm writes two facts for a project, which wait. A task of pn taints its workspace, and ends" '[ -n "$T" ] && is MEMORY_QUARANTINED "$(writes pm $T $PS m-one "the first fact")" &&
+  is MEMORY_QUARANTINED "$(writes pm $T $PS m-two "the second fact")" && u=$(tnew pn) && taintself pn $u && tdone pn $u && is 1 "$(taint "$(wsub pn)")"'
+adm memory review --id "$(factof m-one)" --release >&2 && P1=$(waiting)
+adm memory purge --id "$(factof m-two)" >&2 && P2=$(waiting)
+P3=$(review pn | cut -d " " -f 1)
+for r in "release of a fact:$P1" "purge of another:$P2" "clear of pn's workspace:$P3"; do
+  RID=${r#*:}
+  printf '{"op":"pending.get","id":"%s"}\n' "$RID" > $G/mget
+  check "memory: the ${r%%:*} waits for a person. pending.get is not_found, a valid assertion over its H is refused, and the row keeps its state, nonce and signer, with no INTENT" '
+    [ -n "$RID" ] && [ "$(prow $RID)" = "pending - - 0" ] && [ "$(approve $G/mget)" = "{\"ok\":false,\"reason\":\"not_found\"}" ] &&
+    [ "$(assert -key $KD/m1 -h "$(h $RID)" -box $BOX $RID)" = "{\"ok\":false,\"reason\":\"refused\"}" ] && [ "$(prow $RID)" = "pending - - 0" ] && [ "$(intents $RID)" = 0 ]'
+done
+check "  ... the three with ALERT phone_ineligible records that count 3" 'three() { [ "$(asum $TM phone_ineligible)" -ge 3 ]; }; within 200 three; is 3 "$(asum $TM phone_ineligible)"'
+check "  ... then $GM's SSH signature approves the release, and the first fact is active" '[ "$(sshsig $P1)" = "{\"ok\":true,\"state\":\"approved\"}" ] && waits $P1 executed && is "active 0 - -" "$(fact m-one)"'
+SN=$(snap pm $T); put pm later x
+R=$(restore pm $T $SN)
+check "memory, the control: the task asks for a restore of its own clean snapshot, on the channel cli_or_phone, and ntfy's message has the link https://<box>/#<pending id>. No message names one of the three, or links to it" '
+  [ -n "$R" ] && [ "$(chan $G/restore.out)" = cli_or_phone ] && asked() { ntfy_msgs $TN "agentbox: ask from pm" | grep -x "https://$BOX/#$R .*$R.*"; } && within 60 asked && [ "$(linked $R)" -gt 0 ] || exit 1
+  for p in $P1 $P2 $P3; do is 0 "$(linked $p)" || exit 1; done'
+check "  ... the same passkey approves it, and it runs once its task has ended: what came after the snapshot is gone" '[ "$(assert -key $KD/m1 $R)" = "{\"ok\":true}" ] &&
+  [ -e $WS/pm/later ] && tdone pm $T && waits $R executed 90 && [ ! -e $WS/pm/later ] && is "$GM:pk:$(credhash $R1)" "$(signer $R)"'
+for a in pm pn; do $B agent remove --name $a > /dev/null; done
+rm -f $RS/agentbox-rootd.service.d/50-workspace.conf $RS/agentboxd.service.d/50-workspace.conf && systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service
+systemctl start agentbox-health.timer
+check "the audit chain verifies" '$B audit verify'
+check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
+cat /tmp/gate-check.log >&2
+echo "fails=$fails"
+EOF
+  echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
+  while running; do sleep 2; done ;;
 page)
   up
   CHECKED=1
@@ -962,7 +1021,7 @@ EOF
   rm -rf "${L:?}"
   echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
   while running; do sleep 2; done ;;
-*) die "unknown stage $s (install, release, serve, passkeys, phone, undo, page)" ;;
+*) die "unknown stage $s (install, release, serve, passkeys, phone, undo, memory, page)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 ! grep -q '^[0-9:]* FAIL' "$OUT" || die "phone gate failed; see $OUT and $LOG"

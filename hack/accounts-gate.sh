@@ -507,7 +507,7 @@ EOF
   RELEASE=$(box 'adm memory review --id "$(factof f-one)" --release >&2; keep RELEASE "$(waiting)" && echo "$RELEASE"') || :
   PURGE=$(box 'adm memory purge --id "$(factof f-two)" >&2; keep PURGE "$(waiting)" && echo "$PURGE"') || :
   CLEAR=$(box 'review fb > $G/clear; keep CLEAR "$(cut -d " " -f 1 $G/clear)" && echo "$CLEAR"') || :
-  for p in "$RELEASE" "$PURGE" "$CLEAR"; do hcheck "fence: the VM's key has signed the approval ${p:-(there is none)}, and nobody sends the signature yet" sign "$p"; done
+  for p in "$RELEASE" "$PURGE" "$CLEAR"; do hcheck "fence: the VM's key has signed the approval ${p:-(there is none)}, and nobody sends the signature yet" eval '[ -n "$p" ] && sign "$p"'; done
   vcheck "fence: a loop in fa's slice writes a fact a second. Then the delete of a snapshot makes the disk quotas inconsistent, and rootd freezes fa" <<'EOF'
 D=$M/data U=$(id -u ag-fa) && keep Q "/sys/fs/btrfs/$(btrfs filesystem show $M | sed -n 's/.* uuid: \([0-9a-f-]*\).*/\1/p')/qgroups" && is 0 "$(cat $Q/inconsistent)" && fenced false && touch /run/agentbox-quota-hold &&
   btrfs subvolume create $D/qg-gate && python3 -c "import os,sys; [open(os.path.join(sys.argv[1], 'f%d' % i), 'wb').write(os.urandom(2000)) for i in range(20000)]" $D/qg-gate &&
