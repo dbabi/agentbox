@@ -1021,6 +1021,8 @@ func TestGoPins(t *testing.T) {
 			"anomaly (other source): go example.com/n => example.com/m v1.0.0, go.work\n"},
 		{"a source for the required version that is for all of them now", base.with(req("require "+m+" v1.0.0", "replace "+m+" v1.0.0 => ./m")), req("require "+m+" v1.0.0", "replace "+m+" => ./m"),
 			"anomaly (other source): go example.com/m => ./m, go.mod\n"},
+		{"a source for a version of a module that is required twice, which is for all of them now", base.with(req("require "+m+" v1.0.0", "replace "+m+" v1.0.0 => ./m")), req("require "+m+" v1.1.0", "require "+m+" v1.0.0", "replace "+m+" => ./m"),
+			"routine (no code changed): go example.com/m v1.0.0 => ./m to v1.1.0 => ./m, go.mod\n"},
 		{"that source is there, and another line isn't", base.with(req("require "+m+" v1.0.0", "replace "+n+" => ./n")), req("require "+m+" v1.0.0", "replace "+n+" => ./n", "// a comment"), sameMod},
 		{"that source, in a go.mod that nobody can read any more", base.with(req("require "+m+" v1.0.0", "replace "+n+" => ./n")), req("!"), "anomaly (doesn't parse): go go.mod, go.mod\n"},
 		{"the source for a version goes before the one for all", sums(sum(n+" v1.0.0", 3)).with(req("require "+m+" v1.0.0", "replace "+m+" v1.0.0 => "+n+" v1.0.0")),

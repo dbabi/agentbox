@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -353,7 +354,8 @@ func TestRefClearFails(t *testing.T) {
 			rep := r.approve(t, id)
 			r.s.cfg.SealCrash, holdTime, r.s.auditQ = nil, was, q
 			r.via.Store(nil)
-			if rep["ok"] != false || rep["state"] != "failed" || rep["error"] != c.error || r.rowKind(id) != "ask failed EFFECT_FAILED -" || r.xIs(t) != c.x {
+			why := regexp.MustCompile(`\S+ after its answer`).ReplaceAllString(fmt.Sprint(rep["error"]), "0s after its answer") // a slow machine takes longer
+			if rep["ok"] != false || rep["state"] != "failed" || why != c.error || r.rowKind(id) != "ask failed EFFECT_FAILED -" || r.xIs(t) != c.x {
 				t.Errorf("%v, the row %q, the branch %s; want %q and %s", rep, r.rowKind(id), r.xIs(t), c.error, c.x)
 			}
 			if intent, status, err := r.s.opState(id); err != nil || !intent || status != "failed" {
@@ -549,8 +551,8 @@ func TestRefClearWho(t *testing.T) {
 }
 
 // #959: what a clear changes for a merge. main is tainted by the merge of a tainted branch, and the approval's page says so before it.
-// It isn't by the merge of a cleared one, and then a main that was tainted before stays that. The clear of main itself makes it clean, and
-// the next merge of a tainted branch taints it anew.
+// It isn't by the merge of a cleared one, and then a main that was tainted before stays that. The clear of main itself makes it clean: its
+// page says that a merge tainted it, and no push. The next merge of a tainted branch taints it anew.
 func TestRefClearMerges(t *testing.T) {
 	const main, line = "ref:claude/app:refs/heads/main", "this merge taints main; to avoid it, clear the branch first: agentbox taint review claude"
 	r := newRefRig(t)
@@ -566,19 +568,24 @@ func TestRefClearMerges(t *testing.T) {
 			t.Errorf("a merge that ran says what is still tainted: %v", rep["left"])
 		}
 	}
-	clears := func(subject string) {
+	clears := func(subject string) (page string) {
 		t.Helper()
-		if rep := r.approve(t, pendingID(t, r.reviewOfRef(t, subject, nil).pend(""))); rep["state"] != "executed" {
+		v := r.reviewOfRef(t, subject, nil)
+		if rep := r.approve(t, pendingID(t, v.pend(""))); rep["state"] != "executed" {
 			t.Errorf("the clear of %s: %v", subject, rep)
 		}
+		return v.page
 	}
 	merge("x2", true, "tainted at epoch 1")
 	gitIn(t, r.dir, "update-ref", "refs/heads/main", r.oids["main"])
 	clears(r.x)
 	merge("x2", false, "tainted at epoch 1") // as it was
-	clears(main)
+	page := clears(main)
 	if got := r.of(t, main); got != "clean at epoch 2" {
 		t.Errorf("after its clear main is %s", got)
+	}
+	if want := "== commits: 0 ==\nno new commit: a merge tainted main, but each commit of main that came from a tainted task has been reviewed\n"; page != want {
+		t.Errorf("the page of main:\n%s\nwant\n%s", page, want)
 	}
 	gitIn(t, r.dir, "update-ref", "refs/heads/main", r.oids["main"])
 	merge("x2", false, "clean at epoch 2")

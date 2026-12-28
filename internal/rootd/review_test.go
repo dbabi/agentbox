@@ -795,6 +795,19 @@ func short(t *testing.T, p *time.Duration, d time.Duration) {
 	t.Cleanup(func() { *p = was })
 }
 
+// runsOut sets one of the times of a review to d for try, in which it has to run out. On a busy machine it can do that too early, before
+// what try wants to see. try then says false, and runs again with twice the time.
+func runsOut(t *testing.T, p *time.Duration, d time.Duration, try func() bool) {
+	t.Helper()
+	for ; d < 4*time.Minute; d *= 2 {
+		short(t, p, d)
+		if try() {
+			return
+		}
+	}
+	t.Fatal("it ran out too early, however long it was")
+}
+
 // #165: a review that ends without a clear leaves nothing: no row, no subvolume, no block, and no pending clear.
 func TestReviewLife(t *testing.T) {
 	r := newReviewRig(t)

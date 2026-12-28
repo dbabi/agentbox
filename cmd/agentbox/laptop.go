@@ -87,7 +87,7 @@ type laptop struct {
 	box, config, key string
 	in               io.Reader // what the human types: the pager's Enter, then the prompts
 	out, errw        io.Writer
-	ran              getReply // the last clear that ran: what is still tainted
+	ran              []clearRan // the last clear that ran of each agent: what is still tainted
 }
 
 // cmdApprove is agentbox approve [--box DEST] [--ssh-config FILE] [--key FILE] <pnd id>..., on the laptop: one after the other, up to
@@ -293,8 +293,15 @@ func (l *laptop) cleared(id string, c checked) error {
 		return exitCode(1)
 	}
 	if rep.State == "executed" {
-		l.ran = rep
-		_, err := fmt.Fprintf(l.out, "done: %s is clean\n", subject)
+		l.ran = append(slices.DeleteFunc(l.ran, func(r clearRan) bool { return r.agent == c.p.Agent }), clearRan{c.p.Agent, rep})
+		is := "is clean"
+		switch {
+		case slices.Contains(rep.Left, fmt.Sprint(c.p.Args["subject"])): // such as by a push that waited for the clear
+			is = "was cleared, and tainted again since: review again"
+		case rep.LeftMore > 0 || rep.LeftUnknown: // the list isn't whole
+			is = "was cleared"
+		}
+		_, err := fmt.Fprintf(l.out, "done: %s %s\n", subject, is)
 		return err
 	}
 	why := ""
@@ -309,11 +316,27 @@ func (l *laptop) cleared(id string, c checked) error {
 // taintedAgent is the agent that a tainted subject belongs to.
 var taintedAgent = regexp.MustCompile(`^(?:ref|workspace):([a-z][a-z0-9-]{0,31})[/#]`)
 
-// stillTainted says what can taint the agent's next task although the clears ran, as the box had it at the end of the last (#959). With
-// nothing left it says nothing.
+// clearRan is what the box said of a clear of agent once it had run.
+type clearRan struct {
+	agent string
+	rep   getReply
+}
+
+// stillTainted says what can taint the next task of an agent although its clears ran (#959). A reply has each tainted workspace, but only
+// the branches of its own agent. So the workspaces are as the last clear left them, and the branches of an agent as its own last one did.
+// With nothing left it says nothing.
 func (l *laptop) stillTainted() error {
+	var left []string
+	more, unknown := 0, false
+	for i, r := range l.ran {
+		more, unknown = more+r.rep.LeftMore, unknown || r.rep.LeftUnknown
+		for _, s := range r.rep.Left {
+			if isBranch(s) || i == len(l.ran)-1 {
+				left = append(left, s)
+			}
+		}
+	}
 	var text strings.Builder
-	left := l.ran.Left
 	if len(left) > 0 {
 		text.WriteString("still tainted:\n")
 	}
@@ -322,10 +345,10 @@ func (l *laptop) stillTainted() error {
 		s, _ = escape.String(s)
 		text.WriteString("  " + s + "\n")
 	}
-	if n := len(left) + l.ran.LeftMore - most; n > 0 {
+	if n := len(left) + more - most; n > 0 {
 		fmt.Fprintf(&text, "  and %d more\n", n)
 	}
-	if l.ran.LeftUnknown {
+	if unknown {
 		text.WriteString("the box couldn't tell for everything, so more can be tainted: see agentbox status there\n")
 	}
 	var agents []string
