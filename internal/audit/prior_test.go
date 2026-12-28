@@ -57,13 +57,13 @@ func TestImportRecord(t *testing.T) {
 		}
 	}
 	refused(rootdProducer, importRec(func(m map[string]any) { m["agent"] = "claude" }, good), CodeBadRecord, grammar)
-	for range 2 {
-		if r := s.Handle(rootdProducer, 0, 1, []byte(importRec(nil, good))); !r.OK {
+	for _, v := range []string{"0.2.0", "0.2.0", "0.2.0-rc1", "0.2.0~rc_1"} {
+		if r := s.Handle(rootdProducer, 0, 1, []byte(importRec(func(m map[string]any) { m["release"] = v }, good))); !r.OK {
 			t.Fatalf("a good record: %+v", r)
 		}
 	}
 	n := 0
-	if _, err := WalkDir(dir, func(_ uint64, r Record, _ string) { n += map[bool]int{true: 1}[r.Type == TypeImport] }); err != nil || n != 2 {
+	if _, err := WalkDir(dir, func(_ uint64, r Record, _ string) { n += map[bool]int{true: 1}[r.Type == TypeImport] }); err != nil || n != 4 {
 		t.Errorf("%d IMPORT records in the chain, %v", n, err)
 	}
 }

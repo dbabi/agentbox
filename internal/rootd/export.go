@@ -38,7 +38,7 @@ import (
 // bytes, manifest} once the row waits, {ok, stream} before the file, which comes in frames of a 4-byte length and that many bytes, up
 // to a length of 0, and {ok} at the end. {ok: false, reason, error} can come in place of each of them, and after the frames.
 
-// boxExport is the one that runs.
+// boxExport is the one that runs. An import that runs is one with no row.
 type boxExport struct {
 	*openReview
 	id   string        // of its pending row
@@ -79,7 +79,7 @@ func (s *server) runExport(v *openReview, p peer, key string) (rep reply, drop f
 	}
 	x := &boxExport{openReview: v, id: ids.New(ids.Pending), run: make(chan struct{}), over: make(chan error, 1)}
 	if !s.exporting.CompareAndSwap(nil, x) {
-		return nil, drop, &reviewRefusal{"busy", "another export runs"}
+		return nil, drop, &reviewRefusal{"busy", "another export or an import runs"}
 	}
 	drop = func() {
 		if err := s.dropCopies(); err != nil {

@@ -54,6 +54,9 @@ func (s *server) agentOp(r request) reply {
 	}
 	s.agentOpMu.Lock()
 	defer s.agentOpMu.Unlock()
+	if exists(s.importDir()) { // the box has no agent, and an import brings some
+		return reply{"ok": false, "error": r.Op + ": an agentbox import runs here, or rootd still takes back one that failed (its log says why). Nothing changed"}
+	}
 	s.agentMu.Lock()
 	defer s.agentMu.Unlock()
 	// a removal purges through the proxy and has agentbox-git move the repos, and an add of a removed agent's name has

@@ -42,10 +42,10 @@ type Import struct {
 	Chains   []Chain  `json:"chains"`   // the logs in prior/1, prior/2 and so on
 }
 
-var reRelease = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$`)
+var reRelease = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._~-]{0,63}$`) // hack/release's
 
-// parseImport reads the body of an IMPORT record. Its keys are exactly Import's.
-func parseImport(body []byte) (im Import, err error) {
+// ParseImport reads the body of an IMPORT record. Its keys are exactly Import's.
+func ParseImport(body []byte) (im Import, err error) {
 	var keys map[string]json.RawMessage
 	switch {
 	case json.Unmarshal(body, &keys) != nil || len(keys) != 6 || jsonv2.Unmarshal(body, &im, jsonv2.RejectUnknownMembers(true)) != nil,
@@ -90,7 +90,7 @@ func VerifyBox(dir string, isCopy bool) (own []SegReport, prior []Prior, err err
 	}
 	var im Import
 	if body != nil {
-		if im, err = parseImport(body); err != nil {
+		if im, err = ParseImport(body); err != nil {
 			return own, nil, err
 		}
 	}

@@ -402,6 +402,28 @@ func removeRootStores(a Agent) error {
 	return nil
 }
 
+// DropStore deletes what EnsureStore made for a, whom this box then doesn't get: an import that failed (#117).
+func DropStore(a Agent) error {
+	for _, p := range append([]string{a.Workspace(), a.Storage(), a.SessionHome()}, a.rootStores()...) {
+		if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if _, err := quota.Run("btrfs", "subvolume", "delete", p); err != nil {
+			return err
+		}
+	}
+	if err := errors.Join(os.RemoveAll(a.Dir()), os.RemoveAll(a.XDG())); err != nil {
+		return err
+	}
+	size, _, err := quota.Space()
+	if err != nil {
+		return err
+	}
+	return quota.EnsureAgent(a.N, quota.AgentMax(size)) // so that a later agent with this number starts with the limit of a new one
+}
+
 // snapshots are a's workspace snapshots and undo leftovers (§5.3) whose root a's uid owns: each went into 1/N with
 // the snapshot that made it, and leaves it only when quotas are lost (#209). An older agent of the name left any other.
 func (a Agent) snapshots() ([]string, error) {

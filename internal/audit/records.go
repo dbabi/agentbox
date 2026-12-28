@@ -99,7 +99,7 @@ func checkRecord(p, typ string, raw map[string]json.RawMessage) (code, detail st
 			return CodeBadRecord, "BUS_STRIP is {task, op, count}, each in its grammar"
 		}
 	case TypeImport:
-		if _, err := parseImport(mapJSON(raw)); err != nil {
+		if _, err := ParseImport(mapJSON(raw)); err != nil {
 			return CodeBadRecord, err.Error()
 		}
 	}
