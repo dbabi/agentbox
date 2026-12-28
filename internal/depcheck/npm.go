@@ -176,8 +176,14 @@ func NPMRest(b []byte) (map[[2]string]string, error) {
 			}
 		}
 	}
-	if err := r.nested("", in.take("dependencies")); err != nil {
-		return nil, err
+	if in["dependencies"] != nil {
+		var deps map[string]npmNested
+		if err := unmarshal(in.take("dependencies"), &deps); err != nil {
+			return nil, err
+		}
+		if err := r.nested("", deps); err != nil {
+			return nil, err
+		}
 	}
 	return r, r.entry("", in)
 }
@@ -185,10 +191,16 @@ func NPMRest(b []byte) (map[[2]string]string, error) {
 type (
 	npmEntry map[string]jsontext.Value
 	npmRest  map[[2]string]string
+
+	// npmNested is an entry of a dependencies of version 1 or 2. One pass over the text reads it with all that is nested in
+	// it. With a pass for each level, a long text below 67 packages took 10 s.
+	npmNested struct {
+		Dependencies map[string]npmNested `json:"dependencies"`
+		Rest         npmEntry             `json:",embed"`
+	}
 )
 
-// take removes a value from e. Each one is a copy, and those of nested entries hold one another's text: kept until the innermost is
-// read, they would take up to 1 GB.
+// take removes a value from e, which is a copy and can be as long as the file.
 func (e npmEntry) take(key string) jsontext.Value {
 	v := e[key]
 	delete(e, key)
@@ -228,23 +240,16 @@ func (r npmRest) entry(folder string, e npmEntry) error {
 }
 
 // nested adds the entries of a dependencies of version 1 or 2, and those nested in them.
-func (r npmRest) nested(folder string, deps jsontext.Value) error {
-	if deps == nil {
-		return nil
-	}
-	var entries map[string]npmEntry
-	if err := unmarshal(deps, &entries); err != nil {
-		return err
-	}
-	for name, e := range entries {
+func (r npmRest) nested(folder string, deps map[string]npmNested) error {
+	for name, e := range deps {
 		at := path.Join(folder, "node_modules", name)
 		if len(at) >= maxText {
 			return &Error{Reason: syntax} // NPMLock takes such a one only below a link
 		}
-		if err := r.nested(at, e.take("dependencies")); err != nil {
+		if err := r.nested(at, e.Dependencies); err != nil {
 			return err
 		}
-		if err := r.entry(at, e); err != nil {
+		if err := r.entry(at, e.Rest); err != nil {
 			return err
 		}
 	}
