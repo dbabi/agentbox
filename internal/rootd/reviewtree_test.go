@@ -20,6 +20,7 @@ import (
 	"agentbox/internal/escape"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/task"
+	"agentbox/internal/treediff"
 	"agentbox/internal/wsfs"
 
 	"golang.org/x/sys/unix"
@@ -30,8 +31,15 @@ func reviewLimit(t *testing.T) *wsfs.Limit {
 	return &wsfs.Limit{Ctx: t.Context(), Entries: wsfs.MaxEntries, Lines: wsfs.MaxLines}
 }
 
-// reviewOf reads the review of the tree at snap against the one at base, "" for the empty one, within l, and gives its page too.
+// reviewOf reads the review of the tree at snap against the one at base, "" for the empty one, within l, and gives its page too. It asks
+// no depcheck.
 func reviewOf(t *testing.T, l *wsfs.Limit, base, snap string) (*reviewed, string, error) {
+	t.Helper()
+	return reviewBy(t, l, base, snap, counted)
+}
+
+// reviewBy is reviewOf with the report of check.
+func reviewBy(t *testing.T, l *wsfs.Limit, base, snap string, check depCheck) (*reviewed, string, error) {
 	t.Helper()
 	var trees [2]attach.Tree
 	for i, root := range []string{base, snap} {
@@ -43,12 +51,12 @@ func reviewOf(t *testing.T, l *wsfs.Limit, base, snap string) (*reviewed, string
 			return nil, "", err
 		}
 	}
-	return pageOf(l, base, snap, trees)
+	return pageOf(l, base, snap, trees, check)
 }
 
 // pageOf leaves out what the page says of the packages when none changed. The digest of a report is REPORT.
-func pageOf(l *wsfs.Limit, base, snap string, trees [2]attach.Tree) (*reviewed, string, error) {
-	p, err := readReview(l, base, snap, trees, nil)
+func pageOf(l *wsfs.Limit, base, snap string, trees [2]attach.Tree, check depCheck) (*reviewed, string, error) {
+	p, err := readReview(l, base, snap, trees, nil, check)
 	if err != nil {
 		return nil, "", err
 	}
@@ -392,7 +400,7 @@ func TestReviewSameBytes(t *testing.T) {
 	stamps := func(root string) (ino, ctime string) {
 		must(t, wsfs.Walk(root, func(e wsfs.Entry) error {
 			if e.Rel == "same.txt" {
-				s, err := stamp(e)
+				s, err := treediff.Stamp(e)
 				ino, ctime, _ = strings.Cut(s, " ")
 				return err
 			}
@@ -504,6 +512,9 @@ func TestReviewGitLine(t *testing.T) {
 			"    -" + strings.TrimPrefix(shows(line("three")), "    ") + "    +make evil\n" +
 			"change: .git/logs/notes.txt\n    @@ -1,2 +1,1 @@\n     one\n    -two\n" +
 			"add mode 0644, 10 bytes: .git/logs/refs/heads/x\n    @@ -0,0 +1,1 @@\n    +#!/bin/sh\n"},
+		{"code where a branch can have that name", func(t *testing.T, _, git string) { putIn(t, git, "refs/heads/node_modules/evil/index.js", "evil()\n") },
+			"== git: 1 ref moved, 0 new objects; their content is not shown here ==\ngit dir: .git/\n    can't be read as git writes it, so it counts as moved: refs/heads/node_modules/evil/index.js\n" +
+				"== files ==\nadd mode 0644, 7 bytes: .git/refs/heads/node_modules/evil/index.js\n    @@ -0,0 +1,1 @@\n    +evil()\n"},
 		{"a file that git names for what it fetched", func(t *testing.T, _, git string) { putIn(t, git, "FETCH_HEAD", fetched) },
 			none + "git dir, changed *HEAD files: .git/\n== git logs: 1 new line ==\nlog: .git/FETCH_HEAD\n" + shows(fetched)},
 		{"a new log and a new object", func(t *testing.T, _, git string) {
@@ -628,9 +639,9 @@ func (endless) Read(b []byte) (int, error) { clear(b); return len(b), nil }
 // #165: what a review keeps of the files that it reads after its walk counts in the 64 MiB of that walk: 1,500 files that were
 // touched, with paths of 50,000 bytes, are too many for it.
 func TestReviewManyTouched(t *testing.T) {
-	was, n := stamp, 0
-	t.Cleanup(func() { stamp = was })
-	stamp = func(wsfs.Entry) (string, error) { n++; return fmt.Sprint(n), nil } // each time another one
+	was, n := treediff.Stamp, 0
+	t.Cleanup(func() { treediff.Stamp = was })
+	treediff.Stamp = func(wsfs.Entry) (string, error) { n++; return fmt.Sprint(n), nil } // each time another one
 	ws := t.TempDir()
 	at, err := os.OpenRoot(ws)
 	must(t, err)
@@ -744,9 +755,9 @@ func TestReviewSecondName(t *testing.T) {
 // it: in the clock's same tick, or in what neither of them holds. One that is too large for that is listed each time, and as a
 // change only if the walk or its mode says so.
 func TestReviewControlInFull(t *testing.T) {
-	was := stamp
-	t.Cleanup(func() { stamp = was })
-	stamp = func(wsfs.Entry) (string, error) { return "", nil }
+	was := treediff.Stamp
+	t.Cleanup(func() { treediff.Stamp = was })
+	treediff.Stamp = func(wsfs.Entry) (string, error) { return "", nil }
 	review := func(name string, change func(p string) error) (*reviewed, string) {
 		base := t.TempDir()
 		putIn(t, base, "CLAUDE.md", "be brief\n")
@@ -754,7 +765,7 @@ func TestReviewControlInFull(t *testing.T) {
 		must(t, change(filepath.Join(snap, "CLAUDE.md")))
 		tree, err := attach.ReviewTree(reviewLimit(t), snap)
 		must(t, err)
-		p, page, err := pageOf(reviewLimit(t), base, snap, [2]attach.Tree{tree, tree})
+		p, page, err := pageOf(reviewLimit(t), base, snap, [2]attach.Tree{tree, tree}, counted)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -782,7 +793,7 @@ func TestReviewControlInFull(t *testing.T) {
 	}{
 		{"nothing, but too large", "too large to compare, 9 bytes", "too large to compare: CLAUDE.md", 0, nothing},
 		{"setuid, and too large", "change mode 4644, was 0644, 9 bytes, was 9 bytes", "change CLAUDE.md", 1, func(p string) error { return os.Chmod(p, 0o644|fs.ModeSetuid) }},
-		{"touched, and too large", "change 9 bytes, was 9 bytes", "change CLAUDE.md", 1, func(string) error { stamp = was; return nil }},
+		{"touched, and too large", "change 9 bytes, was 9 bytes", "change CLAUDE.md", 1, func(string) error { treediff.Stamp = was; return nil }},
 	} {
 		p, page := review(c.name, c.change)
 		want := "== content not shown: 1 high-risk item ==\n" + c.line + ": CLAUDE.md\n== changed control paths: 1 ==\n" + c.line + ", content not shown: CLAUDE.md\ndigest: " + p.controlDigest + "\n"
@@ -796,8 +807,8 @@ func TestReviewControlInFull(t *testing.T) {
 // whether the file that something names now is the very one of the base, or was written again with the same bytes, or has other
 // bytes and the walk can't tell: two writes in one tick of the clock can leave one ctime.
 func TestReviewControlByContent(t *testing.T) {
-	was := stamp
-	t.Cleanup(func() { stamp = was })
+	was := treediff.Stamp
+	t.Cleanup(func() { treediff.Stamp = was })
 	base := t.TempDir()
 	const git = "[core]\n\trepositoryformatversion = 0\n"
 	for rel, content := range map[string]string{
@@ -827,7 +838,7 @@ func TestReviewControlByContent(t *testing.T) {
 		{"an old config in what is a bare repo now", "bare/HEAD", "ref: refs/heads/main\n", "bare/config", "same bytes, now a control path"},
 		{"a lockfile", "package-lock.json", "{\"a\": 1}\n", "", ""},
 	} {
-		for _, stamp = range []func(wsfs.Entry) (string, error){was, contentStamp, func(wsfs.Entry) (string, error) { return "", nil }} {
+		for _, treediff.Stamp = range []func(wsfs.Entry) (string, error){was, contentStamp, func(wsfs.Entry) (string, error) { return "", nil }} {
 			snap := copied(t, base)
 			putIn(t, snap, c.rel, c.content)
 			if c.rel == "bare/HEAD" {
