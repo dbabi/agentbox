@@ -79,8 +79,8 @@ func code(b []byte) ([]byte, error) {
 const DefaultGo = "1.16"
 
 // GoVersion is the Go version of the module with this go.mod. If the file names one, "go mod vendor" writes that into a modules.txt for the
-// module. A whole file can take modfile too much memory, so it gets only the first line outside of a block that starts with "go". An
-// error in that one means that go doesn't take the file.
+// module. A whole file can take modfile too much memory, so it gets only the first line outside of a block that starts with "go", if that
+// can be a version: thousands of words take too much too. An error in that one means that go doesn't take the file.
 func GoVersion(b []byte) string {
 	const blanks = " \t\r"
 	block := false
@@ -94,9 +94,10 @@ func GoVersion(b []byte) string {
 			block = s != ")"
 		case len(s) > 1 && s[len(s)-1] == '(':
 			block = true
+		case strings.HasSuffix(s, ")") && strings.HasSuffix(strings.TrimRight(s[:len(s)-1], blanks), "("): // an empty block
 		case isGo && (rest == "" || len(version) < len(rest)): // the word "go"
-			if len(version) > maxLine {
-				return DefaultGo // no version is that long
+			if len(version) > maxLine && strings.ContainsAny(version, blanks+"()[]{},\"`") {
+				return DefaultGo // a version is one word, but one of any length: go takes 1.0 from 1.0x and whatever follows
 			}
 			f, err := modfile.ParseLax("go.mod", []byte("go "+version), nil)
 			if err != nil {
@@ -242,7 +243,8 @@ func (l *list) modulesTxt(b []byte) error {
 	return l.elsewhere(b)
 }
 
-// elsewhere adds a pin for each package in b whose files Owners would give to another module than its own. l has one for each module's line.
+// elsewhere adds a pin for each package in b whose files Owners would give to another module than its own, or to another version of that. l
+// has one for each module's line.
 func (l *list) elsewhere(b []byte) error {
 	lists := map[string]bool{} // the modules with a package
 	for _, p := range l.pins {
@@ -250,28 +252,22 @@ func (l *list) elsewhere(b []byte) error {
 			lists[p.Name] = true
 		}
 	}
-	packages := GoPackages(b)
-	// owner is the module of what lies in a folder: that of the nearest package, or else the nearest one of lists. "" is for a package right
-	// at the path of another module
-	owner := func(at string) string {
+	packages := GoPackages(b) // two of one module and one version have the same pointer
+	// owns says whether what lies in a folder is of m: the nearest package is, or else the nearest one of lists. Neither is one right at the
+	// path of another module
+	owns := func(m *GoModule, at string) bool {
 		for ; ; at = at[:strings.LastIndexByte(at, '/')] {
-			switch m := packages[at]; {
-			case m != nil && lists[at] && m.Name != at:
-				return ""
-			case m != nil:
-				return m.Name
+			switch near := packages[at]; {
+			case near != nil:
+				return near == m && (near.Name == at || !lists[at])
 			case lists[at]:
-				return at
+				return at == m.Name
 			}
 		}
 	}
 	var others []string
 	for s, m := range packages {
-		near := s
-		if !lists[s] {
-			near = owner(s[:strings.LastIndexByte(s, '/')]) // its own module is above it
-		}
-		if near != m.Name {
+		if s != m.Name && (lists[s] || !owns(m, s[:strings.LastIndexByte(s, '/')])) { // its own module is above it
 			others = append(others, s)
 		}
 	}

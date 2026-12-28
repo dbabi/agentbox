@@ -245,6 +245,8 @@ func FuzzGoSum(f *testing.F) {
 			"a.b/c/d|v1.0.0||vendor/a.b/c/d/\na.b/c|v1.0.0||vendor/a.b/c/\na.b/c|v1.0.0||vendor/a.b/c/d/\na.b/c/d|v1.0.0||vendor/a.b/c/d/x/\na.b/c|v1.0.0||vendor/a.b/c/d/y/\n"},
 		{"modules.txt", "# a.b/c v1.0.0\na.b/c/d/x\n# a.b/c/d v1.1.0\na.b/c/d\na.b/c/d/x/z\n",
 			"a.b/c|v1.0.0||vendor/a.b/c/\na.b/c/d|v1.1.0||vendor/a.b/c/d/\na.b/c|v1.0.0||vendor/a.b/c/d/x/\na.b/c/d|v1.1.0||vendor/a.b/c/d/x/z/\n"},
+		{"modules.txt", "# a.b/c v1.0.0\na.b/c\n# a.b v1.0.0\na.b/x\na.b/c/d/y\n# a.b v1.1.0\na.b/c/d\na.b/c/d/y/z\n",
+			"a.b/c|v1.0.0||vendor/a.b/c/\na.b|v1.0.0||vendor/a.b/\na.b|v1.1.0||vendor/a.b/\na.b|v1.1.0||vendor/a.b/c/d/\na.b|v1.0.0||vendor/a.b/c/d/y/\na.b|v1.1.0||vendor/a.b/c/d/y/z/\n"},
 		{"x.go", "package p\n\nimport (\n\t\"fmt\"\n\tx \"a.b/c/d\"\n)\nimport \"C\"\nvar _ = 1\n", "fmt||||direct\na.b/c/d||||direct\n"},
 		{"x.go", "package p; import (`a`; . \"\\x62\"); import _ \"a\" // x\nfunc f() {}\n", "a||||direct\nb||||direct\na||||direct\n"},
 	})
