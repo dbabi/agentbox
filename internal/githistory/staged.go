@@ -58,6 +58,9 @@ func (r *run) extras(was, now *tree, old *known, room int) ([]piece, error) {
 
 // work finds the work trees of each git dir: the directory of the .git that it is, and of each .git that leads to it.
 func (t *tree) work() map[string][]string {
+	if t.works != nil {
+		return t.works
+	}
 	work := map[string][]string{}
 	add := func(at, dir string) {
 		if above, name := path.Split(at); name == ".git" && len(work[dir]) < maxWork {
@@ -70,6 +73,7 @@ func (t *tree) work() map[string][]string {
 	for _, at := range slices.Sorted(maps.Keys(t.roots.Leads)) {
 		add(at, t.roots.Leads[at])
 	}
+	t.works = work
 	return work
 }
 

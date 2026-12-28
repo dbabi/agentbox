@@ -103,12 +103,13 @@ var reviewListed = 256 << 20
 
 const tooManyListed = "has too many changed files in installed packages (agentbox lists at most 256 MiB of them)"
 
-// depCheck makes the report of the packages of the trees at the directories base, "" for none, and snap, given the list of what changed.
-type depCheck func(base, snap string, files []depreport.File) (*depreport.Report, error)
+// depCheck makes the report of the packages of the trees at the directories base, "" for none, and snap, given the list of what changed. And
+// it lists what only the git dirs of snap hold, which are at gits (#964).
+type depCheck func(base, snap string, files []depreport.File, gits []string) (*depreport.Report, *depreport.History, error)
 
-// counted is the report that asks no depcheck.
-func counted(base, snap string, files []depreport.File) (*depreport.Report, error) {
-	return depreport.Count(treeID(base), treeID(snap), files), nil
+// counted is the report that asks no depcheck, and has nothing of the git dirs.
+func counted(base, snap string, files []depreport.File, _ []string) (*depreport.Report, *depreport.History, error) {
+	return depreport.Count(treeID(base), treeID(snap), files), &depreport.History{}, nil
 }
 
 // venvsOf are the venvs of both trees.
@@ -369,10 +370,14 @@ func (r *reading) readPackages(check depCheck) error {
 	return nil
 }
 
-// takeReport makes the report, and the group of each of its items.
+// takeReport makes the report, and the group of each of its items. The lists of the git dirs come with it.
 func (r *reading) takeReport(check depCheck) (err error) {
 	p := &r.page
-	if p.deps, err = check(r.roots[0], r.roots[1], r.files); err != nil {
+	var h *depreport.History
+	if p.deps, h, err = check(r.roots[0], r.roots[1], r.files, r.gits); err != nil {
+		return err
+	}
+	if err := r.takeHistory(h); err != nil {
 		return err
 	}
 	if p.report, err = p.deps.Digest(); err != nil {

@@ -427,7 +427,15 @@ func (r *run) write(now *tree, c *commit, room int) error {
 		if err != nil {
 			return err
 		}
-		return add(change.Lines(g.Path.Text), change.Hidden || change.Item != "")
+		not := change.Hidden || change.Item != ""
+		if change.Item == "" && not {
+			seen, err := r.inFiles(now, c, g)
+			if err != nil {
+				return err
+			}
+			not = !seen
+		}
+		return add(change.Lines(g.Path.Text), not)
 	}, func(b *gitdir.Broken) error {
 		line, err := x.unreadDir(b)
 		if err != nil {
@@ -462,6 +470,22 @@ func (r *run) write(now *tree, c *commit, room int) error {
 	p.size = int64(len(p.text))
 	c.piece = p
 	return nil
+}
+
+// inFiles reports whether a work tree of the repo has at the path of g what c makes of it. Then the list doesn't count it: the review of
+// the files has it, and counts it if it doesn't show there.
+func (r *run) inFiles(now *tree, c *commit, g gitdir.Change) (bool, error) {
+	id, ok := parse(g.NewID)
+	if !ok || g.Path.Cut() {
+		return false, nil
+	}
+	e := &extra{r: r, t: now, p: now.repos[c.repo()]}
+	for _, p := range now.repos {
+		if p.common == e.p.common && len(e.work) < maxWork {
+			e.work = append(e.work, now.work()[p.dir]...)
+		}
+	}
+	return e.inWork(item{mode: g.NewMode, id: id}, g.Path.Text)
 }
 
 // storeOf is a store that has c.

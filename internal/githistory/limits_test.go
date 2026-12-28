@@ -2,6 +2,8 @@ package githistory
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -29,6 +31,72 @@ func (b *box) chain(dir, branch string, n, lines int) []string {
 	ids := strings.Fields(b.git(dir, "rev-list", "--reverse", fmt.Sprintf("--max-count=%d", n), branch))
 	b.git(dir, "reset", "-q", "--hard")
 	return ids
+}
+
+// #964: what a commit has and a page can't show counts as not shown. What a work tree of the repo has at the same path doesn't: the review
+// of the files has that one, and counts it. The line of the commit is the same.
+func TestInFiles(t *testing.T) {
+	const bin, other = "\x00\xff\n", "\x00\xfe\n"
+	put := func(b *box, dir, name, text string) {
+		b.write(filepath.Join(dir, name), text)
+		b.git(dir, "add", name)
+		b.git(dir, "commit", "-qm", "a file")
+	}
+	for _, x := range []struct {
+		name string
+		run  func(b *box) // after the review of a repo with one commit
+		want int
+	}{
+		{"the same file", func(b *box) { put(b, "", "b", bin) }, 0},
+		{"a file of the same size", func(b *box) { put(b, "", "b", bin); b.write("b", other) }, 1},
+		{"a longer file", func(b *box) { put(b, "", "b", bin); b.write("b", bin+bin) }, 1},
+		{"no file", func(b *box) { put(b, "", "b", bin); b.no(os.Remove(b.at("b"))) }, 1},
+		{"a file elsewhere", func(b *box) { put(b, "", "b", bin); b.no(os.Rename(b.at("b"), b.at("c"))) }, 1},
+		{"a file of another mode", func(b *box) { put(b, "", "b", bin); b.no(os.Chmod(b.at("b"), 0o755)) }, 1},
+		{"a directory there", func(b *box) { put(b, "", "b", bin); b.no(os.Remove(b.at("b")), os.Mkdir(b.at("b"), 0o755)) }, 1},
+		{"each older version", func(b *box) { put(b, "", "b", other); put(b, "", "b", other+bin); put(b, "", "b", bin) }, 2},
+		{"a hidden commit of the file that is there", func(b *box) {
+			put(b, "", "b", bin)
+			b.git("", "reset", "-q", "--soft", "HEAD~1")
+			b.git("", "reset", "-q")
+		}, 0},
+		{"below a directory", func(b *box) { put(b, "", "d/e/b", bin) }, 0},
+		{"in the work tree of its branch", func(b *box) {
+			b.git("", "worktree", "add", "-q", "-b", "side", "tree")
+			put(b, "tree", "b", bin)
+			b.write("tree/.git", "gitdir: /workspace/.git/worktrees/tree\n") // as a task's git writes it
+		}, 0},
+		{"in another repo", func(b *box) {
+			b.repo("else")
+			put(b, "else", "b", bin)
+			b.git("else", "reset", "-q", "--hard", "HEAD~1")
+			b.write("b", bin)
+		}, 1},
+		{"a file with a reason of its own", func(b *box) { put(b, "", ".gitattributes", "*.txt working-tree-encoding=UTF-16\n") }, 1},
+		{"a submodule", func(b *box) {
+			b.repo("sub")
+			b.git("", "add", "sub")
+			b.git("", "commit", "-qm", "with a repo")
+		}, 0},
+		{"a submodule at another commit", func(b *box) {
+			b.repo("sub")
+			b.git("", "add", "sub")
+			b.git("", "commit", "-qm", "with a repo")
+			put(b, "sub", "b", "two\n")
+		}, 1},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			t.Parallel()
+			b := newBox(t)
+			b.repo("")
+			b.reviewed()
+			x.run(b)
+			h, _ := b.report()
+			if h.NotShown != int64(x.want) || !strings.Contains(page(h), "\ncommit ") {
+				t.Errorf("%d not shown, want %d\n%s", h.NotShown, x.want, page(h))
+			}
+		})
+	}
 }
 
 // #964: 1,000 commits show, whatever git dirs they are in, and the ones that no branch reaches come first. The others are counted and named.

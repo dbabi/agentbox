@@ -27,6 +27,7 @@ type tree struct {
 	at     map[string]*repo
 	stores []*store // that these use
 	roots  controlpaths.Roots
+	works  map[string][]string // of work
 }
 
 // repo is a git dir.

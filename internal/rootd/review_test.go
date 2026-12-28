@@ -71,7 +71,7 @@ func newReviewRig(t *testing.T) *reviewRig {
 	lower(t, &cacheOf, func(a accounts.Agent) string { return filepath.Join(stores, "store-"+a.Name) })
 	r.s.store = func(a accounts.Agent, _ uint64) error { return os.MkdirAll(cacheOf(a), 0o700) }
 	r.s.recreateCache = r.s.recreateCacheStore
-	r.s.depcheck = depcheckHere(t)
+	r.s.depcheck, r.s.history = depcheckHere(t), historyHere(t)
 	r.taint(t)
 	return r
 }
@@ -1363,7 +1363,7 @@ func TestReviewClear(t *testing.T) {
 	v := r.review(t)
 	h := v.head
 	want := ReviewHead{Subject: undoWS, Snapshot: h.Snapshot, Base: base, BaseClearedAt: 77, Epoch: 11, Since: h.Since, Source: "registry.npmjs.org:443",
-		Added: 8, Changed: 3, Deleted: many, NotShown: 2, ControlPaths: 4, ControlDigest: h.ControlDigest, GitMoves: new(int64(5)), NewObjects: new(int64(7)), HighRisk: 2, Branches: []TaintedBranch{}}
+		Added: 8, Changed: 3, Deleted: many, NotShown: 2, ControlPaths: 4, ControlDigest: h.ControlDigest, GitMoves: new(int64(5)), NewObjects: new(int64(7)), Commits: new(int64(7)), HighRisk: 2, Branches: []TaintedBranch{}}
 	if !reflect.DeepEqual(h, want) || len(h.ControlDigest) != 64 || h.Since < now.Add(-10*time.Minute).UnixMilli() || h.Since > now.UnixMilli() {
 		t.Errorf("the head: %+v\nwant %+v", h, want)
 	}
@@ -1388,7 +1388,7 @@ func TestReviewClear(t *testing.T) {
 	diff := p.plain["diff"]
 	_, report := noPackages(base, h.Snapshot)
 	bound := map[string]any{"epoch": 11, "base": base, "treeDigest": digest, "controlPaths": 4, "controlDigest": h.ControlDigest, "added": 8, "changed": 3,
-		"deleted": many, "notShown": 2, "gitMoves": 5, "commits": 0, "report": report, "highRisk": 2, "mismatch": 0, "diff": hashOf(diff)}
+		"deleted": many, "notShown": 2, "gitMoves": 5, "commits": 7, "report": report, "highRisk": 2, "mismatch": 0, "diff": hashOf(diff)}
 	if got := string(encode(p.P.Bound)); got != string(encode(bound)) || string(encode(p.P.Args)) != string(encode(reply{"subject": undoWS, "contentId": h.Snapshot})) {
 		t.Errorf("bound: %s\nwant   %s\nargs %v", got, encode(bound), p.Args)
 	}
@@ -1550,6 +1550,10 @@ func TestReviewHostileText(t *testing.T) {
 		gitIn(t, r.ws, "commit", "-q", "--allow-empty", "-m", "first")
 		id := gitIn(t, r.ws, "rev-parse", "HEAD")
 		file, dir, repo, secret := "q"+name(inName), "c"+name(inName), "g"+name(inName), "s-"+name(token)
+		r.put(t, file, to(fake+hostile)+"\n") // in a commit that no branch has any more
+		gitIn(t, r.ws, "add", ".")
+		gitIn(t, r.ws, "commit", "-q", "-m", to(hostile+"\n"+fake+"commit 1"))
+		gitIn(t, r.ws, "reset", "-q", "--hard", id)
 		pkg, scoped := "0"+name(inName), "@s/"+secret // in the same order as they are printed, by which the report has them
 		r.put(t, "node_modules/"+pkg+"/1.js", to(hostile)+"\n")
 		// in a lockfile that depcheck reads, only a source can be as bad as the name of a directory
@@ -1576,6 +1580,7 @@ func TestReviewHostileText(t *testing.T) {
 		r.put(t, ".git/logs/HEAD", zeros+" "+id+" agent <agent@box> 1798099000 +0000\t"+to(hostile+"\xff")+"\n"+zeros+" "+id+" agent <agent@box> 1798099000 +0000\t"+to(" == git ==")+"\n")
 		r.put(t, ".git/FETCH_HEAD", id+"\t\t"+to(hostile+"\xff")+"\n")
 		r.put(t, repo+"/.git/logs/HEAD", zeros+" "+id+" agent <agent@box> 1798099000 +0000\n")
+		r.put(t, repo+"/.git/objects/12/"+strings.Repeat("0", 38), "no object\n")
 		return []string{dir + "/CLAUDE.md", dir, repo + "/.git/logs/HEAD", repo + "/.git", repo, "node_modules/" + pkg + "/1.js", "node_modules/" + pkg, "node_modules/" + scoped + "/1.js", "node_modules/" + scoped,
 			pkg, scoped, file, secret, "refs/heads/r" + name(inName), "refs/heads/s-" + name(token)}, pins
 	}
@@ -1609,7 +1614,9 @@ func TestReviewHostileText(t *testing.T) {
 	shown, _ := escape.String(hostile)
 	bad, _ := escape.String(hostile + "\xff")
 	for _, w := range []string{": !q" + must1(escape.String(inName)) + "\n", "    to: !t" + must1(escape.String(inName)) + "\n", ": !refs/heads/r" + must1(escape.String(inName)) + "\n",
-		"    +" + shown + "\n", ": !On main: " + bad + "\n", "+0000→   " + bad + "\n", "→       →       " + bad + "\n", "    +a→      b\n", `    +a\u{2192}       b` + "\n",
+		"    +" + shown + "\n", ": !On main: " + bad + "\n", "+0000→   " + bad + "\n",
+		"    message:\n        " + shown + "\n        == files ==\n", ": !q" + must1(escape.String(inName)) + "\n        @@ -0,0 +1,5 @@\n        +== files ==\n",
+		"\ngit dir, unread, its objects don't pass the check: !g" + must1(escape.String(inName)) + "/.git/\n    objects/12/", "→       →       " + bad + "\n", "    +a→      b\n", `    +a\u{2192}       b` + "\n",
 		"    +== files ==\n", "    +delete: main.go\n", " == git ==\n", ": (a name holding a github-pat)\n", ": refs/heads/(a name holding a github-pat)\n",
 		"\nnew, 1 added (new code): !0" + must1(escape.String(inName)) + ", !node_modules/0" + must1(escape.String(inName)) + "\n",
 		`new, 1 added (new code): !@s/(a\u{0020}name\u{0020}holding\u{0020}a\u{0020}github-pat), node_modules/@s/(a name holding a github-pat)` + "\n",

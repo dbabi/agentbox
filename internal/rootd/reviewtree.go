@@ -53,6 +53,7 @@ type reading struct {
 	roots [2]string
 	trees [2]attach.Tree
 	git   [2]map[string]*gitdir.Dir
+	gits  []string  // where S has one, in the order of the walk
 	owner [2]uint32 // of S
 
 	jobs    []job
@@ -70,7 +71,7 @@ type reading struct {
 }
 
 // readReview compares S, at the path snap, with the base, or with the empty tree if base is "". trees are their control paths, and
-// commits what a human has read of the agent's branches. All that it reads is within l. check makes the report of the packages.
+// commits what a human has read of the agent's branches. All that it reads is within l. check has the packages and the git dirs looked at.
 func readReview(l *wsfs.Limit, base, snap string, trees [2]attach.Tree, commits map[string]readCommit, check depCheck) (*reviewed, error) {
 	r := &reading{l: l, roots: [2]string{base, snap}, trees: trees, git: [2]map[string]*gitdir.Dir{{}, {}}, differs: map[string]bool{}, parts: map[string]*gitPart{}, buf: make([]byte, 64<<10)}
 	r.packages = packages{venvs: venvsOf(trees), groups: map[string]*group{}, lines: l.Lines}

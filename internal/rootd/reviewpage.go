@@ -184,11 +184,13 @@ type reviewed struct {
 	controlDigest           string // "" if no control path changed
 	diff                    string // the paths alone, for the approval
 	deps                    *depreport.Report
-	report                  string   // its SHA-256
-	hidden, git             []string // lines
-	packages, routine       []string // those of the report's items, and of its routine entries
-	others                  string   // the one of what neither names, if it stands for more than itself
-	same                    []string // and those of the files that a human has read already
+	report                  string       // its SHA-256
+	hidden, git             []string     // lines
+	packages, routine       []string     // those of the report's items, and of its routine entries
+	others                  string       // the one of what neither names, if it stands for more than itself
+	lists                   [2][]gitText // of commits: those that no branch reaches, and the others
+	commits                 [2]int64     // how many each of them has
+	same                    []string     // and those of the files that a human has read already
 	control, files, logs    []*pathChange
 	inPackages              []*pathChange // in the order of the items, and then what is in none
 	branches                []TaintedBranch
@@ -211,7 +213,7 @@ func (r *reading) finish(digest string) error {
 	for _, dir := range gits {
 		g, old, new := r.part(dir), r.git[0][dir], r.git[1][dir]
 		if g.fresh, g.gone = old == nil, new == nil; !g.gone {
-			g.moves = gitdir.Moves(old, new)
+			g.moves, r.gits = gitdir.Moves(old, new), append(r.gits, dir)
 		}
 		delete(r.git[0], dir)
 		delete(r.git[1], dir)
@@ -437,9 +439,11 @@ func (p *reviewed) page(out func(part, text string) error) error {
 		{notShown, ": " + many(p.highRisk-int64(len(p.packages)), "high-risk item"), slices.Values(p.hidden)},
 		{ControlPart, fmt.Sprintf(": %d", len(p.control)), changeLines(p.control, ControlsLast+p.controlDigest+"\n")},
 		{"git", ": " + many(p.moves, "ref") + " moved, " + many(p.objects, "new object") + "; their content is not shown here", slices.Values(p.git)},
+		{"commits that no branch reaches", fmt.Sprintf(": %d", p.commits[0]), listLines("not listed: new objects that no commit, tag or staged file here uses\n", p.lists[0])},
 		branches,
 		packages,
 		{"files", "", joined(slices.Values(p.same), changeLines(p.files, ""))},
+		{"other commits", fmt.Sprintf(": %d", p.commits[1]), listLines("", p.lists[1])},
 		{"git logs", ": " + many(int64(n), "new line"), changeLines(p.logs, "")},
 	}
 	parts = append(parts, last...)

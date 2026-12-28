@@ -414,8 +414,8 @@ func partial(b *box, w string, gc bool) {
 	second, hidden := cloned(b, w, gc, "--filter=blob:none")
 	first := b.git("repo", "rev-list", "--max-parents=0", second)
 	h, _ := b.report()
-	// the clone took what the last commit has, and no older file
-	shows(b.t, h, 2, lists("repo/.git", 1, b.says("repo", hidden, added("b", w)), 2,
+	// the clone took what the last commit has, and no older file. What the last one has is in the workspace too, so it doesn't count
+	shows(b.t, h, 1, lists("repo/.git", 1, b.says("repo", hidden, added("b", w)), 2,
 		b.says("repo", first, "add mode 0644, its content isn't here: a\n")+b.says("repo", second, "change its content isn't here: a\n"), 0))
 }
 
