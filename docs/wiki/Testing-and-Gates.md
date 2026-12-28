@@ -1383,6 +1383,11 @@ These three passed on 2026-12-27, each on a fresh `none`-mode install, amd64 UEF
 - On amd64, as above: 130 PASS, 0 FAIL (`gates` run 52168794318). `m6-asks`, `m6-floor`, `m6-pending`, `m7-workspace` and `m8-clear`, whose scripts changed with it, passed in the same run.
 - On arm64, in the Mac's VM: 0 FAIL, in two runs on one box. The first one had 70 PASS up to the end of `inbox`. It stopped in `limits`, because a stand-in server of an earlier run still held its port on the Mac. The second one had 72 PASS for `limits` and the five stages after it. It ran one commit later: the setup can now make the agents again that the first run had removed.
 
+`m8-v53` passed on 2026-12-28 at `8683485`:
+
+- On arm64, in the Mac's VM, on a fresh `none`-mode install: 182 PASS, 0 FAIL. The run before it failed five timing limits, by up to 11 ms, because another program kept one of the Mac's cores busy. A failed limit isn't measured twice, so the whole gate ran again, from the install on.
+- On amd64, `m7-v53` has the stages that time nothing: 119 PASS, 0 FAIL (`gates` run 52328217574).
+
 Five gates of older milestones check other parts on a box:
 
 - `w3-auditd`: who may ask about one subject's taint, and that auditd refuses a clear that nobody signed.
