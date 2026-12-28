@@ -323,6 +323,89 @@ func (d *Dir) Commit() string {
 	return at
 }
 
+// Head is the object that HEAD names, a commit's id unless a task wrote it, and "" for a branch that has no commit yet or if there is no
+// HEAD. d is the git dir with the HEAD, and common the one with its branches: another one for a linked worktree. ok is false if a file
+// in between can't be read as git writes it.
+func (d *Dir) Head(common *Dir) (id string, ok bool) {
+	own, _, _ := d.refs()
+	refs, _, _ := common.refs()
+	at, from := "HEAD", d
+	for range 6 { // git follows 5 of them
+		v, is := refs[at]
+		if from == d {
+			v, is = own[at]
+		}
+		switch n, sym := strings.CutPrefix(v, "ref: "); {
+		case from.bad[at] != "" || from.bad["reftable"] != "" || !is && at != "HEAD" && from.bad["packed-refs"] != "":
+			return "", false
+		case !is:
+			return "", true
+		case !sym:
+			return v, true
+		default:
+			at, from = n, common
+			for _, own := range []string{"refs/bisect/", "refs/worktree/", "refs/rewritten/"} { // each worktree has its own of these
+				if strings.HasPrefix(n, own) {
+					from = d
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+// Tips are the objects that the branches, the tags and the remote branches of d name.
+func (d *Dir) Tips() []string {
+	var ids []string
+	refs, _, _ := d.refs()
+	for _, r := range slices.Sorted(maps.Keys(refs)) {
+		if isBranch(r) && isID(refs[r]) {
+			ids = append(ids, refs[r])
+		}
+	}
+	return ids
+}
+
+// Unread reports whether a file can't be read that can say where HEAD, a branch, a tag or a remote branch stands. Tips and Head lack that then.
+func (d *Dir) Unread() bool {
+	for f := range d.bad {
+		if f == "HEAD" || f == "packed-refs" || f == "reftable" || isBranch(f) {
+			return true
+		}
+	}
+	return false
+}
+
+// isBranch reports whether the ref r is a branch, a tag or a remote branch.
+func isBranch(r string) bool {
+	return strings.HasPrefix(r, "refs/heads/") || strings.HasPrefix(r, "refs/tags/") || strings.HasPrefix(r, "refs/remotes/")
+}
+
+// Named is each ref of the state new of a git dir that isn't there in the state old, or names another object there, with the id of its
+// object. A nil Dir is no git dir. HEAD is none of them, and neither is a ref that stands for another one.
+func Named(old, new *Dir) map[string]string {
+	was, is := map[string]string{}, map[string]string{}
+	if old != nil {
+		was, _, _ = old.refs()
+	}
+	if new != nil {
+		is, _, _ = new.refs()
+	}
+	maps.DeleteFunc(is, func(r, v string) bool { return r == "HEAD" || !isID(v) || was[r] == v })
+	return is
+}
+
+// SHA256 reports whether a ref or a stash entry of d has an id of 64 digits, as only a repo with SHA-256 has them.
+func (d *Dir) SHA256() bool {
+	refs, entries, _ := d.refs()
+	for _, v := range refs {
+		if isID(v) && len(v) == 64 {
+			return true
+		}
+	}
+	return slices.ContainsFunc(entries, func(e entry) bool { return len(e.id) == 64 })
+}
+
 // value is what a loose ref or HEAD with b in it holds: an object's id, or "ref: " and the name of another ref. ok is false for
 // a file that git doesn't write so.
 func value(b string) (v string, ok bool) {

@@ -46,17 +46,22 @@ func depcheckHere(t *testing.T) func(ctx context.Context, a accounts.Agent, id, 
 	}
 }
 
+// reportBy is a check with the report that s makes, and with nothing of the git dirs.
+func reportBy(t *testing.T, s *server) depCheck {
+	return func(base, snap string, files []depreport.File, _ []string) (*depreport.Report, *depreport.History, error) {
+		r, err := s.depReport(t.Context(), accounts.Agent{Name: "claude"}, filepath.Base(snap), base, snap, files)
+		return &r, &depreport.History{}, err
+	}
+}
+
 // reportOf is reviewOf with depcheck's report, as rootd takes it. One that it refuses fails the test.
 func reportOf(t *testing.T, l *wsfs.Limit, base, snap string) (*reviewed, string, error) {
 	t.Helper()
-	s := &server{depcheck: depcheckHere(t)}
-	return reviewBy(t, l, base, snap, func(base, snap string, files []depreport.File) (*depreport.Report, error) {
-		r, err := s.depReport(t.Context(), accounts.Agent{Name: "claude"}, filepath.Base(snap), base, snap, files)
-		if r.Failed != "" {
-			t.Errorf("rootd refuses depcheck's report of %s and %s", base, snap)
-		}
-		return &r, err
-	})
+	p, page, err := reviewBy(t, l, base, snap, reportBy(t, &server{depcheck: depcheckHere(t)}))
+	if err == nil && p.deps.Failed != "" {
+		t.Errorf("rootd refuses depcheck's report of %s and %s", base, snap)
+	}
+	return p, page, err
 }
 
 // npmLock is a package-lock.json with these packages, each "folder version", and a hash of its own for each of them.
@@ -578,10 +583,7 @@ func checkedBy(t *testing.T, base, snap, out, failed string) (*reviewed, string)
 	s := &server{depcheck: func(context.Context, accounts.Agent, string, string, string) ([]byte, string) {
 		return []byte(out), failed
 	}}
-	p, page, err := reviewBy(t, reviewLimit(t), base, snap, func(base, snap string, files []depreport.File) (*depreport.Report, error) {
-		r, err := s.depReport(t.Context(), accounts.Agent{Name: "claude"}, filepath.Base(snap), base, snap, files)
-		return &r, err
-	})
+	p, page, err := reviewBy(t, reviewLimit(t), base, snap, reportBy(t, s))
 	must(t, err)
 	return p, page
 }
@@ -906,14 +908,13 @@ func TestReviewTooManyItemsNamesWhatIsThere(t *testing.T) {
 		delete(now, gone+"/x.js")
 		maps.Copy(now, more)
 		base, snap := treeOf(t, was), treeOf(t, now)
-		s, asked, named := &server{depcheck: depcheckHere(t)}, false, 0
+		check, asked, named := reportBy(t, &server{depcheck: depcheckHere(t)}), false, 0
 		for lines, err := 1000, error(new(wsfs.TreeError)); err != nil; lines += 20 {
 			l := reviewLimit(t)
 			l.Lines, asked = lines, false
-			_, _, err = reviewBy(t, l, base, snap, func(base, snap string, files []depreport.File) (*depreport.Report, error) {
+			_, _, err = reviewBy(t, l, base, snap, func(base, snap string, files []depreport.File, gits []string) (*depreport.Report, *depreport.History, error) {
 				asked = true
-				r, err := s.depReport(t.Context(), accounts.Agent{Name: "claude"}, filepath.Base(snap), base, snap, files)
-				return &r, err
+				return check(base, snap, files, gits)
 			})
 			if te := new(wsfs.TreeError); err != nil && (!errors.As(err, &te) || te.Why != wsfs.TooLong || asked && te.Path != "node_modules/b") {
 				t.Fatalf("%d bytes of lines: %v", lines, err)

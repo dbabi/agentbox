@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"agentbox/internal/ids"
+	"agentbox/internal/shown"
 	"agentbox/internal/wsfs"
 )
 
@@ -112,13 +113,13 @@ func TestReviewSameFiles(t *testing.T) {
 		r.forget(t)
 		return seen{v.head, p.bound}
 	}
-	same := func(when string, a, b seen, notShown int64) {
+	same := func(when string, a, b seen, notShown, commits int64) {
 		t.Helper()
-		if b.head.NotShown != notShown || b.head.HighRisk != notShown {
-			t.Errorf("%s, %d files don't show, of %d items, want %d", when, b.head.NotShown, b.head.HighRisk, notShown)
+		if b.head.NotShown != notShown || b.head.HighRisk != notShown || *b.head.Commits != commits {
+			t.Errorf("%s, %d files don't show, of %d items, and %d commits are listed, want %d and %d", when, b.head.NotShown, b.head.HighRisk, *b.head.Commits, notShown, commits)
 		}
-		b.head.NotShown, b.head.HighRisk, b.head.Snapshot, b.head.Branches = a.head.NotShown, a.head.HighRisk, a.head.Snapshot, a.head.Branches
-		b.bound["notShown"], b.bound["highRisk"], b.bound["report"] = a.bound["notShown"], a.bound["highRisk"], a.bound["report"]
+		b.head.NotShown, b.head.HighRisk, b.head.Commits, b.head.Snapshot, b.head.Branches = a.head.NotShown, a.head.HighRisk, a.head.Commits, a.head.Snapshot, a.head.Branches
+		b.bound["notShown"], b.bound["highRisk"], b.bound["commits"], b.bound["report"] = a.bound["notShown"], a.bound["highRisk"], a.bound["commits"], a.bound["report"]
 		if !reflect.DeepEqual(a.head, b.head) || !reflect.DeepEqual(a.bound, b.bound) || len(a.bound) < 14 {
 			t.Errorf("%s:\n%+v\nand without a count\n%+v", when, b, a)
 		}
@@ -127,7 +128,7 @@ func TestReviewSameFiles(t *testing.T) {
 	r.pid = 7
 	whole := review("nothing is read", "", nil)
 	vy := r.reviewOfRef(t, r.y, nil)
-	same("y is read", whole, review("y is read", r.as("38 files", "whose changes you just reviewed", "website/"), left), 2)
+	same("y is read", whole, review("y is read", r.as("38 files", "whose changes you just reviewed", "website/"), left), 2, 6)
 	r.pid = 8
 	review("another command read y", "", nil)
 	r.pid = 7
@@ -140,7 +141,7 @@ func TestReviewSameFiles(t *testing.T) {
 	review("the clear of y waits for a signature", "", nil)
 	r.clears(t)
 	cleared := r.as("40 files", onChristmasEve, "website/")
-	same("y is cleared", whole, review("y is cleared", cleared, differ), 0)
+	same("y is cleared", whole, review("y is cleared", cleared, differ), 0, 4)
 	r.push(t, "app", claudeRef+"y", r.oids["y"], r.oids["y"])
 	lower(t, &outMax, 2)
 	vy = r.reviewOfRef(t, r.y, nil)
@@ -344,7 +345,7 @@ func TestAsRead(t *testing.T) {
 	r := &reading{owner: [2]uint32{2003, 2003}}
 	r.inCommit = map[string]sameFile{"a": {&sameTree{}, 0o644, ids.New(ids.Snap)}, "run": {&sameTree{}, 0o755, ids.New(ids.Snap)}}
 	of := func(mode fs.FileMode, change ...func(*meta)) *meta {
-		m := &meta{mode: mode, uid: 2003, gid: 2003}
+		m := &meta{Mode: mode, UID: 2003, GID: 2003}
 		for _, f := range change {
 			f(m)
 		}
@@ -362,9 +363,9 @@ func TestAsRead(t *testing.T) {
 		{"not executable", job{rel: "run"}, of(0o644), "sum"},
 		{"the group can write", job{rel: "a"}, of(0o664), "sum"},
 		{"setuid", job{rel: "run"}, of(0o755 | fs.ModeSetuid), "sum"},
-		{"another user's", job{rel: "a"}, of(0o644, func(m *meta) { m.uid = 0 }), "sum"},
-		{"another group's", job{rel: "a"}, of(0o644, func(m *meta) { m.gid = 0 }), "sum"},
-		{"an attribute", job{rel: "a"}, of(0o644, func(m *meta) { m.attrs = []attribute{{}} }), "sum"},
+		{"another user's", job{rel: "a"}, of(0o644, func(m *meta) { m.UID = 0 }), "sum"},
+		{"another group's", job{rel: "a"}, of(0o644, func(m *meta) { m.GID = 0 }), "sum"},
+		{"an attribute", job{rel: "a"}, of(0o644, func(m *meta) { m.Attrs = []shown.Attribute{{}} }), "sum"},
 		{"turned into another", job{rel: "a", turned: asBefore + 1}, of(0o644), "sum"},
 	} {
 		if r.asRead(&c.j, c.m, c.sum) != nil {
