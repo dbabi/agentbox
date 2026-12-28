@@ -109,7 +109,7 @@ NEW=$($B policy check --file $T/forbid.cedar | j policyDigest) DI=$(systemctl sh
 SHA=$(sha256sum < $T/forbid.cedar | cut -d " " -f 1) LEN=$(wc -c < $T/forbid.cedar)
 check "policy set of a forbid answers a new digest, the one policy check --file gives" '
   $B policy set --file $T/forbid.cedar > $T/s && [ "$(j ok < $T/s)" = True ] && [ "$(j policyDigest < $T/s)" = "$NEW" ] && [ "$NEW" != "$DEF" ]'
-check "  ... rootd logged it" 'run $R | grep -F " policy.set dn_" | grep -qF ": 26 Appendix D and 1 custom policies, policyDigest $NEW"'
+check "  ... rootd logged it" 'run $R | grep -F " policy.set op_" | grep -qF ": 26 Appendix D and 1 custom policies, policyDigest $NEW"'
 check "  ... agentboxd reloaded it, in the same process" '
   run $D | grep -qF "policy.reload: 26 Appendix D and 1 custom policies, policyDigest $NEW" && [ "$(systemctl show -P InvocationID $D)" = "$DI" ]'
 check "  ... custom.cedar is the file, root:root 0644 in a root:root 0755 dir" '
@@ -135,7 +135,7 @@ for c in "permit:custom.cedar:1:1: a custom policy may only forbid" 'repeat:cust
 done
 check "policy set --file /dev/null restores Appendix D's digest in both" '
   $B policy set --file /dev/null > $T/s && [ "$(j policyDigest < $T/s)" = "$DEF" ] && [ -f $P ] && [ ! -s $P ] &&
-  run $R | grep -F " policy.set dn_" | grep -qF ": 26 Appendix D and 0 custom policies, policyDigest $DEF" &&
+  run $R | grep -F " policy.set op_" | grep -qF ": 26 Appendix D and 0 custom policies, policyDigest $DEF" &&
   run $D | grep -qF "policy.reload: 26 Appendix D and 0 custom policies, policyDigest $DEF" && [ "$($B policy check | j policyDigest)" = "$DEF" ]'
 # refused WANT [CHECK]: with a custom.cedar written by hand, rootd's restart fails at once and its journal names WANT
 # and the fix, and the unit stays failed with its refusal status (78, RestartPreventExitStatus=), never restarted;

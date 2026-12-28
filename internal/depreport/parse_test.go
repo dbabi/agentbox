@@ -188,6 +188,25 @@ func TestParse(t *testing.T) {
 }
 
 // #35: a report may have 16 MiB and not a byte more.
+// Two items that differ in one field have an order, so the same items always give the same report. Two folders can print alike, for one.
+func TestOrder(t *testing.T) {
+	a := item(Anomaly, OtherHash, "go", "m", "v1", "v0", "a", 1, 1, 1, false, "x", "y", "z")
+	for what, edit := range map[string]func(*Item){
+		"class": func(i *Item) { i.Class = Drift }, "why": func(i *Item) { i.Why = NoHash }, "eco": func(i *Item) { i.Eco = "npm" }, "name": func(i *Item) { i.Name = "n" },
+		"version": func(i *Item) { i.Version = "v2" }, "from": func(i *Item) { i.From = "" }, "dir": func(i *Item) { i.Dir = "b" }, "direct": func(i *Item) { i.Direct = true },
+		"added": func(i *Item) { i.Added, i.Changed = 2, 0 }, "changed": func(i *Item) { i.Changed, i.Deleted = 2, 0 }, "paths": func(i *Item) { i.Paths = []string{"x", "y", "zz"} },
+	} {
+		b := a
+		edit(&b)
+		if there, back := Order(a, b), Order(b, a); there == 0 || there != -back {
+			t.Errorf("another %s: %d, and %d the other way round", what, there, back)
+		}
+	}
+	if Order(a, a) != 0 {
+		t.Error("an item isn't in the place of itself")
+	}
+}
+
 func TestParseSize(t *testing.T) {
 	r := &Report{V: version, By: "depcheck", High: []Item{{Class: Drift, Eco: "npm", Name: "a", Dir: "node_modules/a", Files: 1, Added: 1, Why: SameVersion}}, Routine: Routine{Direct: []Item{}}}
 	r.High[0].Paths = []string{"x"}

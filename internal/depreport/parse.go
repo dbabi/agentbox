@@ -97,7 +97,8 @@ var (
 	verbs   = [3]string{"add", "change", "delete"} // in the order of an item's numbers
 )
 
-// Order compares two items as a report has them: by class, then what the project names itself, then by directory and name.
+// Order compares two items as a report has them: by class, then what the project names itself, then by directory and name. The rest is for
+// two that print alike: the same items always have the same order.
 func Order(a, b Item) int {
 	place := func(i Item) int {
 		n := 2 * slices.Index(classes, i.Class)
@@ -107,7 +108,8 @@ func Order(a, b Item) int {
 		return n
 	}
 	return cmp.Or(cmp.Compare(place(a), place(b)), cmp.Compare(a.Dir, b.Dir), cmp.Compare(a.Name, b.Name),
-		cmp.Compare(a.Version, b.Version), cmp.Compare(a.From, b.From), cmp.Compare(a.Why, b.Why))
+		cmp.Compare(a.Version, b.Version), cmp.Compare(a.From, b.From), cmp.Compare(a.Why, b.Why), cmp.Compare(a.Eco, b.Eco),
+		slices.Compare(a.Paths, b.Paths), cmp.Compare(a.Added, b.Added), cmp.Compare(a.Changed, b.Changed), cmp.Compare(a.Deleted, b.Deleted))
 }
 
 // Parse reads the report that depcheck wrote. It takes only what depcheck itself writes, byte for byte: one JSON value in the one form
