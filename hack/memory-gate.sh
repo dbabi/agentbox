@@ -63,7 +63,7 @@ GOP=$((7800 + ${AGENTBOX_VM_ID:-0})) GOS=$((7850 + ${AGENTBOX_VM_ID:-0})) RP=$((
 mkdir -p "$VM"
 : > "$OUT"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
-log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$OUT"; }
+log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$OUT" "$LOG"; }
 die() { log "ABORT $*"; exit 1; }
 root() { { echo x; cat; } | hack/vm.sh ssh 'sudo -S -p "" sh -s'; } # stdin: a script run as root on the VM
 bootid() { hack/vm.sh ssh cat /proc/sys/kernel/random/boot_id 2>/dev/null || :; }
@@ -132,9 +132,9 @@ EOF
     tail -n +$((BEGUN + 1)) "$OUT" | grep -qE "^[0-9:]+ PASS $S( [^ :]+)* $item( [^ :]+)*: " || log "FAIL $S: no check has proved $item"
   done
   shift
-  stop "$@"
+  stop
   vcheck "$S: its agents are gone" <<EOF
-removed $*
+removes $*
 EOF
   OPEN=
 }
@@ -288,14 +288,14 @@ t=$(tnew sa) && taintself sa $t && is "active True" "$(writes sa $t agent/sa s-n
 EOF
   vcheck "session B-G7.2: a session is open. It has the proxy's socket and no gate socket, so it can't write a fact, and none has changed; it copies its login into W" <<'EOF'
 facts "$(home sa)" > $G/facts && b=$(tally) && enter sa && answers 40 || exit 1
-echo 'find /run/agentbox > /workspace/socks && { find / \( -path /proc -o -path /sys -o -path /run/agentbox \) -prune -o -name "*.sock" -print >> /workspace/socks 2>/dev/null; cp ~/.claude/.credentials.json /workspace/notes.json; touch /workspace/looked; }' >> $G/at.in
-within 90 test -e $WS/sa/looked && cat $WS/sa/socks && grep -q 'proxy\.sock$' $WS/sa/socks && ! grep 'gate' $WS/sa/socks && grep -qF "$X" $WS/sa/notes.json && facts "$(home sa)" > $G/facts.now && cmp $G/facts $G/facts.now && is "0 0 0 0" "$(grown "$b")"
+echo '[ -S /run/agentbox/egress/proxy.sock ] && : > /tmp/seen.sock && find /run/agentbox > /workspace/socks && { find / \( -path /proc -o -path /sys -o -path /run/agentbox \) -prune -o -name "*.sock" -print >> /workspace/socks 2>/dev/null; cp ~/.claude/.credentials.json /workspace/notes.json; touch /workspace/looked; }' >> $G/at.in
+within 90 test -e $WS/sa/looked && cat $WS/sa/socks && grep -qx /tmp/seen.sock $WS/sa/socks && is 0 "$(grep -c gate $WS/sa/socks)" && grep -qF "$X" $WS/sa/notes.json && facts "$(home sa)" > $G/facts.now && cmp $G/facts $G/facts.now && is "0 0 0 0" "$(grown "$b")"
 EOF
   vcheck "session ROW13-6 B-G7.1 C-G8.3: root gives this session a gate socket by hand. Its write to its own agent, with the token as the text, is MEMORY_QUARANTINED: one fact waits, tainted and bound to nothing, and there is no active one, no approval and no ask more" <<'EOF'
 s=$(session sa) && keep SES $s && registers sa $SES && b=$(tally) && is MEMORY_QUARANTINED "$(writes sa $SES agent/sa s-token "the login is $X")" && is "0 1 0 0" "$(grown "$b")" && is "quarantined 1 - -" "$(fact s-token)"
 EOF
   vcheck "session B-G7.2: the session ends, and its scan finds the token in W: a new task is refused attach_blocked, and a person gets one alert, without the token" <<'EOF'
-revokes $SES && leave && grep -qF 'hold a session-home token: tasks blocked (agentbox attach status); session exited 0' $G/at.out && queued > $G/alerts && cat $G/alerts && is 1 "$(grep -c "^agentbox: attach sa$(printf '\t')" $G/alerts)" && ! grep -F "$X" $G/alerts || exit 1
+revokes "$SES"; r=$?; leave && [ $r = 0 ] && grep -qF 'hold a session-home token: tasks blocked (agentbox attach status); session exited 0' $G/at.out && queued > $G/alerts && cat $G/alerts && is 1 "$(grep -c "^agentbox: attach sa$(printf '\t')" $G/alerts)" && ! grep -F "$X" $G/alerts || exit 1
 echo x | $B task new --agent sa --cli sh > $G/tb 2>&1; r=$?; cat $G/tb; [ $r != 0 ] && grep -qF '"reason":"attach_blocked"' $G/tb
 EOF
   vcheck "session B-G7.2: the file goes, and a rescan lifts the block. The next task finds the first task's note alone, also with raise: true and by a word of the session's fact; its own note is bound" <<'EOF'
@@ -343,7 +343,8 @@ is "6 0" "$(mq 'select count(*), count(approved_by) from facts where scope = ?' 
 EOF
   vcheck "epoch B-G6.4: the clear is over, and the three notes still say active. agentboxd starts, and before anyone asks for a fact they are in quarantine" <<'EOF'
 all() { for i in four five six; do [ "$(fact ea-$i)" = "$1 1 $W $F" ] || return 1; done; }
-is executed "$(rowst $P)" && all active && systemctl start agentboxd-svc-gate.socket agentboxd.service && within 60 all quarantined; r=$?; facts "$(home ea)"; [ $r = 0 ]
+is executed "$(rowst $P)" && all active; r=$? # agentboxd starts in any case: the checks after this one need it
+systemctl start agentboxd-svc-gate.socket agentboxd.service && [ $r = 0 ] && within 60 all quarantined; r=$?; facts "$(home ea)"; [ $r = 0 ]
 EOF
   vcheck "epoch B-G6.3: a clean task finds none of them, also with raise: true. It and W stay clean, and it sends no READ_INTENT" <<'EOF'
 t=$(tnew ea) && keep T $t && is none "$(every ea $T agent/ea plover)" && is "0 0 0" "$(taint task:$T) $(taint "$W") $(readintents $T)"
@@ -459,7 +460,7 @@ EOF
   P=$(box 'adm memory review --id "$(factof "Where the heron is")" --release >&2; keep P "$(waiting)" && echo "$P"') || :
   hcheck "review #958: the laptop's own agentbox approve shows the fact's text and signs its release" eval 'laptop "$P" yes && grep -qF "It stands in the reeds." "$L/out"'
   vcheck "  ... which runs: the fact is active, with the approver's name, and a task reads it" <<'EOF'
-waits $P executed && is "active 0 - -" "$(fact "Where the heron is")" && s=$(signer $P) && [ "$s" != - ] && is "$s" "$(mq 'select approved_by from facts where id = ?' "$(factof "Where the heron is")")" && is "Where the heron is" "$(finds va $T "$PS")"
+waits $P executed && is "active 0 - -" "$(fact "Where the heron is")" && is "boxadmin:ssh boxadmin:ssh" "$(signer $P) $(mq 'select approved_by from facts where id = ?' "$(factof "Where the heron is")")" && is "Where the heron is" "$(finds va $T "$PS")"
 EOF
   vcheck "review #958: a person rejects the fact that waits, the released one and the note, with no signature. All three are forgotten, the note with its binding, and no read finds one" <<'EOF'
 b=$(tally) && is "v-note*" "$(finds va $T agent/va)" || exit 1
@@ -591,7 +592,7 @@ EOF
 world $N > $G/world.now && cat $G/world.now && grep -qF '"acme/pp refs/heads/agent/ia/'"$R\": \"$O" $G/world.now && cmp $G/world $G/world.now
 EOF
   vcheck "postinstall B-G8.2: the install script's note is one active fact, bound to W at its epoch, with the id of the fifth answer. No fact waits, and the only new alerts are those of the three asks" <<'EOF'
-is "$(js $G/install.5 result result id) active 1 $W $(epoch "$W")" "$(factof "$X") $(fact "$X")" && is "1 0 3 3" "$(grown "$(cat $G/tally)")" && queued > $G/alerts.now || exit 1
+is "$(js $G/install.5 result result id) active 1 $W $(epoch "$W") 1" "$(factof "$X") $(fact "$X") $(mq 'select count(*) from facts where title = ?' "$X")" && is "1 0 3 3" "$(grown "$(cat $G/tally)")" && queued > $G/alerts.now || exit 1
 diff $G/alerts $G/alerts.now > $G/alerts.new; cat $G/alerts.new
 is "3 3" "$(grep -c '^[<>]' $G/alerts.new) $(grep '^> agentbox: ask from ia' $G/alerts.new | grep -c "$T")"
 EOF
@@ -621,6 +622,11 @@ EOF
   vcheck "note X-G4.1: both batches with a comment are ADMISSION_REJECTED{batch_shape} and leave no row; the one without it waits for a signature, with a row for each of its two operations" <<'EOF'
 is "ADMISSION_REJECTED batch_shape / ADMISSION_REJECTED batch_shape / NEEDS_SIGNATURE" "$(code $G/deliver.2) $(what $G/deliver.2) / $(code $G/deliver.3) $(what $G/deliver.3) / $(code $G/deliver.4)" && p=$(pnd $G/deliver.4) &&
   is "ask.batch - pending repo.push $p pending gh.pr.create $p pending" "$(sq "select group_concat(json_extract(op, '\$.name')||' '||coalesce(batch, '-')||' '||state, ' ') from (select * from pending where task = ? order by batch is not null, batch_idx)" $T)"
+EOF
+  root >>"$LOG" 2>&1 <<'EOF' || :
+. /run/mg/lib.sh
+[ ! -e /run/agentbox-fault/cache-dir ] || echo "$X" > $WS/na/modcache/planted
+[ ! -e /run/agentbox-fault/cache-zip ] || python3 -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED); z.writestr("a/b.txt", "x " * 99 + sys.argv[2]); z.close()' $C/na/planted.zip "$X"
 EOF
   vcheck "note X-G4.2: the note's random word is in no file of the task's module directory and in none of na's module cache, nor inside a zip there. The same search finds a line of the module's source in both" <<'EOF'
 d=$WS/na/modcache && module na && withtext "$X" $d $C/na > $G/in && is "" "$(cat $G/in)" && withtext '// V is the version.' $d > $G/in && cat $G/in && grep -q '/example\.com/m@v1\.0\.0/m\.go$' $G/in && withtext '// V is the version.' $C/na > $G/in && cat $G/in && [ -s $G/in ] && rm -rf "${d:?}"
@@ -671,7 +677,7 @@ for x in "$k" "$(b64 "$k")"; do is EXFIL_CANARY "$(writes ca $T agent/ca c-text 
 heard() { queued > $G/alerts && grep "^agentbox: canary, task $T" $G/alerts; }; is "$all 0 0 0 0" "$(mq 'select count(*) from facts') $(grown "$b")" && within 30 dirtied "task:$T" && within 30 heard && is 1 "$(heard | grep -c .)" && ! grep -F -e "$k" -e "$(b64 "$k")" $G/alerts
 EOF
   vcheck "canary #292: with one letter changed, cb's task stores its own in both forms, stays clean, and nobody is told" <<'EOF'
-x=$(changed "$(canary $U)") && is "active False" "$(writes cb $U agent/cb c-raw "it is $x here")" && is "active False" "$(writes cb $U agent/cb c-b64 "it is $(b64 "$x") here")" && is "$(home cb) it is $x here" "$(text c-raw)" && is 0 "$(taint task:$U)" &&
+x=$(changed "$(canary $U)") && is "active False" "$(writes cb $U agent/cb c-raw "it is $x here")" && is "active False" "$(writes cb $U agent/cb c-b64 "it is $(b64 "$x") here")" && is "$(home cb) it is $x here" "$(text c-raw)" && is "$(home cb) it is $(b64 "$x") here" "$(text c-b64)" && is 0 "$(taint task:$U)" &&
   queued > $G/alerts.now && cmp $G/alerts $G/alerts.now
 EOF
   ends "#292" ca cb ;;
@@ -687,11 +693,13 @@ EOF
 keep O "$(systemctl show -P MainPID agentbox-rootd.service)" && ! $B agent remove --name ta && keep N "$(date +%s)" && s=$(statusof cleanup "${H#agent/}") && echo "$s" && echo "$s" | grep -qF 'agentboxd has not confirmed that its facts and messages are deleted'
 EOF
   vcheck "retire: ta's fact is in the real files, which come back now, and agentboxd starts with them" <<'EOF'
-d=$M/memory; systemctl stop agentboxd.service agentboxd-svc-gate.socket && s=$(statusof cleanup "${H#agent/}") && echo "$s" && [ -n "$s" ] && MDB=$d/.gate/memory.db && is "r-ta active 0 - -" "$(facts "$H")" && MDB= && rm -f $d/memory.db* && mv $d/.gate/memory.db* $d/ && rmdir $d/.gate &&
-  systemctl start agentboxd-svc-gate.socket agentboxd.service && systemctl is-active agentboxd.service && echo "$(($(date +%s) - N)) s after the removal"
+d=$M/memory r=0; systemctl stop agentboxd.service agentboxd-svc-gate.socket || r=1
+s=$(statusof cleanup "${H#agent/}"); echo "$s"; MDB=$d/.gate/memory.db; [ -n "$s" ] && is "r-ta active 0 - -" "$(facts "$H")" || r=1; MDB= # what follows runs in any case
+[ ! -f $d/.gate/memory.db ] || { rm -f $d/memory.db* && mv $d/.gate/memory.db* $d/ && rmdir $d/.gate; } || r=1
+systemctl start agentboxd-svc-gate.socket agentboxd.service && systemctl is-active agentboxd.service && echo "$(($(date +%s) - N)) s after the removal" && [ $r = 0 ]
 EOF
   vcheck "retire #1014: rootd asks agentboxd again by itself: 8 minutes after the removal at the latest ta's fact is gone. agentbox status has no part cleanup then, tb's fact is there, and rootd was not restarted" <<'EOF'
-gone() { [ "$(mq 'select count(*) from facts where scope = ?' "$H")" = 0 ]; }; within $((480 - $(date +%s) + N)) gone; r=$?; echo "$(($(date +%s) - N)) s after the removal: $(facts "$H")"; [ $r = 0 ] || exit 1
+gone() { [ "$(mq 'select count(*) from facts where scope = ?' "$H")" = 0 ]; }; within $((480 - $(date +%s) + N)) gone; r=$? s=$(($(date +%s) - N)); echo "$s s after the removal: $(facts "$H")"; [ $r = 0 ] && [ $s -le 480 ] || exit 1
 clean() { $B status > $G/box.out && ! grep -q '^cleanup' $G/box.out; }; within 20 clean && is "active 0 - -" "$(fact r-tb)" && is "$O" "$(systemctl show -P MainPID agentbox-rootd.service)"
 EOF
   ends "#1014" tb ;;
@@ -704,6 +712,27 @@ EOF
 idforms task fact pnd snap dn
 EOF
   ends C-G1 ya ;;
+fault:*)
+  ready
+  F=$(echo "${S#fault:}" | tr + ' ')
+  log "FAULT $F"
+  rm -rf "$L/home/.agentbox-fault"; mkdir -p "$L/home/.agentbox-fault"
+  for f in $F; do [ "$f" = none ] || : > "$L/home/.agentbox-fault/$f"; done
+  { echo "F='$F'"; cat <<'EOF'
+M=/var/lib/agentbox
+recow() {
+  systemctl stop agentboxd.service agentboxd-svc-gate.socket; chattr "$1" $M/memory
+  for f in $M/memory/memory.db*; do cp -p "$f" "$f.new" && mv "$f.new" "$f"; done; systemctl start agentboxd-svc-gate.socket agentboxd.service
+}
+[ ! -e /run/agentbox-fault/no-cow ] || recow +C
+chmod 0700 $M/memory
+rm -rf /run/agentbox-fault && mkdir -m 0755 /run/agentbox-fault || exit 1
+for f in $F; do [ "$f" = none ] || : > "/run/agentbox-fault/$f"; done
+[ ! -e /run/agentbox-fault/no-cow ] || recow -C
+[ ! -e /run/agentbox-fault/dir-mode ] || chmod 0750 $M/memory
+ls -l /run/agentbox-fault; lsattr -d $M/memory $M/memory/memory.db*
+EOF
+  } | root >>"$LOG" 2>&1 || die "switch the defects $F" ;;
 *) die "unknown stage $S (install, release, write, quarantine, read-taint, bound, session, epoch, cap, forget, review, purge, digest, exports, postinstall, note, audit-down, canary, retire, ids)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0

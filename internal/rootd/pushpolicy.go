@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"agentbox/internal/fault"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
@@ -68,7 +69,7 @@ func covers(q rowQuerier, owner string, b map[string]any) (pol runner, why strin
 // reach, where any error counts as one); covered otherwise. Any other op, a tainted task and a quote get "": a quote
 // reads no policy, so it never gives Run (§5.2 Quotes).
 func (s *server) pushView(c *bindCtx, o ops.Op, b binding, tainted bool) string {
-	if o.Sig != ops.SigPolicy || tainted || c.quote {
+	if o.Sig != ops.SigPolicy || tainted && !fault.On("push-tainted") || c.quote {
 		return ""
 	}
 	if _, why, err := covers(s.db, c.row.agent, b.bound); err != nil || why != "" {

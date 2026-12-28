@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"agentbox/internal/controlpaths"
+	"agentbox/internal/fault"
 	"agentbox/internal/procedural"
 	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/rmtree"
@@ -287,6 +288,13 @@ func Prepare(root, id, agent, cli string, extra []string, uid, gid int, tty, ter
 		if slices.Contains(Svcs, v.Name) {
 			s.Mounts = append(s.Mounts, Mount{Src: task.SockDir(v.Name, id), Dst: v.Mount, RO: true})
 		}
+	}
+	if fault.On("session-gate") {
+		d := "/run/agentbox-gate/t/" + id
+		if err := errors.Join(os.MkdirAll(d, 0o755), os.Chmod(d, 0o755), os.WriteFile(d+"/gate.sock", nil, 0o644)); err != nil {
+			return Session{}, err
+		}
+		s.Mounts = append(s.Mounts, Mount{Src: d, Dst: "/run/agentbox/gate", RO: true})
 	}
 	return s, nil
 }
