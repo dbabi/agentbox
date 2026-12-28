@@ -390,6 +390,14 @@ func TestNPM(t *testing.T) {
 		{"what tools keep beside the packages", base, files{"node_modules/.vite/deps/a.js": "a", "node_modules/.modules.yaml": "x"},
 			"new, 1 added (new code): npm .modules.yaml, node_modules/.modules.yaml: node_modules/.modules.yaml\n" +
 				"new, 1 added (new code): npm .vite, node_modules/.vite: node_modules/.vite/deps/a.js\n"},
+		{"what tools keep there, on the next day", base.with(files{"node_modules/.vite/deps/a.js": "a", "node_modules/.vite/deps/b.js": "b", "node_modules/.modules.yaml": "x", "node_modules/.cache/x": "x"}),
+			files{"node_modules/.vite/deps/a.js": "b", "node_modules/.vite/deps/b.js": gone, "node_modules/.vite/deps/c.js": "c", "node_modules/.modules.yaml": "y", "node_modules/.cache/x": gone},
+			"new, 1 changed (new code): npm .modules.yaml, node_modules/.modules.yaml: node_modules/.modules.yaml\n" +
+				"new, 1 added, 1 changed (new code): npm .vite, node_modules/.vite: node_modules/.vite/deps/a.js node_modules/.vite/deps/c.js\n" +
+				"routine, 1 deleted (removed): npm .cache, node_modules/.cache\n" +
+				"routine, 1 deleted (removed): npm .vite, node_modules/.vite\n"},
+		{"a new .git/ beside the packages", base, files{"node_modules/.git/HEAD": "ref: refs/heads/main\n"},
+			"drift, 1 added (files changed, in no lockfile): npm .git, node_modules/.git: node_modules/.git/HEAD\n"},
 		{"a changed package in no lockfile", files{"node_modules/@s/c/index.js": "c"}, files{"node_modules/@s/c/index.js": "d"},
 			"drift, 1 changed (files changed, in no lockfile): npm @s/c, node_modules/@s/c: node_modules/@s/c/index.js\n"},
 		{"a package that no pin names, in one that a pin does", base.with(files{"node_modules/a/node_modules/c/x.js": "c"}), files{"node_modules/a/node_modules/c/x.js": "planted"},
@@ -1161,6 +1169,7 @@ func TestPython(t *testing.T) {
 	const a = site + "a/x.py"
 	venv := files{".venv/pyvenv.cfg": "home = /usr/bin\nversion_info = 3.14.2\n", ".venv/bin/python": link + "/usr/bin/python3"}
 	base := venv.with(dist("a", "1.0", "a/x.py", "../../../bin/a"), dist("My_b", "2.0", "b.py"))
+	node := dist("node", "1.0", "node/node_modules/npm/x.js", "node/node_modules/npm/node_modules/b/x.js", "node/node_modules/y.js") // as nodejs-wheel-binaries has npm
 
 	for _, r := range []row{
 		{"nothing changed", base, files{}, ""},
@@ -1208,6 +1217,41 @@ func TestPython(t *testing.T) {
 			"new, 2 added (new code): python ns-d 1.0, .venv: " + site + "ns/d.py " + site + "ns_d-1.0.dist-info/RECORD\n" +
 				"new, 2 added (new code): python ns-e 1.0, .venv: " + site + "ns/e.py " + site + "ns_e-1.0.dist-info/RECORD\n" +
 				"new, 1 added (new code): python ns, " + site + "ns: " + site + "ns/__init__.py\n"},
+		{"an upgrade of a package that has a node_modules/", base.with(node), dist("node", "1.1", "node/node_modules/npm/x.js", "node/node_modules/npm/node_modules/b/x.js", "node/node_modules/npm/node_modules/c/x.js", "node/node_modules/y.js", "node/node_modules/z.js").with(files{site + "node-1.0.dist-info/RECORD": gone}),
+			"changed, 3 added, 3 changed, 1 deleted (new version, changed code): python node 1.0 to 1.1, .venv: " + site + "node-1.0.dist-info/RECORD " + site + "node-1.1.dist-info/RECORD " +
+				site + "node/node_modules/npm/node_modules/b/x.js " + site + "node/node_modules/npm/node_modules/c/x.js " + site + "node/node_modules/npm/x.js " + site + "node/node_modules/y.js " + site + "node/node_modules/z.js\n"},
+		{"an edit in its node_modules/", base.with(node), files{site + "node/node_modules/npm/x.js": "planted"},
+			"drift, 1 changed (files changed, same version): python node 1.0, .venv: " + site + "node/node_modules/npm/x.js\n"},
+		{"new code there that its list doesn't name", base.with(node), files{site + "node/node_modules/npm/y.js": "planted", site + "node/node_modules/npm/node_modules/c/x.js": "planted", site + "node/node_modules/x.js": "planted"},
+			"drift, 1 added (files changed, in no lockfile): npm npm, " + site + "node/node_modules/npm: " + site + "node/node_modules/npm/y.js\n" +
+				"drift, 1 added (files changed, in no lockfile): npm c, " + site + "node/node_modules/npm/node_modules/c: " + site + "node/node_modules/npm/node_modules/c/x.js\n" +
+				"drift, 1 added (files changed, in no lockfile): npm x.js, " + site + "node/node_modules/x.js: " + site + "node/node_modules/x.js\n"},
+		{"the same with a new package", base, node.with(files{site + "node/node_modules/npm/node_modules/c/x.js": "planted"}),
+			"drift, 1 added (files changed, in no lockfile): npm c, " + site + "node/node_modules/npm/node_modules/c: " + site + "node/node_modules/npm/node_modules/c/x.js\n" +
+				"new, 4 added (new code): python node 1.0, .venv: " + site + "node-1.0.dist-info/RECORD " + site + "node/node_modules/npm/node_modules/b/x.js " + site + "node/node_modules/npm/x.js " + site + "node/node_modules/y.js\n"},
+		{"a file there that two new packages have", base, node.with(dist("node_bin", "1.0", "node/node_modules/npm/x.js")),
+			"new, 3 added (new code): python node 1.0, .venv: " + site + "node-1.0.dist-info/RECORD " + site + "node/node_modules/npm/node_modules/b/x.js " + site + "node/node_modules/y.js\n" +
+				"new, 1 added (new code): python node-bin 1.0, .venv: " + site + "node_bin-1.0.dist-info/RECORD\n" +
+				"new, 1 added (new code): npm npm, " + site + "node/node_modules/npm: " + site + "node/node_modules/npm/x.js\n"},
+		{"a list of a planted venv that names an edited file of the project's own node_modules/", base.with(files{"package-lock.json": npm("node_modules/p 1.0.0 1"), "node_modules/p/x.js": "p"}),
+			files{"package-lock.json": gone, "node_modules/p/x.js": "planted", "pyvenv.cfg": venv[".venv/pyvenv.cfg"], "lib/python3.14/site-packages/p-2.0.dist-info/RECORD": record("../../../node_modules/p/x.js", "p-2.0.dist-info/RECORD")},
+			"drift, 1 changed (files changed, same version): npm p 1.0.0, node_modules/p: node_modules/p/x.js\n" +
+				"new, 1 added (new code): python p 2.0, .: lib/python3.14/site-packages/p-2.0.dist-info/RECORD\n" +
+				"changed, 1 added, 1 deleted (new version, changed code): python . 3.14.2 => /usr/bin, .: package-lock.json pyvenv.cfg\n"},
+		{"two such lists, for new files that no list of npm's names", base.with(files{"package-lock.json": npm("node_modules/p 1.0.0 1"), "node_modules/p/x.js": "p"}),
+			files{"node_modules/q.js": "planted", "node_modules/q/x.js": "planted", "pyvenv.cfg": venv[".venv/pyvenv.cfg"],
+				"lib/python3.14/site-packages/p-2.0.dist-info/RECORD": record("../../../node_modules/q/x.js", "../../../node_modules/q.js", "p-2.0.dist-info/RECORD"),
+				"lib/python3.14/site-packages/q-2.0.dist-info/RECORD": record("../../../node_modules/q/x.js", "../../../node_modules/q.js", "q-2.0.dist-info/RECORD")},
+			"drift, 1 added (files changed, in no lockfile): npm q, node_modules/q: node_modules/q/x.js\n" +
+				"drift, 1 added (files changed, in no lockfile): npm q.js, node_modules/q.js: node_modules/q.js\n" +
+				"new, 1 added (new code): python p 2.0, .: lib/python3.14/site-packages/p-2.0.dist-info/RECORD\n" +
+				"new, 1 added (new code): python q 2.0, .: lib/python3.14/site-packages/q-2.0.dist-info/RECORD\n" +
+				"changed, 1 added (new version, changed code): python . 3.14.2 => /usr/bin, .: pyvenv.cfg\n"},
+		{"its node_modules/ is another package's now", base.with(node), dist("node_bin", "1.0", "node/node_modules/npm/x.js", "node/node_modules/npm/node_modules/b/x.js").with(files{site + "node/node_modules/npm/node_modules/b/x.js": "node 1.0", site + "node/node_modules/y.js": gone, site + "node-1.0.dist-info/RECORD": gone}),
+			"changed, 2 deleted (new version, changed code): python node 1.0, .venv: " + site + "node-1.0.dist-info/RECORD " + site + "node/node_modules/y.js\n" +
+				"changed, 1 added, 1 changed (new version, changed code): python node-bin 1.0, .venv: " + site + "node/node_modules/npm/x.js " + site + "node_bin-1.0.dist-info/RECORD\n"},
+		{"a package with a node_modules/ is gone", base.with(node), files{site + "node/node_modules/npm/x.js": gone, site + "node/node_modules/npm/node_modules/b/x.js": gone, site + "node/node_modules/y.js": gone, site + "node-1.0.dist-info/RECORD": gone},
+			"routine, 4 deleted (removed): python node 1.0, .venv\n"},
 		{"the venv's own files", base, files{".venv/bin/python": link + "/tmp/python", ".venv/lib64": link + "lib"},
 			"drift, 1 added, 1 changed (files changed, same version): python .venv 3.14.2 => /usr/bin, .venv: .venv/bin/python .venv/lib64\n"},
 		{"another Python", base, files{".venv/pyvenv.cfg": "home = /usr/bin\nversion_info = 3.14.3\n"},
