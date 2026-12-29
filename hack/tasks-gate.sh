@@ -869,9 +869,11 @@ check "  ... a file the agent writes after that P makes it STALE:cas_changed onc
 rm -f $W/late
 check "  ... and the next task starts tainted" 'echo true > /tmp/tg-p && t=$(new 2m < /tmp/tg-p) && grep -q "\"tainted\":true" /tmp/tg-new && wait_end $t 60'
 check "  ... and that task scanned the restored workspace for credentials before it started (#222)" 'echo "scans $SC, now $(gtscans)"; [ "$(gtscans)" -gt "$SC" ]'
+# beside these the attach session above, which an admin opened with an acknowledgement, left the snapshot that the next attach compares with (#453)
 check "  ... after 7 more tasks 5 task-start snapshots are left; the clean-baseline and pre-restore ones stay" 'for i in $(seq 7); do t=$(new 2m < /tmp/tg-p) && wait_end $t 60 || exit 1; done;
   sql "SELECT kind, count(*) FROM workspace_snapshots WHERE workspace=? GROUP BY kind ORDER BY kind" "$WS" | tee /tmp/tg-kinds &&
-  [ "$(cat /tmp/tg-kinds | tr "\n" " ")" = "clean-baseline|1 pre-restore|1 task-start|5 " ] && [ "$(ls $SN | wc -l)" = 7 ] && [ -d $SN/$BASE ]'
+  a=$(sql "SELECT snapshot FROM attach_baseline WHERE agent=?" gt) && ls $SN && echo "attach compares with: $a" &&
+  [ "$(cat /tmp/tg-kinds | tr "\n" " ")" = "clean-baseline|1 pre-restore|1 task-start|5 " ] && [ "$(ls $SN | grep -vcxF "$a")" = 7 ] && [ -d $SN/$BASE ]'
 check "  ... and undo of the pruned task now says so" 'nofence /dev/null /tmp/tg-undo2 $B task undo --task $T; r=$?; cat /tmp/tg-undo2; [ $r = 1 ] && grep -q pruned /tmp/tg-undo2'
 btrfs subvolume create $W/tg-nested >/dev/null
 check "  ... a nested subvolume made on the host: task new fails with snapshot_failed and NESTED_SUBVOLUME, before any launch (#184)" '
