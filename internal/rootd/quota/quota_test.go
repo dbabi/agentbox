@@ -195,8 +195,8 @@ func TestParentLimit(t *testing.T) {
 	}{
 		{l, l, b, true},
 		{0, l, b, false},               // no limit at all
-		{l + slack + 1, l, b, false},   // above the bound: outside usage grew into the reserve
-		{l + slack, l, b, true},        // at the bound: the reserve is still whole
+		{l + slack/2 + 1, l, b, false}, // near the bound: the next writes outside 2/0 may take it below the limit (#1082)
+		{l + slack/2, l, b, true},      // half of the slack is left
 		{l - 2*slack, l, b, true},      // a little below: not worth a rewrite
 		{l - 2*slack - 1, l, b, false}, // outside usage shrank: give 2/0 the space back
 		{1, 1, 0, true},                // the reserve is gone and 2/0 already refuses writes
