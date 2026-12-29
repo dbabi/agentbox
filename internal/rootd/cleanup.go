@@ -40,7 +40,7 @@ func (s *server) cleanedUp(n int, svc string) error {
 }
 
 // cleanupLoop does the clean-ups that aren't done (#1014): at rootd's start, when both services may not be up yet, then after
-// a minute, and each time after twice as long, up to a day. A removal starts that from the minute again.
+// a minute, and each time after twice as long, up to a day. A removal or an import starts that from the minute again.
 func (s *server) cleanupLoop(ctx context.Context) {
 	s.cleanupAgain()
 	for wait := time.Minute; ; {

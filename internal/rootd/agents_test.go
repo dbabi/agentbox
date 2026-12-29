@@ -313,6 +313,10 @@ func TestAgentRemoveEndsSentWork(t *testing.T) {
 	if left, err := s.cleanups(); err != nil || len(left) != 2 {
 		t.Errorf("its repos moved or its facts went while its work still ran: %v %v", left, err)
 	}
+	s.cleanupAgain() // a round of cleanupLoop, whose stops fail too
+	if left, err := s.cleanups(); err != nil || len(left) != 2 {
+		t.Errorf("a round moved its repos or had its facts deleted while its work still ran: %v %v", left, err)
+	}
 	if sh, err := budgets.ReadShares(s.cfg.Shares); err != nil || !maps.Equal(sh.Agents, map[string]int64{"codex": 1000}) {
 		t.Errorf("the day shares after it: %+v %v", sh, err)
 	}
