@@ -213,31 +213,39 @@ check "writes files consistent" writes
 # rootd.db came through whole. Once rootd's start has swept the snapshot subvolumes no row names (#224), every
 # snapshots/<id> has a row, and every row names a subvolume, but for one prune was deleting: a task-start snapshot past
 # its workspace's newest 5 (KeepTaskStart). Prune deletes the subvolume before the row, so a cut between leaves it (#222).
-# Those of a removed agent are in its archive
-snaps() {
-  i=0; until systemctl is-active -q agentbox-rootd.service; do i=$((i + 1)); [ $i -lt 60 ] || return 1; sleep 5; done
+# Those of a removed agent are in its archive. The one that an admin accepted in an attach has no row: attach_baseline names it, and it is
+# among the live agent's (#453)
+named() {
   python3 - <<'P'
 import glob, os, sqlite3, sys
 db = sqlite3.connect("file:/var/lib/agentbox/rootd.db?mode=ro", uri=True)
 ok = db.execute("PRAGMA integrity_check").fetchone()[0]
 rows = db.execute("SELECT agent, id, workspace, kind FROM workspace_snapshots ORDER BY rowid DESC").fetchall()
-subs = {(p.split("/")[-3], p.split("/")[-1]): p for p in glob.glob("/var/lib/agentbox/data/agents/*/snapshots/snap_*")}
+live = {(p.split("/")[-3], p.split("/")[-1]): p for p in glob.glob("/var/lib/agentbox/data/agents/*/snapshots/snap_*")}
+subs = dict(live)
 names = dict(db.execute("SELECT n, name FROM ids WHERE kind='agent'"))  # an agent's removal moves its snapshots and keeps their rows
 for p in glob.glob("/var/lib/agentbox/data/archive/agent-*/agent/snapshots/snap_*"):
     subs[names.get(int(p.split("/")[-4][len("agent-"):])), p.split("/")[-1]] = p
-n, lost, pruning = {}, [], []
+kept = set(db.execute("SELECT agent, snapshot FROM attach_baseline WHERE snapshot != ''"))
+n, lost, pruning = {}, [i for a, i in kept if (a, i) not in live], []
 for a, i, ws, kind in rows:
     n[ws] = n.get(ws, 0) + (kind == "task-start")
     if (a, i) not in subs:
         (pruning if kind == "task-start" and n[ws] > 5 else lost).append(i)
-named = {(a, i) for a, i, _, _ in rows}
+named = {(a, i) for a, i, _, _ in rows} | kept
 bad = [subs[r] for r in named & subs.keys() if os.stat(subs[r]).st_ino != 256]
 print("integrity_check %s; %d rows, %d subvolumes; rows with none: %s, of them for prune: %s; subvolumes with none: %s; not subvolumes: %s"
       % (ok, len(rows), len(subs), lost, pruning, [subs[r] for r in subs.keys() - named], bad))
 sys.exit(ok != "ok" or bool(lost) or bool(subs.keys() - named) or bool(bad))
 P
 }
-s=$(snaps 2>&1) && r=0 || r=1
+# rootd still settles what the cut stopped, such as a clear: it accepts one snapshot and then deletes the one of before. So what is wrong
+# has 30 s to become right
+snaps() {
+  i=0; until systemctl is-active -q agentbox-rootd.service; do i=$((i + 1)); [ $i -lt 60 ] || return 1; sleep 5; done
+  i=0; until s=$(named 2>&1); do i=$((i + 1)); [ $i -lt 7 ] || return 1; sleep 5; done
+}
+s='' && snaps && r=0 || r=1
 echo "rootd.db: $s" | tr '\n' ' '; echo
 journalctl -b -o cat -u agentbox-rootd.service | grep "snapshot sweep" | sed 's/^/swept: /'
 check "rootd.db intact; its snapshot rows and the snapshot subvolumes name each other" '[ $r = 0 ]'

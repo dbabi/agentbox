@@ -393,27 +393,37 @@ qemu-img convert -O qcow2 /var/tmp/b.raw /w/base.qcow2`)...)
 	}
 }
 
-// TestPowercutSnapshotCheck runs the python half of powercut.sh boot's rootd.db check on a fake rootd.db and snapshot
-// dirs (#216 R137), with plain dirs for subvolumes. A subvolume with no row fails it. A row with no subvolume fails it
-// too, unless it is a task-start snapshot past its workspace's newest 5: prune deletes its subvolume before its row,
-// so a cut between leaves that row (#222).
+// TestPowercutSnapshotCheck runs powercut.sh boot's rootd.db check on a fake rootd.db and snapshot dirs (#216 R137), with
+// plain dirs for subvolumes. A subvolume with no row fails it. A row with no subvolume fails it too, unless it is a
+// task-start snapshot past its workspace's newest 5: prune deletes its subvolume before its row, so a cut between leaves
+// that row (#222). What rootd puts right while the check waits is no failure.
 func TestPowercutSnapshotCheck(t *testing.T) {
 	py, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 not installed")
 	}
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("dash not installed")
+	}
 	src, err := os.ReadFile("powercut.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`(?s)\n  python3 - <<'P'\n(.*?)\nP\n`).FindSubmatch(src)
+	m := regexp.MustCompile(`(?s)\n(named\(\) \{\n.*?\ns='' && snaps && r=0 \|\| r=1\n)`).FindSubmatch(src)
 	if m == nil || !bytes.Contains(m[1], []byte("os.stat(subs[r]).st_ino != 256")) {
-		t.Fatal("no python check with its subvolume test in powercut.sh")
+		t.Fatal("no snapshot check with its subvolume test in powercut.sh")
+	}
+	bin := t.TempDir()
+	for f, s := range map[string]string{"systemctl": "", "sleep": `[ ! -d "$GOES" ] || rmdir "$GOES"`} {
+		if err := os.WriteFile(filepath.Join(bin, f), []byte("#!/bin/sh\n"+s+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, c := range []struct {
 		name  string
-		rows  string // kind:id, oldest first; t is task-start, b clean-baseline
-		subs  string // ids, fN a file, aN in the archive of a removed agent with the same name
+		rows  string // kind:id, oldest first; t is task-start, b clean-baseline, r the reviewed snapshot that attach_baseline names
+		subs  string // ids, fN a file, aN in the archive of a removed agent with the same name, dN one that rootd deletes after the first look
 		fails bool
 	}{
 		{"rows and subvolumes agree", "t:1 t:2 t:3 b:9", "1 2 3 9", false},
@@ -424,10 +434,17 @@ func TestPowercutSnapshotCheck(t *testing.T) {
 		{"a snapshot that is no subvolume", "t:1", "f1", true},
 		{"a removed agent's", "b:1 t:2 t:3", "a1 a2 3", false},
 		{"a subvolume with no row in an archive", "t:1", "1 a8", true},
+		{"the reviewed one of an attach, which has no row", "t:1 r:5", "1 5", false},
+		{"the reviewed one is a clear's", "t:1 b:2 r:2", "1 2", false},
+		{"no reviewed one yet", "t:1 r:", "1", false},
+		{"a reviewed one that is gone", "t:1 r:5", "1", true},
+		{"one of another attach beside it", "t:1 r:5", "1 5 6", true},
+		{"the one before it, which rootd is about to delete", "t:1 r:5", "1 5 d6", false},
+		{"a reviewed one that only an older agent of the name has, in its archive", "t:1 r:5", "1 a5", true},
 	} {
 		dir := t.TempDir()
 		code := strings.NewReplacer("/var/lib/agentbox/", dir+"/", "os.stat(subs[r]).st_ino != 256", "not os.path.isdir(subs[r])").Replace(string(m[1]))
-		snaps, archived := filepath.Join(dir, "data/agents/pc/snapshots"), filepath.Join(dir, "data/archive/agent-1/agent/snapshots")
+		snaps, archived, goes := filepath.Join(dir, "data/agents/pc/snapshots"), filepath.Join(dir, "data/archive/agent-1/agent/snapshots"), ""
 		os.MkdirAll(snaps, 0o755)
 		os.MkdirAll(archived, 0o755)
 		for _, id := range strings.Fields(c.subs) {
@@ -439,21 +456,31 @@ func TestPowercutSnapshotCheck(t *testing.T) {
 				os.WriteFile(filepath.Join(snaps, "snap_"+f), nil, 0o644)
 				continue
 			}
+			id, later := strings.CutPrefix(id, "d")
 			os.Mkdir(filepath.Join(snaps, "snap_"+id), 0o755)
+			if later {
+				goes = filepath.Join(snaps, "snap_"+id)
+			}
 		}
 		mk := `import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
 db.execute("CREATE TABLE workspace_snapshots(id TEXT PRIMARY KEY, workspace TEXT, agent TEXT, task TEXT, kind TEXT, tree_digest TEXT, created_at INTEGER)")
 db.execute("CREATE TABLE ids(kind TEXT, n INTEGER, name TEXT)")
 db.executemany("INSERT INTO ids VALUES(?, ?, ?)", [("app", 1, "web"), ("agent", 1, "pc"), ("agent", 2, "pc")])
+db.execute("CREATE TABLE attach_baseline(agent TEXT PRIMARY KEY, snapshot TEXT NOT NULL DEFAULT '')")
 for r in sys.argv[2:]:
     k, i = r.split(":")
+    if k == "r":
+        db.execute("INSERT INTO attach_baseline VALUES('pc', ?)", (i and "snap_" + i,))
+        continue
     db.execute("INSERT INTO workspace_snapshots VALUES(?, 'ws', 'pc', '', ?, '', 0)", ("snap_" + i, {"t": "task-start", "b": "clean-baseline"}[k]))
 db.commit()`
 		if out, err := exec.Command(py, append([]string{"-c", mk, filepath.Join(dir, "rootd.db")}, strings.Fields(c.rows)...)...).CombinedOutput(); err != nil {
 			t.Fatalf("%s: fake rootd.db: %v\n%s", c.name, err, out)
 		}
-		out, err := exec.Command(py, "-c", code).CombinedOutput()
+		check := exec.Command(dash, "-c", code+`echo "$s"; exit $r`)
+		check.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "GOES="+goes)
+		out, err := check.CombinedOutput()
 		if (err != nil) != c.fails || !strings.HasPrefix(string(out), "integrity_check ok; ") {
 			t.Errorf("%s: %v, want fails=%v:\n%s", c.name, err, c.fails, out)
 		}
