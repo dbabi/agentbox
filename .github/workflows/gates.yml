@@ -1,5 +1,5 @@
 # The suites of VM gates on amd64 with UEFI and Secure Boot, as most PCs are: each suite of hack/suites.json installs its
-# own VM. The arm64 runs of the same list are on the Mac's VM (HVF). Weekly, but for those that can't pass on these
+# own VM. On arm64 the same list needs a Mac's VM (HVF) and is run by hand. Weekly, but for those that can't pass on these
 # runners ("fails" in the list), so a change that breaks a gate on amd64 shows up within days.
 name: gates
 on:
