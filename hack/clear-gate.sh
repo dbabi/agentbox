@@ -485,7 +485,7 @@ EOF
 f=npm/node_modules/gate-lib-07/lib/05.js; n=$(stat -c %s $WS/dp/$f) && runuser -u ag-dp -- sh -c 'echo "// from outside" >> "$1"' sh $WS/dp/$f
 timeout 240 $B attach --agent dp --cli bash </dev/null > $G/at.out 2>&1; r=$?; cat -v $G/at.out; c=$(sed -n 's/.*; review them (\(sudo diff .* | cat -v\) names their files), then attach with --ack-dependency-changes=.*/\1/p' $G/at.out)
 sh -c "${c:-false}" > $G/look 2>&1; cat -v $G/look; runuser -u ag-dp -- truncate -s "$n" $WS/dp/$f && # as it was, for the reviews to come
-  [ $r = 1 ] && grep -qF '"gate-lib-07" 1.0.0 (' $G/at.out && [ "$(wc -l < $G/look)" = 1 ] && grep -xE "Files $AG/dp/snapshots/snap_[0-9A-Z]{26}/$f and $WS/dp/$f differ" $G/look
+  [ $r = 1 ] && grep -qF '"gate-lib-07" 1.0.0 => https://reg.gate.test/npm (files changed, same version);' $G/at.out && [ "$(wc -l < $G/look)" = 1 ] && grep -xE "Files $AG/dp/snapshots/snap_[0-9A-Z]{26}/$f and $WS/dp/$f differ" $G/look
 EOF
 
   # --- depcheck while it runs, and killed ---
