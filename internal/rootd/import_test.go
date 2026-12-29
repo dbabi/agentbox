@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -232,8 +231,7 @@ func (r *bareRig) box(t *testing.T) string {
 	t.Helper()
 	var out strings.Builder
 	for _, q := range []string{`SELECT 'agent '||n||' '||name||' '||state||' '||created_at||' '||coalesce(retired_at,'')||' '||coalesce((SELECT bytes FROM agent_disk d WHERE d.n=ids.n),'') FROM ids ORDER BY n`,
-		`SELECT 'remote '||id||' '||project||' '||owner||' '||remote_url||' '||gh_node_id||' '||visibility FROM remotes ORDER BY id`,
-		`SELECT 'cleanup '||n||' '||svc FROM agent_cleanup ORDER BY n, svc`} {
+		`SELECT 'remote '||id||' '||project||' '||owner||' '||remote_url||' '||gh_node_id||' '||visibility FROM remotes ORDER BY id`} {
 		rows, err := r.s.column(q)
 		must(t, err)
 		for _, row := range rows {
@@ -307,7 +305,6 @@ func TestImport(t *testing.T) {
 agent 2 gone retired %d %d 
 agent 3 codex active %d  5368709120
 remote origin app claude https://github.com/acme/app R_1 private
-cleanup 2 gate
 /
 data/agents/claude/
 data/agents/codex/
@@ -357,45 +354,6 @@ prior/2/seg-000001.jsonl %s
 	}
 	if last, _ := r.ends(t, x.file(t, r.key)); !strings.Contains(last, `"reason":"not_empty"`) {
 		t.Errorf("a second import: %s", last)
-	}
-}
-
-// #1076: the other box may not have cleaned up yet after an agent that it had removed. What is left of that agent comes along with the facts
-// and the messages, so this box asks agentboxd to delete it, until it has. It asks nothing about a removed agent whose name a later one got:
-// the other box cleaned up before it added that one, and agentboxd would delete what others have sent to the name since.
-func TestImportRemoved(t *testing.T) {
-	x, r := exported(t), newBareRig(t)
-	x.m.Agents[1].Name = "codex" // and codex#3 has the name now
-	x.m.Agents = append(x.m.Agents, export.Agent{N: 4, Name: "gone", CreatedAt: 4, RetiredAt: 5}, export.Agent{N: 5, Name: "gone", CreatedAt: 6, RetiredAt: 7})
-	r.s.removed = make(chan struct{}, 1)
-	if last, _ := r.ends(t, x.file(t, r.key)); last != wholeImport {
-		t.Fatalf("it ends with %s", last)
-	}
-	select {
-	case <-r.s.removed:
-	default:
-		t.Error("cleanupLoop doesn't hear of the import, so it can take a day until it asks")
-	}
-	if err := r.s.finishImport(&x.m); err != nil || len(r.s.removed) != 0 { // as settleLoop does every 10 s while a last step fails
-		t.Errorf("the last steps again: %v, and %d more word to cleanupLoop, which starts its minute again for each", err, len(r.s.removed))
-	}
-	var calls []string
-	ask := func(svc string, m map[string]any) (map[string]any, error) {
-		calls = append(calls, fmt.Sprintf("%s %v %v#%v", svc, m["call"], m["agent"], m["n"]))
-		return map[string]any{"ok": len(calls) > 1}, nil // the first one fails
-	}
-	r.s.tasks.cfg.Svc = ask
-	r.s.git = func(m map[string]any, _ time.Duration) (map[string]any, error) { return ask("git", m) }
-	for round, want := range [][]string{{"gone#5"}, {"gone#5"}, nil, nil} {
-		if round > 0 {
-			r.s.cleanupAgain()
-		}
-		if got := r.s.cleanupStatus(); !slices.Equal(slices.Collect(maps.Keys(got)), want) {
-			t.Errorf("after %d rounds agentbox status has %v, want %q", round, got, want)
-		}
-	}
-	if want := []string{"gate agent.retire gone#5", "gate agent.retire gone#5"}; !slices.Equal(calls, want) {
-		t.Errorf("rootd asks %q, want %q", calls, want)
 	}
 }
 

@@ -972,6 +972,19 @@ func rescanOnce() error {
 // holds it open, and the fence stays up while Rescan waits (#516). A var for tests.
 var dropWait = time.Minute
 
+// Freed waits until Linux has dropped the subvolumes that are deleted, for dropWait at most: until then a qgroup counts what they had. Linux
+// begins a drop up to 30 s after the delete, unless a sync wakes it, and the count moves with the next commit.
+func Freed() error {
+	sync := func() error { _, err := run("btrfs", "filesystem", "sync", Agentbox); return err }
+	if err := sync(); err != nil {
+		return err
+	}
+	if err := syncDrops("btrfs", "subvolume", "sync", Agentbox); err != nil {
+		return err
+	}
+	return sync()
+}
+
 // syncDrops runs argv, `btrfs subvolume sync`, for dropWait at most. Past it the rescan runs anyway: a stale qgroup
 // that a later drop leaves stops accounting again, which the probe after the rescan or the next check finds.
 func syncDrops(argv ...string) error {
@@ -979,7 +992,7 @@ func syncDrops(argv ...string) error {
 	defer cancel()
 	_, err := runIn(ctx, argv[0], argv[1:]...)
 	if ctx.Err() != nil {
-		log.Printf("quota: %s still waits after %v: a deleted subvolume still drops, or a process holds it open; the rescan runs anyway", strings.Join(argv, " "), dropWait)
+		log.Printf("quota: %s still waits after %v: a deleted subvolume still drops, or a process holds it open; rootd goes on without it", strings.Join(argv, " "), dropWait)
 		return nil
 	}
 	return err

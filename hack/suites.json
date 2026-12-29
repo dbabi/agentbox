@@ -1,3 +1,3 @@
 [
-  {"name": "try-m1", "run": "hack/memory-gate.sh install write quarantine read-taint bound session epoch cap forget review purge digest exports postinstall note audit-down canary retire ids"}
+  {"name": "try-m2", "run": "hack/memory-gate.sh install bound session"}
 ]

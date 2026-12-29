@@ -65,8 +65,7 @@ for p in sorted(names):
     print(ascii(os.path.relpath(p, top)), oct(s.st_mode), s.st_uid, s.st_gid, s.st_nlink, s.st_size, s.st_mtime_ns, attrs, what)
 PY
 }
-# inventory AGENT...: all that an import has to bring back as it was, a line each. A task that is open shows as the import ends it. What
-# ix knew isn't in it, as the new box deletes that
+# inventory AGENT...: all that an import has to bring back as it was, a line each. A task that is open shows as the import ends it
 inventory() {
   dbrows root $DB "select 'agent', n, name, state, created_at, retired_at, (select bytes from agent_disk d where d.n = ids.n) from ids where kind = 'agent' order by n"
   dbrows root $DB "select 'remote', id, project, owner, remote_url, gh_node_id, visibility from remotes order by id"
@@ -81,8 +80,7 @@ inventory() {
   dbrows agentbox $SDB "select 'task', id, trace_id, chain, parent_id, hop, executor, skill, originator_kind, originator_id, cli, prompt, a2a, result, deadline, created_at,
     iif(ended_at is null, 'failed agentboxd_restart', state || ' ' || coalesce(reason, '-')) from tasks order by id"
   dbrows agentbox $SDB "select 'message', id, task_id, sender, recipient, a2a, created_at, acked_at from messages order by n"
-  dbrows agentbox $MDB "select 'fact', id, scope, state, author, first, approved_by, title, body, json_remove(meta, '\$.imported'), created_at, expires_at from facts
-    where author not like 'ix#%' order by n"
+  dbrows agentbox $MDB "select 'fact', id, scope, state, author, first, approved_by, title, body, json_remove(meta, '\$.imported'), created_at, expires_at from facts order by n"
 }
 # clean AGENT...: which of the agents' workspaces, branches, answers, messages and facts are not tainted, and which tasks are open, a line each
 clean() {
@@ -116,18 +114,6 @@ ends() { cat $AU/prior/1/seg-*.jsonl | tail -n 1 > $G/last && grep -F "\"seq\":$
 # commits SUBJECT: how many commits the last review shows of the branch SUBJECT. facts: the title and the state of each fact
 commits() { awk -v s="$1 is tainted since " 'index($0, s) == 1 {on = 1} on && /^== commits: / {print $3; exit}' $RV; }
 facts() { dbrows agentbox $MDB 'select title, state from facts order by title' | tr -d '[]",' | tr '\n' ' '; }
-# keeps AGENT: memory.db on this box refuses to delete what AGENT wrote, until frees. An import takes the facts from it, and not this.
-# owes AGENT: agentbox status says that agentboxd has still to delete what the removed AGENT left. forgot AGENT: memory.db has no fact of
-# AGENT. tidied: no clean-up after a removed agent is left to do
-keeps() { runuser -u agentbox -- python3 - $MDB "$1" <<'PY'
-import sqlite3, sys
-sqlite3.connect(sys.argv[1], timeout=10).execute("create trigger kept before delete on facts when old.author like '%s#%%' begin select raise(abort, 'kept'); end" % sys.argv[2])
-PY
-}
-frees() { runuser -u agentbox -- python3 -c 'import sqlite3, sys; sqlite3.connect(sys.argv[1], timeout=10).execute("drop trigger kept")' $MDB; }
-owes() { $B status | grep "^  $1#[0-9]*: removed .*, but agentboxd has not confirmed that its facts and messages are deleted"; }
-forgot() { [ -z "$(dbrows agentbox $MDB "select id, title from facts where author like '$1#%'")" ]; }
-tidied() { $B status > $G/status && ! grep -x cleanup $G/status; }
 # digests: ntfy's messages about new notes, a line each. digested: there is one
 digests() { dbrows root /var/lib/ntfy/cache.db "select title, message from messages where title like 'agentbox: new facts of %'"; }
 digested() { [ -n "$(digests)" ]; }

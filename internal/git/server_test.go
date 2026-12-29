@@ -547,7 +547,7 @@ func TestAgentRetire(t *testing.T) {
 
 // #1014: rootd sends agent.retire again when a call failed or gave no answer. The next call syncs what the one before it
 // moved. One that waits for the store holds off a later one, or it could run after that one's answer, when a new agent may
-// have the name. For the same reason one does nothing whose rootd has hung up when its turn comes.
+// have the name.
 func TestAgentRetireAgain(t *testing.T) {
 	b := newHTTPBox(t)
 	orig := syncDir
@@ -555,12 +555,12 @@ func TestAgentRetireAgain(t *testing.T) {
 	var synced []string
 	fail := errors.New("too many open files")
 	syncDir = func(dir string) error { synced = append(synced, dir); return fail }
-	_, err := b.s.retire(t.Context(), "claude", 1)
+	_, err := b.s.retire("claude", 1)
 	if _, serr := os.Stat(filepath.Join(b.s.Root, ".retired", "claude#1", "app.git", "HEAD")); !errors.Is(err, fail) || serr != nil {
 		t.Fatalf("a move that isn't synced: %v, %v", err, serr)
 	}
 	synced, fail = nil, nil
-	if moved, err := b.s.retire(t.Context(), "claude", 1); err != nil || moved || !slices.Equal(synced, []string{b.s.Root, filepath.Join(b.s.Root, ".retired")}) {
+	if moved, err := b.s.retire("claude", 1); err != nil || moved || !slices.Equal(synced, []string{b.s.Root, filepath.Join(b.s.Root, ".retired")}) {
 		t.Errorf("the call after it: moved %v, %v, synced %q", moved, err, synced)
 	}
 
@@ -569,7 +569,7 @@ func TestAgentRetireAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	waits, done := b.s.store.Stats().WaitCount, make(chan error)
-	go func() { _, err := b.s.retire(t.Context(), "claude", 1); done <- err }()
+	go func() { _, err := b.s.retire("claude", 1); done <- err }()
 	for b.s.store.Stats().WaitCount == waits {
 		time.Sleep(time.Millisecond)
 	}
@@ -580,27 +580,7 @@ func TestAgentRetireAgain(t *testing.T) {
 	if err := errors.Join(tx.Rollback(), <-done); err != nil {
 		t.Error(err)
 	}
-
-	testRepo(t, b.s.Root, "claude", "app") // the new agent's
-	gone := gaveUp{t.Context(), func() error {
-		if b.s.retireMu.TryLock() {
-			b.s.retireMu.Unlock()
-			t.Error("a call looks before its turn whether rootd still waits")
-		}
-		return context.Canceled
-	}}
-	if rep := b.s.control(gone, []byte(`{"call":"agent.retire","agent":"claude","n":1}`), &ctlConn{}); rep["ok"] != false || !Exists(b.s.Root, "claude", "app") {
-		t.Errorf("a call whose rootd has hung up: %v", rep)
-	}
 }
-
-// gaveUp is the context of a call whose rootd has hung up. err is its Err.
-type gaveUp struct {
-	context.Context
-	err func() error
-}
-
-func (c gaveUp) Err() error { return c.err() }
 
 // #1023: a push of the removed agent can still run while agent.retire moves its repos, and bring the same day, branch and commit
 // under the old name again. The next call takes them too, and leaves what the first one moved as it is.
@@ -610,7 +590,7 @@ func TestAgentRetireLatePush(t *testing.T) {
 	w := work(t, "a.txt", "a\n")
 	retire := func(moved bool) {
 		t.Helper()
-		if got, err := b.s.retire(t.Context(), "claude", 1); err != nil || got != moved {
+		if got, err := b.s.retire("claude", 1); err != nil || got != moved {
 			t.Fatalf("agent.retire: moved %v, %v; want %v", got, err, moved)
 		}
 	}
@@ -667,7 +647,7 @@ func TestAgentRetireLatePush(t *testing.T) {
 	if _, err := b.s.store.Exec(`DROP TABLE tainted_commits`); err != nil {
 		t.Fatal(err)
 	}
-	if moved, err := b.s.retire(t.Context(), "claude", 1); err == nil || moved || !Exists(b.s.Root, "claude", "app") {
+	if moved, err := b.s.retire("claude", 1); err == nil || moved || !Exists(b.s.Root, "claude", "app") {
 		t.Errorf("agent.retire with no tainted_commits: moved %v, %v", moved, err)
 	}
 }

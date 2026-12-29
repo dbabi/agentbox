@@ -185,9 +185,10 @@ func OpenDB(path string) (*sql.DB, error) {
 		{"pending", "label", pendingLabel},                                                                                                 // #31
 		{"task_registry", "result_sha256", "TEXT"}, {"task_registry", "result_len", resultLen}, {"task_registry", "reported", reportedCol}, // #355
 		{"task_registry", "commits", commitsCol}, {"task_registry", "boot", "TEXT"}, {"task_registry", "alerted", alertedCol}, // #136
-		{"task_denials", "n", denialsN},         // #355
-		{"task_requests", "taint", "TEXT"},      // #132
-		{"delegations", "tainted", sentTaint}} { // #33
+		{"task_denials", "n", denialsN},                            // #355
+		{"task_requests", "taint", "TEXT"},                         // #132
+		{"delegations", "tainted", sentTaint},                      // #33
+		{"attach_baseline", "snapshot", attach.BaselineSnapshot}} { // #453
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()
 			return nil, err
@@ -418,7 +419,7 @@ func Run(cfg Config) error {
 			pid, err := quota.Run("systemctl", "show", "-p", "MainPID", "--value", ProxyUnit)
 			return strings.TrimSpace(string(pid)) != "0", err
 		},
-		limitCache: quota.LimitSubvol, limitCAS: quota.LimitCAS, past: quota.Past, lifted: quota.Lifted,
+		limitCache: quota.LimitSubvol, limitCAS: quota.LimitCAS, past: quota.Past, lifted: quota.Lifted, freed: quota.Freed,
 		bench: benchState{dir: filepath.Join(gens.StateDir, "workbench"), build: build.RunUnit, room: quota.AgentRoom,
 			parse: devcontainerUnit(task.ControlDir)}}
 	s.audit = func(r map[string]any) error { return auditSend(cfg.AuditSocket, r, s.slowDisk) }
@@ -627,7 +628,7 @@ type server struct {
 	agentOpMu sync.Mutex
 	exporting atomic.Pointer[boxExport] // the box.export or box.import that runs, nil for none (#117)
 	imports   importSteps
-	removed   chan struct{} // cap 1: agent.remove or an import tells cleanupLoop; nil: no loop (tests)
+	removed   chan struct{} // cap 1: agent.remove tells cleanupLoop; nil: no loop (tests)
 
 	store func(accounts.Agent, uint64) error
 	// storeApp makes an app's stores in its owner's 1/N (accounts.EnsureAppStore, #746); nil: none (tests)
@@ -683,6 +684,8 @@ type server struct {
 	past   func(step func() error) error
 	// lifted runs ask if 2/0 is full, with room in it for the service that ask asks (quota.Lifted); nil: it runs nothing (tests)
 	lifted func(ask func()) error
+	// freed waits until the space of deleted snapshots counts no more (quota.Freed)
+	freed func() error
 
 	// the OS planner (osplan.go, #739): nil in tests that plan nothing
 	osp *osPlanner
@@ -912,10 +915,12 @@ type request struct {
 	Cols      int      `json:"cols,omitempty"`
 	Term      string   `json:"term,omitempty"`
 	UTF8      bool     `json:"utf8,omitempty"` // agentbox attach saw the terminal decode UTF-8 (#497)
-	// agent.attach --ack-control-changes (§4.2): the digest of the changes the admin accepts; attach.rescan --ack-restart
-	AckControlChanges string `json:"ackControlChanges,omitempty"`
-	AckRestart        bool   `json:"ackRestart,omitempty"`
-	Subject           string `json:"subject,omitempty"` // taint.review: an agent, or its workspace (#165)
+	// agent.attach --ack-control-changes and --ack-dependency-changes (§4.2, #453): the digests of the changes the admin accepts;
+	// attach.rescan --ack-restart
+	AckControlChanges    string `json:"ackControlChanges,omitempty"`
+	AckDependencyChanges string `json:"ackDependencyChanges,omitempty"`
+	AckRestart           bool   `json:"ackRestart,omitempty"`
+	Subject              string `json:"subject,omitempty"` // taint.review: an agent, or its workspace (#165)
 	// go.private.set (§5.3)
 	Patterns *string `json:"patterns,omitempty"`
 	// budget.set (§5.3): the whole budgets.toml, which rootd parses into the op's budgets arg, an integer per key

@@ -10,12 +10,14 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"agentbox/internal/budgets"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/rootd/attach"
 	"agentbox/internal/rootd/gens"
 	"agentbox/internal/rootd/quota"
 )
@@ -205,12 +207,7 @@ var errNoACK = errors.New("audit")
 func (t *tasks) take(acct Account, holder, task, kind, id string) (snapped bool, err error) {
 	ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
 	HoldWhile(t.cfg.SnapshotHold, "snapshot "+id+" of "+ws+": held between its INTENT's ACK and the btrfs call (AGENTBOX_TEST_SNAPSHOT_HOLD)")
-	snap := func() error {
-		if err := os.MkdirAll(acct.Snaps, 0o700); err != nil {
-			return err
-		}
-		return t.cfg.Btrfs.Snapshot(acct.Workspace, filepath.Join(acct.Snaps, id), quota.AgentQgroup(int(acct.UID)-accounts.UIDBase), true)
-	}
+	snap := func() error { return t.make(acct, id) }
 	if kind == reviewKind { // a human must be able to review a workspace that fills its agent's quota (#910)
 		err = t.overQuota(snap)
 	} else {
@@ -238,6 +235,75 @@ func (t *tasks) take(acct Account, holder, task, kind, id string) (snapped bool,
 			id, ws, acct.Name, task, kind, t.now())
 	}
 	return snapped, err
+}
+
+// make makes the read-only snapshot id of acct's workspace, in its qgroup 1/N.
+func (t *tasks) make(acct Account, id string) error {
+	if err := os.MkdirAll(acct.Snaps, 0o700); err != nil {
+		return err
+	}
+	return t.cfg.Btrfs.Snapshot(acct.Workspace, filepath.Join(acct.Snaps, id), quota.AgentQgroup(int(acct.UID)-accounts.UIDBase), true)
+}
+
+// attachSnapshot makes snapshot id of acct's workspace for an attach, which holds the agent's task block (#453): errBusy past startWait for
+// the workspace's lock, errNested for a workspace with a nested subvolume, whose content no snapshot has. It is made also if the agent
+// fills its quota, since a person frees the space in such a session. It gets no record and no row, so nothing can restore, prune or
+// review it. attach_baseline keeps it if an admin accepts it (dropLoose).
+func (t *tasks) attachSnapshot(acct Account, id string) error {
+	unlock := t.wsLock(accounts.WorkspaceSubject(acct.Name, int(acct.UID)), startWait)
+	if unlock == nil {
+		return errBusy
+	}
+	defer unlock()
+	if err := t.noNested(acct); err != nil {
+		return err
+	}
+	return t.overQuota(func() error { return t.make(acct, id) })
+}
+
+// dropLoose deletes each of snaps, snapshots of acct, that nothing names: neither a row of workspace_snapshots nor attach_baseline, which
+// has the agent's reviewed one (#453), and says if it deleted one. One of which rootd can't tell that stays, and its next start looks again.
+// who is the step that drops them, for the journal.
+func (t *tasks) dropLoose(acct Account, who string, snaps ...string) (dropped bool) {
+	keep, err := attach.Reviewed(t.db, acct.Name)
+	if err != nil {
+		log.Printf("%s: which snapshot is the reviewed one: %v, so these stay: %s", who, err, strings.Join(snaps, " "))
+		return false
+	}
+	for _, id := range snaps {
+		if id == "" || id == keep {
+			continue
+		}
+		var x int
+		if err := t.db.QueryRow(`SELECT 1 FROM workspace_snapshots WHERE id=?`, id).Scan(&x); !errors.Is(err, sql.ErrNoRows) {
+			if err != nil {
+				log.Printf("%s: %s stays: %v", who, id, err)
+			}
+			continue
+		}
+		switch err := t.overQuota(func() error { return t.cfg.Btrfs.Delete(filepath.Join(acct.Snaps, id)) }); {
+		case err == nil:
+			dropped = true
+			log.Printf("%s: %s deleted: no row names it", who, id)
+		case !errors.Is(err, os.ErrNotExist):
+			log.Printf("%s: %s, which no row names: %v", who, id, err)
+		}
+	}
+	return dropped
+}
+
+// snapsOf are the snapshots in acct's directory.
+func snapsOf(acct Account) (snaps []string, err error) {
+	es, err := os.ReadDir(acct.Snaps)
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	for _, e := range es {
+		if ids.Is(ids.Snap, e.Name()) {
+			snaps = append(snaps, e.Name())
+		}
+	}
+	return snaps, err
 }
 
 // dropSnapshot deletes snapshot id, one that failed or a review's that nothing needs any more (#165), its subvolume first: if
@@ -296,9 +362,9 @@ func (t *tasks) prune(acct Account, kind string) {
 }
 
 // sweepSnapshots runs at rootd's start, before the accept loops, so no snapshot is in flight (#224): a rootd that
-// stopped between a snapshot and its row left a subvolume that no row names, which prune never deletes. It deletes
-// each one in an active agent's snapshots dir, and each snapshot of a review that ended with the rootd that ran it, so that
-// no clear names it (#165).
+// stopped between a snapshot and its row left a subvolume that no row names, which prune never deletes, and one that stopped
+// during an attach left that one's (#453). It deletes each one in an active agent's snapshots dir but the reviewed one, and each
+// snapshot of a review that ended with the rootd that ran it, so that no clear names it (#165).
 func (t *tasks) sweepSnapshots() {
 	if t.cfg.Btrfs == nil {
 		return
@@ -321,28 +387,11 @@ func (t *tasks) sweepSnapshots() {
 			log.Printf("snapshot sweep %s: %s goes: its review ended when rootd stopped", a.Name, id)
 			t.dropSnapshot(acct, id)
 		}
-		es, err := os.ReadDir(acct.Snaps)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		snaps, err := snapsOf(acct)
+		if err != nil {
 			log.Printf("snapshot sweep %s: %v", a.Name, err)
 		}
-		for _, e := range es {
-			id := e.Name()
-			if !ids.Is(ids.Snap, id) {
-				continue
-			}
-			var x int
-			if err := t.db.QueryRow(`SELECT 1 FROM workspace_snapshots WHERE id=?`, id).Scan(&x); !errors.Is(err, sql.ErrNoRows) {
-				if err != nil {
-					log.Printf("snapshot sweep %s: %s: %v", a.Name, id, err)
-				}
-				continue
-			}
-			if err := t.overQuota(func() error { return t.cfg.Btrfs.Delete(filepath.Join(acct.Snaps, id)) }); err != nil {
-				log.Printf("snapshot sweep %s: %s, which no row names: %v", a.Name, id, err)
-				continue
-			}
-			log.Printf("snapshot sweep %s: %s deleted: no row names it, so rootd stopped while it was made", a.Name, id)
-		}
+		t.dropLoose(acct, "snapshot sweep "+a.Name, snaps...)
 	}
 }
 

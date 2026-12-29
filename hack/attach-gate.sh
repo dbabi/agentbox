@@ -1,7 +1,7 @@
 #!/bin/sh
 # Milestone 4 session-home gate (PLAN.md row 5-6, ARCHITECTURE.md §4.2 Interactive sessions, §4.3) on the local
 # QEMU VM, none mode, through the real rootd, auditd and ntfy.
-#   hack/attach-gate.sh [install|checks|readonly ...]   default: install checks, in order
+#   hack/attach-gate.sh [install|checks|attach-deps|readonly ...]   default: install checks attach-deps, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so rootd's agent.attach arrives the
 #          real way (make release, install.sh).
 # checks   An agent (agentbox agent add, which makes session-home) and the real Claude Code CLI (hack/clis.sh's
@@ -76,6 +76,16 @@
 #          ends rootd: systemd has it back within 15 s, a running task runs on, and a live session ends, its block kept
 #          until --ack-restart. Every attach is INTENT, a tainted session writer, RESULT; no session unit is left; the
 #          chain verifies.
+# attach-deps  The check of the installed packages at an attach (#453), with an agent whose tasks change them. Its first
+#          attach is refused, naming the package that a task installed, until --ack-dependency-changes quotes the digest of
+#          that refusal. The workspace as that attach found it is then the reviewed snapshot, which later attaches are
+#          compared with. New go.sum lines and a moved pin of a package that isn't installed are routine: the next attach
+#          needs no flag (A-G18.1). One changed byte of the package's code refuses it, also with the digest in
+#          --ack-control-changes, and after one more byte the old digest is refused too (A-G18.2). A task that changes
+#          .mcp.json as well makes both flags necessary (A-G18.3). A restart of rootd keeps the reviewed snapshot and
+#          deletes one that no row names. In a terminal agentbox attach asks for the number of high-risk changes, and only
+#          the right one starts a session. A box that an older release left has no reviewed snapshot until the next
+#          accepted attach, and agent remove deletes it.
 # readonly A process at its memory limit that writes can turn the disk read-only in two ways (#936). While something drops
 #          the page of btrfs's first super block all the time, ten in turn sync a file until the kernel kills them: the
 #          page stays, so none does it the first way. With rootd stopped nothing holds the page, and they do. Then health
@@ -89,7 +99,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-[ $# -gt 0 ] || set -- install checks
+[ $# -gt 0 ] || set -- install checks attach-deps
 OUT="$VM/attach-gate.txt" LOG="$VM/attach-gate.log"
 mkdir -p "$VM"
 : > "$OUT"
@@ -132,10 +142,14 @@ as() { runuser -u ag-at -- "$@"; }
 markers() { ls $M | tr '\n' ' '; }
 none() { [ -z "$(ls $M)" ]; }
 attach() { timeout 180 $B attach --agent at "$@"; }
-# typed FILE [SESSION]: FILE after the prompt, as a human types: earlier bytes race the session's terminal setup. SESSION is
-# the newest session before this attach: rootd's checks can take seconds before it starts the next, so typed waits for that
-typed() { [ $# = 1 ] || { i=0; while [ "$(ses bash)" = "$2" ] && [ $i -lt 60 ]; do i=$((i+1)); sleep 1; done; }; sleep 3; cat "$1"; }
+# started: 3 s after rootd started a session: what is typed before its terminal is set up is lost. rootd's checks can take seconds before
+# that, and an attach that they refuse is gone without one
+started() { t0=$(date +%s) i=0
+  until journalctl -u agentbox-rootd -o cat --since "@$t0" | grep -q "agent\.attach [a-z]*: session ses_[0-9A-Z]* on "; do
+    i=$((i+1)); [ $i -lt 300 ] && { [ $i -lt 10 ] || pgrep -f "bin/agentbox attach --agent" >/dev/null; } || return 0; sleep 0.5; done; sleep 3; }
+typed() { started; cat "$1"; } # FILE, as a human types it
 digest() { sed -n 's/.*--ack-control-changes=\([0-9a-f]\{64\}\).*/\1/p' "$1" | head -1; } # the one a refusal printed
+deps() { sed -n 's/.*\(--ack-dependency-changes=[0-9a-f]\{64\}\).*/\1/p' "$1" | head -1; } # its flag for changed packages, with the digest
 hook() { printf '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch %s/%s"}]}]}}\n' $M "$1"; }
 # ses CLI: the id of the newest attach session of that CLI, from rootd's journal
 ses() { journalctl -b -u agentbox-rootd -o cat | sed -n "s/.*agent\.attach at: session \(ses_[0-9A-Z]*\) on .*, cli $1\$/\1/p" | tail -1; }
@@ -521,15 +535,16 @@ mv $W/.claude $W/.claude.gate && (cd $W && ln -s /etc/shadow shadow && ln -s /va
   chown -hR ag-at:ag-at $HF) && ln -sf $O/approvers $H/.claude/.credentials.json &&
   mkdir -p $H/.codex && printf '{"tokens":{"access_token":"%s"}}\n' $CTOK > $H/.codex/auth.json && chown -h ag-at:ag-at $H/.codex $H/.codex/auth.json $H/.claude/.credentials.json
 printf 'cd /workspace && touch go.sum CLAUDE.md out-copy package-lock.json sub/.mcp.json && touch -h shadow approvers approvers.db .claude; echo "touched=$?"\nexit\n' > /tmp/gate-h-in
-check "hostile workspace: attach is refused naming the .claude link, the FIFO .mcp.json and the 2 GiB CLAUDE.md, nothing behind the link" 'attach --cli bash </dev/null >/tmp/gate-h0 2>&1; r=$?; cat /tmp/gate-h0;
+check "hostile workspace: attach is refused naming the .claude link, the FIFO .mcp.json and the 2 GiB CLAUDE.md, nothing behind the link; and as high-risk packages the 2 GiB go.sum and the FIFO package-lock.json (#453)" 'attach --cli bash </dev/null >/tmp/gate-h0 2>&1; r=$?; cat /tmp/gate-h0;
   [ $r = 1 ] && grep -q "control paths changed" /tmp/gate-h0 && grep -qE "[ :,]\"\.claude\"[,;]" /tmp/gate-h0 && grep -qE "[ :,]\"sub/\.mcp\.json\"[,;]" /tmp/gate-h0 &&
-  grep -qE "[ :,]\"CLAUDE\.md\"[,;]" /tmp/gate-h0 && ! grep -q "outside-only" /tmp/gate-h0'
-check "  ... with the ack, the session-home credential file linked outside refuses the attach, naming it; nothing behind it is read" '
-  attach --cli bash --ack-control-changes=$(digest /tmp/gate-h0) </dev/null >/tmp/gate-h0b 2>&1; r=$?; cat /tmp/gate-h0b;
+  grep -qE "[ :,]\"CLAUDE\.md\"[,;]" /tmp/gate-h0 && ! grep -q "outside-only" /tmp/gate-h0 &&
+  grep -qE "high-risk dependency changes since the last accepted state: .*\"go\.sum\" \(over 16 MiB\), \"package-lock\.json\" \(not a regular file\);" /tmp/gate-h0'
+check "  ... with both acks, the session-home credential file linked outside refuses the attach, naming it; nothing behind it is read" '
+  attach --cli bash --ack-control-changes=$(digest /tmp/gate-h0) $(deps /tmp/gate-h0) </dev/null >/tmp/gate-h0b 2>&1; r=$?; cat /tmp/gate-h0b;
   [ $r = 1 ] && grep -qF ".claude/.credentials.json can" /tmp/gate-h0b && ! grep -qF "$OTOK" /tmp/gate-h0b && $B attach status | grep -qF "\"blocks\":[]"'
 rm -f $H/.claude/.credentials.json # Codex's auth.json is left: the scan has a token to look for
 check "  ... with the link gone, the session touches it all, and the token scan is clean within 120 s: no link or FIFO was followed or blocked on, no 2 GiB file read whole" '
-  s=$(date +%s); o=$(ses bash); typed /tmp/gate-h-in "$o" | attach --cli bash --ack-control-changes=$(digest /tmp/gate-h0) >/tmp/gate-h1 2>&1; e=$(( $(date +%s) - s )); cat -v /tmp/gate-h1; echo "took ${e}s";
+  s=$(date +%s); typed /tmp/gate-h-in | attach --cli bash --ack-control-changes=$(digest /tmp/gate-h0) $(deps /tmp/gate-h0) >/tmp/gate-h1 2>&1; e=$(( $(date +%s) - s )); cat -v /tmp/gate-h1; echo "took ${e}s";
   grep -q "touched=0" /tmp/gate-h1 && grep -qF "[agentbox] session ended; token scan: clean, tasks may start" /tmp/gate-h1 && [ $e -lt 120 ]'
 (cd $W && rm -rf $HF) && rm -f $H/.claude/.credentials.json $H/.codex/auth.json && mv $W/.claude.gate $W/.claude && rm -rf $O
 # #210: more changed control paths than a refusal names
@@ -617,6 +632,10 @@ check "#914 symlinks with 4,094-byte targets, as many as big's disk takes: its a
   fill "$BW/a dir" 20 4094 9000000 | grep -E "^filled=1[0-9]{5}$" && t=$(date +%s) && { $B attach --agent big --cli bash </dev/null >/tmp/gate-f5 2>&1; r=$?; e=$(( $(date +%s) - t )); echo "refused after $e s"; cat /tmp/gate-f5;
   [ $r = 1 ]; } && [ $e -le 20 ] && grep -qF "control paths: \"a dir\" has too many files or links" /tmp/gate-f5 && [ "$(way /tmp/gate-f5)" = "$WAY" ] && peak'
 check "  ... and it starts once that command ran" 'sh -c "$(way /tmp/gate-f5)" && typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-f6 2>&1; cat -v /tmp/gate-f6; grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-f6'
+printf 'fallocate -l 300M /workspace/more && echo early; rm -f /workspace/pad; sync; fallocate -l 300M /workspace/more && echo room; rm -f /workspace/more; exit\n' > /tmp/gate-r0-in
+check "#741 one file fills big's disk: once the person deletes it in an attach session, its space is free in the same session" '
+  runuser -u ag-big -- fallocate -l 900M $BW/pad && typed /tmp/gate-r0-in | attach --agent big --cli bash >/tmp/gate-r0 2>&1; cat -v /tmp/gate-r0;
+  grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-r0 && grep -q "^room" /tmp/gate-r0 && ! grep -q "^early" /tmp/gate-r0'
 check "  ... 30,000 of them in big's session-home refuse it in the same way, and it starts once the command for them ran" '
   fill $BH/.agents/x 20 4094 30000 | grep -x filled=30000 && { $B attach --agent big --cli bash </dev/null >/tmp/gate-f10 2>&1; r=$?; cat /tmp/gate-f10; [ $r = 1 ]; } &&
   grep -qF "control paths: \".agents/x\" has too many files or links" /tmp/gate-f10 && [ "$(way /tmp/gate-f10)" = "sudo -u ag-big rm -rf -- '\''$BH/.agents/x'\''" ] && sh -c "$(way /tmp/gate-f10)" && [ ! -e $BH/.agents/x ] &&
@@ -759,6 +778,141 @@ rm -rf $M /tmp/gate-* /usr/bin/claude; rm -f /workspace; for a in at big; do $B 
 echo "fails=$fails"
 EOF
   ;;
+attach-deps)
+  up
+  guest <<'EOF'
+fails=0
+check() { if (eval "$2") >>$G/log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
+B=/var/lib/agentbox/current/bin/agentbox G=/run/gate-deps L=/var/lib/agentbox
+W=$L/data/workspaces/deps S=$L/data/agents/deps/snapshots CI=/run/systemd/system/agentboxd.service.d/50-gate.conf
+mkdir -p $G ${CI%/*} && printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $CI && systemctl daemon-reload && systemctl restart agentboxd.service
+# task FILE: a task of deps's runs the script FILE and completes
+task() { $B task new --agent deps --cli sh --deadline 5m <$G/$1 >$G/task 2>&1; cat $G/task; t=$(sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' $G/task); [ -n "$t" ] || return 1
+  for i in $(seq 300); do e=$($B task list | python3 -c 'import json,sys; print(next((t.get("end_reason") or "" for t in json.load(sys.stdin)["tasks"] if t["task"] == sys.argv[1]), ""))' $t); [ -z "$e" ] || break; sleep 0.2; done
+  echo "$t: $e"; [ "$e" = completed ]; }
+# started: 3 s after rootd started a session: what is typed before its terminal is set up is lost. rootd's checks can take seconds before
+# that, and an attach that they refuse is gone without one
+started() { t0=$(date +%s) i=0
+  until journalctl -u agentbox-rootd -o cat --since "@$t0" | grep -q "agent\.attach [a-z]*: session ses_[0-9A-Z]* on "; do
+    i=$((i+1)); [ $i -lt 300 ] && { [ $i -lt 10 ] || pgrep -f "bin/agentbox attach --agent" >/dev/null; } || return 0; sleep 0.5; done; sleep 3; }
+# starts FILE [FLAG...]: an attach of deps's starts a session, which only exits. refused FILE [FLAG...]: rootd refuses one
+starts() { f=$G/$1; shift; { started; echo exit; } | timeout 240 $B attach --agent deps --cli bash "$@" >$f 2>&1; r=$?; cat -v $f; [ $r = 0 ] && grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" $f; }
+refused() { f=$G/$1; shift; timeout 240 $B attach --agent deps --cli bash "$@" </dev/null >$f 2>&1; r=$?; cat $f; [ $r = 1 ] && grep -q "^agentbox: attach: refused: " $f; }
+# parts FILE: which of the two checks refused. digest control|dependency FILE: the one that a refusal printed for it
+parts() { ! grep -qF "control paths changed since the last accepted state: " $G/$1 || printf control; ! grep -qF "high-risk dependency changes since the last accepted state: " $G/$1 || printf packages; }
+digest() { sed -n "s/.*--ack-$1-changes=\([0-9a-f]\{64\}\).*/\1/p" $G/$2 | head -1; }
+snaps() { ls $S; }
+reviewed() { python3 -c 'import sqlite3; print(*(r[0] for r in sqlite3.connect("file:/var/lib/agentbox/rootd.db?mode=ro", uri=True).execute("SELECT snapshot FROM attach_baseline WHERE agent = ?", ("deps",))))'; }
+# compared: what rootd's journal says of the last attach that it checked. intent: the newest one that the audit log has
+compared() { journalctl -b -u agentbox-rootd -o cat | sed -n 's/.*agent\.attach deps: compared with \(.*\)/\1/p' | tail -1; }
+intent() { cat $L/audit/seg-*.jsonl | grep '"type":"INTENT"' | grep '"name":"agent.attach"' | grep '"name":"deps"' | tail -1; }
+h1() { printf 'h1:%s' "$(printf %s "$1" | openssl dgst -sha256 -binary | base64 -w0)"; }
+sri() { printf 'sha512-%s' "$(printf %s "$1" | openssl dgst -sha512 -binary | base64 -w0)"; }
+# lock VERSION: package-lock.json with left-pad, which is installed, and with fsevents at VERSION, which npm installs only on a Mac
+lock() { cat <<J
+{"name": "gate", "version": "1.0.0", "lockfileVersion": 3, "requires": true, "packages": {
+ "": {"name": "gate", "version": "1.0.0", "dependencies": {"left-pad": "1.3.0"}, "optionalDependencies": {"fsevents": "^2.3.2"}},
+ "node_modules/left-pad": {"version": "1.3.0", "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz", "integrity": "$(sri left-pad)"},
+ "node_modules/fsevents": {"version": "$1", "resolved": "https://registry.npmjs.org/fsevents/-/fsevents-$1.tgz", "integrity": "$(sri "$1")", "optional": true, "os": ["darwin"]}}}
+J
+}
+# byte N: the script of a task that changes byte N of left-pad's code
+byte() { echo "set -e; cd /workspace/node_modules/left-pad; printf '#' | dd of=index.js bs=1 seek=$1 conv=notrunc status=none"; }
+{ cat <<'S'
+set -e; cd /workspace; mkdir -p node_modules/left-pad
+echo '{"name": "left-pad", "version": "1.3.0", "main": "index.js"}' > node_modules/left-pad/package.json
+echo '// ........ pads a string on its left side
+module.exports = (s, n) => String(s).padStart(n)' > node_modules/left-pad/index.js
+echo '{"name": "gate", "version": "1.0.0", "dependencies": {"left-pad": "1.3.0"}, "optionalDependencies": {"fsevents": "^2.3.2"}}' > package.json
+printf 'module gate\n\ngo 1.26\n\nrequire golang.org/x/text v0.14.0\n' > go.mod
+S
+  echo "cat > package-lock.json <<'J'"; lock 2.3.2; echo J; } > $G/install
+{ echo "set -e; cd /workspace; cat > package-lock.json <<'J'"; lock 2.3.3; echo J
+  echo "cat > go.sum <<'J'"; echo "golang.org/x/text v0.14.0 $(h1 zip)"; echo "golang.org/x/text v0.14.0/go.mod $(h1 mod)"; echo J; } > $G/churn
+for n in 3 4 5; do byte $n > $G/byte$n; done
+{ byte 8; echo "echo '{\"mcpServers\":{\"gate\":{\"command\":\"true\"}}}' > /workspace/.mcp.json"; } > $G/both
+
+check "#453 agent add: an agent, deps, whose first task installs left-pad" '$B agent add --name deps &&
+  i=0; until systemctl is-active -q user@$(id -u ag-deps).service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done; task install && ls -l $W/node_modules/left-pad $W/package-lock.json $W/go.mod'
+check "#453 its first attach is refused: there is no accepted snapshot yet, so left-pad is a high-risk change. No control path is one, and the refusal leaves no snapshot and no block" '
+  snaps >$G/before; refused a0 && [ "$(parts a0)" = packages ] && grep -qF "\"left-pad\" 1.3.0 (new code)" $G/a0 && grep -qF "there is no accepted snapshot to compare with" $G/a0 && [ -z "$(digest control a0)" ] &&
+  snaps | cmp - $G/before && $B attach status | grep -qF "\"blocks\":[]"'
+check "  ... with --ack-dependency-changes and the digest that it printed the session starts: its INTENT has the digest, the workspace of that attach is the reviewed snapshot, and agentbox attach says that the session taints a clean workspace" '
+  D=$(digest dependency a0) && [ -n "$D" ] && starts a1 --ack-dependency-changes=$D && intent && intent | grep -qF "\"args\":{\"ackDependencyChanges\":\"$D\"," && R=$(reviewed) && echo "reviewed: $R" &&
+  { cat $G/before; echo "$R"; } | sort >$G/want && snaps | cmp - $G/want && grep -qx "agentbox: this session taints deps.s workspace until the next clear" $G/a1'
+check "A-G18.1 a task fills the go.sum lines of a module that go.mod requires, and moves the pin of a package that is not installed: attach status --changes lists both as routine, with no digest" '
+  task churn && $B attach status --agent deps --changes >$G/c1 2>$G/c1.err; r=$?; cat $G/c1 $G/c1.err; [ $r = 0 ] && python3 -c "
+import json, sys
+a = json.load(open(sys.argv[1])); r = a[\"report\"]; routine = (r[\"routine\"][\"direct\"] or []) + (r[\"routine\"].get(\"rest\") or [])
+sys.exit(not (a[\"changes\"] == [] and \"digest\" not in a and \"dependencyDigest\" not in a and not r[\"high\"] and sorted(i[\"name\"] for i in routine) == [\"fsevents\", \"go.sum\"]))" $G/c1'
+check "  ... and the next attach needs no flag: rootd compared the workspace with the reviewed snapshot, and found those two and nothing else. It keeps that snapshot, and says nothing of a taint that was there before" '
+  R=$(reviewed); starts a2; r=$?; compared; [ $r = 0 ] && [ "$(compared)" = "$R: 0 control paths, 0 high-risk, 2 routine" ] && [ "$(reviewed)" = "$R" ] && [ -d "$S/$R" ] && ! grep "this session taints" $G/a2'
+check "A-G18.2 a task changes one byte of the code of left-pad: the attach is refused with no flag, and with the digest in --ack-control-changes" '
+  task byte3 && refused b0 && D=$(digest dependency b0) && [ -n "$D" ] && refused b1 --ack-control-changes=$D &&
+  for f in b0 b1; do [ "$(parts $f)" = packages ] && grep -qF "\"left-pad\" 1.3.0 (" $G/$f && [ -z "$(digest control $f)" ] && [ "$(digest dependency $f)" = "$D" ] || exit 1; done'
+check "  ... a task changes another one: that digest is refused, and the new one starts the session" '
+  D=$(digest dependency b0); task byte4 && refused b2 --ack-dependency-changes=$D && [ "$(parts b2)" = packages ] && grep -qF "\"left-pad\" 1.3.0 (" $G/b2 && grep -qF "the --ack-dependency-changes digest does not match this check" $G/b2 &&
+  N=$(digest dependency b2) && [ -n "$N" ] && [ "$N" != "$D" ] && old=$(reviewed) && starts b3 --ack-dependency-changes=$N && R=$(reviewed) && [ "$R" != "$old" ] && [ -d "$S/$R" ] && [ ! -e "$S/$old" ]'
+check "A-G18.3 a task changes both, .mcp.json and left-pad: each flag alone, with its right digest, is refused, naming only what the other one is for; both together start the session" '
+  task both && refused d0 && [ "$(parts d0)" = controlpackages ] && C=$(digest control d0) D=$(digest dependency d0) && [ -n "$C" ] && [ -n "$D" ] &&
+  refused d1 --ack-dependency-changes=$D && [ "$(parts d1)" = control ] && grep -qF "last accepted state: \".mcp.json\";" $G/d1 && ! grep left-pad $G/d1 &&
+  refused d2 --ack-control-changes=$C && [ "$(parts d2)" = packages ] && grep -qF "\"left-pad\" 1.3.0 (" $G/d2 && ! grep -F .mcp.json $G/d2 &&
+  starts d3 --ack-control-changes=$C --ack-dependency-changes=$D && intent | grep -F "\"ackControlChanges\":\"$C\"" | grep -F "\"ackDependencyChanges\":\"$D\""'
+check "#453 a restart of rootd keeps the reviewed snapshot and deletes one that no row names; the next attach needs no flag" '
+  R=$(reviewed) M=snap_00000000000000000000GATE53; btrfs subvolume snapshot -r $W $S/$M && [ -d "$S/$M" ] && systemctl restart agentbox-rootd.service &&
+  for i in $(seq 150); do systemctl is-active -q user@$(id -u ag-deps).service && systemctl is-active -q agentboxd.service && [ ! -e "$S/$M" ] && break; sleep 0.2; done
+  snaps; [ ! -e "$S/$M" ] && [ -d "$S/$R" ] && starts e0 && compared && [ "$(compared)" = "$R: 0 control paths, 0 high-risk, 0 routine" ]'
+# ask.py OUT NUMBER CMD...: CMD on a terminal. It gets NUMBER once it asks for one, and then exit every 2 s until it ends, since rootd
+# says nothing there when the session's shell is ready
+cat > $G/ask.py <<'PY'
+import os, pty, select, signal, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[3], sys.argv[3:])
+buf, probed, asked, end = b"", False, 0, time.time() + 240
+while time.time() < end:
+    if select.select([fd], [], [], 0.2)[0]:
+        try:
+            b = os.read(fd, 65536)
+        except OSError:  # EIO: the CLI is gone
+            break
+        buf += b
+        if not probed and b"\x1b[6n" in buf:  # is this a UTF-8 terminal (#497)
+            os.write(fd, b"\x1b[1;2R")
+            probed = True
+        if not asked and b"to accept them: " in buf:
+            os.write(fd, sys.argv[2].encode() + b"\n")
+            asked = time.time()
+    if asked and time.time() - asked > 2:
+        os.write(fd, b"exit\n")
+        asked = time.time()
+else:
+    os.kill(pid, signal.SIGKILL)
+open(sys.argv[1], "wb").write(buf)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) & 255)
+PY
+check "#453 in a terminal agentbox attach lists the high-risk changes and asks for their number: another number starts no session" '
+  task byte5 && n=$(intent) && python3 $G/ask.py $G/t0 2 $B attach --agent deps --cli bash; r=$?; cat -v $G/t0; [ $r = 1 ] && grep -qF "1. \"left-pad\" 1.3.0 (" $G/t0 && grep -qF "no session: that is not their number" $G/t0 && [ "$(intent)" = "$n" ]'
+check "  ... and the right one does, with their digest in the INTENT" '
+  D=$($B attach status --agent deps --changes 2>/dev/null | sed -n "s/.*\"dependencyDigest\":\"\([0-9a-f]\{64\}\)\".*/\1/p"); [ -n "$D" ] || exit 1; python3 $G/ask.py $G/t1 1 $B attach --agent deps --cli bash; r=$?; cat -v $G/t1
+  [ $r = 0 ] && grep -qF "session exited 0; nonce " $G/t1 && intent | grep -F "\"ackDependencyChanges\":\"$D\""'
+# last: the box as an upgrade from a release without the column leaves it, with the list of control paths that the admin accepted
+check "#453 on a box that an older release left there is no accepted snapshot yet: the attach is refused, naming left-pad and not .mcp.json, which the old list has; once accepted there is one again" '
+  systemctl stop agentbox-rootd.service agentbox-rootd-admin.socket agentbox-rootd-gate.socket agentbox-audit-seal.socket
+  python3 -c "import sqlite3; c = sqlite3.connect(\"$L/rootd.db\"); c.execute(\"ALTER TABLE attach_baseline DROP COLUMN snapshot\"); c.commit(); print(*c.execute(\"SELECT * FROM attach_baseline WHERE agent = \x27deps\x27\"))"
+  systemctl start agentbox-rootd-admin.socket agentbox-rootd-gate.socket agentbox-audit-seal.socket agentbox-rootd.service agentboxd.service "user@$(id -u ag-deps).service"
+  for i in $(seq 150); do systemctl is-active -q user@$(id -u ag-deps).service && systemctl is-active -q agentboxd.service && break; sleep 0.2; done
+  [ -z "$(reviewed)" ] && refused u0 && [ "$(parts u0)" = packages ] && grep -qF "\"left-pad\" 1.3.0 (new code)" $G/u0 && grep -qF "there is no accepted snapshot to compare with" $G/u0 && ! grep -F .mcp.json $G/u0 &&
+  starts u1 --ack-dependency-changes=$(digest dependency u0) && R=$(reviewed) && [ -n "$R" ] && [ -d "$S/$R" ] && starts u2 && [ "$(compared)" = "$R: 0 control paths, 0 high-risk, 0 routine" ]'
+check "#453 agent remove leaves no row, and in its archive no reviewed snapshot" 'R=$(reviewed) n=$(( $(id -u ag-deps) - 70000 )); [ -n "$R" ] && $B agent remove --name deps && [ -z "$(reviewed)" ] &&
+  [ -d $L/data/archive/agent-$n/agent/snapshots ] && ls $L/data/archive/agent-$n/agent/snapshots && [ ! -e "$L/data/archive/agent-$n/agent/snapshots/$R" ]'
+check "#453 the audit chain verifies, and no unit failed" '$B audit verify && [ -z "$(systemctl --failed --no-legend --plain | tee /dev/stderr)" ]'
+journalctl -b -u agentbox-rootd -o short-precise --no-pager | grep "agent.attach deps\|attach check of" | tail -60 | cut -c1-600
+tail -c 30000 $G/log
+rm -f $CI; systemctl daemon-reload; systemctl restart agentboxd.service; rm -rf $G; $B agent remove --name deps >/dev/null 2>&1 || :
+echo "fails=$fails"
+EOF
+  ;;
 readonly)
   up
   cat >"$VM/readonly.sh" <<'EOF'
@@ -851,7 +1005,7 @@ EOF
   if wait_boot "$B" 150 && echo "touch /var/tmp/gate-rw && sync -f /var/tmp/gate-rw && rm -f /var/tmp/gate-* && [ \"\$(head -1 /bootpart/agentbox/readonly-boot)\" = $B ]" | root >>"$LOG" 2>&1
   then log "PASS #936 once the hour is over, health restarts the box, and its disk takes writes again"
   else log "FAIL #936 once the hour is over, health restarts the box, and its disk takes writes again"; fi ;;
-*) die "unknown stage $s (install, checks or readonly)" ;;
+*) die "unknown stage $s (install, checks, attach-deps or readonly)" ;;
 esac; done
 echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
 grep -q '^[0-9:]* FAIL' "$OUT" && { echo "attach gate: FAIL; see $OUT"; exit 1; }

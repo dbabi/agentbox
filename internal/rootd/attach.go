@@ -127,43 +127,43 @@ func (s *server) rescan(agent string, ack bool) reply {
 	})
 }
 
-// changes is attach status --changes (#210): every control path that agent's next attach would name, quoted as its
-// refusal quotes them, and the digest that attach takes in --ack-control-changes. A refusal names at most 50 of them.
+// changes is attach status --changes (#210, #453): both checks of an attach on agent's live workspace. It has every control path that
+// its next attach would name, quoted as its refusal quotes them, and the report of the packages, with the digest of each check that
+// found something. A refusal names at most 50 of each. The checks end when gone says that whoever asked for them is.
 func (s *server) changes(agent string, gone func(done <-chan struct{}) bool) reply {
 	if !agentRe.MatchString(agent) {
 		return reply{"ok": false, "error": "bad agent name"}
 	}
-	cur, err := s.controls(agent, attach.AgentPaths(s.attachRoot(), agent, ""), gone)
-	var changed []string
-	if err == nil {
-		changed, err = attach.ControlChanges(s.db, agent, cur)
+	if s.tasks == nil || s.tasks.cfg.Accounts == nil {
+		return reply{"ok": false, "error": "this rootd has no agents"}
 	}
+	acct, err := s.tasks.cfg.Accounts.Lookup(agent)
 	if err != nil {
-		return reply{"ok": false, "error": "control paths: " + wayOut(err, agent, "ask again")} // a walk error names a workspace path
+		return reply{"ok": false, "error": err.Error()}
 	}
-	rep := reply{"ok": true, "changes": quoted(changed)}
-	if len(changed) > 0 {
-		rep["digest"] = attach.Digest(changed, cur)
-	}
-	return rep
-}
-
-// controls is attach.Controls for agent, once no other check of it runs: the agent picks how much a check reads and holds
-// (#920). The wait and the check end when gone says that whoever asked for them is.
-func (s *server) controls(agent string, p attach.Paths, gone func(done <-chan struct{}) bool) (map[string]string, error) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
 	if gone != nil {
 		go func() {
 			if gone(ctx.Done()) {
-				cancel()
+				cancel(errHungUp)
 			}
 		}()
 	}
-	if unlock := s.checks.take(agent, ctx.Done()); unlock != nil {
-		defer unlock()
+	p := attach.Paths{Workspace: acct.Workspace, SessionHome: attach.AgentPaths(s.attachRoot(), agent, "").SessionHome}
+	found, err := s.checkAttach(ctx, acct, p, ids.New(ids.Snap)) // the id names the unit: no snapshot is made
+	if err != nil {
+		return reply{"ok": false, "error": found.step + ": " + wayOut(err, agent, "ask again")} // a walk error names a workspace path
 	}
-	return attach.Controls(ctx, p) // an error at once if the wait ended
+	found.report.Snapshot = ""
+	rep := reply{"ok": true, "changes": quoted(found.changed), "report": found.report}
+	if found.control != "" {
+		rep["digest"] = found.control
+	}
+	if found.deps != "" {
+		rep["dependencyDigest"] = found.deps
+	}
+	return rep
 }
 
 // quoted is each name in names quoted with strconv.QuoteToASCII: the agent picks them, and no byte of one can then

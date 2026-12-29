@@ -357,13 +357,10 @@ func (s *Server) sweep(now time.Time) {
 // retire is rootd's agent.retire{agent, n}, sent when it removes the agent: each store lets go of what it holds for it. The
 // sockets of its tasks close before, so an op that waits for auditd stores nothing afterwards (effect). A call that waits for a
 // store runs before a later one is answered: rootd sends that one once it gave up on the first, and then a new agent may take
-// the name (#1014). For the same reason a call that rootd gave up on before its turn came does nothing.
-func (s *Server) retire(agent string, n int, gaveUp func() bool) error {
+// the name (#1014).
+func (s *Server) retire(agent string, n int) error {
 	s.retireMu.Lock()
 	defer s.retireMu.Unlock()
-	if gaveUp() {
-		return errors.New("rootd has hung up")
-	}
 	gone := executor(agent, uint32(accounts.UIDBase+n))
 	s.retired.Store(gone, true) // before a store looks for its rows (busSend)
 	var open []string
