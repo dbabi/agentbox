@@ -52,7 +52,7 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 | Workspace gate (milestone 7) | `hack/workspace-gate.sh [install\|release\|hold\|restore\|phone ...]` | Apple Silicon Mac | about 13 min, with the `none` install |
 | Clear gate (milestone 8) | `hack/clear-gate.sh [install\|release\|review\|ack\|stale\|holders\|crash\|restore\|disk-full\|deps\|npm\|npm-push\|branches\|history\|big\|ids\|cuts ...]` | Apple Silicon Mac, with internet for its test image's build; `cuts` needs what power-cut replay needs, and 25 GiB free | about 35 min, with the `none` install; `install cuts` about 30 min |
 | Bus gate (milestone 8) | `hack/bus-gate.sh [install\|release\|chain\|deputy\|provenance\|taint\|audit-down\|inbox\|limits\|cancel\|restart\|grants\|canary\|ids ...]` | Apple Silicon Mac, with internet for its test image's build | about 18 min, with the `none` install |
-| Memory gate (milestone 8) | `hack/memory-gate.sh [install\|release\|write\|quarantine\|read-taint\|bound\|session\|epoch\|cap\|forget\|review\|purge\|digest\|exports\|postinstall\|note\|audit-down\|canary\|retire\|ids ...]` | Apple Silicon Mac, with internet for its test image's build | about 35 min on a GitHub runner, with the `none` install |
+| Memory gate (milestone 8) | `hack/memory-gate.sh [install\|release\|write\|quarantine\|read-taint\|bound\|session\|epoch\|cap\|forget\|review\|purge\|digest\|exports\|postinstall\|note\|audit-down\|canary\|retire\|ids ...]` | Apple Silicon Mac, with internet for its test image's build | 35 to 50 min on a GitHub runner, with the `none` install |
 | Export gate (milestone 9) | `hack/export-gate.sh [install\|release\|export ...]` | Apple Silicon Mac | about 12 min, with the `none` install |
 | Local model gate (milestone 7) | `hack/llm-gate.sh [install\|release\|checks ...]` | Apple Silicon Mac, with internet for the pinned model, 676 MB | about 14 min, with the `none` install |
 | Egress grants gate (milestone 6) | `hack/egress-gate.sh [install\|release\|egress ...]` | Apple Silicon Mac | not timed separately |
@@ -1411,13 +1411,14 @@ These three passed on 2026-12-28 at `93e391d` (`gates` run 52255541196), each on
 - On arm64, in the Mac's VM, on a fresh `none`-mode install: 182 PASS, 0 FAIL. The run before it failed five timing limits, by up to 11 ms, because another program kept one of the Mac's cores busy. A failed limit isn't measured twice, so the whole gate ran again, from the install on.
 - On amd64, `m7-v53` has the stages that time nothing: 119 PASS, 0 FAIL (`gates` run 52328217574).
 
-`m8-memory` passed on 2026-12-28 at `d5e5003` (`gates` run 52390504142), on a fresh `none`-mode install, amd64 UEFI, Secure Boot on, under KVM on a GitHub runner: 214 PASS, 0 FAIL. These passed in the same run, each on a box of its own, and none of them has run on arm64 with these changes yet:
+`m8-memory` passed on 2026-12-29 at `3607999` (`gates` run 52466353422), on a fresh `none`-mode install, amd64 UEFI, Secure Boot on, under KVM on a GitHub runner: 214 PASS, 0 FAIL. `m4-accounts` with its stage `fence` passed in the same run, on a box of its own: 120 PASS, 0 FAIL. The day before, these passed in the same way at `d5e5003` (run 52390504142). No line of their scripts has changed since:
 
-- `m4-accounts` with its stage `fence`: 120 PASS, 0 FAIL.
 - `m6-phone` with its stage `memory`: 239 PASS, 0 FAIL.
 - `m6-mcp`, which has the two checks of `m4-cli` about shared memory: 69 PASS, 0 FAIL.
 - `m8-clear` and `m8-bus`, whose check of the IDs now reads the facts too: 245 and 131 PASS, 0 FAIL.
 - `m6-denials`, in which each task also writes to shared memory: 36 PASS, 0 FAIL.
+
+None of these seven has run on arm64 with these changes yet.
 
 ### The stages of the memory gate
 
