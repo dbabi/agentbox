@@ -251,7 +251,7 @@ func TestAttachFlags(t *testing.T) {
 
 // #453: the digest of the packages is over their files and lockfiles, so an edit that leaves the report as it was needs a new one. The
 // same trees give the same digest at each try, in a snapshot of its own, and at agentbox attach status --changes. Why a check failed isn't
-// in it.
+// in it, but that it did is: its report is one that nobody has seen yet.
 func TestAttachDigest(t *testing.T) {
 	r := newAttachRig(t)
 	r.installed(t)
@@ -281,6 +281,7 @@ func TestAttachDigest(t *testing.T) {
 			t.Errorf("%s: attach status --changes gives %s, the attach %s", c.name, deps, two.DependencyDigest)
 		}
 	}
+	_, whole := r.digests(t)
 	var failed []string
 	for _, why := range []string{"oom", "timeout"} {
 		r.s.depcheck = func(context.Context, accounts.Agent, string, string, string) ([]byte, string) { return nil, why }
@@ -290,8 +291,8 @@ func TestAttachDigest(t *testing.T) {
 		}
 		failed = append(failed, a.DependencyDigest)
 	}
-	if failed[0] != failed[1] || failed[0] == "" {
-		t.Errorf("two failures give the digests %q", failed)
+	if failed[0] != failed[1] || failed[0] == "" || failed[0] == whole {
+		t.Errorf("two failures give the digests %q, the check of the same files that didn't fail gives %s", failed, whole)
 	}
 }
 
@@ -1055,6 +1056,9 @@ func TestAttachSecondComparison(t *testing.T) {
 				r.put(t, dir+"/index.js", text)
 				r.put(t, dir+"/LICENSE", text) // a package counts once, however many files it has
 			}
+			for i := range 5 { // so the one with most of the files isn't what takes the room
+				r.put(t, fmt.Sprintf("%s/lib/%d.js", all[0], i), text)
+			}
 		}
 		write("one\n")
 		base = r.accepts(t)
@@ -1091,6 +1095,7 @@ func TestAttachSecondComparison(t *testing.T) {
 		}
 		reviewLines++
 		write("two\n")
+		gone(t, all[0]+"/lib") // the files count here
 		lower(t, &reviewListed, 3*(len(all[0]+"/index.js")+len(all[0]+"/LICENSE")+2*listCost)-1)
 		if wrong := asks(t, stepPackages+": '"+r.ws+"' "+tooManyListed+": delete what it doesn't need", true); wrong != "" {
 			t.Errorf("files of three trees: %s", wrong)
@@ -1308,14 +1313,170 @@ func TestAttachFailures(t *testing.T) {
 		t.Errorf("attach status --changes, whose human hangs up: %v", rep)
 	}
 	go func() { <-runs; r.s.drain(time.Second) }()
-	if rep := r.s.changes("claude", nil); rep["ok"] != false || rep["error"] != "installed packages: rootd is stopping" {
+	if rep := r.s.changes("claude", nil); !maps.Equal(rep, cutOff) {
 		t.Errorf("attach status --changes, while rootd stops: %v", rep)
 	}
-	if rep := r.s.changes("claude", nil); rep["ok"] != false || rep["error"] != "control paths: rootd is stopping" {
-		t.Errorf("one that begins once rootd is stopping: %v", rep)
+	n := r.fb.count("snapshot")
+	if rep := r.s.changes("claude", nil); !maps.Equal(rep, stopped(sockAdmin, request{Op: "attach.changes"})) || r.fb.count("snapshot") != n {
+		t.Errorf("one that begins once rootd is stopping, with %d snapshots: %v", r.fb.count("snapshot")-n, rep)
 	}
 	if _, dirs := r.kept(t); len(dirs) != 1 {
 		t.Errorf("they left %v", dirs)
+	}
+}
+
+// #453: a look at the packages can take as much memory as a review, so rootd does one of these at a time on the box. What comes second waits
+// before it reads a file, and then ends as it would alone. A look gives up while it waits once its human does, or once rootd stops.
+func TestAttachTurn(t *testing.T) {
+	r := newAttachRig(t)
+	r.s.tasks.cfg.Accounts = codexToo{dirAccounts{r.ws, r.snaps}}
+	r.installed(t)
+	of := filepath.Join(r.ws+".codex", leftPad)
+	must(t, os.MkdirAll(filepath.Dir(of), 0o700), os.WriteFile(of, []byte("module.exports = 1\n"), 0o600),
+		os.MkdirAll(attach.AgentPaths(r.s.attachRoot(), "codex", "").SessionHome, 0o700),
+		r.s.audit(map[string]any{"type": "TAINT", "subject": "workspace:codex#2", "source": "web"}))
+	turn := &r.s.reviews.turn
+	wants := func(n int) func() bool { // n have the turn or wait for it
+		return func() bool {
+			turn.mu.Lock()
+			defer turn.mu.Unlock()
+			return n == 0 && turn.m[""] == nil || turn.m[""] != nil && turn.m[""].n == n
+		}
+	}
+	// each starts one, whose end says what was wrong
+	look := func(agent string, gone func(<-chan struct{}) bool) (end func() string) {
+		c := make(chan reply, 1)
+		go func() { c <- r.s.changes(agent, gone) }()
+		return func() string {
+			select {
+			case rep := <-c:
+				if rep["ok"] == true && rep["dependencyDigest"] != nil {
+					return ""
+				}
+				return fmt.Sprint(rep["error"])
+			case <-time.After(20 * time.Second):
+				return "it never ended"
+			}
+		}
+	}
+	claudes := func() func() string { return look("claude", nil) }
+	codexs := func() func() string { return look("codex", nil) }
+	review := func() func() string {
+		v := r.start(t, "codex")
+		return func() string { defer v.hangUp(); return v.read() }
+	}
+
+	stamp := treediff.Stamp
+	for _, c := range []struct {
+		name          string
+		first, second func() func() string
+	}{
+		{"a look, while one of another agent reads", codexs, claudes},
+		{"a look, while a review reads", review, claudes},
+		{"a review, while a look reads", claudes, review},
+	} {
+		var files atomic.Int32
+		reading, free := make(chan struct{}), make(chan struct{})
+		lower(t, &treediff.Stamp, func(e wsfs.Entry) (string, error) {
+			if files.Add(1) == 1 {
+				close(reading)
+				<-free
+			}
+			return stamp(e)
+		})
+		first := c.first()
+		select {
+		case <-reading:
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s: the first read nothing: %s", c.name, first())
+		}
+		second := c.second()
+		if waits := eventually(wants(2)); !waits || files.Load() != 1 {
+			t.Errorf("%s: it waits: %v, and %d files were read", c.name, waits, files.Load())
+		}
+		close(free)
+		if a, b := first(), second(); a != "" || b != "" || !eventually(wants(0)) {
+			t.Fatalf("%s: the first: %s; the second: %s; the turn is free: %v", c.name, a, b, wants(0)())
+		}
+	}
+
+	// the wait is no part of the 10 minutes. On a busy machine they can run out in the look itself, so it has a few tries, with more of it
+	free := turn.take("", nil)
+	for d := 100 * time.Millisecond; ; d *= 2 {
+		lower(t, &reviewTime, d)
+		end := claudes()
+		if !eventually(wants(2)) {
+			t.Fatal("it doesn't wait")
+		}
+		time.Sleep(2 * d)
+		free()
+		wrong := end()
+		free = turn.take("", nil)
+		if wrong == "" {
+			break
+		} else if d > 2*time.Second {
+			t.Errorf("it waited longer than it may look: %s", wrong)
+			break
+		}
+	}
+	if got := look("claude", func(<-chan struct{}) bool { return eventually(wants(2)) })(); got != "installed packages: the client is gone" {
+		t.Errorf("the human hangs up while it waits: %s", got)
+	}
+	free()
+
+	// a stop of rootd tells it so at once, also if the review ahead of it takes long to clean up
+	in, cleaned := make(chan struct{}), make(chan struct{})
+	r.s.depcheck = func(ctx context.Context, _ accounts.Agent, _, _, _ string) ([]byte, string) {
+		close(in)
+		<-ctx.Done()
+		<-cleaned
+		return nil, "stopped"
+	}
+	review()
+	<-in
+	end, all := claudes(), make(chan bool, 1)
+	eventually(wants(2))
+	go func() { all <- r.s.drain(20 * time.Second) }()
+	if got := end(); got != cutOff["error"] || len(all) != 0 {
+		t.Errorf("rootd stops while it waits, and all is done: %v: %s", len(all) != 0, got)
+	}
+	if close(cleaned); !<-all || !eventually(wants(0)) {
+		t.Error("the stop waited in vain, or one still waits for its turn")
+	}
+}
+
+// #453: the attach's session takes over the task block of its check, which rootd's next start would lift with no token scan. If that is
+// gone, no session starts.
+func TestAttachBlockGone(t *testing.T) {
+	r := newAttachRig(t)
+	r.installed(t)
+	r.accepts(t)
+	here, ran := r.s.depcheck, r.ran.Load()
+	r.s.depcheck = func(ctx context.Context, a accounts.Agent, id, base, snap string) ([]byte, string) {
+		_, err := r.s.db.Exec(`DELETE FROM task_block WHERE agent='claude'`)
+		must(t, err)
+		return here(ctx, a, id, base, snap)
+	}
+	if a := r.ask(t, "", ""); a.OK || a.Error != "the task block of claude is gone" || r.ran.Load() != ran {
+		t.Errorf("%d sessions: %+v", r.ran.Load()-ran, a)
+	}
+	r.reviewed(t) // it leaves no other snapshot
+}
+
+// #453: the sweep at rootd's start deletes no snapshot if it can't read which one is the reviewed one.
+func TestSweepKeepsReviewed(t *testing.T) {
+	r := newAttachRig(t)
+	r.installed(t)
+	keep := r.accepts(t)
+	rename := func(from, to string) {
+		_, err := r.s.db.Exec(`ALTER TABLE ` + from + ` RENAME TO ` + to)
+		must(t, err)
+	}
+	rename("attach_baseline", "away")
+	r.s.tasks.sweepSnapshots()
+	rename("away", "attach_baseline")
+	if _, err := os.Stat(filepath.Join(r.snaps, keep)); err != nil {
+		t.Error(err)
 	}
 }
 

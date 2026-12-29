@@ -182,7 +182,7 @@ func (v *openReview) last(r reply) {
 type reviews struct {
 	mu   sync.Mutex
 	open map[*openReview]bool
-	turn keyLocks // one key, "": rootd reads for one review at a time, and holds what it read until it is sent
+	turn keyLocks // one key, "": rootd reads for one review at a time, and holds what it read until it is sent. An attach's look at the packages counts as one (compareAttach)
 }
 
 // read are the branches whose pages v's client has got in other reviews that are still open. agentbox taint review

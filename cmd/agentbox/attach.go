@@ -182,7 +182,7 @@ func askAttach(req map[string]any, keys []byte) (net.Conn, *bufio.Reader, attach
 }
 
 // checkWait bounds the wait for rootd's check of a workspace. Its two comparisons take up to 10 minutes each, and its look at the packages 5.
-// Another check of the agent and the looks of other agents can be ahead of it. A rootd that dies ends the wait at once.
+// Another check of the agent, the looks of other agents and reviews can be ahead of it. A rootd that dies ends the wait at once.
 const checkWait = 2 * time.Hour
 
 // saysChecking says what the human waits for, 3 s from now unless it is stopped.
