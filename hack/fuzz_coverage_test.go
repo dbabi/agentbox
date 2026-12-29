@@ -153,6 +153,7 @@ var m8Fuzz = []string{
 	"agentbox/internal/rootd FuzzRequest",
 	"agentbox/internal/rootd FuzzRootdDeny",
 	"agentbox/internal/rootd/osfloor FuzzParseStatus",
+	"agentbox/internal/rootd/osfloor/units FuzzUnitState",
 	"agentbox/internal/seed FuzzValidate",
 }
 
