@@ -364,6 +364,7 @@ Each service runs as its own Linux user, with only the access it needs.
 - The removal can end with an error though the account is gone: a task of the agent didn't stop, the git service couldn't move the repos, or the agent's [facts](#shared-memory) and [messages](#messages-between-agents) couldn't be deleted.
   The box then keeps trying on its own: first after a minute, then less and less often.
   Until it works, `agentbox status` has a `cleanup` part. It names the agent and says what isn't confirmed yet: the move of its repos, the deletion of its facts and messages, or both.
+  After an [import](Encryption-and-Recovery.md#import-it-on-the-new-box) that part also names agents that the old box had removed, because some of their facts and messages can have come along. The box deletes these facts and messages after about a minute.
 - `agentbox agent add` deletes an allowlist or private module paths that a removed agent of the same name left, so write an agent's own allowlist after you add it.
   It is refused while the git service can't move a removed agent's repos aside, or that agent's work can't be ended or its facts and messages deleted.
 
@@ -730,7 +731,7 @@ sudo /var/lib/agentbox/current/bin/agentbox procedural show
   If a refusal names no command because more than 50 packages changed, `agentbox attach status --agent <name> --changes` prints it.
   [Approvals](Approvals.md#installed-packages) says what to look for. The `routine` changes never ask.
 - The first attach to an agent asks for all its installed packages, because the box has nothing to compare them with.
-  After an [import](Encryption-and-Recovery.md#import-it-on-the-new-box) that is so for each agent, until you clear its workspace.
+  After an [import](Encryption-and-Recovery.md#import-it-on-the-new-box) that is so for each agent, until you accept its packages at an attach or clear its workspace.
   It is also so if the box can't read your last accepted snapshot, or can't compare with it within 10 minutes.
 - The box keeps a snapshot of the workspace as you last accepted it, and compares the next attach with that.
   A file in it takes disk space until your next clear, or until you next accept changes at an attach, also after somebody deletes it. With less than 1 GiB of the agent's disk left, the session's first lines say so.

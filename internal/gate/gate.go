@@ -235,7 +235,8 @@ func (s *Server) Control(line []byte) map[string]any {
 	return s.control(line, func() bool { return false })
 }
 
-// control is Control for a caller of whom gone says whether it has hung up. Only box.import and a call about one fact (oneFact) ask that.
+// control is Control for a caller of whom gone says whether it has hung up. Only agent.retire, box.import and a call about one fact (oneFact)
+// ask that.
 func (s *Server) control(line []byte, gone func() bool) map[string]any {
 	var r struct {
 		Call, Task, Agent string
@@ -302,7 +303,7 @@ func (s *Server) control(line []byte, gone func() bool) map[string]any {
 		if !agentRe.MatchString(r.Agent) || r.N < 0 {
 			return map[string]any{"ok": false, "error": "bad agent name or number"}
 		}
-		if err := s.retire(r.Agent, r.N); err != nil {
+		if err := s.retire(r.Agent, r.N, gone); err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}
 		}
 		return map[string]any{"ok": true}
