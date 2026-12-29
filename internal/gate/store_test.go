@@ -732,13 +732,17 @@ func TestRetire(t *testing.T) {
 			t.Errorf("%s: %v", bad, rep)
 		}
 	}
-	s.parts = append(s.parts, storePart{}, storePart{retire: func(string, int) error {
-		if s.retireMu.TryLock() { // #1014
+	inTurn := func() { // #1014
+		if s.retireMu.TryLock() {
 			s.retireMu.Unlock()
-			t.Error("a later agent.retire can run before one that waits for a store")
+			t.Error("a later agent.retire can run before this one")
 		}
-		return errors.New("no room")
-	}})
+	}
+	// rootd gave up on a call before its turn came. A later one may have been answered since, and a new agent have the name
+	if rep := s.control([]byte(`{"call":"agent.retire","agent":"gt","n":2}`), func() bool { inTurn(); return true }); rep["ok"] != false || row(t, s, "new").State != bus.Working {
+		t.Errorf("a call whose rootd has hung up: %v, and the task is %s", rep, row(t, s, "new").State)
+	}
+	s.parts = append(s.parts, storePart{}, storePart{retire: func(string, int) error { inTurn(); return errors.New("no room") }})
 	if rep := s.Control([]byte(`{"call":"agent.retire","agent":"gt","n":2}`)); rep["ok"] != false || rep["error"] != "no room" {
 		t.Errorf("a store that fails: %v", rep)
 	}
