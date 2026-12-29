@@ -8,6 +8,8 @@ SDB=$M/state/state.db
 # --- state.db ---
 # ss SQL ARGS...: the first column of the first row of state.db, read-only, as its owner
 ss() { runuser -u agentbox -- python3 -c 'import sqlite3,sys; r=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True,timeout=10).execute(sys.argv[2],sys.argv[3:]).fetchone(); print("" if r is None else r[0])' $SDB "$@"; }
+# mem SQL ARGS...: the same of memory.db
+mem() { (SDB=$M/memory/memory.db; ss "$@"); }
 # bused ID: where bus task ID is, and why: "completed -", "failed agentboxd_restart"
 bused() { ss "select state||' '||coalesce(reason,'-') from tasks where id=?" "$1"; }
 # busrow ID: every column of its row
