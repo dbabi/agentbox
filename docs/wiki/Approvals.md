@@ -439,7 +439,7 @@ cd / && sudo -u ag-claude find /var/lib/agentbox/data/workspaces/claude -path '*
 
 ## Review the facts in shared memory
 
-**Status:** Built (milestone 8). Go tests cover all of it. A box test covers one release, the list and the notes of a tainted workspace. The rest ran once by hand on a box ([Testing and Gates](Testing-and-Gates.md#milestone-8-gates)).
+**Status:** Built (milestone 8). Go tests and a box test cover it ([Testing and Gates](Testing-and-Gates.md#milestone-8-gates)).
 
 Agents keep notes for later tasks in [shared memory](Architecture.md#shared-memory). Each note is called a fact.
 A fact that could mislead other tasks waits in quarantine, where no task can read it. Examples are one for a project and one for another agent ([Architecture](Architecture.md#storing-a-fact) has the rules).

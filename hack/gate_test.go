@@ -392,6 +392,9 @@ func TestSuites(t *testing.T) {
 		if runs[f] == nil {
 			t.Errorf("%s is in no suite", f)
 		}
+		if fi, err := os.Stat(f); err != nil || fi.Mode()&0o111 == 0 {
+			t.Errorf("%s is no executable file, so no suite can run it: %v", f, err)
+		}
 		usage := regexp.MustCompile("(?m)^#   hack/"+regexp.QuoteMeta(f)+" (.*)$").FindAllStringSubmatch(string(src), -1)
 		if usage == nil {
 			t.Errorf("%s has no usage line", f)
