@@ -17,6 +17,7 @@
   {"name": "m7-app-build", "run": "hack/app-gate.sh install build recover"},
   {"name": "m7-app-limit", "run": "hack/app-gate.sh install limit"},
   {"name": "m7-os-exec", "run": "hack/osexec-gate.sh install refused stops fallback trial room"},
+  {"name": "m8-disk-full-old", "run": "hack/clear-gate.sh install disk-full"},
   {"name": "m8-clear", "run": "hack/clear-gate.sh install review ack stale holders crash restore disk-full deps npm npm-push branches history big ids"},
   {"name": "m8-powercut", "run": "DISKBUS=virtio hack/clear-gate.sh install cuts"},
   {"name": "m8-bus", "run": "hack/bus-gate.sh install chain deputy provenance taint audit-down inbox limits cancel restart grants canary ids"},
