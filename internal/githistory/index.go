@@ -87,7 +87,7 @@ func (r *run) readIndex(t *tree, p *repo) (why string, err error) {
 	switch {
 	case later && x.split:
 		return depreport.BadIndex, errors.New("a split index with a file of git add -N, whose name can be in the other file")
-	case p.sparse && later: // git makes a sparse index of such a one, and loses other files as it does
+	case p.sparse && later: // git can make a sparse index of such a one, and git 2.53 loses other files as it does
 		return depreport.BadIndex, errors.New("a file of git add -N in a sparse checkout")
 	case p.sparse && x.split: // one file changes entries of the other by their number, and git first takes whole directories there as one entry
 		return depreport.BadIndex, errors.New("a split index in a sparse checkout")
