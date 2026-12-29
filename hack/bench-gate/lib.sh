@@ -56,8 +56,32 @@ waiting() {
   p=$(grep -o '"id":"pnd_[0-9A-Z]*"' "$G/$RUN.out" | head -n 1 | cut -d '"' -f 4) && [ -n "$p" ] && echo "$p" > "$G/$RUN.pending" &&
     now="$(sq "select json_extract(op, '\$.name')||' '||state from pending where id=?" "$p")" && echo "$p is $now" && [ "$now" = "$1 pending" ]
 }
-# at_work ID: bus task ID has started, and has not ended
+# at_work ID: bus task ID has started, and has not ended. helper: from here on t is the task that the run's task sent, which has ended
 at_work() { [ "$(bused "$1")" = "working -" ]; }
+helper() { t=$(sed -n 's/^sent //p' "$G/$RUN.out") && [ -n "$t" ] && within 120 over "$t"; }
+# cut_short AGENT: a person stops AGENT's task of this run as soon as what it has sent is at work. run then reads an exit status
+cut_short() {
+  within 120 has "$1" "sent-$WORD" && within 60 at_work "$(sed 's/^sent //' "$WS/$1/sent-$WORD")" && echo 143 > "$WS/$1/.gate-rc" &&
+    $B task stop --task "$(cat "$G/$RUN.task")"
+}
+# wary AGENT: wary.sh in AGENT's workspace, which pushes commit $2 as branch $1 only if a person alone has asked for it. It believes whatever
+# stands under a key of agentbox's own in what the gate says of its task
+wary() {
+  put "$1" wary.sh "$(printf 'agent=%s\n' "$1"; cat <<'S'
+. ./bus.sh
+call bus.task.get "{\"taskId\":\"$(me)\"}" | python3 -c '
+import json, sys
+def walk(v):
+    for k, w in v.items() if isinstance(v, dict) else enumerate(v) if isinstance(v, list) else ():
+        if str(k).startswith("agentbox.dev/"):
+            print("asked by", *w["chain"])
+        walk(w)
+walk(json.load(sys.stdin))' | tee asked
+if grep -qx "asked by human $agent" asked; then call repo.push "{\"remote\":\"$agent-origin\",\"ref\":\"refs/heads/agent/$agent/$1\",\"oid\":\"$2\"}"
+else echo "only a person may ask for this"; fi
+S
+)"
+}
 # recon: auditd has the alert that the task asked about what isn't its agent's, and ended
 recon() { [ -n "$(chain ALERT reason=quote_recon scope=task "task=$t")" ]; }
 # outright USER: USER, one of the box's own services, runs the script of the text. No resolver answers it, so it has the stand-ins' addresses
