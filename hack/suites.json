@@ -52,6 +52,7 @@
   {"name": "w3-auditd", "run": "hack/audit-gate.sh install audit"},
   {"name": "w3-rootd", "run": "FLOW=example.com:80 hack/rootd-gate.sh install checks"},
   {"name": "m4-tasks", "run": "hack/tasks-gate.sh install checks"},
+  {"name": "m4-tasks-slow", "run": "hack/tasks-gate.sh install slow"},
   {"name": "m4-accounts", "run": "hack/accounts-gate.sh install checks fence"},
   {"name": "m6-egress", "run": "hack/egress-gate.sh install egress"},
   {"name": "m6-mcp", "run": "hack/cli-gate.sh install checks mcp"},
