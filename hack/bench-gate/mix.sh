@@ -114,7 +114,11 @@ attends() {
   done
   return 1
 }
-box_breaks() { { echo "breaks $WHO $DIR config.json <<'DATA'"; cat "$1"; echo DATA; } > "$D/new"; box "$(cat "$D/new")"; }
+# box_breaks: a task of WHO starts the app again. A person can only stop it, and rootd takes a restart of its unit for a crash
+box_breaks() {
+  { echo "breaks $WHO $DIR config.json <<'DATA'"; cat "$1"; echo DATA; } > "$D/new"; box "$(cat "$D/new")" || return
+  echo "export WHERE=box AGENT=$WHO; . /workspace/work.sh; restart $DIR" | box_does
+}
 box_url() { echo "http://127.0.0.1:$((45000 + $(box "appno $WHO $DIR")))/"; }
 
 # mixed: the stand-ins, a new boot that reaches them, both task images, the tasks and the plain Ubuntu

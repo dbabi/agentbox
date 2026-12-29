@@ -212,8 +212,8 @@ for _ in range(40):
     time.sleep(0.5)
 PY
 }
-# appno AGENT APP: the number of that app. breaks AGENT APP FILE < TEXT: a person's own TEXT in a file of its data, and the app starts again
+# appno AGENT APP: the number of that app. breaks AGENT APP FILE < TEXT: a person's own TEXT in a file of its data
 appno() { sq "select m from apps where owner=? and name=? and state!='retired'" "$1" "$2"; }
 breaks() {
-  m=$(appno "$1" "$2") && [ -n "$m" ] && cat > "/srv/app-$m/$3" && chown "app-$m:app-$m" "/srv/app-$m/$3" && systemctl --user -M "app-$m@" restart "app-$m-app.service"
+  m=$(appno "$1" "$2") && [ -n "$m" ] && cat > "/srv/app-$m/$3" && chown "app-$m:app-$m" "/srv/app-$m/$3"
 }
