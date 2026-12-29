@@ -145,6 +145,7 @@ var m8Fuzz = []string{
 	"agentbox/internal/ops FuzzParseDenial",
 	"agentbox/internal/ops FuzzQuoteReply",
 	"agentbox/internal/ops FuzzStatusReply",
+	"agentbox/internal/ops FuzzWitness",
 	"agentbox/internal/proxy/gocache FuzzSumdb",
 	"agentbox/internal/proxy/gocache FuzzZip",
 	"agentbox/internal/render FuzzRender",
@@ -152,6 +153,7 @@ var m8Fuzz = []string{
 	"agentbox/internal/rootd FuzzRequest",
 	"agentbox/internal/rootd FuzzRootdDeny",
 	"agentbox/internal/rootd/osfloor FuzzParseStatus",
+	"agentbox/internal/seed FuzzValidate",
 }
 
 // fuzzListErrs says what is wrong with list, the fuzz tests of a milestone's 24 h gate, and filter, the regular
