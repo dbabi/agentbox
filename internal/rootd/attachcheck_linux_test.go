@@ -964,6 +964,21 @@ func TestAttachSecondComparison(t *testing.T) {
 		}
 	})
 
+	t.Run("attributes", func(t *testing.T) { // of a file that both have, since rootd reads no other's
+		stamp, n := treediff.Stamp, 0
+		lower(t, &treediff.Stamp, func(e wsfs.Entry) (string, error) {
+			if e.Rel == leftPad {
+				if n++; n == 2 { // in the workspace
+					return "", e.Stop("has too many extended attributes, or too large ones")
+				}
+			}
+			return stamp(e)
+		})
+		if wrong := asks(t, all, true); wrong != "" {
+			t.Error(wrong)
+		}
+	})
+
 	t.Run("list", func(t *testing.T) {
 		many := func(dir string) {
 			for i := range 40 {

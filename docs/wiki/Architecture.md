@@ -731,7 +731,7 @@ sudo /var/lib/agentbox/current/bin/agentbox procedural show
   If a refusal names no command because more than 50 packages changed, `agentbox attach status --agent <name> --changes` prints it.
   [Approvals](Approvals.md#installed-packages) says what to look for. The `routine` changes never ask.
 - The first attach to an agent asks for all its installed packages, because the box has nothing to compare them with.
-  After an [import](Encryption-and-Recovery.md#import-it-on-the-new-box) that is so for each agent, until you clear its workspace.
+  After an [import](Encryption-and-Recovery.md#import-it-on-the-new-box) that is so for each agent, until you accept its packages at an attach or clear its workspace.
   It is also so if the box can't read your last accepted snapshot, or can't compare with it within 10 minutes.
 - The box keeps a snapshot of the workspace as you last accepted it, and compares the next attach with that.
   A file in it takes disk space until your next clear, or until you next accept changes at an attach, also after somebody deletes it. With less than 1 GiB of the agent's disk left, the session's first lines say so.
