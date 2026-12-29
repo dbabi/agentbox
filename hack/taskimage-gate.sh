@@ -22,7 +22,8 @@
 #          hack/taskimage-tools.sh runs each tool in a task. #522: the CA bundle is root's, and
 #          the task can't write it. One byte appended to the archive refuses a new agent's load, IMAGE_RECORD_SHA256,
 #          and its podman holds no image; with that byte gone, the agent gets the image, by a load whose page cache is
-#          bounded (#218), and an older image that the box recorded, as after an upgrade, leaves an agent's podman. A load
+#          bounded (#218), and an older image that the box recorded, as after an upgrade, leaves an agent's podman. So does
+#          a container of it that filled the agent's disk: podman couldn't remove that one, and keeps its image (#1001). A load
 #          killed half-way leaves nothing of podman's in the agent's store, and its next start loads again. The power goes
 #          right after a load: podman may take that image for whole, but rootd loads it again. A task runs after that boot.
 #          A removed agent's archive holds no copy of the image.
@@ -258,6 +259,19 @@ check "ti's podman has an older image too, which the box recorded" '
   python3 -I -c "import sqlite3, sys
 with sqlite3.connect(sys.argv[1], timeout=30) as c: c.execute(\"INSERT INTO task_images(id, archive_sha256, config_digest, release, built_at) VALUES(?,?,?,?,1)\", (\"task-old\", \"0\" * 64, sys.argv[2], \"0.0.0\"))" $A/rootd.db $OLD &&
   [ "$(upod ti images -q --no-trunc | sort -u | wc -l)" = 2 ]'
+# as a task that ends on a full disk: podman can't write there that the container is gone. btrfs reserves more than it uses, and a sync
+# gives the rest back
+cat > $W/fill.sh <<'SH'
+i=0
+for n in 1 2 3; do
+  for s in 1G 64M 1M 4K; do while fallocate -l $s /workspace/fill.$i 2>/dev/null; do i=$((i+1)); done; done
+  while [ $i -lt 100000 ] && (: > /workspace/fill.$i) 2>/dev/null; do i=$((i+1)); done; sync
+done
+echo "$i files fill the disk"
+SH
+check "#1001 a container of that image fills ti's disk and ends: podman can't remove it, and once there is room again it still keeps the image" '
+  upod ti run --rm --pull=never --network=none --userns=keep-id --name left -v $W:/workspace ${OLD#sha256:} sh /workspace/fill.sh; echo "exit $?"; rm -f $W/fill.*; sync
+  upod ti ps -a --external; [ "$(upod ti ps -a --external --format "{{.Names}}")" = left ] && ! upod ti rmi -i ${OLD#sha256:}'
 # high: memory.high of the unit that loads tj's image, once it runs
 high() { i=0; until p=$(pgrep -of "^/usr/bin/podman load") && cat "/sys/fs/cgroup$(cut -d: -f3 /proc/$p/cgroup)/memory.high" > $G/high; do i=$((i+1)); [ $i -lt 3000 ] || return; sleep 0.2; done; }
 rm -f $G/high; high 2>/dev/null & H=$!
@@ -267,6 +281,7 @@ check "  ... with that byte gone and rootd started again, that build ends with n
 wait $H
 check "  ... that load ran with a bound on its page cache, so it can't fill tj's share of memory with it (#218)" 'echo "memory.high $(cat $G/high)"; [ "$(cat $G/high)" = 268435456 ]'
 check "  ... and the older image is gone from ti's podman" 'only ti "$CFG"'
+check "  ... and so is the container that kept it" 'L=$(upod ti ps -a --external --format "{{.Names}}") && echo "containers: $L" && [ -z "$L" ]'
 
 # --- a load that ends early ---
 S=$A/data/agents/tj/storage
