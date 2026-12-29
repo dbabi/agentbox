@@ -696,8 +696,8 @@ func (g *gitRig) status(t *testing.T, task string, args map[string]any) (ops.Sta
 // ask.status (§5.3, §5.4 Budget view, #349): rootd answers for the caller's task only, with its budget view, rootd's
 // taint view and its open ids; with id, the row: its state as every read path shows it, its code bare with its what,
 // next, its op's channel and only its agentbox-generated outputs. Every view passes ops.CheckStatusReply. Another
-// task's id and a missing one are one NOT_FOUND_OR_NOT_OWNED, at receipt + 200 ms. No call writes an audit record.
-// auditd down: tainted, and no workspace bound.
+// task's id and a missing one are one NOT_FOUND_OR_NOT_OWNED, at receipt + 200 ms, whatever waitMs says. No call writes
+// an audit record. auditd down: tainted, and no workspace bound.
 func TestAskStatus(t *testing.T) {
 	g := newGitRig(t)
 	g.s.db.Exec(`UPDATE task_registry SET asks_budget=5 WHERE task=?`, g.task)
@@ -730,11 +730,11 @@ func TestAskStatus(t *testing.T) {
 	other := g.comment(t, g.startTaskID(t), 9)
 	var bodies, missed []string
 	for _, id := range []string{other.ID, ids.New(ids.Pending), "T42"} {
-		start := time.Now()
-		_, rep := g.status(t, g.task, map[string]any{"id": id})
-		d := denialOf(t, "ask.status", map[string]any{"id": id}, rep)
-		if d.Code != "NOT_FOUND_OR_NOT_OWNED" || time.Since(start) < 200*time.Millisecond {
-			t.Errorf("ask.status of %s: %s after %v", id, d.JSON(), time.Since(start))
+		args, start := map[string]any{"id": id, "waitMs": 20000}, time.Now() // no miss waits: that would tell that the ask is there
+		_, rep := g.status(t, g.task, args)
+		d := denialOf(t, "ask.status", args, rep)
+		if took := time.Since(start); d.Code != "NOT_FOUND_OR_NOT_OWNED" || took < 200*time.Millisecond || took > 10*time.Second {
+			t.Errorf("ask.status of %s: %s after %v", id, d.JSON(), took)
 		}
 		missed = append(missed, d.ID)
 		d.ID = ""

@@ -1424,6 +1424,10 @@ func TestBusWait(t *testing.T) {
 		if took, outcome, _ := b.read(a, other, wait); took != 0 || outcome != "NOT_FOUND_OR_NOT_OWNED cedar" {
 			b.Errorf("a miss took %v: %s", took, outcome)
 		}
+		b.task(other, "codex", "", bus.Working, "human:boxadmin")
+		if took, outcome, _ := b.read(a, other, wait); took != 0 || outcome != "NOT_FOUND_OR_NOT_OWNED cedar" { // a wait would tell that the task is there
+			b.Errorf("a miss of another agent's live task took %v: %s", took, outcome)
+		}
 	})
 	run("a second wait", func(b *bare, a, x *task) {
 		first := make(chan time.Duration)
