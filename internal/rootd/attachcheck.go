@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"agentbox/internal/controlpaths"
 	"agentbox/internal/depcheck"
@@ -35,8 +34,7 @@ import (
 
 // attachCheck is what the two checks found.
 type attachCheck struct {
-	step string    // what rootd was at, for an error
-	end  time.Time // when the trees must be read
+	step string // what rootd was at, for an error
 
 	named string            // the reviewed snapshot by attach_baseline, "" for none
 	base  string            // named, or "" if rootd can't read it: then nothing is accepted but the list
@@ -61,7 +59,8 @@ const (
 // reads and holds (#920). It ends with an error once ctx does.
 //
 // A reviewed snapshot that is gone or that can't be read counts as none, which only asks for more. So an error has rootd compare once more
-// without it, unless it is the workspace that can't be read. Both have reviewTime together: nobody waits much longer than that for an answer.
+// without it, unless the workspace alone is in the way. A comparison that takes too long or finds too many changed files is no such error,
+// whatever it blames: the snapshot has a part in both. So each comparison has a reviewTime of its own.
 func (s *server) checkAttach(ctx context.Context, acct Account, p attach.Paths, id string) (*attachCheck, error) {
 	f := &attachCheck{step: stepControl}
 	unlock := s.checks.take(acct.Name, ctx.Done())
@@ -73,12 +72,13 @@ func (s *server) checkAttach(ctx context.Context, acct Account, p attach.Paths, 
 	if err != nil {
 		return f, err
 	}
-	f.named, f.base, f.end = named, named, time.Now().Add(reviewTime)
+	f.named, f.base = named, named
 	now, err := attach.ControlTree(ctx, p)
 	if err == nil {
 		err = s.compareAttach(ctx, f, acct, p, now, id, list)
 		var te *wsfs.TreeError
-		if err != nil && f.base != "" && ctx.Err() == nil && !(errors.As(err, &te) && te.Root == p.Workspace) {
+		alone := errors.As(err, &te) && te.Root == p.Workspace && te.Why != wsfs.TooSlow && te.Why != tooManyListed
+		if err != nil && f.base != "" && ctx.Err() == nil && !alone {
 			log.Printf("attach check of %s: %s: %s: it counts as none", acct.Name, f.base, escaped(masked(err.Error())))
 			f.base = ""
 			err = s.compareAttach(ctx, f, acct, p, now, id, list)
@@ -107,7 +107,7 @@ func (s *server) compareAttach(ctx context.Context, f *attachCheck, acct Account
 	}
 
 	f.step = stepPackages
-	within, cancel := context.WithDeadline(ctx, f.end)
+	within, cancel := context.WithTimeout(ctx, reviewTime)
 	defer cancel()
 	files, sum, err := changedPackages(&wsfs.Limit{Ctx: within, Entries: reviewEntries}, roots, trees)
 	if err != nil {
@@ -366,15 +366,23 @@ func (f *attachCheck) next(agent string, noControl, noDeps bool) string {
 	return review + ", then attach with " + strings.Join(digests, " ")
 }
 
-// setLook sets f.look for acct's workspace. The review of a tainted one shows the files. A clean one has no review, so there it is a diff
-// with the reviewed snapshot, which only names them: as root, since no agent reads a snapshot, and through cat -v, since the agent wrote the names.
+// setLook sets f.look for acct's workspace. The review of a tainted one shows the changes since the last clear, which can be older than what
+// was accepted last. A clean one has no review, so there it is a diff with the reviewed snapshot, which only names files: as root, since no
+// agent reads a snapshot, and through cat -v, since the agent wrote the names.
 func (f *attachCheck) setLook(acct Account, clean bool) {
 	switch {
 	case !clean:
-		f.look = "agentbox taint review " + acct.Name + " shows their files"
+		f.look = "agentbox taint review " + acct.Name + " shows what changed in the packages since the last clear"
 	case f.base != "":
-		f.look = "sudo diff -rq --no-dereference " + filepath.Join(acct.Snaps, f.base) + " " + acct.Workspace + " | cat -v names their files"
+		f.look = "sudo diff -rq --no-dereference " + filepath.Join(acct.Snaps, f.base) + " " + acct.Workspace + " | cat -v names the files whose content changed"
 	}
+}
+
+// isClean reports whether acct's workspace is clean. If auditd doesn't say, it isn't.
+func (s *server) isClean(acct Account) bool {
+	ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
+	v := s.taintOf([]string{ws})[ws]
+	return v != nil && !v.Tainted
 }
 
 // DependencyChanges is r in words, for a refusal and for agentbox attach on a terminal: each high-risk item, and what else the admin has
@@ -389,7 +397,7 @@ func DependencyChanges(r depreport.Report) (high, notes []string) {
 		high = append(high, itemOf(i, why))
 	}
 	if r.Base == "" {
-		notes = append(notes, "there is no accepted snapshot to compare with, so every installed package is new")
+		notes = append(notes, "there is no accepted snapshot that agentbox can compare with, so every installed package is new")
 	}
 	if r.Failed != "" {
 		notes = append(notes, "the check of the packages failed ("+r.Failed+"), so every one that changed is high-risk")

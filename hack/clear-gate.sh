@@ -78,8 +78,9 @@
 #            the laptop releases one and purges the other. Then the box boots from the disk as it was at eight flushes from the
 #            clear's approval to its end, and at the last flush before each of the five other answers. Each time the databases are
 #            whole, the audit log verifies, the clear is there as a whole or not at all, and all that was answered by then is there
-#            (hack/clear-gate/cut.sh). What the next attach compares with is the clear's snapshot, or still that of the attach. One disk at least has the clear's INTENT and ends it failed, and one ends it executed. It comes
-#            last, since it leaves the box off. It needs 25 GiB free, and the podman machine on a Mac or sudo podman on Linux.
+#            (hack/clear-gate/cut.sh). The next attach compares with the clear's snapshot, or still with that of the attach before.
+#            One disk at least has the clear's INTENT and ends it failed, and one ends it executed. It comes last, since it leaves
+#            the box off. It needs 25 GiB free, and the podman machine on a Mac or sudo podman on Linux.
 #            The box needs a virtio disk: DISKBUS=virtio for its install. Only there does a flush follow each write that must be on
 #            the disk at once (hack/powercut.sh). With NVMe the last flush before an answer would miss that answer's last write.
 #            Not covered: writes that reach the disk in another order, and an answer that only a flush of another program made last.
@@ -494,9 +495,9 @@ EOF
   hcheck "  ... and $W is cleared" cleans "$W"
   vcheck "deps, from outside: a line is added to a package of the clean workspace, which has no review: an attach is refused, and the command that it names shows the one file" <<'EOF'
 f=npm/node_modules/gate-lib-07/lib/05.js; n=$(stat -c %s $WS/dp/$f) && runuser -u ag-dp -- sh -c 'echo "// from outside" >> "$1"' sh $WS/dp/$f
-timeout 240 $B attach --agent dp --cli bash </dev/null > $G/at.out 2>&1; r=$?; cat -v $G/at.out; c=$(sed -n 's/.*; review them (\(sudo diff .* | cat -v\) names their files), then attach with --ack-dependency-changes=.*/\1/p' $G/at.out)
+timeout 240 $B attach --agent dp --cli bash </dev/null > $G/at.out 2>&1; r=$?; cat -v $G/at.out; c=$(sed -n 's/.*; review them (\(sudo diff .* | cat -v\) names the files whose content changed), then attach with --ack-dependency-changes=.*/\1/p' $G/at.out)
 sh -c "${c:-false}" > $G/look 2>&1; cat -v $G/look; runuser -u ag-dp -- truncate -s "$n" $WS/dp/$f && # as it was, for the reviews to come
-  [ $r = 1 ] && grep -qF '"gate-lib-07" 1.0.0 (' $G/at.out && [ "$(wc -l < $G/look)" = 1 ] && grep -xE "Files $AG/dp/snapshots/snap_[0-9A-Z]{26}/$f and $WS/dp/$f differ" $G/look
+  [ $r = 1 ] && grep -qF '"gate-lib-07" 1.0.0 => https://reg.gate.test/npm (files changed, same version);' $G/at.out && [ "$(wc -l < $G/look)" = 1 ] && grep -xE "Files $AG/dp/snapshots/snap_[0-9A-Z]{26}/$f and $WS/dp/$f differ" $G/look
 EOF
 
   # --- depcheck while it runs, and killed ---

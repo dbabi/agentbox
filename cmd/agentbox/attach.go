@@ -134,15 +134,15 @@ func openAttach(req map[string]any, keys []byte, in, out *os.File) (net.Conn, *b
 		for i, item := range high {
 			high[i] = strconv.Itoa(i+1) + ". " + item
 		}
-		if rep.Look != "" {
-			notes = append(notes, rep.Look)
-		}
 		doc := render.Doc{Header: []string{"high-risk dependency changes in " + agent + "'s workspace since the last accepted state:"}, Fields: high, Footer: notes} // no q skips a field
 		if err := render.Pager(out, in, doc, rows, cols); err == io.EOF {
 			fmt.Fprintln(out, "no session: the input ended before the list did")
 			return nil, nil, rep, exitCode(1)
 		} else if err != nil {
 			return nil, nil, rep, err
+		}
+		if rep.Look != "" {
+			fmt.Fprintln(out, printable(rep.Look)) // not in the list, whose rows would break the command
 		}
 		if typed(out, in, []render.Prompt{{Label: "Type the number of high-risk changes to accept them", Want: strconv.Itoa(len(high))}}) != nil {
 			fmt.Fprintln(out, "no session: that is not their number")
@@ -181,9 +181,9 @@ func askAttach(req map[string]any, keys []byte) (net.Conn, *bufio.Reader, attach
 	return c, r, rep, nil
 }
 
-// checkWait bounds the wait for rootd's check of a workspace, which reads for up to 10 minutes and then looks at the packages for up to 5, once
-// a look that runs already has ended. A rootd that dies ends the wait at once.
-const checkWait = 20 * time.Minute
+// checkWait bounds the wait for rootd's check of a workspace. It compares twice at most, 10 minutes each, and then looks at the packages for
+// up to 5, once the looks of a review that is ahead have ended, which take up to 10. A rootd that dies ends the wait at once.
+const checkWait = 40 * time.Minute
 
 // saysChecking says what the human waits for, 3 s from now unless it is stopped.
 func saysChecking(agent string) *time.Timer {
@@ -192,7 +192,8 @@ func saysChecking(agent string) *time.Timer {
 	})
 }
 
-// attachChanges is agentbox attach status --changes: rootd's reply, and on standard error the attach that accepts all of it.
+// attachChanges is agentbox attach status --changes: rootd's reply, and on standard error how to see the files of the packages, and the attach
+// that accepts all of it.
 func attachChanges(agent string) error {
 	defer saysChecking(agent).Stop()
 	line, err := adminLineFor(map[string]any{"op": "attach.changes", "name": agent}, "attach status --changes", checkWait)
@@ -203,6 +204,9 @@ func attachChanges(agent string) error {
 	var rep attachAnswer
 	if err := json.Unmarshal(line, &rep); err != nil {
 		return err
+	}
+	if rep.Look != "" {
+		fmt.Fprintln(os.Stderr, printable(rep.Look))
 	}
 	next := "agentbox attach --agent " + agent
 	if rep.Digest != "" {

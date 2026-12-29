@@ -179,6 +179,7 @@ func (r *attachRig) installed(t *testing.T) {
 const (
 	leftPad    = "node_modules/left-pad/index.js"
 	padChanged = `"left-pad" 1.3.0 (files changed, same version)`
+	lookReview = "agentbox taint review claude shows what changed in the packages since the last clear"
 )
 
 // #453, A-G18: a changed control path and a changed package each refuse an attach until their own digest comes with it. Each refusal has
@@ -223,7 +224,7 @@ func TestAttachFlags(t *testing.T) {
 				if parts, want.DependencyDigest = append(parts, asksPackages+padChanged), deps; ackDeps != "" {
 					parts = append(parts, "the --ack-dependency-changes digest does not match this check")
 				}
-				next += " (agentbox taint review claude shows their files)"
+				next += " (" + lookReview + ")"
 			}
 			if want.OK = len(parts) == 0; !want.OK {
 				want.Error = strings.Join(append(parts, next+", then attach with"+strings.Join(flags, "")), "; ")
@@ -232,7 +233,7 @@ func TestAttachFlags(t *testing.T) {
 			if (len(got.Report.High) == 1) != (want.DependencyDigest != "") {
 				t.Errorf("%s, %.8q and %.8q: the report %+v", what, ackControl, ackDeps, got.Report)
 			}
-			if got.Look != map[bool]string{true: "agentbox taint review claude shows their files"}[want.DependencyDigest != ""] {
+			if got.Look != map[bool]string{true: lookReview}[want.DependencyDigest != ""] {
 				t.Errorf("%s, %.8q and %.8q: the hint %q", what, ackControl, ackDeps, got.Look)
 			}
 			got.Report, got.WasClean, got.Look = want.Report, false, ""
@@ -593,7 +594,7 @@ func TestAttachSnapshotGone(t *testing.T) {
 		must(t, err, c.lose(filepath.Join(r.snaps, keep)))
 		says := rootdLog(t)
 		a := r.askOnly(t, "", "")
-		want := asksPackages + `"left-pad" 1.3.0 (new code); ` + noAccepted + `; review them (agentbox taint review claude shows their files), then attach with --ack-dependency-changes=` + a.DependencyDigest
+		want := asksPackages + `"left-pad" 1.3.0 (new code); ` + noAccepted + "; review them (" + lookReview + "), then attach with --ack-dependency-changes=" + a.DependencyDigest
 		if a.OK || a.Error != want || a.Digest != "" || !strings.Contains(says.String(), "agent.attach claude: compared with no accepted snapshot: 0 control paths, 1 high-risk, 0 routine\n") {
 			t.Errorf("%s:\n got %+v\nwant %s\nthe journal:\n%s", c.name, a, want, says)
 		}
@@ -818,8 +819,9 @@ func TestAttachUnreadRefusal(t *testing.T) {
 	}
 }
 
-// #453: a refusal says how to see the files of the changed packages. The review of a tainted workspace has them. A clean one has no review:
-// there it is a diff with the reviewed snapshot, which names them. Without that snapshot nothing does.
+// #453: a refusal says how to see the files of the changed packages, and so does attach status --changes. The review of a tainted workspace has
+// them. A clean one has no review: there it is a diff with the reviewed snapshot, which names them. Without that snapshot nothing does. A
+// workspace that auditd doesn't call clean counts as tainted.
 func TestAttachLook(t *testing.T) {
 	r := newAttachRig(t)
 	r.budgets(t, "")
@@ -833,8 +835,11 @@ func TestAttachLook(t *testing.T) {
 		if a.OK || a.Look != look || !strings.HasSuffix(a.Error, "; "+next+"--ack-dependency-changes="+a.DependencyDigest) {
 			t.Errorf("%s: want %q: %+v", what, look, a)
 		}
+		if rep := r.s.changes("claude", nil); rep["look"] != look || rep["dependencyDigest"] != a.DependencyDigest {
+			t.Errorf("%s: attach status --changes: want %q: %v", what, look, rep)
+		}
 	}
-	want("a tainted workspace, and no reviewed snapshot", "agentbox taint review claude shows their files", r.ask(t, "", ""))
+	want("a tainted workspace, and no reviewed snapshot", lookReview, r.ask(t, "", ""))
 	id, clean := r.waits(t)
 	if rep := r.approve(t, id); rep["state"] != "executed" {
 		t.Fatal(rep)
@@ -842,61 +847,140 @@ func TestAttachLook(t *testing.T) {
 	r.put(t, leftPad, "module.exports = 2\n") // someone else than a task: nothing taints the workspace
 	was := filepath.Join(r.snaps, clean)
 	a := r.ask(t, "", "")
-	want("a clean one", "sudo diff -rq --no-dereference "+was+" "+r.ws+" | cat -v names their files", a)
-	cmd, _, _ := strings.Cut(strings.TrimPrefix(a.Look, "sudo "), " names their files")
+	const names = " names the files whose content changed"
+	want("a clean one", "sudo diff -rq --no-dereference "+was+" "+r.ws+" | cat -v"+names, a)
+	cmd, _, _ := strings.Cut(strings.TrimPrefix(a.Look, "sudo "), names)
 	if out, err := exec.Command("sh", "-c", cmd).CombinedOutput(); err != nil || string(out) != fmt.Sprintf("Files %s/%s and %s/%[2]s differ\n", was, leftPad, r.ws) {
 		t.Errorf("%s: %q, %v", cmd, out, err)
 	}
+	socket := r.s.cfg.AuditSocket
+	r.s.cfg.AuditSocket += "-none"
+	want("one of which auditd doesn't say if it is clean", lookReview, r.ask(t, "", ""))
+	r.s.cfg.AuditSocket = socket
 	must(t, os.RemoveAll(was))
-	want("a clean one whose reviewed snapshot is gone", "", r.askOnly(t, "", ""))
+	a = r.askOnly(t, "", "")
+	want("a clean one whose reviewed snapshot is gone", "", a)
+	if a := r.askOnly(t, "", a.DependencyDigest); !a.OK {
+		t.Fatalf("with the digest of the packages: %+v", a)
+	}
+	if rep := r.s.changes("claude", nil); rep["ok"] != true || rep["look"] != nil {
+		t.Errorf("attach status --changes with nothing to accept: %v", rep)
+	}
 }
 
-// #453: rootd compares once more without the reviewed snapshot only if it is that one that can't be read. Both comparisons have their time
-// together: the CLI waits for the answer only a while.
+// #453: rootd compares once more without the reviewed snapshot, unless the workspace alone is in the way. That snapshot has a part in how
+// long a comparison takes and in how many changed files it finds, so the second one has its own time and list, for the workspace alone.
 func TestAttachSecondComparison(t *testing.T) {
 	r := newAttachRig(t)
 	r.installed(t)
 	r.put(t, "b.txt", "one\n")
 	r.put(t, "c.txt", "one\n")
-	base, entries := r.accepts(t), -1 // the root is none
-	must(t, filepath.WalkDir(filepath.Join(r.snaps, base), func(string, fs.DirEntry, error) error { entries++; return nil }))
-	const second = ": it counts as none\n" // in the journal
-	asks := func(what, want string, twice bool) {
+	base := r.accepts(t)
+	const all, second = asksPackages + `"left-pad" 1.3.0 (new code); ` + noAccepted + "; ", ": it counts as none\n" // the last is in the journal
+	// asks is an attach that is refused with an answer that starts with want, after a second comparison or not. Else it says what came.
+	asks := func(t *testing.T, want string, twice bool) (wrong string) {
 		t.Helper()
 		says := rootdLog(t)
 		a := r.ask(t, "", "")
 		if a.OK || !strings.HasPrefix(a.Error, want) || strings.Contains(a.Error, "snap_") || strings.Contains(says.String(), second) != twice || r.reviewed(t) != base {
-			t.Errorf("%s: want %q, and a second comparison: %v: %+v\n%s", what, want, twice, a, says)
+			return fmt.Sprintf("want %q, and a second comparison: %v: %+v\n%s", want, twice, a, says)
+		}
+		return ""
+	}
+	gone := func(t *testing.T, names ...string) {
+		t.Helper()
+		for _, n := range names {
+			must(t, os.RemoveAll(filepath.Join(r.ws, n)))
 		}
 	}
-	const all = asksPackages + `"left-pad" 1.3.0 (new code); ` + noAccepted + "; "
-	was := reviewEntries
-	lower(t, &reviewEntries, entries)
-	if a := r.ask(t, "", ""); !a.OK {
-		t.Fatalf("two trees of %d entries: %+v", entries, a)
-	}
-	r.put(t, "d.txt", "")
-	asks("one entry too many in the workspace", stepPackages+": ", false)
-	must(t, os.Remove(filepath.Join(r.ws, "d.txt")), os.Remove(filepath.Join(r.ws, "c.txt")), os.Remove(filepath.Join(r.ws, "b.txt")))
-	reviewEntries = entries - 1
-	asks("one entry too many in the reviewed snapshot", all, true)
-	reviewEntries = was
 
-	// the time ends at c.txt of the reviewed snapshot, where that is one file ahead of the workspace
-	stamp := treediff.Stamp
-	lower(t, &treediff.Stamp, func(e wsfs.Entry) (string, error) {
-		if e.Rel == "c.txt" {
-			time.Sleep(reviewTime)
+	t.Run("entries", func(t *testing.T) {
+		entries := -1 // the root is none
+		must(t, filepath.WalkDir(filepath.Join(r.snaps, base), func(string, fs.DirEntry, error) error { entries++; return nil }))
+		lower(t, &reviewEntries, entries)
+		if a := r.ask(t, "", ""); !a.OK {
+			t.Fatalf("two trees of %d entries: %+v", entries, a)
 		}
-		return stamp(e)
+		r.put(t, "d.txt", "")
+		if wrong := asks(t, stepPackages+": '"+r.ws+"' "+wsfs.TooMuch, false); wrong != "" {
+			t.Errorf("one too many in the workspace: %s", wrong)
+		}
+		gone(t, "b.txt", "c.txt", "d.txt")
+		reviewEntries = entries - 1
+		if wrong := asks(t, all, true); wrong != "" {
+			t.Errorf("one too many in the reviewed snapshot: %s", wrong)
+		}
 	})
-	runsOut(t, &reviewTime, 100*time.Millisecond, func() bool {
-		says := rootdLog(t)
-		a := r.ask(t, "", "")
-		if a.OK || !strings.HasPrefix(a.Error, stepPackages+": ") || !strings.Contains(a.Error, wsfs.TooSlow) || strings.Contains(a.Error, "snap_") {
-			t.Errorf("the reviewed snapshot takes all of the time: %+v\n%s", a, says)
+
+	t.Run("time", func(t *testing.T) {
+		r.put(t, "d.txt", "")
+		stamp := treediff.Stamp
+		nap := func() { time.Sleep(2 * reviewTime) }
+		for _, c := range []struct {
+			name, want string
+			stamps     func() func(wsfs.Entry) (string, error) // of one attach
+		}{
+			{"the reviewed snapshot takes it", all, func() func(wsfs.Entry) (string, error) {
+				return func(e wsfs.Entry) (string, error) {
+					if e.Rel == "c.txt" { // which only that has
+						nap()
+					}
+					return stamp(e)
+				}
+			}},
+			{"the content of a file that npm wrote again takes it", all, func() func(wsfs.Entry) (string, error) {
+				n := 0
+				return func(e wsfs.Entry) (string, error) {
+					if e.Rel == leftPad {
+						if n++; n == 2 { // in the workspace, right before rootd reads both
+							nap()
+							return "again", nil
+						}
+					}
+					return stamp(e)
+				}
+			}},
+			{"the workspace takes it", stepPackages + ": '" + r.ws + "' " + wsfs.TooSlow, func() func(wsfs.Entry) (string, error) {
+				return func(e wsfs.Entry) (string, error) {
+					if e.Rel == "d.txt" { // which only that has
+						nap()
+					}
+					return stamp(e)
+				}
+			}},
+		} {
+			// on a busy machine the time can run out in a comparison that should fit, so each has a few tries, with more of it
+			for d := 100 * time.Millisecond; ; d *= 2 {
+				lower(t, &reviewTime, d)
+				lower(t, &treediff.Stamp, c.stamps())
+				wrong := asks(t, c.want, true)
+				if wrong == "" {
+					break
+				} else if d > 2*time.Second {
+					t.Errorf("%s: %s", c.name, wrong)
+					break
+				}
+			}
 		}
-		return strings.Contains(says.String(), second)
+	})
+
+	t.Run("list", func(t *testing.T) {
+		many := func(dir string) {
+			for i := range 40 {
+				r.put(t, fmt.Sprintf("%s/f%02d.js", dir, i), "one\n")
+			}
+		}
+		many("node_modules/old")
+		base = r.accepts(t)
+		gone(t, "node_modules/old")
+		lower(t, &reviewListed, 40*(len("node_modules/old/f00.js")+listCost)-1) // one byte too short for 40 files, and left-pad fits
+		if wrong := asks(t, all, true); wrong != "" {
+			t.Errorf("the files that only the reviewed snapshot has fill it: %s", wrong)
+		}
+		many("node_modules/new")
+		if wrong := asks(t, stepPackages+`: "node_modules/new" `+tooManyListed, true); wrong != "" {
+			t.Errorf("the workspace fills it: %s", wrong)
+		}
 	})
 }
 

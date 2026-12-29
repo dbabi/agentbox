@@ -127,8 +127,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	log.Printf("agent.attach %s: compared with %s: %s, %d high-risk, %d routine", r.Name, found.against(),
 		many(int64(len(found.changed)), "control path"), len(found.report.High), found.routine())
 	holder, ws := "session:"+id, accounts.WorkspaceSubject(r.Name, int(acct.UID))
-	was := s.taintOf([]string{ws})[ws] // nil if auditd doesn't say
-	clean := was != nil && !was.Tainted
+	clean := s.isClean(acct)
 	found.setLook(acct, clean)
 	// each ack quotes the digest of what it accepts (#210): a change made after the refusal gives another one
 	if rep := found.refusal(r.Name, r.AckControlChanges, r.AckDependencyChanges); rep != nil {
