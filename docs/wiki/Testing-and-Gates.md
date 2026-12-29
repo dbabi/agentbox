@@ -1410,7 +1410,7 @@ These three passed on 2026-12-28 at `93e391d` (`gates` run 52255541196), each on
 
 - On arm64, in the Mac's VM, on a fresh `none`-mode install: 182 PASS, 0 FAIL. The run before it failed five timing limits, by up to 11 ms, because another program kept one of the Mac's cores busy. A failed limit isn't measured twice, so the whole gate ran again, from the install on.
 - On amd64, `m7-v53` has the stages that time nothing: 119 PASS, 0 FAIL (`gates` run 52328217574).
-- Some of its checks are stricter since then, and there is one more. On 2026-12-29 at `8a6eac2`, on amd64 as above: `m7-v53` 120 PASS, 0 FAIL (run 52573850316). These scripts haven't run on arm64 yet.
+- Some of its checks are stricter since then, and there is one more. On 2026-12-29 at `0d19439`, on amd64 as above: `m7-v53` 120 PASS, 0 FAIL (run 52580786123). These scripts haven't run on arm64 yet.
 
 `m8-memory` passed on 2026-12-29 at `9344a3e` (`gates` run 52485528830), on a fresh `none`-mode install, amd64 UEFI, Secure Boot on, under KVM on a GitHub runner: 214 PASS, 0 FAIL. Two more passed at the same commit, each on a box of its own (run 52500762940):
 
