@@ -111,6 +111,7 @@ type attachAnswer struct {
 	Digest           string           `json:"digest"`
 	DependencyDigest string           `json:"dependencyDigest"`
 	Report           depreport.Report `json:"report"`
+	Look             string           `json:"look"` // how to see the files of those changes
 }
 
 // openAttach asks rootd for the session of req and gives its connection. keys is what the human has typed so far, which rootd holds for the
@@ -133,8 +134,10 @@ func openAttach(req map[string]any, keys []byte, in, out *os.File) (net.Conn, *b
 		for i, item := range high {
 			high[i] = strconv.Itoa(i+1) + ". " + item
 		}
-		doc := render.Doc{Header: []string{"high-risk dependency changes in " + agent + "'s workspace since the last accepted state:"}, Fields: high, // no q skips a field
-			Footer: append(notes, "agentbox taint review "+agent+" shows their files")}
+		if rep.Look != "" {
+			notes = append(notes, rep.Look)
+		}
+		doc := render.Doc{Header: []string{"high-risk dependency changes in " + agent + "'s workspace since the last accepted state:"}, Fields: high, Footer: notes} // no q skips a field
 		if err := render.Pager(out, in, doc, rows, cols); err == io.EOF {
 			fmt.Fprintln(out, "no session: the input ended before the list did")
 			return nil, nil, rep, exitCode(1)
@@ -178,9 +181,9 @@ func askAttach(req map[string]any, keys []byte) (net.Conn, *bufio.Reader, attach
 	return c, r, rep, nil
 }
 
-// checkWait bounds the wait for rootd's check of a workspace: that of the packages takes up to 5 minutes, and waits for one that runs already;
-// that of the control paths up to 8 GiB of reads (#920). A rootd that dies ends the wait at once.
-const checkWait = 15 * time.Minute
+// checkWait bounds the wait for rootd's check of a workspace, which reads for up to 10 minutes and then looks at the packages for up to 5, once
+// a look that runs already has ended. A rootd that dies ends the wait at once.
+const checkWait = 20 * time.Minute
 
 // saysChecking says what the human waits for, 3 s from now unless it is stopped.
 func saysChecking(agent string) *time.Timer {

@@ -127,15 +127,19 @@ func (s *server) rescan(agent string, ack bool) reply {
 	})
 }
 
-// changes is attach status --changes (#210, #453): both checks of an attach on agent's live workspace. It has every control path that
-// its next attach would name, quoted as its refusal quotes them, and the report of the packages, with the digest of each check that
-// found something. A refusal names at most 50 of each. The checks end when gone says that whoever asked for them is.
+// changes is attach status --changes (#210, #453): both checks of an attach. It has every control path that agent's next attach would name,
+// quoted as its refusal quotes them, and the report of the packages, with the digest of each check that found something. A refusal names
+// at most 50 of each. The checks end when gone says that whoever asked for them is. They read a snapshot, as those of an attach do: the live
+// tree can have a ctime that no snapshot gets (onDisk), and no attach would take its digest.
 func (s *server) changes(agent string, gone func(done <-chan struct{}) bool) reply {
 	if !agentRe.MatchString(agent) {
 		return reply{"ok": false, "error": "bad agent name"}
 	}
-	if s.tasks == nil || s.tasks.cfg.Accounts == nil {
-		return reply{"ok": false, "error": "this rootd has no agents"}
+	if rep := s.fenceDeny("agent.attach"); rep != nil {
+		return rep
+	}
+	if !s.snapshots() {
+		return reply{"ok": false, "error": cantSnapshot}
 	}
 	acct, err := s.tasks.cfg.Accounts.Lookup(agent)
 	if err != nil {
@@ -150,8 +154,13 @@ func (s *server) changes(agent string, gone func(done <-chan struct{}) bool) rep
 			}
 		}()
 	}
-	p := attach.Paths{Workspace: acct.Workspace, SessionHome: attach.AgentPaths(s.attachRoot(), agent, "").SessionHome}
-	found, err := s.checkAttach(ctx, acct, p, ids.New(ids.Snap)) // the id names the unit: no snapshot is made
+	snap := ids.New(ids.Snap)
+	defer s.dropAttach(acct, snap)
+	if rep := s.toCheck(acct, snap); rep != nil {
+		return rep
+	}
+	p := attach.Paths{Workspace: filepath.Join(acct.Snaps, snap), SessionHome: attach.AgentPaths(s.attachRoot(), agent, "").SessionHome}
+	found, err := s.checkAttach(ctx, acct, p, snap)
 	if err != nil {
 		return reply{"ok": false, "error": found.step + ": " + wayOut(err, agent, "ask again")} // a walk error names a workspace path
 	}

@@ -684,8 +684,11 @@ check "#920 10,000 names of one text of 64 MiB: big's attach is refused within 2
 check "  ... and it starts once that command ran" 'sh -c "$(way /tmp/gate-w2)" && [ ! -e $BW/.claude/rules ] && typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-w3 2>&1; cat -v /tmp/gate-w3; grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-w3'
 rm -f $BW/text
 check "#920 20,000 links that each lead through 40 more: refused within 20 s with the command that deletes them" 'work links && spent l /tmp/gate-w4'
-check "  ... an admin who gives up after 0.3 s ends the check: it takes less than half of the CPU time that the whole check took" '
-  c=$(cpu); timeout 0.3 $B attach status --agent big --changes; [ $? = 124 ] && sleep 5 && n=$(( $(cpu) - c )) && all=$(cat /tmp/gate-w4.cpu) && echo "$n of $all ticks of CPU time" && [ $n -gt 5 ] && [ $n -lt $((all / 2)) ]'
+# the check starts once the snapshot is made: who gives up before that sees no check at all, so each try waits a little longer
+check "  ... an admin who gives up early ends the check: it takes less than half of the CPU time that the whole check took" '
+  all=$(cat /tmp/gate-w4.cpu) && for w in 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1 1.2 1.4; do
+    c=$(cpu); timeout $w $B attach status --agent big --changes; r=$?; sleep 5; n=$(( $(cpu) - c )); echo "after $w s: status $r, $n of $all ticks of CPU time"; [ $r = 124 ] || exit 1; [ $n -le 5 ] || break; done
+  [ $n -gt 5 ] && [ $n -lt $((all / 2)) ]'
 check "  ... and the attach starts once that command ran" 'sh -c "$(way /tmp/gate-w4)" && [ ! -e $BW/l ] && typed /tmp/gate-k0-in | attach --agent big --cli bash >/tmp/gate-w5 2>&1; cat -v /tmp/gate-w5; grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 0" /tmp/gate-w5'
 rm -rf $BW/d $BW/h*
 # #979: rootd held one file open for each level of a dir that it deleted. gate-opens counts its open files, ten times a second
@@ -836,7 +839,7 @@ check "#453 agent add: an agent, deps, whose first task installs left-pad" '$B a
   i=0; until systemctl is-active -q user@$(id -u ag-deps).service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done; task install && ls -l $W/node_modules/left-pad $W/package-lock.json $W/go.mod'
 check "#453 its first attach is refused: there is no accepted snapshot yet, so left-pad is a high-risk change. No control path is one, and the refusal leaves no snapshot and no block" '
   snaps >$G/before; refused a0 && [ "$(parts a0)" = packages ] && grep -qF "\"left-pad\" 1.3.0 (new code)" $G/a0 && grep -qF "there is no accepted snapshot to compare with" $G/a0 && [ -z "$(digest control a0)" ] &&
-  snaps | cmp - $G/before && $B attach status | grep -qF "\"blocks\":[]"'
+  ! grep -F "taint review" $G/a0 && snaps | cmp - $G/before && $B attach status | grep -qF "\"blocks\":[]"'
 check "  ... with --ack-dependency-changes and the digest that it printed the session starts: its INTENT has the digest, the workspace of that attach is the reviewed snapshot, and agentbox attach says that the session taints a clean workspace" '
   D=$(digest dependency a0) && [ -n "$D" ] && starts a1 --ack-dependency-changes=$D && intent && intent | grep -qF "\"args\":{\"ackDependencyChanges\":\"$D\"," && R=$(reviewed) && echo "reviewed: $R" &&
   { cat $G/before; echo "$R"; } | sort >$G/want && snaps | cmp - $G/want && grep -qx "agentbox: this session taints deps.s workspace until the next clear" $G/a1'
@@ -848,7 +851,7 @@ sys.exit(not (a[\"changes\"] == [] and \"digest\" not in a and \"dependencyDiges
 check "  ... and the next attach needs no flag: rootd compared the workspace with the reviewed snapshot, and found those two and nothing else. It keeps that snapshot, and says nothing of a taint that was there before" '
   R=$(reviewed); starts a2; r=$?; compared; [ $r = 0 ] && [ "$(compared)" = "$R: 0 control paths, 0 high-risk, 2 routine" ] && [ "$(reviewed)" = "$R" ] && [ -d "$S/$R" ] && ! grep "this session taints" $G/a2'
 check "A-G18.2 a task changes one byte of the code of left-pad: the attach is refused with no flag, and with the digest in --ack-control-changes" '
-  task byte3 && refused b0 && D=$(digest dependency b0) && [ -n "$D" ] && refused b1 --ack-control-changes=$D &&
+  task byte3 && refused b0 && grep -qF "; review them (agentbox taint review deps shows their files), then attach with " $G/b0 && D=$(digest dependency b0) && [ -n "$D" ] && refused b1 --ack-control-changes=$D &&
   for f in b0 b1; do [ "$(parts $f)" = packages ] && grep -qF "\"left-pad\" 1.3.0 (" $G/$f && [ -z "$(digest control $f)" ] && [ "$(digest dependency $f)" = "$D" ] || exit 1; done'
 check "  ... a task changes another one: that digest is refused, and the new one starts the session" '
   D=$(digest dependency b0); task byte4 && refused b2 --ack-dependency-changes=$D && [ "$(parts b2)" = packages ] && grep -qF "\"left-pad\" 1.3.0 (" $G/b2 && grep -qF "the --ack-dependency-changes digest does not match this check" $G/b2 &&

@@ -73,11 +73,11 @@ func TestAttachRefusal(t *testing.T) {
 	}{
 		{"the control paths alone", 1, "", "d", asksControl + `"d0/.mcp.json"; an acknowledgement also accepts 3 routine dependency changes; review them, then attach with ` + digests},
 		{"the packages alone, after a long list of control paths", 51, "c", "", asksPackages + `"left-pad" 1.3.0 (new code); ` + noAccepted + "; the check of the packages failed (oom), so every one that changed is high-risk; " +
-			"an acknowledgement also accepts 3 routine dependency changes; review them (agentbox taint review claude shows their files), then attach with " + digests},
+			"an acknowledgement also accepts 3 routine dependency changes; review them (LOOK), then attach with " + digests},
 		{"a long list", 51, "", "d", asksControl + firstOf(quoted(paths(51))) + "; an acknowledgement also accepts 3 routine dependency changes; " +
 			"agentbox attach status --agent claude --changes lists all 52, with the digests for --ack-control-changes and --ack-dependency-changes"},
 	} {
-		f := &attachCheck{changed: paths(c.changed), control: "c", deps: "d",
+		f := &attachCheck{changed: paths(c.changed), control: "c", deps: "d", look: "LOOK",
 			report: depreport.Report{Failed: "oom", High: []depreport.Item{one}, Routine: depreport.Routine{Direct: routine, Rest: append(routine, routine...)}}}
 		if got := f.refusal("claude", c.control, c.deps); got["error"] != c.want || got["ok"] != false || f.routine() != 3 {
 			t.Errorf("%s:\n got %v\nwant %s", c.name, got["error"], c.want)
