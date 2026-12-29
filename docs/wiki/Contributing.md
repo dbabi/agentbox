@@ -1,7 +1,7 @@
 agentbox is early alpha. It is not for production use.
 Milestones 1 to 4 of 9 are built and tested in QEMU VMs: the installer, the OS layer, the first host services (firewall, audit daemon, root daemon skeleton, quotas, ntfy), the request checks, agent accounts and task containers.
 No real hardware has run it yet.
-The egress proxy, the LLM keys broker, the git service, policy and signed approvals are built (milestones 5 and 6), and their tests passed against stand-ins. Of the agent bus, the tasks that one agent sends to another and the messages about them are built, and the box tests cover them. Of shared memory, an agent can keep notes for its later tasks, and a person decides about the ones in quarantine, but the box tests cover only a part of that so far.
+The egress proxy, the LLM keys broker, the git service, policy and signed approvals are built (milestones 5 and 6), and their tests passed against stand-ins. Of the agent bus, the tasks that one agent sends to another and the messages about them are built, and the box tests cover them. Of shared memory, an agent can keep notes for its later tasks, and a person decides about the ones in quarantine. The box tests cover that too.
 
 This page covers how to set up, change, test and submit code.
 
@@ -419,6 +419,7 @@ Then run the gate that covers what you changed:
 | `internal/rootd/attach/`, `internal/controlpaths/` | `hack/attach-gate.sh` |
 | `clear.go`, `cache.go`, `depcheck.go`, `ref*.go` or `review*.go` in `internal/rootd/`, `internal/git/hold.go`, `internal/gitdir/`, `internal/treediff/`, `internal/depcheck/`, `internal/depdiff/`, `internal/depreport/`, `internal/githistory/`, `internal/shown/`, `depcheck.go` or `taint.go` in `cmd/agentbox/` | `hack/clear-gate.sh`, then `hack/gocache-gate.sh install clear` and `hack/workspace-gate.sh` |
 | `internal/export/`, and `export.go` or `import.go` in `internal/rootd/` and `cmd/agentbox/` | `hack/export-gate.sh` |
+| `internal/memory/`, `memory.go` in `internal/gate/`, `internal/rootd/` and `cmd/agentbox/`, `review.go` in `internal/gate/`, `notes.go` in `internal/rootd/` | `hack/memory-gate.sh`, then `hack/accounts-gate.sh install fence` and `hack/phone-gate.sh install serve memory` |
 | `import.go` in `internal/git/`, `internal/bus/`, `internal/memory/` and `internal/gate/`, and `internal/audit/prior.go` | `AGENTBOX_EXPORT_MODE=tpm2 hack/export-gate.sh install import` |
 | `internal/rootd/rmtree/` | `hack/attach-gate.sh`, then `hack/app-gate.sh`, `hack/osplan-gate.sh`, `hack/image-gate.sh`, `hack/taskimage-gate.sh` and `hack/workbench-gate.sh`: each deletes trees with it |
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | `hack/taskenv-gate.sh` |
