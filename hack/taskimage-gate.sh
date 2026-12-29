@@ -19,6 +19,7 @@
 #          no input is left.
 # checks   A task's container runs the recorded digest, with --pull=never and no mount of the host's /usr or /etc, and so
 #          does an attach session's. While it runs, podman refuses to remove the image without -f, which rootd counts on.
+#          #1097: in such a session git shows a log in its pager, and opens the editor for a commit's message.
 #          hack/taskimage-tools.sh runs each tool in a task. #522: the CA bundle is root's, and
 #          the task can't write it. One byte appended to the archive refuses a new agent's load, IMAGE_RECORD_SHA256,
 #          and its podman holds no image; with that byte gone, the agent gets the image, by a load whose page cache is
@@ -232,6 +233,14 @@ check "an attach session's container is the same image, with no mount of the hos
   i=0; until N=$(upod ti ps --format "{{.Names}}" | grep "^attach-"); do i=$((i+1)); [ $i -lt 60 ] || break; sleep 1; done
   upod ti container inspect --format "{{.Image}}" "$N" > $G/ctr; sleep 3; printf "sh /workspace/look.sh\nexit\n" >&3; exec 3>&-; wait_for $W/looked; wait; cat $G/at $G/ctr
   [ "$(cat $G/ctr)" = "${CFG#sha256:}" ] && saw && grep -q "token scan: clean, tasks may start" $G/at'
+# typed as a person does: git starts neither without a terminal. What the terminal echoes has the $, the answer the value
+check "#1097 git in an attach session shows a log in its pager, and opens the editor for a commit's message" '
+  trap "" PIPE; rm -f $G/tty; mkfifo $G/tty; { timeout 180 $B attach --agent ti --cli bash < $G/tty > $G/at 2>&1 & } ; exec 3> $G/tty
+  i=0; until upod ti ps --format "{{.Names}}" | grep -q "^attach-"; do i=$((i+1)); [ $i -lt 60 ] || break; sleep 1; done; sleep 3
+  for l in "cd /tmp && git init -q r && cd r && git config user.name t && git config user.email t@example.com" "git commit -q --allow-empty -m one" "git log; echo log=\$?" "git commit --allow-empty"; do
+    printf "%s\n" "$l" >&3; sleep 2; done
+  printf "iwritten in the editor\033:wq\r" >&3; sleep 2; printf "git log -1 --format=%%s >m; echo subject=\$(cat m)\nexit\n" >&3; exec 3>&-; wait; cat -v $G/at
+  grep -q "log=0" $G/at && grep -q "subject=written in the editor" $G/at'
 
 install -m 0644 /tmp/taskimage-tools.sh $W/taskimage-tools.sh; rm -f $W/tools
 t0=$(date +%s)
