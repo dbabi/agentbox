@@ -46,7 +46,8 @@ type packages struct {
 	found bool  // the first round saw a change in a dependency tree
 	small int64 // of the files that are still to read and aren't big, the bytes: a big one gets only what they leave of reviewContent
 
-	changedFiles
+	files  []depreport.File  // the list: each changed file and link of the trees, by its path
+	listed int               // what the list takes, of reviewListed
 	next   int64             // small, for the rounds after it
 	groups map[string]*group // of a count: the packages, by their directories
 
@@ -56,51 +57,6 @@ type packages struct {
 
 	lines int  // what all lines of the review can count
 	tight bool // too little of that is left for a file of a package to get one of its own any more
-}
-
-// changedFiles is rootd's own list of what changed in the dependency trees, which depcheck's report has to fit (depreport.Covers). A review
-// makes one, and so does an attach (#453).
-type changedFiles struct {
-	files  []depreport.File // each changed file and link of the trees, by its path
-	listed int              // what the list takes, of reviewListed
-}
-
-// add puts f on the list, a file of the tree at root.
-func (l *changedFiles) add(root string, f depreport.File) error {
-	l.files = append(l.files, f)
-	if l.listed += max(len(f.Path), len(depreport.Shown(f.Path))) + listCost; l.listed <= reviewListed { // Covers has them all as a page does, up to 8 times as long
-		return nil
-	}
-	files := map[string]int{}
-	for _, f := range l.files {
-		files["/"+f.Of.Dir]++
-	}
-	return &wsfs.TreeError{Root: root, Path: strings.TrimPrefix(attach.Most(files), "/"), Why: tooManyListed}
-}
-
-// changeOf is what the list has for a path of a dependency tree whose entries in the two trees are a and b, and whether it changed, by the
-// rule that depcheck has (treediff.Changed). fits takes the room to read both sides of it, if there is that much: the file is unsure if not.
-// root is where the second tree is.
-func changeOf(l *wsfs.Limit, root string, a, b *treediff.Node, fits func() bool) (f depreport.File, changed bool, err error) {
-	switch {
-	case a == nil:
-		return depreport.File{Path: b.Rel, Verb: "add"}, true, nil
-	case b == nil:
-		return depreport.File{Path: a.Rel, Verb: "delete"}, true, nil
-	}
-	f = depreport.File{Path: b.Rel, Verb: "change"}
-	if b.Dir {
-		return f, true, nil
-	}
-	changed, unknown, err := treediff.Changed(a, b)
-	if unknown {
-		if f.Unsure = !fits(); f.Unsure {
-			return f, true, err
-		}
-		changed, err = treediff.Same(l, root, a, b)
-		changed = !changed
-	}
-	return f, changed, err
 }
 
 // group is what one line stands for once the lines of a review run out: an item of the report, or all that is in none.
@@ -208,15 +164,24 @@ func (r *reading) list(a, b *treediff.Node, c *pathChange, p depreport.Package) 
 	if c.class == dependency && !big {
 		r.small -= size
 	}
-	f, changed, err := changeOf(r.l, r.roots[1], a, b, func() bool {
-		if !r.fits(size, big) {
-			return false
+	f := depreport.File{Path: c.rel, Verb: "change"}
+	switch {
+	case a == nil:
+		f.Verb = "add"
+	case b == nil:
+		f.Verb = "delete"
+	case !c.dir:
+		changed, unknown, err := treediff.Changed(a, b)
+		if unknown {
+			if f.Unsure = !r.fits(size, big); !f.Unsure {
+				r.content += size
+				changed, err = treediff.Same(r.l, r.roots[1], a, b)
+				changed = !changed
+			}
 		}
-		r.content += size
-		return true
-	})
-	if err != nil || !changed {
-		return err
+		if err != nil || !changed && !f.Unsure {
+			return err
+		}
 	}
 	if c.class == dependency {
 		c.verb = f.Verb
@@ -230,6 +195,7 @@ func (r *reading) list(a, b *treediff.Node, c *pathChange, p depreport.Package) 
 	}
 	g := r.group(p)
 	f.Of = &g.Package
+	r.files = append(r.files, f)
 	g.fold = g.fold || c.class == dependency
 	if g.here = g.here || b != nil; g.count == 0 {
 		g.count = countOf(g.Item(0, 0, 0))
@@ -237,7 +203,14 @@ func (r *reading) list(a, b *treediff.Node, c *pathChange, p depreport.Package) 
 			return err
 		}
 	}
-	return r.add(r.roots[1], f)
+	if r.listed += max(len(f.Path), len(depreport.Shown(f.Path))) + listCost; r.listed > reviewListed { // Covers has them all as a page does, up to 8 times as long
+		files := map[string]int{}
+		for _, f := range r.files {
+			files["/"+f.Of.Dir]++
+		}
+		return &wsfs.TreeError{Root: r.roots[1], Path: strings.TrimPrefix(attach.Most(files), "/"), Why: tooManyListed}
+	}
+	return nil
 }
 
 // takes is whether this round shows c, a path of the package p that isn't the same in the two trees, and says in c where. A file has to be

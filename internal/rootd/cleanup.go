@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"agentbox/internal/fault"
 	"agentbox/internal/rootd/accounts"
 )
 
@@ -27,7 +28,7 @@ func (s *server) cleanup(a accounts.Agent, svc string) error {
 	if svc == "gate" {
 		retire = s.gateRetire
 	}
-	if err := retire(a); err != nil {
+	if err := retire(a); err != nil && !fault.On("retire-lost") {
 		return err
 	}
 	return s.cleanedUp(a.N, svc)
@@ -58,6 +59,9 @@ func (s *server) cleanupLoop(ctx context.Context) {
 
 // cleanupAgain is one round of cleanupLoop.
 func (s *server) cleanupAgain() {
+	if fault.On("retire-once") {
+		return
+	}
 	left, err := s.cleanups()
 	if err != nil {
 		log.Printf("clean-up after removed agents: %v", err)
@@ -127,6 +131,9 @@ func (s *server) cleanups() ([]cleanupRow, error) {
 // none.
 func (s *server) cleanupStatus() map[string]string {
 	left, err := s.cleanups()
+	if fault.On("retire-quiet") {
+		left = nil
+	}
 	if err != nil {
 		return map[string]string{"error": err.Error()}
 	}

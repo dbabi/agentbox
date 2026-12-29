@@ -2207,15 +2207,14 @@ func TestClearAttach(t *testing.T) {
 				t.Errorf("checked %d, %s: an attach asks about %q, want %q", checked, when, got, want)
 			}
 		}
-		tree, err := attach.ControlTree(t.Context(), attach.Paths{Workspace: r.ws, SessionHome: r.home()})
+		cur, err := r.s.controls("claude", attach.AgentPaths(r.s.attachRoot(), "claude", ""), nil)
 		must(t, err)
-		cur := tree.Paths
 		const npmrc = "/home/agent/.npmrc"
 		if cur[npmrc] == "" {
 			t.Fatalf("%s is no control path: %v", npmrc, cur)
 		}
 		// what the last attach accepted
-		must(t, attach.SaveBaseline(r.s.db, "claude", map[string]string{"gone/CLAUDE.md": "x", ".vscode/tasks.json": "y", npmrc: cur[npmrc]}, ""))
+		must(t, attach.SaveBaseline(r.s.db, "claude", map[string]string{"gone/CLAUDE.md": "x", ".vscode/tasks.json": "y", npmrc: cur[npmrc]}))
 		asks("before the clear", ".vscode/tasks.json", "CLAUDE.md", "gone/CLAUDE.md", "home")
 		id, _ := r.waits(t)
 		if rep := r.approve(t, id); rep["state"] != "executed" {

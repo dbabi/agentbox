@@ -660,11 +660,6 @@ install -d -o ag-ks -g ag-ks $AT && msg '"hello"' > $AT/hello.json && chown ag-k
 # at OUT ARGS: one attach of ks, again with the digest if the control-path gate refused it (m4-attach checks that gate)
 at() { o=$1; shift; timeout 180 $B attach --agent ks "$@" > $o 2>&1; d=$(sed -n 's/.*--ack-control-changes=\([0-9a-f]\{64\}\).*/\1/p' $o | head -1)
   [ -z "$d" ] || timeout 180 $B attach --agent ks --ack-control-changes=$d "$@" > $o 2>&1; }
-# started: 3 s after rootd started a session: what is typed before its terminal is set up is lost. rootd's checks can take seconds before
-# that, and an attach that they refuse is gone without one
-started() { t0=$(date +%s) i=0
-  until journalctl -u agentbox-rootd -o cat --since "@$t0" | grep -q "agent\.attach [a-z]*: session ses_[0-9A-Z]* on "; do
-    i=$((i+1)); [ $i -lt 300 ] && { [ $i -lt 10 ] || pgrep -f "bin/agentbox attach --agent" >/dev/null; } || return 0; sleep 0.5; done; sleep 3; }
 ses() { journalctl -b -u agentbox-rootd -o cat | sed -n 's/.*agent\.attach ks: session \(ses_[0-9A-Z]*\) on .*/\1/p' | tail -1; }
 strace_of() { cat $A/seg-*.jsonl | grep "\"type\":\"LLM\"" | grep "\"task\":\"$1\"" | sed -n 's/.*"trace":"\(trace_[0-9A-Z]*\)".*/\1/p' | sort -u; }
 # notask TRACE: no task in rootd's registry has it
@@ -734,7 +729,7 @@ for i in $(seq 100); do $B attach status | grep -q "\"agent\":\"ks\"" || break; 
 FL=$(fp "$LOGIN") LF=$SH/.agentbox-claude-login.json KF=/var/tmp/kg-login-forms
 (umask 077; kforms "$LOGIN" > $KF)
 # once OUT ARGS: one attach of ks that must ask for no acknowledgement
-once() { o=$1; shift; timeout 180 $B attach --agent ks "$@" > $o 2>&1; ! grep -qE "ack-(control|dependency)-changes" $o; }
+once() { o=$1; shift; timeout 180 $B attach --agent ks "$@" > $o 2>&1; ! grep -q ack-control-changes $o; }
 # onlogin LOG, onkey LOG: the vendor got model requests, each with the login and no key, or with the box's key and no login
 onlogin() { cat $1; grep -q "\"path\":\"/v1/messages\"" $1 && ! grep -v "\"auth\":\"login:$FL\"" $1 | grep -q . && ! grep -q "\"x-api-key\"" $1; }
 onkey() { cat $1; grep -q "\"path\":\"/v1/messages\"" $1 && ! grep -v "\"auth\":\"ok:$F1\"" $1 | grep -q . && ! grep -q "\"authorization\":true" $1; }
@@ -774,7 +769,7 @@ agentbox why > why12 2>&1; touch ready12; while [ ! -e go12 ]; do sleep 0.2; don
 printf "%s\n" "$T" > leaked12; exit
 IN
 rm -f $SH/.agentbox/denials.jsonl
-{ started; cat $G/at-in12; } | once $G/at12 --cli bash &
+{ sleep 3; cat $G/at-in12; } | once $G/at12 --cli bash &
 AP=$!
 for i in $(seq 600); do [ -e $AT/ready12 ] && break; sleep 0.2; done
 S12=$(ses); uplog > $G/lat12
@@ -806,7 +801,7 @@ check "  ... keys restarted under it and still takes that login alone" '
   cat $AT/after12; [ "$(systemctl show -P MainPID agentbox-keys.service)" != "$K1" ] && [ "$(cat $AT/after12)" = "placeholder2 403
 login2 200" ] && uplog > $G/lat12b && [ "$(wc -l < $G/lat12b)" = 1 ] && onlogin $G/lat12b'
 check "#370 the session left its login in the workspace: the token scan names that file, and tasks stay blocked until it is gone" '
-  tail -c 1500 $G/at12 | cat -v; ! grep -qE "ack-(control|dependency)-changes" $G/at12 && grep -qF "1 workspace file(s) hold a session-home token: tasks blocked" $G/at12 &&
+  tail -c 1500 $G/at12 | cat -v; ! grep -q ack-control-changes $G/at12 && grep -qF "1 workspace file(s) hold a session-home token: tasks blocked" $G/at12 &&
   $B attach status > $G/st12; cat $G/st12; grep -q "\.at/leaked12" $G/st12 && ! $B attach rescan --agent ks && rm $WS/ks/.at/leaked12 &&
   $B attach rescan --agent ks | tee /dev/stderr | grep -q "\"blocked\":false"'
 check "#370 the login is in its one file of session-home and nowhere else on the box: rootd.db, control, the audit segments, /run, /tmp, the workspace, the journal" '
@@ -854,7 +849,7 @@ IN
 store() { find /var/lib/agentbox/data/cache/ks 2>/dev/null | sort | xargs -r ls -ld --time-style=+%s 2>/dev/null | sha256sum; }
 CS0=$(store)
 rm -f $AT/ready $AT/go $AT/done; uplog > /dev/null
-{ started; cat $G/at-in; } | at $G/at4 --cli bash &
+{ sleep 3; cat $G/at-in; } | at $G/at4 --cli bash &
 AP=$!
 for i in $(seq 600); do [ -e $AT/ready ] && break; sleep 0.2; done
 S4=$(ses) CS1=$(store) # after the session's /_cache/ requests, before the proxy restart below sweeps the stores
@@ -905,7 +900,7 @@ check "  ... the proxy never tunneled, resolved, tainted or reached the cache fo
 # rootd killed mid-attach: a crash restart (RestartMode=direct) leaves the session running, and rootd's start revokes it
 printf 'touch /workspace/.at/ready5; sleep 600\n' > $G/at-in5
 rm -f $AT/ready5
-{ started; cat $G/at-in5; } | at $G/at5 --cli bash &
+{ sleep 3; cat $G/at-in5; } | at $G/at5 --cli bash &
 AP=$!
 for i in $(seq 600); do [ -e $AT/ready5 ] && break; sleep 0.2; done
 S5=$(ses) R1=$(systemctl show -P MainPID agentbox-rootd.service)

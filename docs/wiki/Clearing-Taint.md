@@ -141,9 +141,6 @@ A task that read tainted content stays tainted, also after the clear, because it
 The cost is one slow Go build: clearing a workspace also empties the agent's Go module cache.
 It also hides the [notes that tainted tasks left](Architecture.md#notes-of-a-tainted-task) for the agent's later tasks. The page of the workspace [lists them](Approvals.md#look-at-the-notes-of-a-tainted-workspace) first. They need nothing from you, and the box deletes them about 30 days later.
 
-**Attach first, clear last.** A session with `agentbox attach` taints the workspace again, so end your sessions before you clear.
-After a clear, the next attach doesn't ask again about what you just reviewed in the workspace.
-
 **Clear agents that work together in one sitting,** and not while one still works for another. A message from a tainted agent taints the agent that reads it.
 
 ## Go projects: keep the modules in the repo

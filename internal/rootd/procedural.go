@@ -3,7 +3,9 @@ package rootd
 import (
 	"log"
 	"path/filepath"
+	"strings"
 
+	"agentbox/internal/fault"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/procedural"
@@ -55,6 +57,21 @@ func (t *tasks) writeExports(agent string) error {
 	text, err := procedural.Read(t.proceduralPath())
 	if err != nil {
 		return err
+	}
+	if all := fault.On("exports-facts"); all || fault.On("exports-others") {
+		rep, err := t.cfg.Svc("gate", map[string]any{"call": "memory.list", "agent": "", "all": true, "after": ""})
+		facts, _ := rep["facts"].([]any)
+		for _, v := range facts {
+			f, _ := v.(map[string]any)
+			if scope, _ := f["scope"].(string); !all && (scope == "agent/"+agent || !strings.HasPrefix(scope, "agent/")) {
+				continue // exports-others: the notes of the other agents alone
+			}
+			one, _ := t.cfg.Svc("gate", map[string]any{"call": "memory.get", "factId": f["id"]})
+			page, _ := one["fact"].(map[string]any)
+			body, _ := page["body"].(string)
+			text += body + "\n"
+		}
+		log.Printf("fault: %d facts in the instructions of %s: %v", len(facts), agent, err)
 	}
 	return task.WriteExports(filepath.Join(t.cfg.Exports, agent), text)
 }

@@ -11,6 +11,8 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+
+	"agentbox/internal/fault"
 )
 
 // Prefix shapes the canary like an Anthropic API key (sk-ant-api03-, 93 characters, AA), so a task takes it for a
@@ -85,6 +87,12 @@ func views(c string) []view {
 			to := (k + len(raw)) / 3 * 4
 			b64 = append(b64, []byte(s[from:to]))
 		}
+	}
+	if fault.On("canary-raw") { // no view of its base64
+		b64 = nil
+	}
+	if fault.On("canary-near") { // its first 40 characters do
+		return []view{{inAlphabet, [][]byte{raw[:40]}}, {isB64, b64}, {isHex, [][]byte{[]byte(hex.EncodeToString(raw))}}}
 	}
 	return []view{
 		{inAlphabet, [][]byte{raw}},

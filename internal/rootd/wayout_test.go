@@ -111,7 +111,7 @@ func TestTreeStops(t *testing.T) {
 	creds := filepath.Join(data, "agents", "claude", "session-home", ".claude", ".credentials.json") // a token to scan for
 	os.MkdirAll(filepath.Dir(creds), 0o755)
 	os.WriteFile(creds, []byte(`{"claudeAiOauth":{"accessToken":"gate-oauth-at-stops-HHHHHHHHHHHHHHHHHHHHHH"}}`), 0o600)
-	u.s.cfg.AttachRoot, u.s.depcheck = root, depcheckHere(t)
+	u.s.cfg.AttachRoot = root
 	tk := u.s.tasks
 	tk.cfg.SecretScan = func(a Account, key []byte, _ []string) ([]secrets.Hit, int, error) { // as runSecretScan takes the unit's report
 		r, err := secrets.Scan(a.Workspace, secrets.Input{Key: key})

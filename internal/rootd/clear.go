@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"agentbox/internal/fault"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
@@ -155,7 +156,7 @@ func (clearExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 	} else if err != nil {
 		return s.refusal(id, floor(ops.EffectFailed, "", clearOp), escaped(masked(err.Error())))
 	}
-	if t.fenced != nil && t.fenced() {
+	if t.fenced != nil && t.fenced() && !fault.On("fence-signed") {
 		return s.refusal(id, floor(ops.Busy, "", clearOp), ops.ReviewRefusals["quota_fence"])
 	}
 	if rep := s.stillTainted(id, c.ws, c.epoch, again); rep != nil {
@@ -185,8 +186,14 @@ func (clearExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) re
 		return s.refusal(id, ops.Deny(ops.Stale, "cas_changed", ops.Slots{Op: clearOp, By: "floor"}), "a file changed after the review: "+again)
 	}
 	log.Printf("pending %s: %s is as reviewed: epoch %d, tree digest %s", id, c.ws, c.epoch, c.tree)
-	if rep := s.clearPurge(id, c); rep != nil {
-		return rep
+	if !fault.On("purge-none") {
+		if rep := s.clearPurge(id, c); rep != nil {
+			return rep
+		}
+	}
+	if fault.On("purge-ends-notes") {
+		rep, err := s.tasks.cfg.Svc("gate", map[string]any{"call": "memory.fault", "agent": c.agent, "n": int(acct.UID) - accounts.UIDBase})
+		log.Printf("fault: %v %v", rep, err)
 	}
 	s.crash("taint.clear.purged") // the cache is empty, and no INTENT: recovery refuses the row, and the workspace stays tainted
 	return nil
@@ -323,19 +330,17 @@ func (s *server) clearSettled(id string, c clearP, clean bool, why string) reply
 		return reply{"ok": false, "id": id, "state": "failed", "reason": reason, "error": why}
 	}
 	var paths map[string]string
-	var before string // the reviewed snapshot until now (#453)
 	acct, unlock, err := s.holdAgent(c)
 	if err == nil {
 		defer unlock()
 		if paths, err = attach.Manifest(filepath.Join(acct.Snaps, c.snap)); err == nil {
-			before, err = attach.SaveWorkspace(s.db, c.agent, paths, c.snap)
+			err = attach.SaveWorkspace(s.db, c.agent, paths)
 		}
 	}
 	if err != nil {
 		log.Printf("pending %s: the control paths of %s are not accepted: %s; the next attach asks about them", id, c.snap, escaped(masked(err.Error())))
 	} else {
 		log.Printf("pending %s: accepted the %s of %s", id, many(int64(len(paths)), "control path"), c.snap)
-		s.tasks.dropLoose(acct, "pending "+id, before)
 	}
 	s.finish(id, "executed", "", nil)
 	log.Printf("pending %s: executed: %s is clean, and %s is the base of its next review", id, c.ws, c.snap)

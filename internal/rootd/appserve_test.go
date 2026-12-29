@@ -1105,7 +1105,6 @@ func TestServeRetire(t *testing.T) {
 	x := newServeRig(t, "tag:a")
 	x.s.store = func(accounts.Agent, uint64) error { return nil }
 	x.s.nested = func(string) ([]string, error) { return nil, nil }
-	x.s.tasks.cfg.Btrfs = nil // its accounts don't know re, and nothing here looks at a snapshot
 	x.s.cfg.EgressDir, x.s.cfg.ArchiveDir = filepath.Join(x.dir, "egress"), filepath.Join(x.dir, "archive")
 	agent := func(op, name string) reply {
 		return x.s.admin(request{Op: op, Args: []byte(`{"name":"` + name + `"}`)}, peer{})

@@ -68,7 +68,7 @@ const usage = `usage:
   agentbox audit send --socket /run/agentbox-audit/<producer>.sock [--timeout 10s] JSON...   (a test producer)
   agentbox rootd [--element-timeout 10m] [--refill-interval 5m]   (agentbox-rootd.service, on the box)
   agentbox sockets check [--root /]   (the live box against the §2.1 socket inventory)
-  agentbox attach --agent A [--cli claude|codex|bash] [--ack-control-changes DIGEST] [--ack-dependency-changes DIGEST] [-- ARGS...] | status [--agent A --changes] | rescan --agent A   (admin, on the box)
+  agentbox attach --agent A [--cli claude|codex|bash] [-- ARGS...] | status [--agent A --changes] | rescan --agent A   (admin, on the box)
   agentbox attach login --agent A | logout --agent A   (admin, on the box; login reads the token of claude setup-token from stdin)
   agentbox egress allow [--agent A] HOST:PORT [--ack-secrets N]   (admin: an approver signs the grant on the laptop; no --agent: common.list)
   agentbox egress remove [--agent A] HOST:PORT | allow|remove --svc keys|git --entry HOST:PORT | list | refill   (admin, on the box)

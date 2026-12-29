@@ -26,17 +26,13 @@ import (
 	"agentbox/internal/wsfs"
 )
 
-// BaselineSchema is the state the admin last accepted of each agent's workspace and session-home (§4.2: rootd refuses agent.attach
-// while control paths or installed packages changed since). snapshot is the agent's one reviewed snapshot, "" for none: the
-// workspace as it was accepted (#453). manifest is the list of the control paths with the state of each. No row is the empty
-// workspace. An older release reads the list alone, so its format stays.
+// BaselineSchema is the control-path state the admin last accepted for each agent's workspace (§4.2: rootd refuses
+// agent.attach while control paths changed since the last reviewed state). No row is the empty workspace.
+// shortcut: a manifest in rootd.db, not a reviewed snapshot; workspace snapshots landed (#176), so the snapshot pair
+// replaces it (#453).
 const BaselineSchema = `
-CREATE TABLE IF NOT EXISTS attach_baseline(agent TEXT PRIMARY KEY, manifest TEXT NOT NULL CHECK(json_valid(manifest)),
-  snapshot ` + BaselineSnapshot + `) STRICT;
+CREATE TABLE IF NOT EXISTS attach_baseline(agent TEXT PRIMARY KEY, manifest TEXT NOT NULL CHECK(json_valid(manifest))) STRICT;
 `
-
-// BaselineSnapshot is what the column snapshot is, also in a table that an older release made.
-const BaselineSnapshot = `TEXT NOT NULL DEFAULT ''`
 
 // HomePaths are the session-home paths a CLI loads as instructions or runs from (#153): Claude's, Codex's user skills
 // and plugins in ~/.agents (#186), npm's and ~/.local/bin. They are also the files the shells and tools in a session
@@ -69,28 +65,22 @@ func homePath(rel string) bool {
 	return slices.ContainsFunc(HomePaths, func(hp string) bool { return rel == hp || under(rel, hp) })
 }
 
-// ControlTree is an attach's control-path state: the workspace's control paths and session-home's HomePaths, each file's
+// Controls is an attach's control-path state: the workspace's control paths and session-home's HomePaths, each file's
 // mode and sha256 and each symlink's target, and the env map in claudeState. What a control path leads to is one too
 // (#202, #210): the target of a symlink at or under one, in the workspace or session-home, each link on the way there,
 // and each file an instruction file imports with @path (Claude's memory imports), and each file a git config in a git
 // dir includes (#193), followed again from there. A link, import or include that leads into /proc or /dev refuses the
-// attach. So does a check of more than budget (#920). ControlTree ends with an error once ctx is done. The roots by which it
-// found the workspace's paths are for the check of the packages, whose trees go by the same ones (#453).
-func ControlTree(ctx context.Context, p Paths) (Tree, error) {
-	w := newWork(ctx, p.Workspace, p.SessionHome)
-	m, err := w.check()
-	if err != nil {
-		return Tree{}, err
-	}
-	return w.tree(m), nil
+// attach. So does a check of more than budget (#920). Controls ends with an error once ctx is done.
+func Controls(ctx context.Context, p Paths) (map[string]string, error) {
+	return controls(ctx, p.Workspace, p.SessionHome)
 }
 
 // Manifest is the workspace's control paths alone, the same way. A link, import or include that leads into session-home
 // refuses here too: what is there is not known.
 func Manifest(ws string) (map[string]string, error) { return controls(context.Background(), ws, "") }
 
-// Tree is what a review or an attach knows of the control paths of one tree (#165): the paths, for a review each dir that their rules
-// name, with its mode, and the roots that it found them by.
+// Tree is what a review knows of the control paths of one tree (#165): Manifest's, each dir that its rules name, with its
+// mode, and the roots that it found them by.
 type Tree struct {
 	Paths, Dirs map[string]string
 	Roots       controlpaths.Roots
@@ -108,13 +98,8 @@ func ReviewTree(l *wsfs.Limit, ws string) (Tree, error) {
 	if err != nil {
 		return Tree{}, err
 	}
-	return w.tree(m), nil
-}
-
-// tree is m, what the check found, with the rest of a Tree.
-func (w *work) tree(m map[string]string) Tree {
 	w.roots.Links, w.roots.Docs = nil, nil // for the check alone
-	return Tree{m, w.dirsIn, w.roots}
+	return Tree{m, w.dirsIn, w.roots}, nil
 }
 
 // maxExtra and maxRounds bound what links, imports and includes add: more paths, or links, imports and includes nested
@@ -752,28 +737,15 @@ func (w *work) walk(t int, which func(rel string, d wsfs.Entry) sel) (map[string
 	return m, err
 }
 
-// ControlChanges is the control paths added, changed or removed since the accepted state, sorted. list is the list of it (Baseline).
-// reviewed is the control paths of the reviewed snapshot, nil if there is none. With one, the list gives only the names of a workspace's
-// paths and the snapshot the state of each: a later release can have more control paths, and two equal snapshots would accept such a
-// file though nobody was ever shown it. No snapshot holds session-home, whose paths are absolute, so the list has their state (#453).
-func ControlChanges(list, reviewed, cur map[string]string) []string {
-	base := list
-	if reviewed != nil {
-		base = map[string]string{}
-		for p, v := range list {
-			if !path.IsAbs(p) {
-				was, ok := reviewed[p]
-				if !ok {
-					continue
-				}
-				v = was
-			}
-			base[p] = v
-		}
+// ControlChanges is the control paths added, changed or removed since agent's baseline, sorted.
+func ControlChanges(db *sql.DB, agent string, cur map[string]string) ([]string, error) {
+	base, err := baseline(db, agent)
+	if err != nil {
+		return nil, err
 	}
 	var out []string
 	for p, v := range cur {
-		if was, ok := base[p]; !ok || was != v {
+		if base[p] != v {
 			out = append(out, p)
 		}
 	}
@@ -783,30 +755,21 @@ func ControlChanges(list, reviewed, cur map[string]string) []string {
 		}
 	}
 	slices.Sort(out)
-	return out
+	return out, nil
 }
 
-// Baseline is agent's accepted state: the list of its control paths, and the id of its reviewed snapshot, "" for none. Both are empty
-// before its first.
-func Baseline(db *sql.DB, agent string) (list map[string]string, snapshot string, err error) {
-	list = map[string]string{}
+// baseline is agent's accepted control-path state, empty before its first.
+func baseline(db *sql.DB, agent string) (map[string]string, error) {
+	base := map[string]string{}
 	var s string
-	err = db.QueryRow(`SELECT manifest, snapshot FROM attach_baseline WHERE agent=?`, agent).Scan(&s, &snapshot)
+	err := db.QueryRow(`SELECT manifest FROM attach_baseline WHERE agent=?`, agent).Scan(&s)
 	if errors.Is(err, sql.ErrNoRows) {
-		return list, "", nil
+		return base, nil
 	}
 	if err == nil {
-		err = json.Unmarshal([]byte(s), &list)
+		err = json.Unmarshal([]byte(s), &base)
 	}
-	return list, snapshot, err
-}
-
-// Reviewed is the id of agent's reviewed snapshot, "" for none.
-func Reviewed(db *sql.DB, agent string) (snapshot string, err error) {
-	if err = db.QueryRow(`SELECT snapshot FROM attach_baseline WHERE agent=?`, agent).Scan(&snapshot); errors.Is(err, sql.ErrNoRows) {
-		err = nil
-	}
-	return snapshot, err
+	return base, err
 }
 
 // Digest names a list of control-path changes with the state each path is in now. agent.attach prints it with the
@@ -824,25 +787,23 @@ func Digest(changed []string, cur map[string]string) string {
 // WriteState is what a digest of control-path changes takes of the path p, whose state is v now, or which is gone (not ok).
 func WriteState(h io.Writer, p, v string, ok bool) { fmt.Fprintf(h, "%q %q %t\n", p, v, ok) }
 
-// SaveBaseline makes cur, the control paths of the snapshot with that id and of session-home, agent's accepted state.
-func SaveBaseline(db *sql.DB, agent string, cur map[string]string, snapshot string) error {
+// SaveBaseline makes cur agent's accepted control-path state.
+func SaveBaseline(db *sql.DB, agent string, cur map[string]string) error {
 	b, _ := json.Marshal(cur)
-	_, err := db.Exec(`INSERT INTO attach_baseline(agent, manifest, snapshot) VALUES(?,?,?)
-		ON CONFLICT(agent) DO UPDATE SET manifest=excluded.manifest, snapshot=excluded.snapshot`, agent, string(b), snapshot)
+	_, err := db.Exec(`INSERT INTO attach_baseline(agent, manifest) VALUES(?,?) ON CONFLICT(agent) DO UPDATE SET manifest=excluded.manifest`, agent, string(b))
 	return err
 }
 
-// SaveWorkspace makes cur, the control paths of a workspace's snapshot alone (Manifest), the workspace's part of agent's accepted state.
-// The part of session-home, whose paths are absolute, stays as it is. It returns the reviewed snapshot from before. No attach of the
-// agent runs meanwhile: the caller holds its task block.
-func SaveWorkspace(db *sql.DB, agent string, cur map[string]string, snapshot string) (before string, err error) {
-	next, before, err := Baseline(db, agent)
+// SaveWorkspace makes cur, the control paths of a workspace alone (Manifest), the workspace's part of agent's accepted state. The part
+// of session-home, whose paths are absolute, stays as it is. No attach of the agent runs meanwhile: the caller holds its task block.
+func SaveWorkspace(db *sql.DB, agent string, cur map[string]string) error {
+	next, err := baseline(db, agent)
 	if err != nil {
-		return "", err
+		return err
 	}
 	maps.DeleteFunc(next, func(p, _ string) bool { return !path.IsAbs(p) })
 	maps.Copy(next, cur)
-	return before, SaveBaseline(db, agent, next, snapshot)
+	return SaveBaseline(db, agent, next)
 }
 
 // ForgetBaseline drops a removed agent's baseline: a new agent of the same name starts from the empty workspace.

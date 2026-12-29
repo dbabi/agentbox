@@ -69,7 +69,6 @@ func (s *server) agentOp(r request) reply {
 			return fenceReply(r.Op)
 		}
 	}
-	var acct Account // of the agent that goes
 	if r.Op == "agent.remove" {
 		a, err := accounts.Lookup(s.db, name)
 		if err != nil {
@@ -77,11 +76,6 @@ func (s *server) agentOp(r request) reply {
 		}
 		if rep := s.refuseNested(a); rep != nil {
 			return rep
-		}
-		if s.snapshots() {
-			if acct, err = s.tasks.cfg.Accounts.Lookup(name); err != nil {
-				return reply{"ok": false, "error": err.Error()}
-			}
 		}
 	}
 	id := ids.New(ids.Op)
@@ -101,7 +95,6 @@ func (s *server) agentOp(r request) reply {
 			}
 		}
 	} else if a, apps, err = s.retire(name); err == nil {
-		s.forgetAccepted(name, acct)
 		s.forget(name)
 		// before the archive takes their snapshots with it (#165)
 		s.reviews.end(&reviewRefusal{word: "no_agent"}, func(v *openReview) bool { return v.ws == accounts.WorkspaceSubject(a.Name, a.UID()) })
@@ -309,9 +302,6 @@ func (s *server) leftovers(name string) error {
 	if err := s.stopRemoved(old); err != nil {
 		return err
 	}
-	if err := attach.ForgetBaseline(s.db, name); err != nil { // an attach that outlived the removal can have written one (#453)
-		return err
-	}
 	for _, f := range listFiles(name) {
 		p := filepath.Join(s.cfg.EgressDir, f)
 		if err := os.Remove(p); err == nil {
@@ -411,34 +401,11 @@ func (s *server) forget(name string) {
 	if err := attach.Clear(s.db, name); err != nil {
 		log.Printf("agent.remove %s: task block: %v", name, err)
 	}
+	if err := attach.ForgetBaseline(s.db, name); err != nil {
+		log.Printf("agent.remove %s: control-path baseline: %v", name, err)
+	}
 	s.seen.Delete(name)
 	s.watched.Delete(name)
-}
-
-// looseWait bounds agent.remove's wait for the workspace's lock: a clear can hold that while it waits for the lock of the account steps,
-// which agent.remove has (holdAgent). Tests shorten it.
-var looseWait = 5 * time.Second
-
-// forgetAccepted drops the accepted state of a retired agent, also while an attach of it is live, so a new agent of the name has none. Its
-// reviewed snapshot goes before the archive would take it, and so does each other one that no row names, such as a live attach's (#453).
-// acct is the agent's, or empty on a rootd with no snapshots.
-func (s *server) forgetAccepted(name string, acct Account) {
-	reviewed, err := attach.Reviewed(s.db, name)
-	if err = errors.Join(err, attach.ForgetBaseline(s.db, name)); err != nil {
-		log.Printf("agent.remove %s: its accepted state: %v", name, err)
-	}
-	if acct.Name == "" {
-		return
-	}
-	loose := []string{reviewed}
-	// in the lock, since a snapshot has no row while it is made
-	if unlock := s.tasks.wsLock(accounts.WorkspaceSubject(name, int(acct.UID)), looseWait); unlock != nil {
-		defer unlock()
-		if loose, err = snapsOf(acct); err != nil {
-			log.Printf("agent.remove %s: its snapshots: %v", name, err)
-		}
-	}
-	s.tasks.dropLoose(acct, "agent.remove "+name, loose...)
 }
 
 // refuseNested is §4.1's check before removal: a subvolume nested in an agent subvolume would be missing from its

@@ -1,3 +1,3 @@
 [
-  {"name": "try-m2", "run": "hack/memory-gate.sh install bound session"}
+  {"name": "try-x", "run": "hack/memory-gate.sh install fault:none exports fault:exports-others exports fault:exports-facts exports"}
 ]

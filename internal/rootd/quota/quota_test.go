@@ -517,32 +517,6 @@ func TestSyncDropsBounded(t *testing.T) {
 	}
 }
 
-// #453: Freed wakes the drop with a sync first, and ends with one, after which the counts are right. A step that fails ends it.
-func TestFreed(t *testing.T) {
-	d := t.TempDir()
-	if err := os.WriteFile(filepath.Join(d, "btrfs"), []byte(`#!/bin/sh
-echo "$*" >>"${0%/*}/calls"
-[ $(wc -l <"${0%/*}/calls") != "$FAILS" ] || { echo "ERROR: no" >&2; exit 1; }
-`), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", d+string(os.PathListSeparator)+os.Getenv("PATH"))
-	calls := []string{"filesystem sync " + Agentbox, "subvolume sync " + Agentbox, "filesystem sync " + Agentbox}
-	for fails := range 4 {
-		t.Setenv("FAILS", strconv.Itoa(fails))
-		os.Remove(filepath.Join(d, "calls"))
-		err := Freed()
-		b, _ := os.ReadFile(filepath.Join(d, "calls"))
-		want := calls
-		if fails > 0 {
-			want = calls[:fails]
-		}
-		if got := strings.Split(strings.TrimSpace(string(b)), "\n"); (err != nil) != (fails > 0) || !slices.Equal(got, want) {
-			t.Errorf("step %d fails: %v, %q", fails, err, got)
-		}
-	}
-}
-
 // TestWaiting: what writers wait to take of the pool's data space is btrfs's own two counts, and a count it can't read
 // is an error, never no bytes (#29).
 func TestWaiting(t *testing.T) {
