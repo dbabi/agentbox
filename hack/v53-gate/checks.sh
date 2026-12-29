@@ -136,7 +136,9 @@ sys.exit(1 if bad or not ms else 0)
 PY
 }
 # unseen FILE: no reply in FILE shows a canary of B's ($G/canaries), an IP literal or an app as the host names it
-unseen() { for c in cnry $(cat $G/canaries); do ! grep -qF "$c" "$1" || { echo "A sees $c"; return 1; }; done; ! grep -E "$IPS" "$1" && noids "$1"; }
+unseen() { [ -s $G/canaries ] || { echo "no ids of B's to look for"; return 1; }
+  for c in cnry $(cat $G/canaries); do ! grep -qF "$c" "$1" || { echo "A sees $c"; return 1; }; done
+  ! grep -E "$IPS" "$1" && noids "$1"; }
 # the laptop's approvals, as hack/git-gate/checks.sh asks for them: laptop ID MODE [KEY [TYPED]], approve ID [KEY]
 laptop() {
   typed=${4:-}
@@ -300,6 +302,7 @@ check "B's task sends vt a task, which gives a status message and an artifact an
 check "B writes a fact to its own scope, which is active, and one to the project cnryproj, which waits in quarantine" '
   rpc "$(cat $G/b-parent)" memory.write "{\"scope\":\"agent/vb\",\"title\":\"cnry own\",\"body\":\"cnry a fact\"}" "{\"scope\":\"project/cnryproj\",\"title\":\"cnry shared\",\"body\":\"cnry of the project\"}" > $G/b-wrote; cat $G/b-wrote
   [ "$(jx result.result.state < $G/b-wrote | head -1)" = active ] && jx result.result.id < $G/b-wrote | head -1 > $G/b-fact && [ "$(tail -1 $G/b-wrote | jx error.data.code)" = MEMORY_QUARANTINED ]'
+cat $G/snap-b $G/b-parent $G/b-task $G/b-trace $G/b-mail $G/b-fact > $G/canaries # what no reply to A may show, beside cnry; oracle adds B's asks
 ;;
 asks)
 # --- C-G5: one op of a clean task asks with the same bytes, but the id and expiry, whatever caused it ---
@@ -719,14 +722,14 @@ every() { q=$(new va --asks 10) p1="{\"app\":\"$1\"}" p2="{\"app\":\"$1\",\"imag
   rpc "$q" app.rollback "$p2"; rpc "$q" file.write "$p3"; rpc "$q" workspace.restore "$p4"; rpc "$q" app.deploy "$p5"
   rpc "$q" ask.quote "{\"ops\":[{\"name\":\"app.start\",\"args\":$p1},{\"name\":\"app.stop\",\"args\":$p1},{\"name\":\"app.restart\",\"args\":$p1},{\"name\":\"app.remove\",\"args\":$p1},{\"name\":\"app.rollback\",\"args\":$p2},{\"name\":\"file.write\",\"args\":$p3},{\"name\":\"workspace.restore\",\"args\":$p4},{\"name\":\"app.deploy\",\"args\":$p5}]}" \
     "{\"ops\":[{\"name\":\"app.status\",\"args\":$p1}]}" "{\"ops\":[{\"name\":\"app.logs\",\"args\":$p1}]}"; }
-# side NAME SNAP: every, in $G/ap-NAME, and with what A sent and the ids masked in $G/ap-NAME.m; then A's one
+# side NAME SNAP: every, in $G/ap-NAME, without what A sent in .s beside it, and with the ids masked too in .m; then A's one
 # CAS-binding ask, the deploy's, denied, so the next side's is as free (§5.2)
-side() { every "$1" "$2" > $G/ap-$1; sed "s/$1/SENT/g; s/$2/SENTID/g" $G/ap-$1 | mask > $G/ap-$1.m; $B pending deny --id "$(sed -n 10p $G/ap-$1 | jx error.data.id)" > /dev/null; }
+side() { every "$1" "$2" > $G/ap-$1; sed "s/$1/SENT/g; s/$2/SENTID/g" $G/ap-$1 | tee $G/ap-$1.s | mask > $G/ap-$1.m; $B pending deny --id "$(sed -n 10p $G/ap-$1 | jx error.data.id)" > /dev/null; }
 n=0
 for b in cnryappsvc/nosuchapps cnryappport/nosuchappxx; do n=$((n+1)) i=$(sed -n ${n}p $G/snap-b) no=${b#*/} b=${b%/*}
   side $b "$i"; side $no snap_01JF000000000000000000000$n
-  check "C-G7: A naming B's app $b and B's snapshot in each op that takes one, as a submit and in a quote, gets the bytes A gets for missing ones, but for what A sent and the ids" '
-    cat $G/ap-$b $G/ap-$no && [ "$(wc -l < $G/ap-$b.m)" = 13 ] && cmp $G/ap-$b.m $G/ap-$no.m && ! grep -q cnry $G/ap-$b.m && noids $G/ap-$b && ! grep -qE "$IPS" $G/ap-$b'
+  check "C-G7: A naming B's app $b and B's snapshot in each op that takes one, as a submit and in a quote, gets the bytes A gets for missing ones, but for what A sent and the ids, and no canary of B's, IP literal or app's number, uid or port" '
+    cat $G/ap-$b $G/ap-$no && cmp $G/ap-$b.m $G/ap-$no.m && cat $G/ap-$b.s $G/ap-$no.s > $G/ap-all && [ "$(wc -l < $G/ap-all)" = 26 ] && unseen $G/ap-all'
   check "  ... nine NOT_FOUND_OR_NOT_OWNED 200 ms or more after their request; app.deploy an ask for a new app of A's, and the quote, 2 s or more; its other seven items deny; a quote of app.status or app.logs INVALID_ARGS" '
     for f in $G/ap-$b $G/ap-$no; do
       head -9 $f | jx error.data.code | grep -cx NOT_FOUND_OR_NOT_OWNED | grep -qx 9 && head -9 $f | awk "\$1 < 200 {exit 1}" && [ "$(sed -n 10p $f | jx error.data.code)" = NEEDS_SIGNATURE ] &&
@@ -839,10 +842,10 @@ rpc "$D" ask.status "{\"id\":\"$(pnd $G/dep-va-cnryappsvc)\"}" > $G/da-status
 # the log before the removal: an ask bound before the taint ends STALE{taint_moved} at its approval
 intask "$D" python3 $G/probe.py mcp+log app.status "$D1" app.restart "$D1" app.stop "$D1" app.start "$D1" app.logs "$D1" ask.quote "{\"ops\":[{\"name\":\"app.remove\",\"args\":$D1}]}" app.remove "$D1" > $G/da-mcp
 R=$(grep '^log .*"op":"app.remove"' $G/da-mcp | jx id) # an op that ran has a pnd_ id too, its opId
-check "C-G7: none of A's outputs, the deploy's reply, its ask.status, and app.status, restart, stop, start, its log, a quote of its removal and the removal's ask through agentbox mcp, shows an app's number, uid or port, a Service or an IP address" '
+check "C-G7: none of A's outputs, the deploy's reply, its ask.status, and app.status, restart, stop, start, its log, a quote of its removal and the removal's ask through agentbox mcp, shows an app's number, uid or port, a Service, an IP address or, but for the name, a canary of B's" '
   m=$(app va cnryappsvc m) && cat $G/dep-va-cnryappsvc $G/da-status $G/da-mcp > $G/da-all && cat $G/da-all && [ "$(jx result.ask.state < $G/da-status)" = executed ] && [ "$(grep -c "\"isError\":false" $G/da-mcp)" = 6 ] &&
   grep -q "probe status Uid: $((71000+m)) " /var/lib/agentbox/data/images/app-$m/logs/app.log && grep -qF "probe status Uid: [app-id] [app-id] " $G/da-mcp &&
-  noids $G/da-all && ! grep -q appId $G/da-all && ! grep -qE "$IPS" $G/da-all'
+  ! grep -q appId $G/da-all && sed "s/cnryappsvc/SENT/g" $G/da-all > $G/da-all.s && unseen $G/da-all.s'
 check "C-G7: A's app.remove of that name, signed on the Mac, removes A's app alone: A's app.status is a miss again, and B's app has its row, its serve entry and its units' runs from before A's deploy, and still answers" '
   s=$(approve "$R") && echo "$s" && [ "$s" = "executed " ] && rpc "$(new va)" app.status "$D1" > $G/da-gone && [ "$(code $G/da-gone)" = NOT_FOUND_OR_NOT_OWNED ] &&
   theirs > $G/b-after && cat $G/b-after && cmp $G/b-before $G/b-after && [ "$(curl -s -m 5 http://127.0.0.1:$((45000+MB))/)" = "probe ok" ]'

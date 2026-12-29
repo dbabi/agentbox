@@ -76,7 +76,8 @@
 #            BATCH_ABORTED in ask.status, and the tasks' witnesses have no malformed line.
 # apps       C-G7: every op that names an app or a snapshot (app.status, start, stop, restart, logs, remove, rollback and
 #            deploy, file.write, workspace.restore), as a submit and as an ask.quote item, gives A for each of B's apps
-#            and snapshots the bytes it gives for a missing one, but for the ids: a miss, or for app.deploy an ask.
+#            and snapshots the bytes it gives for a missing one, but for the ids: a miss, or for app.deploy an ask, with
+#            nothing of B's in it, no IP literal and no app's number.
 # applatency C-G7: the latency stage's 10,000 probes from 50 tasks, its bounds and its KS test, for app.status, app.restart
 #            and workspace.restore naming B's app or snapshot or a missing one; decide is asked about none of them.
 # decide     C-G7 on the real agentbox-llm@decide, with the pinned model the Mac staged (hack/llm-gate/model.sh): 102
@@ -86,8 +87,8 @@
 #            (#983) has decide off and no ask from it: there the write that decide would make ask runs, and an ask from a
 #            missing permit has no label.
 # deploy     C-G7: A's app.deploy of the name of B's Service app asks for a new app and creates A's own; no output of A's,
-#            its app's log included, shows an app's number, uid or port; A's app.remove takes A's app alone. It runs last:
-#            reading that log taints A's workspace, and the timing stages need A's asks clean.
+#            its app's log included, shows an app's number, uid or port, or an id of B's; A's app.remove takes A's app
+#            alone. It runs last: reading that log taints A's workspace, and the timing stages need A's asks clean.
 # PASS/FAIL lines go to .vm/v53-gate.txt, command output to .vm/v53-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
