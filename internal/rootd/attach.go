@@ -147,6 +147,11 @@ func (s *server) changes(agent string, gone func(done <-chan struct{}) bool) rep
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
+	s.looks.Store(ctx, cancel)
+	defer s.looks.Delete(ctx)
+	if s.stopping.Load() { // the stop may have looked there already
+		cancel(errStopping)
+	}
 	if gone != nil {
 		go func() {
 			if gone(ctx.Done()) {

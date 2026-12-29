@@ -48,6 +48,11 @@ type attachCheck struct {
 	look   string           // how the admin sees the files of those, "" if there is no way but to read them (setLook)
 }
 
+// lostBase is the item of a check whose comparison with the reviewed snapshot ended in an error. The one without it can find less: a
+// lockfile's new hash for a package that isn't installed is a routine change then. So the error is high-risk itself.
+var lostBase = depreport.Item{Class: depreport.Anomaly, Name: "accepted snapshot",
+	Why: "agentbox can't compare with it, so a changed lockfile may be missing here"}
+
 // Names of the two checks in an error.
 const (
 	stepControl  = "control paths"
@@ -58,10 +63,10 @@ const (
 // last accepted. id names the unit that looks at the packages. It waits until no other check of the agent runs: the agent picks how much one
 // reads and holds (#920). It ends with an error once ctx does.
 //
-// A reviewed snapshot that is gone or that can't be read counts as none, which only asks for more. So an error has rootd compare once more
-// without it, unless the workspace alone is in the way, with more files than rootd reads. The snapshot can have a part in all else that ends
-// a comparison, whatever the error blames: in the time, in the list of changed files, and in a file's extended attributes, which rootd reads
-// only to compare two files. So each comparison has a reviewTime of its own.
+// A reviewed snapshot that is gone or that can't be read counts as none: an error has rootd compare once more without it, and the admin has
+// to accept that (lostBase). Only a workspace with more files than rootd reads refuses at once. The snapshot can have a part in all else that
+// ends a comparison, whatever the error blames: in the time, in the list of changed files, and in a file's extended attributes, which rootd
+// reads only to compare two files. So each comparison has a reviewTime of its own.
 func (s *server) checkAttach(ctx context.Context, acct Account, p attach.Paths, id string) (*attachCheck, error) {
 	f := &attachCheck{step: stepControl}
 	unlock := s.checks.take(acct.Name, ctx.Done())
@@ -80,9 +85,15 @@ func (s *server) checkAttach(ctx context.Context, acct Account, p attach.Paths, 
 		var te *wsfs.TreeError
 		alone := errors.As(err, &te) && te.Root == p.Workspace && te.Why == wsfs.TooMuch
 		if err != nil && f.base != "" && ctx.Err() == nil && !alone {
-			log.Printf("attach check of %s: %s: %s: it counts as none", acct.Name, f.base, escaped(masked(err.Error())))
+			if te != nil && te.Path == "." { // its text doesn't say which tree that is
+				err = fmt.Errorf("%s %s", te.Root, te.Why)
+			}
+			why := strings.NewReplacer(filepath.Join(acct.Snaps, f.base), "the snapshot", p.Workspace, "the workspace").Replace(escaped(masked(err.Error())))
+			log.Printf("attach check of %s: %s: %s: it counts as none", acct.Name, f.base, why)
 			f.base = ""
-			err = s.compareAttach(ctx, f, acct, p, now, id, list)
+			if err = s.compareAttach(ctx, f, acct, p, now, id, list); err == nil {
+				f.report.High[0].Why += ": " + why // not in the digest: the next try can end in another error
+			}
 		}
 	}
 	if err != nil && ctx.Err() != nil {
@@ -110,7 +121,7 @@ func (s *server) compareAttach(ctx context.Context, f *attachCheck, acct Account
 	f.step = stepPackages
 	within, cancel := context.WithTimeout(ctx, reviewTime)
 	defer cancel()
-	files, sum, err := changedPackages(&wsfs.Limit{Ctx: within, Entries: reviewEntries}, roots, trees)
+	files, sum, err := changedPackages(&wsfs.Limit{Ctx: within, Entries: reviewEntries, Lines: reviewLines}, roots, trees)
 	if err != nil {
 		return err
 	}
@@ -131,6 +142,9 @@ func (s *server) compareAttach(ctx context.Context, f *attachCheck, acct Account
 			}
 		}
 	}
+	if f.base == "" && f.named != "" {
+		f.report.High = slices.Insert(f.report.High, 0, lostBase)
+	}
 	f.deps = ""
 	if len(f.report.High) == 0 {
 		return nil
@@ -147,8 +161,9 @@ func (s *server) compareAttach(ctx context.Context, f *attachCheck, acct Account
 }
 
 // changedPackages walks the trees at roots in step, whose control paths are trees, and gives rootd's own list of what changed in their
-// dependency trees. sum is over each file and link of the second one's dependency trees and each of its lockfiles, with the metadata that
-// moves whenever one changes: a report has only names and numbers, so a second edit of a file could leave it as it is.
+// dependency trees. Each package takes from l what it does in a review, since the report, its digest and the answer can have an item for
+// each. sum is over each file and link of the second one's dependency trees and each of its lockfiles, with the metadata that moves
+// whenever one changes: a report has only names and numbers, so a second edit of a file could leave it as it is.
 func changedPackages(l *wsfs.Limit, roots [2]string, trees [2]attach.Tree) (files []depreport.File, sum string, err error) {
 	venvs := venvsOf(trees)
 	link := func(n *treediff.Node) bool { return n != nil && n.E.Mode&fs.ModeSymlink != 0 }
@@ -192,11 +207,15 @@ func changedPackages(l *wsfs.Limit, roots [2]string, trees [2]attach.Tree) (file
 		if err != nil || !changed {
 			return err
 		}
-		if of[p.Dir] == nil {
+		first := of[p.Dir] == nil
+		if first {
 			of[p.Dir] = &p
 		}
 		f.Of = of[p.Dir]
-		return list.add(roots[1], f)
+		if err := list.add(roots[1], f); err != nil || !first {
+			return err
+		}
+		return l.Line(roots[1], countOf(p.Item(0, 0, 0)), list.most)
 	})
 	slices.SortFunc(list.files, func(a, b depreport.File) int { return strings.Compare(a.Path, b.Path) })
 	return list.files, hex.EncodeToString(h.Sum(nil)), err

@@ -390,10 +390,12 @@ systemctl daemon-reload
 EOF
 # #967: Ubuntu's fwupd-refresh asks the internet for firmware news twice a day, and also at a boot after a time that it
 # missed. Now and then that fails, and one failed unit fails every later check that wants none. The check above holds
-# that its timer is on, so a gate's box can do without it from here on.
+# that its timer is on, so a gate's box can do without it from here on. It stops before the mask: a masked timer that is
+# still active has no unit to start any more, and fails for that.
 vmroot <<'EOF'
-systemctl mask --quiet --now fwupd-refresh.timer
-systemctl stop fwupd-refresh.service; systemctl reset-failed fwupd-refresh.service 2>/dev/null || :
+systemctl stop fwupd-refresh.timer fwupd-refresh.service
+systemctl mask --quiet fwupd-refresh.timer
+systemctl reset-failed fwupd-refresh.service 2>/dev/null || :
 EOF
 # #219: a seed with no --ssh-from writes no ssh-from file, and the box takes SSH from the private LAN ranges and
 # link-local only. 100.64.0.0/10 is not among them: ISPs also use it for carrier-grade NAT, and the tailnet's traffic
