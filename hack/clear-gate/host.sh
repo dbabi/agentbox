@@ -61,11 +61,11 @@ EOF
 # put FILE DEST MODE: FILE of the host in DEST on the box
 put() { { echo x; cat "$1"; } | hack/vm.sh ssh "sudo -S -p '' sh -c 'cat > $2 && chmod $3 $2'" || die "copy $2"; }
 # halves VARS DIR:NAME...: the box half hack/DIR-gate/lib.sh of each gate as /run/NAME/lib.sh on the box, after the assignments VARS and
-# UP, the port of the GitHub stand-in
-halves() {
+# UP, the port of the GitHub stand-in. carries, with the same arguments: the script that puts them there
+halves() { carries "$@" | root || die "copy the box halves"; }
+carries() {
   v="UP=$GH_PORT $1"; shift
-  { for h; do printf 'mkdir -p /run/%s && cat > /run/%s/lib.sh <<"LIBEOF"\n%s\n' "${h#*:}" "${h#*:}" "$v"; cat "hack/${h%:*}-gate/lib.sh"; echo LIBEOF; done; } |
-    root || die "copy the box halves"
+  for h; do printf 'mkdir -p /run/%s && cat > /run/%s/lib.sh <<"LIBEOF"\n%s\n' "${h#*:}" "${h#*:}" "$v"; cat "hack/${h%:*}-gate/lib.sh"; echo LIBEOF; done
 }
 # stands: the laptop, in a new directory L of the host, and the GitHub stand-in. A gate names its own stand-ins RPID and UPID: all of
 # them end with the script

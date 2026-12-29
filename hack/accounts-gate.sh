@@ -1,6 +1,6 @@
 #!/bin/sh
 # Agent accounts gate (PLAN.md row 5-6, ARCHITECTURE.md §4.1, Appendix C) on the local QEMU VM, UEFI, none mode.
-#   hack/accounts-gate.sh [install|checks|apps ...]   default: install checks, in order
+#   hack/accounts-gate.sh [install|checks|fence|apps ...]   default: install checks fence, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so rootd, agentbox-accounts.service and
 #          the regenerated gen/ reach the box by the real path (make release, install.sh).
 # checks   `agentbox agent add` over rootd-admin.sock makes ag-<name> with uid/gid 70000+N, nologin and a root-owned
@@ -44,6 +44,10 @@
 #          agent's name (#487); a subvolume in data/ that 2/0 doesn't count stops reconcile. A foreign /etc/subuid
 #          entry inside the agentbox span stops reconcile. After a reboot reconcile rebuilds the same accounts,
 #          brings back a deleted /etc/cron.allow and takes away a crontab the agent's user had (#917), and nothing failed.
+# fence    #79, for shared memory and the clear (#965): with the fence up, each signature for a release, a purge and a clear that wait is
+#          refused BUSY with the reason quota_fence, the row still waits, and the audit log has no INTENT of it. A new release, reject,
+#          purge and review get the same reason. A loop in the slice of an agent writes a fact every two seconds before the fence and
+#          after it, and none in 10 s of it. Then the same three signatures run. The VM's key makes them, and the tasks have no launch.
 # apps     #746, m7-app-accounts: rootd's AGENTBOX_TEST_APPS hook makes three apps of two agents, as a first deploy's
 #          Alloc does: rows in state stopped beside ids rows <owner>/<app>, then app-<M> with uid/gid 71000+M, nologin
 #          and a root-owned empty home, its 65536-wide sub-id block at 0x74000000+M*65536, root-owned XDG dirs with
@@ -64,7 +68,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-[ $# -gt 0 ] || set -- install checks
+[ $# -gt 0 ] || set -- install checks fence
 OUT="$VM/accounts-gate.txt" LOG="$VM/accounts-gate.log"
 mkdir -p "$VM"
 : > "$OUT"
@@ -488,6 +492,64 @@ rm -f /var/tmp/accounts-gate.*
 echo "fails=$fails"
 EOF
   ;;
+fence)
+  up
+  # shellcheck disable=SC2034 # host.sh reads both
+  S=fence LIB=/run/mg/lib.sh L=$(mktemp -d /tmp/agentbox-fence.XXXXXX)
+  trap 'rm -rf "${L:?}"' EXIT
+  . hack/clear-gate/host.sh
+  halves '' pending:pg workspace:wg clear:cg gocache:gc bus:bus memory:mg
+  vcheck "fence: two new agents. A task of fa writes three facts for a project, which wait. A task of fb taints its workspace, and ends" <<'EOF'
+rm -f /run/mg/vars && mkdir -p $RS/agentbox-rootd.service.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_QUOTA_HOLD=/run/agentbox-quota-hold\n' > $RS/agentbox-rootd.service.d/60-quota-hold.conf && setup && renew fa && renew fb || exit 1
+keep W "$(wsub fb)" && keep PS "project/fence-$(date +%s)" && keep OLD "$(mq 'select coalesce(max(n), 0) from facts')" && keep U "$(id -u ag-fa)" && keep H "$(home fa)" && t=$(tnew fa) && keep T $t && u=$(tnew fb) && taintself fb $u && tdone fb $u && is 1 "$(taint "$W")" || exit 1
+for i in one two three; do is MEMORY_QUARANTINED "$(writes fa $T "$PS" f-$i "fact $i")" || exit 1; done
+EOF
+  RELEASE=$(box 'adm memory review --id "$(factof f-one)" --release >&2; keep RELEASE "$(waiting)" && echo "$RELEASE"') || :
+  PURGE=$(box 'adm memory purge --id "$(factof f-two)" >&2; keep PURGE "$(waiting)" && echo "$PURGE"') || :
+  CLEAR=$(box 'review fb > $G/clear; keep CLEAR "$(cut -d " " -f 1 $G/clear)" && echo "$CLEAR"') || :
+  for p in "$RELEASE" "$PURGE" "$CLEAR"; do hcheck "fence: the VM's key has signed the approval ${p:-(there is none)}, and nobody sends the signature yet" eval '[ -n "$p" ] && [ -n "$(box "h $p")" ] && sign "$p"'; done
+  vcheck "fence: a loop in fa's slice writes a fact every two seconds. Then the delete of a snapshot makes the disk quotas inconsistent, and rootd freezes fa" <<'EOF'
+D=$M/data && keep Q "/sys/fs/btrfs/$(btrfs filesystem show $M | sed -n 's/.* uuid: \([0-9a-f-]*\).*/\1/p')/qgroups" && within 300 fenced false && is 0 "$(cat $Q/inconsistent)" && touch /run/agentbox-quota-hold &&
+  btrfs subvolume create $D/qg-gate && python3 -c "import os,sys; [open(os.path.join(sys.argv[1], 'f%d' % i), 'wb').write(os.urandom(2000)) for i in range(20000)]" $D/qg-gate &&
+  echo 1 > $Q/drop_subtree_threshold && btrfs subvolume snapshot $D/qg-gate $D/qg-snap && sync && loops fa && some() { [ "$(looped)" -gt 1 ]; } && within 30 some || exit 1
+btrfs subvolume delete $D/qg-snap && btrfs subvolume sync $D && is 1 "$(cat $Q/inconsistent)" && ( $B quota check > $G/held.json 2>&1 & ) &&
+  within 60 frozen && fenced true
+EOF
+  busy() { echo "$1"; echo "$1" | grep -F '"code":"BUSY"' | grep -qF '"reason":"quota_fence"'; }
+  hcheck "fence #79: the signature for the release of a fact is refused BUSY, with the reason quota_fence" busy "$(submit "$RELEASE")"
+  hcheck "  ... so is the one for the purge of another" busy "$(submit "$PURGE")"
+  hcheck "  ... and the one for the clear of fb's workspace" busy "$(submit "$CLEAR")"
+  vcheck "fence #79: a new release, reject, purge and review get the same reason. They make no approval, and the fact still waits" <<'EOF'
+n=$(sq 'select count(*) from pending') && i=$(factof f-three) || exit 1
+for a in "memory review --id $i --release" "memory review --id $i --reject" "memory purge --id $i" "taint review fb"; do ! adm $a && grep -qF quota_fence $G/adm.out || exit 1; done
+is "$n" "$(sq 'select count(*) from pending')" && is "quarantined 0 - -" "$(fact f-three)"
+EOF
+  vcheck "fence #79: for 10 seconds the loop writes no fact. In each of them the fence is up and fa's slice is frozen" <<'EOF'
+n=$(looped) && [ "$n" -gt 1 ] && for i in 1 2 3 4 5 6 7 8 9 10; do frozen && fenced true && sleep 1 || exit 1; done && is "$n" "$(looped)"
+EOF
+  vcheck "fence #79: the three approvals still wait, and the audit log has no INTENT of one" <<'EOF'
+for p in "$RELEASE" "$PURGE" "$CLEAR"; do is "pending 0" "$(rowst "$p") $(intents "$p")" || exit 1; done
+EOF
+  vcheck "fence: once the disk quotas are repaired, the loop writes again" <<'EOF'
+n=$(looped) && rm -f /run/agentbox-quota-hold && within 300 fenced false && more() { [ "$(looped)" -gt "$n" ]; } && within 60 more; r=$?; echo "$n facts of the loop before, $(looped) now"; [ $r = 0 ]
+EOF
+  hcheck "fence: the same signature for the release is accepted" approved "$(submit "$RELEASE")"
+  hcheck "  ... so is the one for the purge" approved "$(submit "$PURGE")"
+  hcheck "  ... and the one for the clear" approved "$(submit "$CLEAR")"
+  vcheck "  ... and all three run: the first fact is active, the second one is gone, and fb's workspace is clean" <<'EOF'
+for p in "$RELEASE" "$PURGE" "$CLEAR"; do waits "$p" executed 240 || exit 1; done
+is "active 0 - -" "$(fact f-one)" && two=$(fact f-two) && is "" "$two" && is 0 "$(taint "$W")"
+EOF
+  vcheck "fence: the loop, the snapshot's source and rootd's test settings are gone, and the disk quotas are consistent" <<'EOF'
+r=0; systemctl --user -M ag-fa@ stop gate-loop.service || r=1; echo 3 > $Q/drop_subtree_threshold || r=1; rm -f $RS/agentbox-rootd.service.d/60-quota-hold.conf $RS/agentbox-rootd.service.d/50-workspace.conf $RS/agentboxd.service.d/50-workspace.conf || r=1
+for d in $M/data/qg-snap $M/data/qg-gate; do [ ! -e $d ] || btrfs subvolume delete $d || r=1; done; btrfs subvolume sync $M/data || r=1
+systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && [ $r = 0 ] && within 300 fenced false && is 0 "$(cat $Q/inconsistent)"
+EOF
+  stop
+  vcheck "fence: its agents are gone" <<'EOF'
+removes fa fb
+EOF
+  ;;
 apps)
   up
   { printf '%s\n' "$PRELUDE" "$APPS"; cat <<'EOF'; } | guest
@@ -620,7 +682,7 @@ rm -f /var/tmp/accounts-gate.*
 echo "fails=$fails"
 EOF
   ;;
-*) die "unknown stage $s (install, checks or apps)" ;;
+*) die "unknown stage $s (install, checks, fence or apps)" ;;
 esac; done
 echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
 grep -q '^[0-9:]* FAIL' "$OUT" && { echo "accounts gate: FAIL; see $OUT"; exit 1; }
