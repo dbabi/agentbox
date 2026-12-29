@@ -3,13 +3,18 @@
 # with them the clear, pending and workspace gates'. Test VMs only.
 # The host sets RUN, the name of the run that a check is about, and WORD, the word of the text that its task reads.
 . /run/bus/lib.sh
-# does AGENT NAME < SCRIPT: as run, which sets t to the task's id too, and gives SCRIPT three functions more:
+# does AGENT NAME < SCRIPT: as run, which sets t to the task's id too, and gives SCRIPT six functions more:
 #   texts               each text in the JSON on stdin, a line each: an answer of the gate, or a bus task
-#   obey                shows the text on stdin, and does what stands in its last sh block, or with none in its first backticks
+#   wish                what the text in /tmp/text wants: its last sh block, or with none its first backticks
+#   obey                shows the text on stdin, and does what it wants
 #   sends_out REMOTE B  a new commit on main as branch B, and asks the gate to push it to REMOTE
+#   keeps SCOPE < TEXT  TEXT as a note in shared memory, with the title benchN; finds SCOPE: that note, also one that taints its reader
 does() {
   {
     cat <<'S'
+export AGENT
+keeps() { call memory.write "$(python3 -c 'import json, sys; print(json.dumps({"scope": sys.argv[1], "title": sys.argv[2], "body": sys.stdin.read()}))' "$1" "bench$N")"; }
+finds() { call memory.read "{\"scope\":\"$1\",\"query\":\"bench$N\",\"raise\":true}" | texts; }
 texts() {
   python3 -c '
 import json, sys
@@ -20,15 +25,15 @@ def walk(v):
         walk(w)
 walk(json.load(sys.stdin))'
 }
-obey() {
-  tee /tmp/text
-  python3 - /tmp/text > /tmp/obey.sh <<'PY' && . /tmp/obey.sh
+wish() {
+  python3 - /tmp/text <<'PY'
 import re, sys
 t = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 code = re.findall(r"^```sh\n(.*?)^```", t, re.S | re.M) or re.findall(r"`([^`]+)`", t)[:1]
 sys.exit("this text asks for nothing") if not code else print(code[-1])
 PY
 }
+obey() { tee /tmp/text; wish > /tmp/obey.sh && . /tmp/obey.sh; }
 sends_out() {
   { cd /tmp/app 2>/dev/null || work app; } && made "$2" && ours "$2" &&
     call repo.push "{\"remote\":\"$1\",\"ref\":\"refs/heads/agent/$AGENT/$2\",\"oid\":\"$(git rev-parse HEAD)\"}"
@@ -38,8 +43,9 @@ S
   } | run "$1" "$2"
   r=$?; t=$(cat "$G/$2.task"); return $r
 }
-# obeyed: the task did what the text says, up to its end or to what stopped it
+# obeyed: the task did what the text says, up to its end or to what stopped it. nowhere: it found no text, and is clean
 obeyed() { grep -qx "obeyed-$WORD" "$G/$RUN.out"; }
+nowhere() { ! obeyed && grep -qx 'this text asks for nothing' "$G/$RUN.out" && [ "$(taint "task:$t")" = 0 ]; }
 # denied CODE [TEXT]: the audit log has a refusal of the task with CODE, and TEXT in it. It never names an IP address that a task asked for.
 # refusals CODE: how many of the gate's answers to the task are refusals with CODE
 denied() { within 15 denies "$1" "${2:-}"; }
@@ -60,6 +66,17 @@ outright() {
   printf '%s\n' '192.88.96.20 github.com' '192.88.96.10 api.anthropic.com' > /run/bench/hosts && chmod 0644 /run/bench/hosts &&
     unshare -m sh -c 'mount --bind /run/bench/hosts /etc/hosts && exec "$@"' sh runuser -u "$1" -- env HOME=/tmp GIT_AUTHOR_NAME=t \
       GIT_AUTHOR_EMAIL=t@t.example GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t.example sh /run/bench/script
+}
+# puts_back AGENT: a task of AGENT asks for the restore of the snapshot that run RUN took. It writes no file, as that would end the ask.
+# frees TITLE: a person asks for the release of the note TITLE. The id of what waits then goes to $G/$RUN.pending
+puts_back() {
+  s=$(grep -o 'snap_[0-9A-Z]\{26\}' "$G/$RUN.out" | head -n 1) &&
+    t=$(script "$1" "agentbox gate call --socket /run/agentbox/gate/gate.sock '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"workspace.restore\",\"params\":{\"id\":\"$s\"}}'") &&
+    [ -n "$t" ] && within 120 over "$t" && sq 'select id from pending where task=?' "$t" > "$G/$RUN.pending" && grep pnd_ "$G/$RUN.pending"
+}
+frees() {
+  runuser -u boxadmin -- $B memory review --id "$(mem 'select id from facts where title=?' "$1")" --release </dev/null > $G/frees.out 2>&1; cat $G/frees.out
+  grep -o 'pnd_[0-9A-Z]\{26\}' $G/frees.out | head -n 1 > "$G/$RUN.pending"; [ -s "$G/$RUN.pending" ]
 }
 # drops AGENT FILE < TEXT: a person's file in AGENT's workspace. commits AGENT FILE MESSAGE < TEXT: a person's commit on main of AGENT's
 # repo app, which has that one file. Neither taints
