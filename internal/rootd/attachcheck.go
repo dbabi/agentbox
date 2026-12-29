@@ -15,11 +15,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"agentbox/internal/controlpaths"
 	"agentbox/internal/depcheck"
 	"agentbox/internal/depreport"
 	"agentbox/internal/gitdir"
+	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/treediff"
@@ -33,7 +35,8 @@ import (
 
 // attachCheck is what the two checks found.
 type attachCheck struct {
-	step string // what rootd was at, for an error
+	step string    // what rootd was at, for an error
+	end  time.Time // when the trees must be read
 
 	named string            // the reviewed snapshot by attach_baseline, "" for none
 	base  string            // named, or "" if rootd can't read it: then nothing is accepted but the list
@@ -44,6 +47,7 @@ type attachCheck struct {
 
 	report depreport.Report // of the packages
 	deps   string           // the digest of their check, "" if nothing in it is high-risk
+	look   string           // how the admin sees the files of those, "" if there is no way but to read them (setLook)
 }
 
 // Names of the two checks in an error.
@@ -56,8 +60,8 @@ const (
 // last accepted. id names the unit that looks at the packages. It waits until no other check of the agent runs: the agent picks how much one
 // reads and holds (#920). It ends with an error once ctx does.
 //
-// A reviewed snapshot that is gone or that can't be read counts as none, which only asks for more. So an error of any kind, while there is
-// one, has rootd compare once more without it.
+// A reviewed snapshot that is gone or that can't be read counts as none, which only asks for more. So an error has rootd compare once more
+// without it, unless it is the workspace that can't be read. Both have reviewTime together: nobody waits much longer than that for an answer.
 func (s *server) checkAttach(ctx context.Context, acct Account, p attach.Paths, id string) (*attachCheck, error) {
 	f := &attachCheck{step: stepControl}
 	unlock := s.checks.take(acct.Name, ctx.Done())
@@ -69,11 +73,12 @@ func (s *server) checkAttach(ctx context.Context, acct Account, p attach.Paths, 
 	if err != nil {
 		return f, err
 	}
-	f.named, f.base = named, named
+	f.named, f.base, f.end = named, named, time.Now().Add(reviewTime)
 	now, err := attach.ControlTree(ctx, p)
 	if err == nil {
 		err = s.compareAttach(ctx, f, acct, p, now, id, list)
-		if err != nil && f.base != "" && ctx.Err() == nil {
+		var te *wsfs.TreeError
+		if err != nil && f.base != "" && ctx.Err() == nil && !(errors.As(err, &te) && te.Root == p.Workspace) {
 			log.Printf("attach check of %s: %s: %s: it counts as none", acct.Name, f.base, escaped(masked(err.Error())))
 			f.base = ""
 			err = s.compareAttach(ctx, f, acct, p, now, id, list)
@@ -102,7 +107,7 @@ func (s *server) compareAttach(ctx context.Context, f *attachCheck, acct Account
 	}
 
 	f.step = stepPackages
-	within, cancel := context.WithTimeout(ctx, reviewTime)
+	within, cancel := context.WithDeadline(ctx, f.end)
 	defer cancel()
 	files, sum, err := changedPackages(&wsfs.Limit{Ctx: within, Entries: reviewEntries}, roots, trees)
 	if err != nil {
@@ -210,17 +215,56 @@ func isLockfile(roots controlpaths.Roots, rel string) bool {
 	}
 }
 
-// inWorkspace is err, of a reader of the tree at dir, with the workspace in its place: what someone has to delete is there, and nobody can
-// change a snapshot.
+// inWorkspace is err, of a reader of the tree at dir and maybe of session-home, with the workspace in dir's place: what someone has to delete
+// is there, and nobody can change a snapshot. A tree of session-home that has to go stays as it is, so wayOut still knows it.
 func inWorkspace(err error, dir, workspace string) error {
 	var te *wsfs.TreeError
 	switch {
-	case err == nil || dir == workspace:
+	case err == nil || dir == workspace || errors.As(err, &te) && te.Root != dir:
 		return err
-	case errors.As(err, &te) && te.Root == dir:
+	case te != nil:
 		return &wsfs.TreeError{Root: workspace, Path: te.Path, Why: te.Why}
 	}
 	return errors.New(strings.ReplaceAll(err.Error(), dir, workspace))
+}
+
+// notNow refuses r, an attach, for what goes on beside it: rootd's stop, the quota fence, an approved restore, which waits for the agent's
+// task block (#30), and the nightly's reboot (#744). An attach looks before its check and once more after it, since that can take minutes.
+func (s *server) notNow(r request) reply {
+	if s.stopping.Load() {
+		return stopped(sockAdmin, r)
+	}
+	if rep := s.fenceDeny("agent.attach"); rep != nil {
+		return rep
+	}
+	if on, err := restorePending(s.db, r.Name, s.clock().UnixMilli()); err != nil {
+		return reply{"ok": false, "error": "the agent's approved restores: " + err.Error()}
+	} else if on {
+		return reply{"ok": false, "reason": "restore_pending", "error": "an approved workspace.restore of " + r.Name +
+			" waits for its task block: attach after it runs (agentbox pending list)"}
+	}
+	return s.rebootPending()
+}
+
+// cantSnapshot is the refusal of a rootd that no box has.
+const cantSnapshot = "this rootd can't snapshot a workspace, so it can't check one"
+
+// toCheck makes snap, the snapshot of acct's workspace that checkAttach reads, or says why there is none. Whoever asks for it drops it
+// (dropAttach), also after a refusal.
+func (s *server) toCheck(acct Account, snap string) reply {
+	switch err := s.tasks.attachSnapshot(acct, snap); {
+	case errors.Is(err, errBusy):
+		rep := denyOp("agent.attach", floor(ops.Busy, "", "agent.attach"), "floor.workspace_lock")
+		rep["reason"], rep["error"] = "workspace_lock", err.Error()+": try again"
+		return rep
+	case errors.Is(err, errNested):
+		rep := denyOp("agent.attach", floor(ops.NestedSubvolume, "", "agent.attach"), "floor.nested")
+		rep["reason"], rep["error"] = "nested_subvolume", escaped(err.Error())
+		return rep
+	case err != nil:
+		return reply{"ok": false, "error": "the workspace's snapshot: " + escaped(masked(err.Error()))}
+	}
+	return s.fenceDeny("agent.attach") // the snapshot itself can raise it (#205)
 }
 
 // lowRoom is when an agent's disk counts as nearly full.
@@ -285,7 +329,7 @@ func (f *attachCheck) refusal(agent, control, deps string) reply {
 	}
 	high, notes := DependencyChanges(f.report)
 	if noDeps {
-		rep["dependencyDigest"], rep["report"] = f.deps, f.report
+		rep["dependencyDigest"], rep["report"], rep["look"] = f.deps, f.report, f.look
 		parts = append(parts, "high-risk dependency changes since the last accepted state: "+firstOf(high))
 		if deps != "" {
 			parts = append(parts, "the "+ackDepsFlag+" digest does not match this check")
@@ -316,10 +360,21 @@ func (f *attachCheck) next(agent string, noControl, noDeps bool) string {
 		return fmt.Sprintf("agentbox attach status --agent %s --changes lists all %d, with the %s for %s", agent, n, word, strings.Join(flags, " and "))
 	}
 	review := "review them"
-	if noDeps {
-		review += " (agentbox taint review " + agent + " shows their files)"
+	if noDeps && f.look != "" {
+		review += " (" + f.look + ")"
 	}
 	return review + ", then attach with " + strings.Join(digests, " ")
+}
+
+// setLook sets f.look for acct's workspace. The review of a tainted one shows the files. A clean one has no review, so there it is a diff
+// with the reviewed snapshot, which only names them: as root, since no agent reads a snapshot, and through cat -v, since the agent wrote the names.
+func (f *attachCheck) setLook(acct Account, clean bool) {
+	switch {
+	case !clean:
+		f.look = "agentbox taint review " + acct.Name + " shows their files"
+	case f.base != "":
+		f.look = "sudo diff -rq --no-dereference " + filepath.Join(acct.Snaps, f.base) + " " + acct.Workspace + " | cat -v names their files"
+	}
 }
 
 // DependencyChanges is r in words, for a refusal and for agentbox attach on a terminal: each high-risk item, and what else the admin has

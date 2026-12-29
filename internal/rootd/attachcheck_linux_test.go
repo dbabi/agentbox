@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -66,6 +68,7 @@ type attached struct {
 type attachAnswer struct {
 	OK, WasClean                    bool
 	Error, Digest, DependencyDigest string
+	Look                            string
 	Report                          depreport.Report
 }
 
@@ -101,13 +104,18 @@ func (r *attachRig) askOnly(t *testing.T, control, deps string) (a attached) {
 	return a
 }
 
-// digests are what attach status --changes gives for the two flags.
+// digests are what attach status --changes gives for the two flags. It has taken one snapshot and has left none but the reviewed one.
 func (r *attachRig) digests(t *testing.T) (control, deps string) {
 	t.Helper()
+	snaps := r.fb.count("snapshot")
 	rep := r.s.changes("claude", nil)
 	if rep["ok"] != true {
 		t.Fatalf("attach.changes: %v", rep)
 	}
+	if n := r.fb.count("snapshot") - snaps; n != 1 {
+		t.Errorf("attach status --changes took %d snapshots", n)
+	}
+	r.reviewed(t)
 	control, _ = rep["digest"].(string)
 	deps, _ = rep["dependencyDigest"].(string)
 	return control, deps
@@ -224,7 +232,10 @@ func TestAttachFlags(t *testing.T) {
 			if (len(got.Report.High) == 1) != (want.DependencyDigest != "") {
 				t.Errorf("%s, %.8q and %.8q: the report %+v", what, ackControl, ackDeps, got.Report)
 			}
-			got.Report, got.WasClean = want.Report, false
+			if got.Look != map[bool]string{true: "agentbox taint review claude shows their files"}[want.DependencyDigest != ""] {
+				t.Errorf("%s, %.8q and %.8q: the hint %q", what, ackControl, ackDeps, got.Look)
+			}
+			got.Report, got.WasClean, got.Look = want.Report, false, ""
 			if !reflect.DeepEqual(got.attachAnswer, want) {
 				t.Errorf("%s changed, the digests %.8q and %.8q:\n got %+v\nwant %+v", what, ackControl, ackDeps, got.attachAnswer, want)
 			}
@@ -678,6 +689,11 @@ func TestAttachLowDisk(t *testing.T) {
 	}
 	const line = "[agentbox] claude has less than 1 GiB of disk left. The reviewed snapshot keeps the space of each file in it, also of one that you delete here. " +
 		"A clear frees it: agentbox taint review claude\r\n"
+	accepting := func() (deps string) { // the digest, from an attach status --changes whose own steps don't count
+		_, deps = r.digests(t)
+		steps = nil
+		return deps
+	}
 	is := func(what string, a attached, ok, told bool, want ...string) {
 		t.Helper()
 		if a.OK != ok || strings.Contains(a.says, line) != told || strings.Contains(a.says, "disk left") != told || !slices.Equal(steps, want) {
@@ -693,12 +709,13 @@ func TestAttachLowDisk(t *testing.T) {
 	unread = nil
 	r.installed(t)
 	is("a refusal", r.ask(t, "", ""), false, false, "delete", "freed")
-	_, deps := r.digests(t)
-	is("the first accepted state", r.ask(t, "", deps), true, true, "session, 1 snapshots")
+	if _, deps := r.digests(t); deps == "" || !slices.Equal(steps, []string{"delete", "freed"}) {
+		t.Errorf("attach status --changes: %q, the digest %q", steps, deps)
+	}
+	is("the first accepted state", r.ask(t, "", accepting()), true, true, "session, 1 snapshots")
 	is("nothing to accept", r.ask(t, "", ""), true, true, "delete", "freed", "session, 1 snapshots")
 	r.put(t, leftPad, "module.exports = 2\n")
-	_, deps = r.digests(t)
-	is("another accepted state", r.ask(t, "", deps), true, true, "session, 2 snapshots", "delete", "freed")
+	is("another accepted state", r.ask(t, "", accepting()), true, true, "session, 2 snapshots", "delete", "freed")
 	left = lowRoom
 	is("1 GiB left again", r.ask(t, "", ""), true, false, "session, 2 snapshots", "delete")
 
@@ -717,37 +734,170 @@ func TestAttachLowDisk(t *testing.T) {
 	is("a wait that fails", r.ask(t, "", ""), true, true, "delete", "freed", "session, 1 snapshots")
 }
 
-// #30, #453: an approved restore waits for the task block of an attach that rootd still checks, and runs once that attach is refused.
+// #30, #453: a restore that a human approves while rootd checks the workspace waits for the task block of that attach. No session starts,
+// also if the check finds nothing: it would keep the block for hours. The restore runs right after the refusal.
 func TestAttachRefusedRestore(t *testing.T) {
+	for _, accepted := range []bool{false, true} {
+		r := newAttachRig(t)
+		r.budgets(t, "")
+		r.installed(t)
+		task := r.live(t)
+		_, snap := r.snapOf(task)
+		r.put(t, "a.txt", "two\n")
+		_, id := r.restoreAsk(t, task, snap)
+		r.end(t, task)
+		control, deps, reason := "", "", ""
+		if accepted {
+			control, deps = r.digests(t)
+			reason = "restore_pending"
+		}
+		here, ran := r.s.depcheck, make(chan reply, 1)
+		r.s.depcheck = func(ctx context.Context, a accounts.Agent, unit, base, now string) ([]byte, string) {
+			if rep := r.approve(t, id); rep["state"] != "approved" {
+				t.Errorf("approved during the check: %v", rep)
+			}
+			r.mu.Lock()
+			r.undoRig.waits[id] = ran
+			r.mu.Unlock()
+			return here(ctx, a, unit, base, now)
+		}
+		if a := r.askOnly(t, control, deps); a.OK || a.Reason != reason || (a.DependencyDigest == "") != accepted || r.ran.Load() != 0 || r.attaches() != 0 {
+			t.Errorf("the attach, its check passes (%v): %+v; %d sessions, %d INTENTs", accepted, a, r.ran.Load(), r.attaches())
+		}
+		select {
+		case rep := <-ran:
+			if b, err := os.ReadFile(filepath.Join(r.ws, "a.txt")); rep["state"] != "executed" || string(b) != "one\n" {
+				t.Errorf("the restore after that: %v; the file: %q %v", rep, b, err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Error("nothing runs the restore after that")
+		}
+	}
+}
+
+// #453: a write that a full quota refused gives the live file a time that no snapshot gets (onDisk). attach status --changes reads a snapshot,
+// as an attach does, so the attach takes its digest.
+func TestAttachRefusedWrite(t *testing.T) {
+	r := newAttachRig(t)
+	r.installed(t)
+	r.refusedWrite(t, leftPad)
+	control, deps := r.digests(t)
+	if a := r.ask(t, control, deps); deps == "" || !a.OK {
+		t.Errorf("an attach with the digest %q: %+v", deps, a)
+	}
+}
+
+// #453: a refusal that lists many packages is larger than what the socket holds. An admin can stop the CLI before it reads that, and the attach
+// ends all the same: while it is there, agent.remove and the nightly take it for a session.
+func TestAttachUnreadRefusal(t *testing.T) {
+	r := newAttachRig(t)
+	var pins []string
+	for i := range 200 {
+		pins = append(pins, fmt.Sprintf("node_modules/p%03d 1.0.0", i))
+		r.put(t, fmt.Sprintf("node_modules/p%03d/index.js", i), "one\n")
+	}
+	r.put(t, "package-lock.json", npmLock(pins...))
+	lower(t, &replyTimeout, 100*time.Millisecond)
+	cli, srv := pair(t)
+	must(t, srv.SetWriteBuffer(1)) // Linux's least, a few KiB
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.s.attach(srv, request{Op: "agent.attach", Name: "claude", CLI: "bash"}, nil)
+	}()
+	select {
+	case <-done:
+		srv.Close()
+	case <-time.After(20 * time.Second):
+		t.Error("the attach waits for a CLI that doesn't read")
+	}
+	got, _ := io.ReadAll(cli)
+	<-done
+	if _, live := r.s.live.Load("claude"); live || r.block() != "" || r.reviewed(t) != "" || bytes.HasSuffix(got, []byte("\n")) || len(got) == 0 {
+		t.Errorf("after it the agent has a session (%v), the block %q; the CLI got %d bytes, up to %q", live, r.block(), len(got), got[max(0, len(got)-20):])
+	}
+}
+
+// #453: a refusal says how to see the files of the changed packages. The review of a tainted workspace has them. A clean one has no review:
+// there it is a diff with the reviewed snapshot, which names them. Without that snapshot nothing does.
+func TestAttachLook(t *testing.T) {
 	r := newAttachRig(t)
 	r.budgets(t, "")
 	r.installed(t)
-	task := r.live(t)
-	_, snap := r.snapOf(task)
-	r.put(t, "a.txt", "two\n")
-	_, id := r.restoreAsk(t, task, snap)
-	r.end(t, task)
-	here, ran := r.s.depcheck, make(chan reply, 1)
-	r.s.depcheck = func(ctx context.Context, a accounts.Agent, unit, base, now string) ([]byte, string) {
-		if rep := r.approve(t, id); rep["state"] != "approved" {
-			t.Errorf("approved during the check: %v", rep)
+	want := func(what, look string, a attached) {
+		t.Helper()
+		next := "review them, then attach with "
+		if look != "" {
+			next = "review them (" + look + "), then attach with "
 		}
-		r.mu.Lock()
-		r.undoRig.waits[id] = ran
-		r.mu.Unlock()
-		return here(ctx, a, unit, base, now)
-	}
-	if a := r.askOnly(t, "", ""); a.OK || a.DependencyDigest == "" {
-		t.Errorf("the attach: %+v", a)
-	}
-	select {
-	case rep := <-ran:
-		if b, err := os.ReadFile(filepath.Join(r.ws, "a.txt")); rep["state"] != "executed" || string(b) != "one\n" {
-			t.Errorf("the restore after that: %v; the file: %q %v", rep, b, err)
+		if a.OK || a.Look != look || !strings.HasSuffix(a.Error, "; "+next+"--ack-dependency-changes="+a.DependencyDigest) {
+			t.Errorf("%s: want %q: %+v", what, look, a)
 		}
-	case <-time.After(30 * time.Second):
-		t.Error("nothing runs the restore after that")
 	}
+	want("a tainted workspace, and no reviewed snapshot", "agentbox taint review claude shows their files", r.ask(t, "", ""))
+	id, clean := r.waits(t)
+	if rep := r.approve(t, id); rep["state"] != "executed" {
+		t.Fatal(rep)
+	}
+	r.put(t, leftPad, "module.exports = 2\n") // someone else than a task: nothing taints the workspace
+	was := filepath.Join(r.snaps, clean)
+	a := r.ask(t, "", "")
+	want("a clean one", "sudo diff -rq --no-dereference "+was+" "+r.ws+" | cat -v names their files", a)
+	cmd, _, _ := strings.Cut(strings.TrimPrefix(a.Look, "sudo "), " names their files")
+	if out, err := exec.Command("sh", "-c", cmd).CombinedOutput(); err != nil || string(out) != fmt.Sprintf("Files %s/%s and %s/%[2]s differ\n", was, leftPad, r.ws) {
+		t.Errorf("%s: %q, %v", cmd, out, err)
+	}
+	must(t, os.RemoveAll(was))
+	want("a clean one whose reviewed snapshot is gone", "", r.askOnly(t, "", ""))
+}
+
+// #453: rootd compares once more without the reviewed snapshot only if it is that one that can't be read. Both comparisons have their time
+// together: the CLI waits for the answer only a while.
+func TestAttachSecondComparison(t *testing.T) {
+	r := newAttachRig(t)
+	r.installed(t)
+	r.put(t, "b.txt", "one\n")
+	r.put(t, "c.txt", "one\n")
+	base, entries := r.accepts(t), -1 // the root is none
+	must(t, filepath.WalkDir(filepath.Join(r.snaps, base), func(string, fs.DirEntry, error) error { entries++; return nil }))
+	const second = ": it counts as none\n" // in the journal
+	asks := func(what, want string, twice bool) {
+		t.Helper()
+		says := rootdLog(t)
+		a := r.ask(t, "", "")
+		if a.OK || !strings.HasPrefix(a.Error, want) || strings.Contains(a.Error, "snap_") || strings.Contains(says.String(), second) != twice || r.reviewed(t) != base {
+			t.Errorf("%s: want %q, and a second comparison: %v: %+v\n%s", what, want, twice, a, says)
+		}
+	}
+	const all = asksPackages + `"left-pad" 1.3.0 (new code); ` + noAccepted + "; "
+	was := reviewEntries
+	lower(t, &reviewEntries, entries)
+	if a := r.ask(t, "", ""); !a.OK {
+		t.Fatalf("two trees of %d entries: %+v", entries, a)
+	}
+	r.put(t, "d.txt", "")
+	asks("one entry too many in the workspace", stepPackages+": ", false)
+	must(t, os.Remove(filepath.Join(r.ws, "d.txt")), os.Remove(filepath.Join(r.ws, "c.txt")), os.Remove(filepath.Join(r.ws, "b.txt")))
+	reviewEntries = entries - 1
+	asks("one entry too many in the reviewed snapshot", all, true)
+	reviewEntries = was
+
+	// the time ends at c.txt of the reviewed snapshot, where that is one file ahead of the workspace
+	stamp := treediff.Stamp
+	lower(t, &treediff.Stamp, func(e wsfs.Entry) (string, error) {
+		if e.Rel == "c.txt" {
+			time.Sleep(reviewTime)
+		}
+		return stamp(e)
+	})
+	runsOut(t, &reviewTime, 100*time.Millisecond, func() bool {
+		says := rootdLog(t)
+		a := r.ask(t, "", "")
+		if a.OK || !strings.HasPrefix(a.Error, stepPackages+": ") || !strings.Contains(a.Error, wsfs.TooSlow) || strings.Contains(a.Error, "snap_") {
+			t.Errorf("the reviewed snapshot takes all of the time: %+v\n%s", a, says)
+		}
+		return strings.Contains(says.String(), second)
+	})
 }
 
 // #453: agent.remove leaves neither the accepted state nor its snapshot, also while an attach is live or the workspace's lock is held, and
@@ -837,9 +987,29 @@ func TestAttachFailures(t *testing.T) {
 			defer then()
 			return here(ctx, a, id, base, snap)
 		}
-		return func() { r.s.depcheck, r.s.tasks.cfg.Accounts = here, accts; r.s.rebooting.Store(false) }
+		return func() {
+			r.s.depcheck, r.s.tasks.cfg.Accounts = here, accts
+			for _, flag := range []*atomic.Bool{&r.s.rebooting, &r.s.fenced, &r.s.stopping} {
+				flag.Store(false)
+			}
+		}
 	}
 	const wentAway = "the client is gone" // which only the journal says
+	// imports makes a memory file in dir that imports too much. The refusal has to give the command that deletes it.
+	imports := func(dir, name string) (want string, fault func(func()) func()) {
+		at := filepath.Join(dir, name)
+		return fmt.Sprintf("control paths: %q has more than 1000 different imports: take out what it doesn't need, or delete it, from a shell on the box, "+
+				"also while the agent's tasks are blocked: sudo -u ag-claude rm -rf -- '%s' ", name, at), func(func()) func() {
+				var b strings.Builder
+				for i := range 1001 {
+					fmt.Fprintf(&b, "@%d/../CLAUDE.md\n", i)
+				}
+				must(t, os.MkdirAll(filepath.Dir(at), 0o700), os.WriteFile(at, []byte(b.String()), 0o600))
+				return func() { must(t, os.Remove(at)) }
+			}
+	}
+	inTree, tooMuch := imports(r.ws, "CLAUDE.md")
+	inHome, tooMuchHome := imports(r.home(), ".claude/CLAUDE.md")
 	for _, c := range []struct {
 		name, reason string
 		want         string // the start of what it says
@@ -877,6 +1047,8 @@ func TestAttachFailures(t *testing.T) {
 			reviewEntries = 2
 			return func() { reviewEntries = was }
 		}},
+		{"a memory file of the workspace that imports too much", "", inTree, tooMuch},
+		{"one of session-home", "", inHome, tooMuchHome},
 		{"a control path that leads into /proc", "", "control paths: ", func(func()) func() {
 			at := filepath.Join(r.ws, "CLAUDE.md")
 			must(t, os.Symlink("/proc/self/environ", at))
@@ -884,6 +1056,12 @@ func TestAttachFailures(t *testing.T) {
 		}},
 		{"the nightly update waits to reboot the box once the check is done", "os_reboot_pending", "the box reboots for its nightly OS update", func(func()) func() {
 			return after(func() { r.s.rebooting.Store(true) })
+		}},
+		{"the quota fence is up once the check is done", "quota_fence", "qgroups are inconsistent", func(func()) func() {
+			return after(func() { r.s.fenced.Store(true) })
+		}},
+		{"rootd stops once the check is done", "stopping", "rootd is stopping, so nothing ran", func(func()) func() {
+			return after(func() { r.s.stopping.Store(true) })
 		}},
 		{"another claude is there once the check is done", "", "agent claude was removed during the check", func(func()) func() {
 			return after(func() { r.s.tasks.cfg.Accounts = newUID{accts} })
@@ -927,6 +1105,49 @@ func TestAttachFailures(t *testing.T) {
 	}
 	if rep := r.s.changes("claude", func(<-chan struct{}) bool { <-runs; return true }); rep["ok"] != false || rep["error"] != "installed packages: the client is gone" {
 		t.Errorf("attach status --changes, whose human hangs up: %v", rep)
+	}
+}
+
+// #453: attach status --changes reads a snapshot too. So what keeps an attach from one refuses it as well, for the same reason, and leaves none.
+func TestChangesRefused(t *testing.T) {
+	r := newAttachRig(t)
+	r.installed(t)
+	shortWaits(t, 50*time.Millisecond)
+	fence := func() (gone func()) { r.s.fenced.Store(true); return func() { r.s.fenced.Store(false) } }
+	btrfs := func(does func() error) (gone func()) {
+		r.fb.fail = func(call string) error {
+			if strings.HasPrefix(call, "snapshot") {
+				return does()
+			}
+			return nil
+		}
+		return func() { r.fb.fail = nil; r.s.fenced.Store(false) }
+	}
+	for _, c := range []struct {
+		name, reason, want string // the start of what it says
+		snaps              int    // that btrfs is asked for
+		fault              func() (gone func())
+	}{
+		{"the quota fence is up", "quota_fence", "qgroups are inconsistent", 0, fence},
+		{"the snapshot raises it", "quota_fence", "qgroups are inconsistent", 1, func() func() { return btrfs(func() error { fence(); return nil }) }},
+		{"the workspace's lock is held", "workspace_lock", errBusy.Error() + ": try again", 0, func() func() { return r.s.tasks.wsLock(undoWS, time.Second) }},
+		{"a nested subvolume", "nested_subvolume", `NESTED_SUBVOLUME: the workspace holds nested subvolumes ["sub"]`, 0, func() func() {
+			was := r.s.tasks.nested
+			r.s.tasks.nested = func(string) ([]string, error) { return []string{"sub"}, nil }
+			return func() { r.s.tasks.nested = was }
+		}},
+		{"btrfs fails", "", "the workspace's snapshot: ", 1, func() func() { return btrfs(func() error { return syscall.EIO }) }},
+	} {
+		snaps, gone := r.fb.count("snapshot"), c.fault()
+		rep := r.s.changes("claude", nil)
+		gone()
+		reason, _ := rep["reason"].(string)
+		if rep["ok"] != false || reason != c.reason || !strings.HasPrefix(fmt.Sprint(rep["error"]), c.want) || r.fb.count("snapshot")-snaps != c.snaps || r.reviewed(t) != "" {
+			t.Errorf("%s: %v, after %d snapshots", c.name, rep, r.fb.count("snapshot")-snaps)
+		}
+		if _, deps := r.digests(t); deps == "" {
+			t.Errorf("%s, once that is gone: no digest", c.name)
+		}
 	}
 }
 
@@ -975,6 +1196,7 @@ func TestAttachFullQuota(t *testing.T) {
 		return nil
 	}
 	control, deps := r.digests(t)
+	snaps, gone := r.fb.count("snapshot"), r.fb.count("delete")
 	in, release, codex := make(chan struct{}), make(chan struct{}), make(chan error)
 	go func() {
 		codex <- r.s.overQuota(func() error {
@@ -991,14 +1213,14 @@ func TestAttachFullQuota(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	time.Sleep(50 * time.Millisecond)
-	if n := r.fb.count("snapshot"); n != 0 {
+	if n := r.fb.count("snapshot") - snaps; n != 0 {
 		t.Errorf("%d snapshots while another agent's step is open", n)
 	}
 	close(release)
 	if a := <-over; !a.OK || <-codex != nil {
 		t.Errorf("an attach of an agent that fills its quota: %+v", a)
 	}
-	if a := r.ask(t, "", ""); !a.OK || r.fb.count("snapshot") != 2 || r.fb.count("delete") != 1 {
+	if a := r.ask(t, "", ""); !a.OK || r.fb.count("snapshot")-snaps != 2 || r.fb.count("delete")-gone != 1 {
 		t.Errorf("the next one: %+v, btrfs %q", a, r.fb.calls)
 	}
 }

@@ -18,9 +18,9 @@ import (
 // none, sends nothing more. A change in between is another list with a question of its own.
 func TestAttachAsks(t *testing.T) {
 	errs := stderrTo(t)
-	const typedAhead = "make test"
+	const typedAhead, look = "make test", "agentbox taint review claude shows their files"
 	refused := func(digest string, names ...string) string {
-		rep := map[string]any{"ok": false, "error": "high-risk changes", "dependencyDigest": digest}
+		rep := map[string]any{"ok": false, "error": "high-risk changes", "dependencyDigest": digest, "look": look}
 		r := depreport.Report{By: "depcheck", Base: "snap_x"}
 		for _, n := range names {
 			r.High = append(r.High, depreport.Item{Class: depreport.NewCode, Eco: "npm", Name: n, Version: "1.0.0", Why: depreport.Installed})
@@ -36,8 +36,7 @@ func TestAttachAsks(t *testing.T) {
 		for i, n := range names {
 			s += fmt.Sprintf("%d. %q 1.0.0 (new code)\n", i+1, n)
 		}
-		return s + "an acknowledgement also accepts 1 routine dependency change\nagentbox taint review claude shows their files\n" +
-			"Type the number of high-risk changes to accept them: "
+		return s + "an acknowledgement also accepts 1 routine dependency change\n" + look + "\nType the number of high-risk changes to accept them: "
 	}
 	const ok, wrong, ended = `{"ok":true,"nonce":"N","wasClean":true}`, "no session: that is not their number\n", "no session: the input ended before the list did\n"
 	two := refused("d1", "left-pad", "lodash")
@@ -55,6 +54,7 @@ func TestAttachAsks(t *testing.T) {
 		err     string   // "" for a session, "1" for an exit status with no more words
 	}{
 		{"the number", []string{two, ok}, "2\n", nil, list("left-pad", "lodash") + "2\n", []string{"", "d1"}, ""},
+		{"no way to see their files", []string{strings.Replace(two, look, "", 1), ok}, "2\n", nil, strings.Replace(list("left-pad", "lodash"), look+"\n", "", 1) + "2\n", []string{"", "d1"}, ""},
 		{"another number", []string{two, ok}, "1\n", nil, list("left-pad", "lodash") + "1\n" + wrong, []string{""}, "1"},
 		{"yes", []string{two, ok}, "yes\n", nil, list("left-pad", "lodash") + "yes\n" + wrong, []string{""}, "1"},
 		{"an empty answer", []string{two, ok}, "\n", nil, list("left-pad", "lodash") + "\n" + wrong, []string{""}, "1"},

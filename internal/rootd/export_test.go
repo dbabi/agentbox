@@ -59,7 +59,7 @@ func (h homes) Lookup(name string) (Account, error) {
 	if !ok {
 		return Account{}, accounts.ErrNotFound
 	}
-	return Account{Name: name, UID: accounts.UIDBase + n, Workspace: attach.AgentPaths(string(h), name, "").Workspace}, nil
+	return Account{Name: name, UID: accounts.UIDBase + n, Workspace: attach.AgentPaths(string(h), name, "").Workspace, Snaps: filepath.Join(string(h), "snaps", name)}, nil
 }
 
 // exportRig is an undoRig's box with the agents claude and codex, gone between them, a task that runs, and the audit log of the box
