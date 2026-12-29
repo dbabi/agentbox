@@ -210,14 +210,14 @@ func isLockfile(roots controlpaths.Roots, rel string) bool {
 	}
 }
 
-// inWorkspace is err, of a reader of the tree at dir, with the workspace in its place: what someone has to delete is there, and nobody can
-// change a snapshot.
+// inWorkspace is err, of a reader of the tree at dir and maybe of session-home, with the workspace in dir's place: what someone has to delete
+// is there, and nobody can change a snapshot. A tree of session-home that has to go stays as it is, so wayOut still knows it.
 func inWorkspace(err error, dir, workspace string) error {
 	var te *wsfs.TreeError
 	switch {
-	case err == nil || dir == workspace:
+	case err == nil || dir == workspace || errors.As(err, &te) && te.Root != dir:
 		return err
-	case errors.As(err, &te) && te.Root == dir:
+	case te != nil:
 		return &wsfs.TreeError{Root: workspace, Path: te.Path, Why: te.Why}
 	}
 	return errors.New(strings.ReplaceAll(err.Error(), dir, workspace))

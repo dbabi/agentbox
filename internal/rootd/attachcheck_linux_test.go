@@ -840,6 +840,21 @@ func TestAttachFailures(t *testing.T) {
 		return func() { r.s.depcheck, r.s.tasks.cfg.Accounts = here, accts; r.s.rebooting.Store(false) }
 	}
 	const wentAway = "the client is gone" // which only the journal says
+	// imports makes a memory file in dir that imports too much. The refusal has to give the command that deletes it.
+	imports := func(dir, name string) (want string, fault func(func()) func()) {
+		at := filepath.Join(dir, name)
+		return fmt.Sprintf("control paths: %q has more than 1000 different imports: take out what it doesn't need, or delete it, from a shell on the box, "+
+				"also while the agent's tasks are blocked: sudo -u ag-claude rm -rf -- '%s' ", name, at), func(func()) func() {
+				var b strings.Builder
+				for i := range 1001 {
+					fmt.Fprintf(&b, "@%d/../CLAUDE.md\n", i)
+				}
+				must(t, os.MkdirAll(filepath.Dir(at), 0o700), os.WriteFile(at, []byte(b.String()), 0o600))
+				return func() { must(t, os.Remove(at)) }
+			}
+	}
+	inTree, tooMuch := imports(r.ws, "CLAUDE.md")
+	inHome, tooMuchHome := imports(r.home(), ".claude/CLAUDE.md")
 	for _, c := range []struct {
 		name, reason string
 		want         string // the start of what it says
@@ -877,6 +892,8 @@ func TestAttachFailures(t *testing.T) {
 			reviewEntries = 2
 			return func() { reviewEntries = was }
 		}},
+		{"a memory file of the workspace that imports too much", "", inTree, tooMuch},
+		{"one of session-home", "", inHome, tooMuchHome},
 		{"a control path that leads into /proc", "", "control paths: ", func(func()) func() {
 			at := filepath.Join(r.ws, "CLAUDE.md")
 			must(t, os.Symlink("/proc/self/environ", at))
