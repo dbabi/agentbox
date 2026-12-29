@@ -33,7 +33,10 @@
 #                                                cut left is committed or marked failed, run the committed entry,
 #                                                which saved_entry names, with no next_entry. rootd.db must pass
 #                                                integrity_check, and once rootd has started, its workspace_snapshots
-#                                                rows and the agents' snapshot subvolumes must name each other
+#                                                rows and the agents' snapshot subvolumes must name each other.
+#                                                AGENTBOX_POWERCUT_CHECKS names a script of the caller's: it runs on
+#                                                the booted box after these checks, as root and with the log entry in
+#                                                $entry. Each FAIL line that it prints counts, and it must reach its end
 #   hack/powercut.sh grub [from [to]]            after every log entry that writes /bootpart, read it as GRUB does
 #                                                (ext4 with no journal replay): the entry GRUB boots must be in
 #                                                grub.cfg, with its kernel and initrd. Catches a grub.cfg or grubenv
@@ -144,6 +147,8 @@ check)
 boot)
   [ $# -gt 0 ] || die "usage: powercut.sh boot <entry>..."
   num "$@"
+  X=${AGENTBOX_POWERCUT_CHECKS:-}
+  [ -z "$X" ] || [ -r "$X" ] || die "AGENTBOX_POWERCUT_CHECKS: can't read $X"
   running && die "a VM is running"
   aside
   [ -f "$VM/disk.qcow2" ] && [ ! -L "$VM/disk.qcow2" ] || die "no VM disk to set aside"
@@ -199,11 +204,16 @@ settled() {
 }
 check "settles: runs the committed entry, saved_entry names it, no next_entry, no trial pending" settled
 echo "settled: committed $(cat /bootpart/agentbox/committed); $(grub-editenv /boot/grub/grubenv list | grep -e ^saved_entry= -e ^next_entry= | tr '\n' ' ')os/: $(ls /var/lib/agentbox/os 2>/dev/null | tr '\n' ' ')"
+# the end of each failed unit's journal, so that a failure here says why
+for u in $(systemctl --failed --no-legend --plain | cut -d' ' -f1); do
+  journalctl -b -o short-precise --no-hostname -n 20 -u "$u" | sed "s/^/failed $u: /"
+done
 check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 check "writes files consistent" writes
 # rootd.db came through whole. Once rootd's start has swept the snapshot subvolumes no row names (#224), every
 # snapshots/<id> has a row, and every row names a subvolume, but for one prune was deleting: a task-start snapshot past
-# its workspace's newest 5 (KeepTaskStart). Prune deletes the subvolume before the row, so a cut between leaves it (#222)
+# its workspace's newest 5 (KeepTaskStart). Prune deletes the subvolume before the row, so a cut between leaves it (#222).
+# Those of a removed agent are in its archive
 snaps() {
   i=0; until systemctl is-active -q agentbox-rootd.service; do i=$((i + 1)); [ $i -lt 60 ] || return 1; sleep 5; done
   python3 - <<'P'
@@ -211,17 +221,20 @@ import glob, os, sqlite3, sys
 db = sqlite3.connect("file:/var/lib/agentbox/rootd.db?mode=ro", uri=True)
 ok = db.execute("PRAGMA integrity_check").fetchone()[0]
 rows = db.execute("SELECT agent, id, workspace, kind FROM workspace_snapshots ORDER BY rowid DESC").fetchall()
-subs = {(p.split("/")[-3], p.split("/")[-1]) for p in glob.glob("/var/lib/agentbox/data/agents/*/snapshots/snap_*")}
+subs = {(p.split("/")[-3], p.split("/")[-1]): p for p in glob.glob("/var/lib/agentbox/data/agents/*/snapshots/snap_*")}
+names = dict(db.execute("SELECT n, name FROM ids WHERE kind='agent'"))  # an agent's removal moves its snapshots and keeps their rows
+for p in glob.glob("/var/lib/agentbox/data/archive/agent-*/agent/snapshots/snap_*"):
+    subs[names.get(int(p.split("/")[-4][len("agent-"):])), p.split("/")[-1]] = p
 n, lost, pruning = {}, [], []
 for a, i, ws, kind in rows:
     n[ws] = n.get(ws, 0) + (kind == "task-start")
     if (a, i) not in subs:
         (pruning if kind == "task-start" and n[ws] > 5 else lost).append(i)
 named = {(a, i) for a, i, _, _ in rows}
-bad = [p for p in ("/var/lib/agentbox/data/agents/%s/snapshots/%s" % r for r in named & subs) if os.stat(p).st_ino != 256]
+bad = [subs[r] for r in named & subs.keys() if os.stat(subs[r]).st_ino != 256]
 print("integrity_check %s; %d rows, %d subvolumes; rows with none: %s, of them for prune: %s; subvolumes with none: %s; not subvolumes: %s"
-      % (ok, len(rows), len(subs), lost, pruning, sorted(subs - named), bad))
-sys.exit(ok != "ok" or bool(lost) or bool(subs - named) or bool(bad))
+      % (ok, len(rows), len(subs), lost, pruning, [subs[r] for r in subs.keys() - named], bad))
+sys.exit(ok != "ok" or bool(lost) or bool(subs.keys() - named) or bool(bad))
 P
 }
 s=$(snaps 2>&1) && r=0 || r=1
@@ -230,8 +243,12 @@ journalctl -b -o cat -u agentbox-rootd.service | grep "snapshot sweep" | sed 's/
 check "rootd.db intact; its snapshot rows and the snapshot subvolumes name each other" '[ $r = 0 ]'
 echo "fails=$fails"
 EOF
+    if [ -n "$X" ] && grep -q '^fails=' "$PC/boot.txt"; then
+      { echo "entry=$e"; cat "$X"; printf '\necho checks=done\n'; } | root_sh >> "$PC/boot.txt" 2>&1 || :
+      grep -qx checks=done "$PC/boot.txt" || echo "FAIL the caller's checks stopped before their end" >> "$PC/boot.txt"
+    fi
     sed "s/^/entry $e: /" "$PC/boot.txt"
-    grep -q '^fails=0$' "$PC/boot.txt" || { failed=$((failed + 1)); grep -q '^fails=' "$PC/boot.txt" || echo "entry $e: FAIL no SSH"; }
+    grep -q '^fails=0$' "$PC/boot.txt" && ! grep -q '^FAIL' "$PC/boot.txt" || { failed=$((failed + 1)); grep -q '^fails=' "$PC/boot.txt" || echo "entry $e: FAIL no SSH"; }
     echo 'systemctl poweroff' | root_sh >/dev/null 2>&1 || :
     end=$(( $(date +%s) + 120 ))
     while kill -0 $q 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do sleep 2; done
