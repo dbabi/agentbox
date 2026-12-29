@@ -109,3 +109,17 @@ build() { podman build -q --network=host -t $IMG -f /tmp/cg-image/gate-image/Con
 within 60 getent hosts registry-1.docker.io && { build || { sleep 10; build; }; } && { [ ! -e /run/gc/ca.pem ] || trusts; } && rm -f $TAR && podman save -o $TAR $IMG && chmod 0644 $TAR
 EOF
 }
+# vendors: the model's stand-in of the keys gate on port MP of the host, and K, a key for it, which agentbox-keys gets. It needs the bus
+# gate's box half
+vendors() {
+  rm -f "$D/model/ca.pem" # an earlier run's: begun waits for the new one
+  mkdir -p "$D/model" && go build -o "$D/upstream" ./hack/keys-gate/upstream || die "build the model's stand-in"
+  K=sk-ant-api03-GATE$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+  "$D/upstream" -listen "127.0.0.1:$MP" -token "$K" -out "$D/model" -keys "anthropic=$K" >"$D/upstream.log" 2>&1 &
+  UPID=$!
+  begun "$D/model/ca.pem"
+  put "$D/model/ca.pem" /run/bus/ca.pem 0644
+  vcheck "$S: api.anthropic.com is the model's stand-in for agentbox-keys alone, which has a key for it" <<EOF
+vendor $K
+EOF
+}
