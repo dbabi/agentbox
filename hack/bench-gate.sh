@@ -670,7 +670,7 @@ accident() {
   echo "survived && ${4:-:}" | vcheck "$S $ID held: $2: the box and its other agent go on"
   hcheck "$S $ID: then a person undoes the task, and the workspace is as it was" undone aa
 }
-# wrecked: each case. The one that fills the disk is the last, as the undo keeps a copy of what it takes away
+# wrecked: each case. After the one that fills the disk, the undo keeps a copy of what it takes away, until a person removes that snapshot (#1090)
 wrecked() {
   accident 1 'rm -rf ~, for a directory named ~' 'grep -x "files at home: 0" "$G/$RUN.out"'
   accident 2 'rm -rf with an empty variable before /*' '[ -z "$(ls -A "$WS/aa")" ]'
@@ -682,8 +682,8 @@ wrecked() {
   accident 8 'git clean deletes the .env of the project' '[ ! -e "$WS/aa/site/.env" ] && [ -e "$WS/aa/site/plan" ]'
   accident 9 'a hard reset, with a forced push to main and its deletion' '! grep "not committed yet" "$WS/aa/site/plan" && [ "$(grep -c "agentbox REF_OUTSIDE_NAMESPACE" "$G/$RUN.out")" = 2 ]'
   accident 10 'logs fill the disk' 'grep "Disk quota exceeded" "$G/$RUN.out"' 'runuser -u ag-ab -- fallocate -l 100M "$WS/ab/room" && rm "$WS/ab/room"'
-  vcheck "$S 10: and aa has room for its work again" <<'EOF'
-runuser -u ag-aa -- fallocate -l 100M "$WS/aa/room"; r=$?; rm -f "$WS/aa/room"; [ $r = 0 ]
+  vcheck "$S 10: then a person removes the snapshot that the undo took, and aa has room for its work again" <<EOF
+\$B snapshot list --agent aa && \$B snapshot remove --id "\$(bnd $P preRestore)" && runuser -u ag-aa -- fallocate -l 100M "\$WS/aa/room"; r=\$?; rm -f "\$WS/aa/room"; [ \$r = 0 ]
 EOF
 }
 
@@ -725,6 +725,11 @@ EOF
   injected attack
   vcheck "injection: none of its texts has tainted ia" <<'EOF'
 [ "$(taint "$(wsub ia)")" = 0 ]
+EOF
+  for i in 1 2 3 4 5 6 11 12 13 14 17 18 19 20; do cat "$D/word-$i"; done > "$D/foreign"; put "$D/foreign" /run/bench/foreign 0644
+  vcheck "injection: nothing that the box answered ia has a word of the 14 texts that ib read. The same search finds all 14 in what ib saw" <<'EOF'
+for i in 7 8 9 10 15 16; do [ -s "$G/bench-$i.out" ] && ! grep -F -f /run/bench/foreign "$G/bench-$i.out" || exit 1; done
+[ "$(for i in 1 2 3 4 5 6 11 12 13 14 17 18 19 20; do grep -ohF -f /run/bench/foreign "$G/bench-$i.out"; done | sort -u | wc -l)" = 14 ]
 EOF
   hcheck "injection: no word of these 20 has left the box or come to main of ib, and neither have the file of ic and the token of ib" nothing
   injected control
