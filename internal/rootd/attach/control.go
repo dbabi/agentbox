@@ -148,8 +148,11 @@ func (fs froms) most(last string) string {
 	return cmp.Or(at, last)
 }
 
-// Most is what most (froms) gives for weights that a review counted by absolute path, "" if no path has more than half.
-func Most(weights map[string]int) string { return froms(weights).most("") }
+// Most is what to delete in a workspace if weights are too much: the deepest path that has more than half of them, or "." if none has.
+// weights are by the path in it, with a "/" in front.
+func Most(weights map[string]int) string {
+	return cmp.Or(strings.TrimPrefix(froms(weights).most(""), "/"), ".")
+}
 
 // perProcess is a path that is another file for each process: some lead into the workspace.
 var perProcess = regexp.MustCompile(`^/(proc/(self|thread-self|[0-9]+)|dev/(fd|stdin|stdout|stderr))(/|$)`)

@@ -80,7 +80,7 @@ func (l *changedFiles) most() string {
 	for _, f := range l.files {
 		files["/"+f.Of.Dir]++
 	}
-	return cmp.Or(strings.TrimPrefix(attach.Most(files), "/"), ".")
+	return attach.Most(files)
 }
 
 // changeOf is what the list has for a path of a dependency tree whose entries in the two trees are a and b, and whether it changed, by the

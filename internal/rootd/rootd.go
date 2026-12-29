@@ -771,15 +771,16 @@ const drainTimeout = 60 * time.Second
 const expiryTick = 30 * time.Second
 
 // drain waits up to d for the request lines being handled and their replies; a new one gets the stopping refusal. A review
-// ends now, and deletes its snapshot (#165), and so does attach status --changes. It reports whether they all ended.
+// ends now, and deletes its snapshot (#165). So does attach status --changes, and first: its answer doesn't wait until each
+// review has cleaned up. It reports whether they all ended.
 // shortcut: an attach session is not waited for; its block stays, the next start stops it, and attach rescan lifts it.
 func (s *server) drain(d time.Duration) bool {
 	s.stopping.Store(true)
 	log.Printf("stop: new requests get stopping; waiting up to %v for those in flight", d)
 	done := make(chan struct{})
 	go func() {
-		s.reviews.end(errStopping, func(*openReview) bool { return true })
 		s.looks.Range(func(_, end any) bool { end.(context.CancelCauseFunc)(errStopping); return true })
+		s.reviews.end(errStopping, func(*openReview) bool { return true })
 		s.reqs.Lock()
 		close(done)
 	}()

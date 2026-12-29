@@ -61,7 +61,8 @@ const (
 
 // checkAttach compares the tree at p.Workspace, a snapshot of acct's workspace or that itself, and the session-home with what the admin
 // last accepted. id names the unit that looks at the packages. It waits until no other check of the agent runs: the agent picks how much one
-// reads and holds (#920). It ends with an error once ctx does.
+// reads and holds (#920). Its look at the packages can take 1 GiB, so that waits for those of other agents too, and for each review. It
+// ends with an error once ctx does.
 //
 // A reviewed snapshot that is gone or that can't be read counts as none: an error has rootd compare once more without it, and the admin has
 // to accept that (lostBase). Only a workspace with more files than rootd reads refuses at once. The snapshot can have a part in all else that
@@ -119,6 +120,11 @@ func (s *server) compareAttach(ctx context.Context, f *attachCheck, acct Account
 	}
 
 	f.step = stepPackages
+	turn := s.reviews.turn.take("", ctx.Done()) // what is ahead can take minutes, so this look's time begins after that
+	if turn == nil {
+		return context.Cause(ctx)
+	}
+	defer turn()
 	within, cancel := context.WithTimeout(ctx, reviewTime)
 	defer cancel()
 	files, sum, err := changedPackages(&wsfs.Limit{Ctx: within, Entries: reviewEntries, Lines: reviewLines}, roots, trees)
@@ -215,7 +221,13 @@ func changedPackages(l *wsfs.Limit, roots [2]string, trees [2]attach.Tree) (file
 		if err := list.add(roots[1], f); err != nil || !first {
 			return err
 		}
-		return l.Line(roots[1], countOf(p.Item(0, 0, 0)), list.most)
+		return l.Line(roots[1], countOf(p.Item(0, 0, 0)), func() string {
+			room := map[string]int{}
+			for dir, p := range of {
+				room["/"+dir] = countOf(p.Item(0, 0, 0))
+			}
+			return attach.Most(room)
+		})
 	})
 	slices.SortFunc(list.files, func(a, b depreport.File) int { return strings.Compare(a.Path, b.Path) })
 	return list.files, hex.EncodeToString(h.Sum(nil)), err
