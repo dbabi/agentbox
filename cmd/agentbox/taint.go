@@ -299,6 +299,10 @@ func taintReview(subjects []string, more int, ack string, in, out *os.File) erro
 		fmt.Fprintf(&text, "more tainted branches: %d. Once these clears ran, run agentbox taint review %s again\n", more, subjects[len(subjects)-1])
 	}
 	_, werr := io.WriteString(out, text.String())
+	if _, _, noIn := render.TermSize(in); noIn == nil && fault.On("review-waits") {
+		fmt.Fprint(out, "Go on? ")
+		in.Read(make([]byte, 1))
+	}
 	return cmp.Or(err, refused, werr)
 }
 

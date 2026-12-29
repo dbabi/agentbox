@@ -325,10 +325,10 @@ for i in one two three; do is "quarantined 1 $W $E" "$(fact ea-$i)" || exit 1; d
 for i in four five six; do is "active True" "$(writes ea $t agent/ea ea-$i "the plover sings $i")" && is "active 1 $W $F" "$(fact ea-$i)" || exit 1; done
 is "ea-six* ea-five* ea-four*" "$(every ea $t agent/ea plover)" && tdone ea $t
 EOF
-  box "printf '#!/bin/sh\nexec python3 /run/mg/onterm.py \"\" $A \"\$@\"\n' > /run/mg/screen && chmod 0755 /run/mg/screen" || :
+  box "printf '#!/bin/sh\npython3 /run/mg/onterm.py \"\" $A \"\$@\"; r=\$?; echo \"exit \$r\"; exit \$r\n' > /run/mg/screen && chmod 0755 /run/mg/screen" || :
   reviews ea /run/mg/screen
   vcheck "epoch B-G6.1: the review, on a terminal, lists the three notes of this epoch, the newest first, by hash and size: no text, no note of the epoch before and none of eb. It asks nothing, and says what the clear does to them" <<'EOF'
-cat $RV; is "== facts bound to this epoch: 3 ==
+cat $RV; is "exit 0" "$(tail -n 1 $RV)" && is "== facts bound to this epoch: 3 ==
 $(noteline active ea-six "the plover sings six")
 $(noteline active ea-five "the plover sings five")
 $(noteline active ea-four "the plover sings four")" "$(notes | grep .)" && ! grep -E 'plover|e[ab]-(one|four)|^Type ' $RV && ! grep -F -e "$(factof ea-one)" -e "$(factof eb-one)" $RV &&

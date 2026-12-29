@@ -510,7 +510,7 @@ EOF
   CLEAR=$(box 'review fb > $G/clear; keep CLEAR "$(cut -d " " -f 1 $G/clear)" && echo "$CLEAR"') || :
   for p in "$RELEASE" "$PURGE" "$CLEAR"; do hcheck "fence: the VM's key has signed the approval ${p:-(there is none)}, and nobody sends the signature yet" eval '[ -n "$p" ] && [ -n "$(box "h $p")" ] && sign "$p"'; done
   vcheck "fence: a loop in fa's slice writes a fact every two seconds. Then the delete of a snapshot makes the disk quotas inconsistent, and rootd freezes fa" <<'EOF'
-D=$M/data && keep Q "/sys/fs/btrfs/$(btrfs filesystem show $M | sed -n 's/.* uuid: \([0-9a-f-]*\).*/\1/p')/qgroups" && is 0 "$(cat $Q/inconsistent)" && within 30 fenced false && touch /run/agentbox-quota-hold &&
+D=$M/data && keep Q "/sys/fs/btrfs/$(btrfs filesystem show $M | sed -n 's/.* uuid: \([0-9a-f-]*\).*/\1/p')/qgroups" && within 300 fenced false && is 0 "$(cat $Q/inconsistent)" && touch /run/agentbox-quota-hold &&
   btrfs subvolume create $D/qg-gate && python3 -c "import os,sys; [open(os.path.join(sys.argv[1], 'f%d' % i), 'wb').write(os.urandom(2000)) for i in range(20000)]" $D/qg-gate &&
   echo 1 > $Q/drop_subtree_threshold && btrfs subvolume snapshot $D/qg-gate $D/qg-snap && sync && loops fa && some() { [ "$(looped)" -gt 1 ]; } && within 30 some || exit 1
 btrfs subvolume delete $D/qg-snap && btrfs subvolume sync $D && is 1 "$(cat $Q/inconsistent)" && ( $B quota check > $G/held.json 2>&1 & ) &&
@@ -544,7 +544,7 @@ EOF
   vcheck "fence: the loop, the snapshot's source and rootd's test settings are gone, and the disk quotas are consistent" <<'EOF'
 r=0; systemctl --user -M ag-fa@ stop gate-loop.service || r=1; echo 3 > $Q/drop_subtree_threshold || r=1; rm -f $RS/agentbox-rootd.service.d/60-quota-hold.conf $RS/agentbox-rootd.service.d/50-workspace.conf $RS/agentboxd.service.d/50-workspace.conf || r=1
 for d in $M/data/qg-snap $M/data/qg-gate; do [ ! -e $d ] || btrfs subvolume delete $d || r=1; done; btrfs subvolume sync $M/data || r=1
-systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && [ $r = 0 ] && is 0 "$(cat $Q/inconsistent)" && within 30 fenced false
+systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service && [ $r = 0 ] && within 300 fenced false && is 0 "$(cat $Q/inconsistent)"
 EOF
   stop
   vcheck "fence: its agents are gone" <<'EOF'

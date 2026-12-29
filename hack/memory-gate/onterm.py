@@ -1,7 +1,7 @@
 # onterm.py ANSWER CMD...: CMD on a terminal of its own, which is 1000 lines high and 200 columns wide, so that no page of it waits for a
 # key. It types ANSWER once, at the first prompt of the form "Type ...: ". Nobody answers a second one: CMD and what it started are killed
-# 400 s after its start. Its output goes to stdout with plain line ends, and its exit status is CMD's, 137 if CMD was killed, or 1 if a
-# part of the output is missing.
+# 400 s after its start. Its output goes to stdout with plain line ends. Its exit status is CMD's, or 137 if CMD was killed, and never 0 if
+# a part of the output is missing.
 import fcntl
 import os
 import re
