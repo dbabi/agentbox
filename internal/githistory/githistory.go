@@ -35,13 +35,16 @@ var (
 )
 
 // ourConfig is all that git reads of settings. A pack is checked against its index alone, and with one more thread or with blobs of over 1 MiB
-// in memory that takes hundreds of MB.
+// in memory that takes hundreds of MB. From a split index git leaves out a name that one of its two checks of names refuses, and goes on. Both are
+// on here, so whatever another git could leave out is missing in what this one lists.
 const ourConfig = `[core]
 	repositoryformatversion = 0
 	bare = true
 	commitGraph = false
 	multiPackIndex = false
 	bigFileThreshold = 1m
+	protectHFS = true
+	protectNTFS = true
 [pack]
 	threads = 2
 `
