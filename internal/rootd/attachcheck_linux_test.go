@@ -1053,6 +1053,7 @@ func TestAttachSecondComparison(t *testing.T) {
 		write := func(text string) {
 			for _, dir := range all {
 				r.put(t, dir+"/index.js", text)
+				r.put(t, dir+"/LICENSE", text) // a package counts once, however many files it has
 			}
 		}
 		write("one\n")
@@ -1081,7 +1082,16 @@ func TestAttachSecondComparison(t *testing.T) {
 			t.Errorf("packages of three trees: %s", wrong)
 		}
 		reviewLines++
-		lower(t, &reviewListed, 3*(len(all[0]+"/index.js")+listCost)-1)
+		base = r.accepts(t)
+		write("two\n")
+		gone(t, "b", "c")
+		reviewLines--
+		if wrong := asks(t, asksPackages+lost("the workspace "+wsfs.TooLong)+`, "a" (`, true); wrong != "" {
+			t.Errorf("packages of three trees, two of them only in the reviewed snapshot: %s", wrong)
+		}
+		reviewLines++
+		write("two\n")
+		lower(t, &reviewListed, 3*(len(all[0]+"/index.js")+len(all[0]+"/LICENSE")+2*listCost)-1)
 		if wrong := asks(t, stepPackages+": '"+r.ws+"' "+tooManyListed+": delete what it doesn't need", true); wrong != "" {
 			t.Errorf("files of three trees: %s", wrong)
 		}
@@ -1287,12 +1297,25 @@ func TestAttachFailures(t *testing.T) {
 
 	runs := make(chan struct{})
 	r.s.depcheck = func(ctx context.Context, _ accounts.Agent, _, _, _ string) ([]byte, string) {
-		close(runs)
-		<-ctx.Done()
+		runs <- struct{}{}
+		select {
+		case <-ctx.Done():
+		case <-time.After(10 * time.Second):
+		}
 		return nil, "stopped"
 	}
 	if rep := r.s.changes("claude", func(<-chan struct{}) bool { <-runs; return true }); rep["ok"] != false || rep["error"] != "installed packages: the client is gone" {
 		t.Errorf("attach status --changes, whose human hangs up: %v", rep)
+	}
+	go func() { <-runs; r.s.drain(time.Second) }()
+	if rep := r.s.changes("claude", nil); rep["ok"] != false || rep["error"] != "installed packages: rootd is stopping" {
+		t.Errorf("attach status --changes, while rootd stops: %v", rep)
+	}
+	if rep := r.s.changes("claude", nil); rep["ok"] != false || rep["error"] != "control paths: rootd is stopping" {
+		t.Errorf("one that begins once rootd is stopping: %v", rep)
+	}
+	if _, dirs := r.kept(t); len(dirs) != 1 {
+		t.Errorf("they left %v", dirs)
 	}
 }
 
