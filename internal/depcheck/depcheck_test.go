@@ -339,7 +339,11 @@ func TestGoVersion(t *testing.T) {
 		"module a.b/c\ngo" + strings.Repeat(" ", maxLine) + "1.21\n":                                 "1.21",
 		"module a.b/c\n\u00a0go 1.20\ngo 1.21\n":                                                     "1.21",
 		"module a.b/c\ngo 1." + strings.Repeat("1", maxLine-2) + "\n":                                "1." + strings.Repeat("1", maxLine-2),
-		"module a.b/c\ngo 1." + strings.Repeat("1", maxLine-1) + "\n":                                "1.16",
+		"module a.b/c\ngo 1." + strings.Repeat("1", maxLine-1) + "\n":                                "1." + strings.Repeat("1", maxLine-1),
+		"module a.b/c\ngo 1.0x" + strings.Repeat("*", maxLine) + "\n":                                "1.0",
+		"module a.b/c\ngo 1.20 " + strings.Repeat("x ", maxLine) + "\n":                              "1.16",
+		"module a.b/c\ngo (" + strings.Repeat(" ", maxLine) + ")\ngo 1.21\n":                         "1.21",
+		"module a.b/c\ngo 1.20 (\t)\ngo 1.21\n":                                                      "1.21",
 	} {
 		if got := GoVersion([]byte(b)); got != want {
 			t.Errorf("%.40q: %q, not %q", b, got, want)
