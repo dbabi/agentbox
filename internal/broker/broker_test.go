@@ -968,3 +968,42 @@ func TestAcceptRetry(t *testing.T) {
 		t.Fatalf("EINVAL: %v, want it returned", err)
 	}
 }
+
+// #1076: a client has hung up as soon as it closes, whatever is still to read from it. One that only has no more to send waits for its
+// answer. One that can't be asked counts as gone.
+func TestHungUp(t *testing.T) {
+	_, dir := newServer(t, Limits{}, nil)
+	p := filepath.Join(dir, "h.sock")
+	l, err := net.Listen("unix", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	for _, tc := range []struct {
+		client string
+		then   func(client, c *net.UnixConn) error
+		want   bool
+	}{
+		{"waits", func(_, _ *net.UnixConn) error { return nil }, false},
+		{"half-closes", func(client, _ *net.UnixConn) error { return client.CloseWrite() }, runtime.GOOS != "linux"},
+		{"hangs up", func(client, _ *net.UnixConn) error { return client.Close() }, true},
+		{"has a connection that we closed", func(_, c *net.UnixConn) error { return c.Close() }, true},
+	} {
+		client := dial(t, p).(*net.UnixConn)
+		c, err := l.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.WriteString(client, "a call\n")
+		if err := errors.Join(err, tc.then(client, c.(*net.UnixConn))); err != nil {
+			t.Fatal(err)
+		}
+		if got := HungUp(c); got != tc.want {
+			t.Errorf("a client that %s: %v", tc.client, got)
+		}
+		c.Close()
+	}
+	if c, _ := net.Pipe(); !HungUp(c) {
+		t.Error("a connection with no descriptor")
+	}
+}

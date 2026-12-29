@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -555,12 +556,12 @@ func TestAgentRetireAgain(t *testing.T) {
 	var synced []string
 	fail := errors.New("too many open files")
 	syncDir = func(dir string) error { synced = append(synced, dir); return fail }
-	_, err := b.s.retire(t.Context(), "claude", 1)
+	_, err := b.s.retire("claude", 1, rootdWaits)
 	if _, serr := os.Stat(filepath.Join(b.s.Root, ".retired", "claude#1", "app.git", "HEAD")); !errors.Is(err, fail) || serr != nil {
 		t.Fatalf("a move that isn't synced: %v, %v", err, serr)
 	}
 	synced, fail = nil, nil
-	if moved, err := b.s.retire(t.Context(), "claude", 1); err != nil || moved || !slices.Equal(synced, []string{b.s.Root, filepath.Join(b.s.Root, ".retired")}) {
+	if moved, err := b.s.retire("claude", 1, rootdWaits); err != nil || moved || !slices.Equal(synced, []string{b.s.Root, filepath.Join(b.s.Root, ".retired")}) {
 		t.Errorf("the call after it: moved %v, %v, synced %q", moved, err, synced)
 	}
 
@@ -569,7 +570,7 @@ func TestAgentRetireAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	waits, done := b.s.store.Stats().WaitCount, make(chan error)
-	go func() { _, err := b.s.retire(t.Context(), "claude", 1); done <- err }()
+	go func() { _, err := b.s.retire("claude", 1, rootdWaits); done <- err }()
 	for b.s.store.Stats().WaitCount == waits {
 		time.Sleep(time.Millisecond)
 	}
@@ -582,25 +583,100 @@ func TestAgentRetireAgain(t *testing.T) {
 	}
 
 	testRepo(t, b.s.Root, "claude", "app") // the new agent's
-	gone := gaveUp{t.Context(), func() error {
-		if b.s.retireMu.TryLock() {
-			b.s.retireMu.Unlock()
-			t.Error("a call looks before its turn whether rootd still waits")
-		}
-		return context.Canceled
-	}}
-	if rep := b.s.control(gone, []byte(`{"call":"agent.retire","agent":"claude","n":1}`), &ctlConn{}); rep["ok"] != false || !Exists(b.s.Root, "claude", "app") {
-		t.Errorf("a call whose rootd has hung up: %v", rep)
+	if _, err := b.s.retire("claude", 1, goneInTurn(t, &b.s.retireMu)); err != errHungUp || !Exists(b.s.Root, "claude", "app") {
+		t.Errorf("a call whose rootd has hung up: %v", err)
 	}
 }
 
-// gaveUp is the context of a call whose rootd has hung up. err is its Err.
-type gaveUp struct {
-	context.Context
-	err func() error
+func rootdWaits() bool { return false }
+
+// goneInTurn says for a call that rootd has hung up. The call has to ask once it holds mu, since rootd can hang up while it waits for that.
+func goneInTurn(t *testing.T, mu *sync.Mutex) func() bool {
+	return func() bool {
+		if mu.TryLock() {
+			mu.Unlock()
+			t.Error("a call looks before its turn whether rootd still waits")
+		}
+		return true
+	}
 }
 
-func (c gaveUp) Err() error { return c.err() }
+// #1076: rootd has given up on a call before the service takes its connection. The call does nothing, however late the service gets to read
+// that rootd has hung up: rootd's next call can have its answer by then.
+func TestControlHungUp(t *testing.T) {
+	b := newHTTPBox(t)
+	testRepo(t, filepath.Join(b.s.Root, ImportName), "new", "lib")
+	calls := []struct {
+		req map[string]any
+		ran func() bool
+	}{
+		{map[string]any{"call": "agent.retire", "agent": "claude", "n": 1}, func() bool { return !Exists(b.s.Root, "claude", "app") }},
+		{map[string]any{"call": "repo.import", "agent": "new", "project": "lib"}, func() bool { return Exists(b.s.Root, "new", "lib") }},
+	}
+	p := filepath.Join(shortDir(t), "svc.sock")
+	l, err := net.Listen("unix", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	for _, c := range calls {
+		rootd, err := net.Dial("unix", p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line, _ := json.Marshal(c.req)
+		if _, err := rootd.Write(append(line, '\n')); err != nil {
+			t.Fatal(err)
+		}
+		rootd.Close()
+	}
+	live := refDial(t, b.s)
+	conns := make(chan *deafConn)
+	go b.s.ServeControl(deaf{l, conns})
+	for _, c := range calls {
+		if <-(<-conns).closed; c.ran() {
+			t.Errorf("%v ran, and rootd had hung up", c.req["call"])
+		}
+		if r := live(c.req); !r.OK || !c.ran() {
+			t.Errorf("%v of a rootd that waits: %q", c.req["call"], r.Error)
+		}
+	}
+}
+
+// deaf is a listener that gives each connection to conns too.
+type deaf struct {
+	net.Listener
+	conns chan *deafConn
+}
+
+func (l deaf) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	d := &deafConn{c.(*net.UnixConn), make(chan struct{})}
+	l.conns <- d
+	return d, nil
+}
+
+// deafConn doesn't tell its reader that the client has hung up until the server has closed it.
+type deafConn struct {
+	*net.UnixConn
+	closed chan struct{}
+}
+
+func (c *deafConn) Read(b []byte) (int, error) {
+	n, err := c.UnixConn.Read(b)
+	if err != nil {
+		<-c.closed
+	}
+	return n, err
+}
+
+func (c *deafConn) Close() error {
+	defer close(c.closed)
+	return c.UnixConn.Close()
+}
 
 // #1023: a push of the removed agent can still run while agent.retire moves its repos, and bring the same day, branch and commit
 // under the old name again. The next call takes them too, and leaves what the first one moved as it is.
@@ -610,7 +686,7 @@ func TestAgentRetireLatePush(t *testing.T) {
 	w := work(t, "a.txt", "a\n")
 	retire := func(moved bool) {
 		t.Helper()
-		if got, err := b.s.retire(t.Context(), "claude", 1); err != nil || got != moved {
+		if got, err := b.s.retire("claude", 1, rootdWaits); err != nil || got != moved {
 			t.Fatalf("agent.retire: moved %v, %v; want %v", got, err, moved)
 		}
 	}
@@ -667,7 +743,7 @@ func TestAgentRetireLatePush(t *testing.T) {
 	if _, err := b.s.store.Exec(`DROP TABLE tainted_commits`); err != nil {
 		t.Fatal(err)
 	}
-	if moved, err := b.s.retire(t.Context(), "claude", 1); err == nil || moved || !Exists(b.s.Root, "claude", "app") {
+	if moved, err := b.s.retire("claude", 1, rootdWaits); err == nil || moved || !Exists(b.s.Root, "claude", "app") {
 		t.Errorf("agent.retire with no tainted_commits: moved %v, %v", moved, err)
 	}
 }
