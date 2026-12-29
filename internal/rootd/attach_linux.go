@@ -171,7 +171,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		deny(rep)
 		return
 	}
-	if now, err := s.tasks.cfg.Accounts.Lookup(r.Name); err != nil || now.UID != acct.UID {
+	if err := s.tasks.stillThere(acct); err != nil {
 		refuse("agent %s was removed during the check", r.Name)
 		return
 	}
@@ -220,6 +220,15 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		s.audit(map[string]any{"type": "WRITER_DEL", "holder": holder})
 		result("failed", "session sockets: "+err.Error())
 		refuse("session sockets: %s", escaped(err.Error()))
+		return
+	}
+	// auditd and the brokers can take seconds to answer. The add of a new agent of the name drops this block, and the session would then run
+	// in that one's workspace, beside its tasks (#1084)
+	if err := s.tasks.stillThere(acct); err != nil {
+		s.tasks.closeSession(id)
+		s.audit(map[string]any{"type": "WRITER_DEL", "holder": holder})
+		result("failed", "agent: "+err.Error())
+		refuse("agent %s was removed", r.Name)
 		return
 	}
 	master, slave, err := attach.OpenPTY(uid, r.Rows, r.Cols)
@@ -319,7 +328,9 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	}
 	close(stop)
 	<-watched
-	if gone == nil { // before the block goes: the agent's next attach has its CODEX_HOME in the same place (#954)
+	// before the block goes, and only while it is this session's: the agent's next attach has its CODEX_HOME in the same place, also that of
+	// a new agent of the name (#954, #1084)
+	if b, _, err := attach.Blocked(s.db, r.Name); gone == nil && err == nil && b.Session == id {
 		rmtree.Empty(p.Codex, codexWait, nil) // RemoveRun says what stays
 		if err := attach.RemoveRun(p); err != nil {
 			log.Printf("agent.attach %s %s: CODEX_HOME: %v", r.Name, id, err)
@@ -338,6 +349,16 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	}
 	status := "token scan: clean, tasks may start"
 	switch {
+	case errors.Is(s.tasks.stillThere(acct), accounts.ErrNotFound): // after the scan, which a removal during it fails
+		// no task of it starts again, and a new agent of the name has a workspace of its own (#1084)
+		status = "the agent was removed"
+		if gone != nil {
+			status += ", and the session's processes did not end: " + gone.Error()
+		}
+		log.Printf("agent.attach %s %s: %s", r.Name, id, status)
+		if err := attach.End(s.db, r.Name, id, nil); err != nil {
+			log.Printf("agent.attach %s %s: task block: %v", r.Name, id, err)
+		}
 	case gone != nil:
 		// as a failed scan: the block stays attach_live, and attach rescan stops the session again
 		status = "the session's processes did not end, tasks stay blocked: " + gone.Error()

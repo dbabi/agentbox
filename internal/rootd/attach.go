@@ -399,15 +399,22 @@ func (s *server) stopSession(agent, id string, uid int) error {
 // endSession ends attach session id of agent, which no attach of this rootd holds: an earlier rootd's, or one whose end
 // left its block (#90, #210). Its sockets, its unit, then, once its unit cgroup is empty, its CODEX_HOME and its writer
 // registration. Each step only removes capability, so none waits for auditd: the WRITER_DEL waits in the audit outbox,
-// and one that comes twice changes nothing. The block stays: only a clean attach.rescan lifts it.
+// and one that comes twice changes nothing. The block stays: only a clean attach.rescan lifts it. That of a removed agent goes, for no task
+// of it starts again (#1084).
 func (s *server) endSession(agent, id string) error {
 	if s.tasks == nil {
 		return errors.New("no task registry")
 	}
 	s.tasks.closeSession(id)
-	uid, _, err := lookupAgent(agent)
+	old, err := s.removedOf(agent)
 	if err != nil {
-		return fmt.Errorf("attach session %s: no user ag-%s: %v", id, agent, err)
+		return err
+	}
+	uid := old.UID()
+	if old.N == 0 { // the agent is still there
+		if uid, _, err = lookupAgent(agent); err != nil {
+			return fmt.Errorf("attach session %s: no user ag-%s: %v", id, agent, err)
+		}
 	}
 	if err := s.stopSession(agent, id, uid); err != nil {
 		return err
@@ -423,6 +430,9 @@ func (s *server) endSession(agent, id string) error {
 		}
 	}
 	s.tasks.auditLater(map[string]any{"type": "WRITER_DEL", "holder": "session:" + id})
+	if old.N != 0 {
+		return attach.End(s.db, agent, id, nil)
+	}
 	return nil
 }
 

@@ -767,6 +767,7 @@ sudo /var/lib/agentbox/current/bin/agentbox procedural show
   Without a terminal, the drop ends only its input: the session runs on until its next output ends `agentbox attach`.
 - When the session ends, rootd stops its unit and checks that none of its processes is left.
   If one is, or rootd can't tell, tasks stay blocked, with an alert, until `agentbox attach rescan` finds none.
+  If you removed the agent during its session, the end line says so, and nothing blocks a new agent of that name.
 - Then rootd scans the workspace for the login tokens the session held.
   rootd re-reads the login files on every change and every 2 seconds, so most token versions the CLI rotates away count too; one it replaces before rootd reads it is missed.
   The scan reads all of a file's data, and finds git objects in it whatever its name.

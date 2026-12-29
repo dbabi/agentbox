@@ -102,7 +102,11 @@ func (s *server) agentOp(r request) reply {
 		}
 	} else if a, apps, err = s.retire(name); err == nil {
 		s.forgetAccepted(name, acct)
-		s.forget(name)
+		if _, live := s.live.Load(name); !live { // else the session's end drops its block
+			if ferr := s.forget(name); ferr != nil {
+				log.Printf("agent.remove %s: task block: %v; the next agent add %s drops it", name, ferr, name)
+			}
+		}
 		// before the archive takes their snapshots with it (#165)
 		s.reviews.end(&reviewRefusal{word: "no_agent"}, func(v *openReview) bool { return v.ws == accounts.WorkspaceSubject(a.Name, a.UID()) })
 		s.stopBenches(name) // a build holds files in the store that the OS half deletes (#758)
@@ -312,6 +316,9 @@ func (s *server) leftovers(name string) error {
 	if err := attach.ForgetBaseline(s.db, name); err != nil { // an attach that outlived the removal can have written one (#453)
 		return err
 	}
+	if err := s.forget(name); err != nil { // its session can still end, or an earlier rootd left its block (#1084)
+		return err
+	}
 	for _, f := range listFiles(name) {
 		p := filepath.Join(s.cfg.EgressDir, f)
 		if err := os.Remove(p); err == nil {
@@ -403,16 +410,11 @@ func (s *server) keysRetire(a accounts.Agent) {
 var syncDir = gens.SyncDir
 
 // forget drops rootd's name-keyed state of a retired agent, so a new agent of the same name (a new N, a fresh
-// workspace) doesn't inherit its task block or token versions. A live attach keeps its block until its scan.
-func (s *server) forget(name string) {
-	if _, live := s.live.Load(name); live {
-		return
-	}
-	if err := attach.Clear(s.db, name); err != nil {
-		log.Printf("agent.remove %s: task block: %v", name, err)
-	}
+// workspace) doesn't inherit its task block or token versions.
+func (s *server) forget(name string) error {
 	s.seen.Delete(name)
 	s.watched.Delete(name)
+	return attach.Clear(s.db, name)
 }
 
 // looseWait bounds agent.remove's wait for the workspace's lock: a clear can hold that while it waits for the lock of the account steps,
