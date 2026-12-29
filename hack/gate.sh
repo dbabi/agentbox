@@ -388,6 +388,13 @@ d=/etc/systemd/system/ntfy.service.d
 mkdir -p $d && printf '%s\n' '# hack/gate.sh (#865): a test box forwards no alert to ntfy.sh unless its gate does' '[Service]' 'Environment=NTFY_UPSTREAM_BASE_URL=' > $d/50-gate.conf
 systemctl daemon-reload
 EOF
+# #967: Ubuntu's fwupd-refresh asks the internet for firmware news twice a day, and also at a boot after a time that it
+# missed. Now and then that fails, and one failed unit fails every later check that wants none. The check above holds
+# that its timer is on, so a gate's box can do without it from here on.
+vmroot <<'EOF'
+systemctl mask --quiet --now fwupd-refresh.timer
+systemctl stop fwupd-refresh.service; systemctl reset-failed fwupd-refresh.service 2>/dev/null || :
+EOF
 # #219: a seed with no --ssh-from writes no ssh-from file, and the box takes SSH from the private LAN ranges and
 # link-local only. 100.64.0.0/10 is not among them: ISPs also use it for carrier-grade NAT, and the tailnet's traffic
 # arrives on tailscale0. tr joins the lines that nft may wrap a set's elements onto
