@@ -517,7 +517,7 @@ func (e *extra) has(g gitdir.Change) (bool, error) {
 	if !ok || g.Path.Cut() {
 		return false, nil
 	}
-	return e.inWork(item{mode: g.NewMode, id: id}, g.Path.Text)
+	return e.inWork(item{mode: g.NewMode, id: id}, g.Path.Text, false)
 }
 
 // storeOf is a store that has c.

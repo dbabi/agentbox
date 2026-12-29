@@ -98,14 +98,45 @@ func TestStaged(t *testing.T) {
 			b.git("", "add", "b", "c")
 			b.no(os.Mkdir(b.at("other"), 0o755), os.Rename(b.at("b"), b.at("other/b")))
 			b.write("other/.git", "gitdir: ../.git\n")
+		}, none + added("b", "seen\n") + none + added("c", "seen\n"), 0},
+		{"a file that both of two directories with this git dir have", func(b *box) {
+			b.write("b", "seen\n")
+			b.git("", "add", "b")
+			b.write("other/b", "seen\n")
+			b.write("other/.git", "gitdir: ../.git\n")
 		}, "", 0},
 		{"a directory of HEAD that isn't here", func(b *box) {
 			b.git("", "rm", "-q", "docs/y")
 			b.no(os.Remove(b.at(".git/" + loose(b.git("", "rev-parse", "HEAD:docs")))))
 		}, "directory that isn't here, content not shown: docs/\n", 1},
-		{"no index at all", func(b *box) {
+		{"no index at all", func(b *box) { // which is an empty one for git
 			b.no(os.Remove(b.at(".git/index")), os.RemoveAll(b.at("ci")))
-		}, "", 0}, // nothing is staged there, as in a bare repo that has work trees beside it
+		}, none + "delete: docs/samples/x\n" + none + "delete: docs/y\n" + none + "delete: vendor/x\n" + none + "delete: z\n", 0},
+		{"an index in a bare repo", func(b *box) {
+			b.git("", "rm", "-qr", "docs", "z")
+			b.write("b", "hidden\n")
+			b.git("", "add", "b")
+			b.no(os.Remove(b.at("b")), os.Rename(b.at(".git"), b.at("bare")))
+		}, none + added("b", "hidden\n") + none + "delete: docs/samples/x\n" + none + "delete: docs/y\n" + none + "delete: z\n", 0},
+		{"no index in a bare repo with a work tree beside it", func(b *box) {
+			b.git("", "worktree", "add", "-q", "--detach", "tree")
+			b.no(os.Remove(b.at(".git/index")), os.Rename(b.at(".git"), b.at("bare")))
+			b.write("tree/.git", "gitdir: ../bare/worktrees/tree\n")
+		}, "", 0},
+		{"a file that git add -N announces where HEAD has one", func(b *box) {
+			b.git("", "rm", "-q", "--cached", "z")
+			b.git("", "add", "-N", "z")
+		}, none + "delete: z\n" + none + "add mode 0644, 0 bytes: z\n", 0},
+		{"an empty file that git add -N announces where HEAD has one", func(b *box) {
+			b.write("empty", "")
+			b.git("", "add", "empty")
+			b.git("", "commit", "-qm", "empty")
+			b.git("", "rm", "-q", "--cached", "empty")
+			b.git("", "add", "-N", "empty")
+		}, none + "delete: empty\n", 0},
+		{"a file that is only announced, with the content of HEAD", func(b *box) {
+			b.announce("docs/samples/x", false)
+		}, none + "delete: docs/samples/x\n", 0},
 		{"an empty index", func(b *box) {
 			b.git("", "read-tree", "--empty")
 			b.no(os.RemoveAll(b.at("ci")))
@@ -150,7 +181,10 @@ func TestStaged(t *testing.T) {
 				want = none + "add mode 0644, 1120000 bytes, sha256 " + hex.EncodeToString(s[:]) + ", content not shown: large\n"
 			}
 			h, said := b.report()
-			if d := h.Dirs[0]; d.Unread != "" || d.Alone.Commits != 0 || !strings.HasSuffix(d.Alone.Text, want) || strings.Count(d.Alone.Text, none) != strings.Count(want, none) || h.NotShown != x.not {
+			if h.Dirs[0].Unread != "" {
+				t.Fatal(said)
+			}
+			if d := h.Dirs[0]; d.Alone.Commits != 0 || !strings.HasSuffix(d.Alone.Text, want) || strings.Count(d.Alone.Text, none) != strings.Count(want, none) || h.NotShown != x.not {
 				t.Errorf("%d commits, %d not shown, it says\n%swant\n%s%s", h.Dirs[0].Alone.Commits, h.NotShown, d.Alone.Text, want, said)
 			}
 		})

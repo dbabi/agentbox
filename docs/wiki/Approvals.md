@@ -311,9 +311,9 @@ Then come the agent's notes and the files themselves:
 1. **Facts bound to this epoch.** The [notes that the agent's tainted tasks left](Architecture.md#notes-of-a-tainted-task), by the SHA-256 and the size of their texts, the newest first. Your clear ends them. The last lines of the page have the command that [shows them](#look-at-the-notes-of-a-tainted-workspace). If the box can't list them, it says `unknown`, and the clear ends them all the same.
 2. **Files.** Every other file, link and folder. The workspace's own folder is `.`. A file whose bytes, mode, owner and attributes are the same as before isn't listed, even if a task wrote it again. Files that you have read in a branch are [one line with their number](Clearing-Taint.md#clear-everything-of-one-agent). A file in `.git` that has the name of a log or an object, but not the form that git gives it, is listed here. So is a log over 1 MiB.
 3. **Other commits.** Each new commit that a branch, a tag or `HEAD` reaches ([below](#what-only-git-holds)).
-3. **Git logs.** New lines in git's own logs, which a task can read with `git reflog`, and in files such as `FETCH_HEAD`.
-4. **Files of new and changed packages.** What changed in the packages of the list that aren't suspicious, in the same order.
-5. **The rest of the dependency trees.** Every `routine` change, and then each file and folder that no package on the list has.
+4. **Git logs.** New lines in git's own logs, which a task can read with `git reflog`, and in files such as `FETCH_HEAD`.
+5. **Files of new and changed packages.** What changed in the packages of the list that aren't suspicious, in the same order.
+6. **The rest of the dependency trees.** Every `routine` change, and then each file and folder that no package on the list has.
 
 The last lines name each part that you left before its end.
 
@@ -343,7 +343,7 @@ git dir, 1 commit: website/.git/
 A git dir is the folder where git keeps a repo. Mostly it is called `.git`. The repo of a submodule and a bare repo have one too.
 
 - **Commits that no branch reaches.** No branch, tag or `HEAD` leads to them. An amended commit, a reset and a dropped stash leave such commits on a normal day too. So one is no bad sign by itself. Read its patch.
-- **`staged`.** What the next `git commit` would take, if neither the last commit nor the file in the workspace has it. A file that a task only announced with `git add -N` shows as an empty one.
+- **`staged`.** What the next `git commit` would take, if neither the last commit nor the file in the workspace has it. A file that a task only announced with `git add -N` shows as an empty one. The next commit leaves it out. So if the last commit has a file there, another line says that it is deleted.
 - **`tag`.** A new tag, with its message. `ref` is a branch or tag that names no commit.
 - **Other commits.** They come after the files of the workspace, because most of what they changed is in these files too. But a text that one commit adds and a later one removes is only here. Commits of a [branch that you cleared](Clearing-Taint.md#clear-one-branch-or-one-workspace) are only counted: `git dir, 2 commits, and 12 cleared with a branch`.
 
@@ -353,7 +353,7 @@ What a commit names and doesn't show, such as an image, is a high-risk item. It 
 
 | Reason | What to do |
 |---|---|
-| `its index doesn't pass the check` | The index is git's list of staged files. Have a task of the agent run `git read-tree HEAD` in that repo. That makes a new index from the last commit, and changes no file. |
+| `its index doesn't pass the check` | The index is git's list of staged files. Have a task of the agent delete the file `index` in that git dir, and then run `git reset` in the repo. That makes a new list from the last commit, and changes no file of the project. The box can't check a split index in a sparse checkout. If a setting makes git split it again, have the task run `git config core.splitIndex false` first. |
 | `its objects don't pass the check` | The line below names the file. Have a task clone the project again and copy the changed files over. The commits in the old repo can't be trusted. |
 | `its commit-graph or multi-pack-index doesn't fit its objects` | git makes these files to read faster, and works without them. Have a task delete what the line below names. |
 | `its objects are in another place` | The repo borrows from another one, as after `git clone --shared`, or one of its folders of objects is a link. Have a task clone it again without that. |
