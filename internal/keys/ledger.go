@@ -71,8 +71,9 @@ func dayOf(t time.Time) int64 { return t.UTC().UnixMilli() / 86_400_000 }
 func NextDay(t time.Time) time.Time { return time.UnixMilli((dayOf(t) + 1) * 86_400_000).UTC() }
 
 // Reserve books nanos for id against the day of agent, the one that pays, the trace and the box day, all in one
-// transaction, or refuses with *Over and books nothing. Only the payer's share and the trace decide its refusal (§6.3),
-// unless the box backstop trips.
+// transaction, or refuses with *Over and books nothing. Only the trace and the payer's share decide its refusal (§6.3),
+// unless the box backstop trips. The trace comes first: a request past both then tells an agent that works for the payer
+// nothing about that share (§10).
 func (l *Ledger) Reserve(id, agent, trace, task, model string, nanos int64, lim Limits, now time.Time) error {
 	tx, err := l.db.Begin()
 	if err != nil {
@@ -85,6 +86,15 @@ func (l *Ledger) Reserve(id, agent, trace, task, model string, nanos int64, lim 
 		err := tx.QueryRow(`SELECT COALESCE(SUM(COALESCE(spent, reserved)), 0) FROM spend WHERE `+q, args...).Scan(&n)
 		return n, err
 	}
+	if lim.Trace > 0 {
+		t, err := sum(`trace = ?`, trace)
+		if err != nil {
+			return err
+		}
+		if t+nanos > lim.Trace {
+			return &Over{"trace"}
+		}
+	}
 	a, err := sum(`day = ? AND agent = ?`, day, agent)
 	if err != nil {
 		return err
@@ -96,15 +106,6 @@ func (l *Ledger) Reserve(id, agent, trace, task, model string, nanos int64, lim 
 		}
 		if a+nanos > s {
 			return &Over{"agent"}
-		}
-	}
-	if lim.Trace > 0 {
-		t, err := sum(`trace = ?`, trace)
-		if err != nil {
-			return err
-		}
-		if t+nanos > lim.Trace {
-			return &Over{"trace"}
 		}
 	}
 	if lim.Box > 0 {
