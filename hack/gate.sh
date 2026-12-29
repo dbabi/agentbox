@@ -392,10 +392,10 @@ EOF
 # missed. Now and then that fails, and one failed unit fails every later check that wants none. The check above holds
 # that its timer is on, so a gate's box can do without it from here on. It stops before the mask: a masked timer that is
 # still active has no unit to start any more, and fails for that.
-vmroot <<'EOF'
-systemctl stop fwupd-refresh.timer fwupd-refresh.service
-systemctl mask --quiet fwupd-refresh.timer
+vm_check "fwupd refreshes nothing from here on: its timer is stopped and masked" <<'EOF'
+systemctl stop fwupd-refresh.timer fwupd-refresh.service && systemctl mask --quiet fwupd-refresh.timer || exit 1
 systemctl reset-failed fwupd-refresh.service 2>/dev/null || :
+[ "$(systemctl is-enabled fwupd-refresh.timer)" = masked ] && ! systemctl is-active -q fwupd-refresh.timer && ! systemctl is-failed -q fwupd-refresh.timer fwupd-refresh.service
 EOF
 # #219: a seed with no --ssh-from writes no ssh-from file, and the box takes SSH from the private LAN ranges and
 # link-local only. 100.64.0.0/10 is not among them: ISPs also use it for carrier-grade NAT, and the tailnet's traffic

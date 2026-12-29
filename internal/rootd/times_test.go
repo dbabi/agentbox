@@ -33,9 +33,9 @@ func TestTimesAreIntegers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer facts.Close()
-	isTime := regexp.MustCompile(`(^|_)(at|ms|since|deadline|day)$`)
+	isTime := regexp.MustCompile(`(^|_)(at|ms|since|deadline|day|unstored)$`)
 	for f, some := range map[string][]string{
-		"rootd.db":  {"pending.expires_at", "approvers.revoked_at", "passkeys.confirmed_at", "delegations.expires_at", "task_registry.deadline"},
+		"rootd.db":  {"pending.expires_at", "approvers.revoked_at", "passkeys.confirmed_at", "delegations.expires_at", "task_registry.deadline", "alert_outbox.unstored"},
 		"state.db":  {"tasks.deadline", "tasks.ended_at", "messages.created_at"},
 		"memory.db": {"facts.expires_at", "purges.at"},
 	} {

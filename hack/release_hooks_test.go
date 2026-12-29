@@ -1,6 +1,7 @@
 package hack
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -143,11 +144,11 @@ func TestNoMilestone7Shortcuts(t *testing.T) {
 	noShortcuts(t, `#(2[7-9]|3[0-2]|110|116|122|126|132|144|164|173|287|573)\b|(?i)\b(milestone |m)7\b|\bweeks? 1[12]\b|\b11([-–]| to )12\b`)
 }
 
-// TestNoMilestone8Shortcuts: nor does milestone 8 (#967): its issues, its number, weeks 13-14, its gate B-G11, or "comes with
-// memory". The issues that come after it stay open, #969 to #975, so a shortcut may name them. A wrong pattern would find
-// nothing, so a made-up comment for each spelling has to be found too.
+// TestNoMilestone8Shortcuts: nor does milestone 8 (#967): its issues, its number, weeks 13-14, its gates (PROPOSALS-v5.3.md), or
+// "comes with memory". The issues that come after it stay open, #969 to #975, so a shortcut may name them. A wrong pattern would
+// find nothing, so a made-up comment for each spelling has to be found too.
 func TestNoMilestone8Shortcuts(t *testing.T) {
-	const re = `#(3[345]|165|292|453|910|949|95\d|96[0-8]|1013|1014|1031|1048|1053|1056|107[468]|1082)\b|(?i)\b(milestone |m)8\b|\bweeks? 1[34]\b|\b13([-–]| to )14\b|\bB-G11\b|comes with memory`
+	const re = `#(3[345]|165|292|453|910|949|95\d|96[0-8]|1013|1014|1031|1048|1053|1056|107[468]|1082)\b|(?i)\b(milestone |m)8\b|\bweeks? 1[34]\b|\b13([-–]| to )14\b|\b(A-G1[678]|B-G([4-9]|1[0-2])|C-G8|D-G11|X-G[345])\b|comes with memory`
 	noShortcuts(t, re)
 	made := func(file, name string) bool {
 		d := t.TempDir()
@@ -160,7 +161,8 @@ func TestNoMilestone8Shortcuts(t *testing.T) {
 		}
 		return len(found) == 1
 	}
-	ours := []string{"milestone 8", "Milestone 8", "M8", "week 13", "Week 14", "weeks 13-14", "13–14", "13 to 14", "B-G11", "it comes with memory",
+	ours := []string{"milestone 8", "Milestone 8", "M8", "week 13", "Week 14", "weeks 13-14", "13–14", "13 to 14", "it comes with memory",
+		"A-G16", "A-G17", "A-G18", "B-G4", "B-G5", "B-G6", "B-G7", "B-G8", "B-G9", "B-G10", "B-G11", "B-G12", "C-G8", "D-G11", "X-G3", "X-G4", "X-G5",
 		"#33", "#34", "#35", "#165", "#292", "#453", "#910", "#1013", "#1014", "#1031", "#1048", "#1053", "#1056", "#1074", "#1076", "#1078", "#1082"}
 	for i := 949; i <= 968; i++ {
 		ours = append(ours, fmt.Sprint("#", i))
@@ -170,15 +172,23 @@ func TestNoMilestone8Shortcuts(t *testing.T) {
 			t.Errorf("a shortcut that names %s isn't found", s)
 		}
 	}
-	for _, f := range []string{"x.go", "x.sh", "Containerfile"} {
+	for _, f := range []string{"x.go", "x.sh", "x.timer", "x.nft", "Containerfile", "Makefile", "pre-receive"} {
 		if !made(f, "#968") {
 			t.Errorf("a shortcut in %s isn't found", f)
 		}
 	}
-	for _, s := range []string{"#969", "#970", "#971", "#972", "#973", "#974", "#975", "#330", "#1075", "#9490", "milestone 80", "week 15"} {
+	for _, s := range []string{"#969", "#970", "#971", "#972", "#973", "#974", "#975", "#330", "#1075", "#9490", "milestone 80", "week 15",
+		"A-G15", "A-G19", "B-G3", "B-G13", "C-G7", "C-G9", "D-G1", "D-G12", "X-G2", "X-G6"} {
 		if made("x.py", s) {
 			t.Errorf("a shortcut that names %s is taken for one of milestone 8", s)
 		}
+	}
+	d := t.TempDir()
+	if err := os.WriteFile(filepath.Join(d, "x.go"), []byte("const s = \"shortcut: until #968\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if found, n := shortcuts(t, d, re); len(found) > 0 || n > 0 {
+		t.Errorf("a string is taken for a comment: %q", found)
 	}
 }
 
@@ -199,7 +209,7 @@ func noShortcuts(t *testing.T, re string) {
 func shortcuts(t *testing.T, root, re string) (found []string, n int) {
 	t.Helper()
 	names := regexp.MustCompile(re)
-	comment := regexp.MustCompile(`^\s*(//|#|\*|--)\s*`)
+	comment, marks := regexp.MustCompile(`^\s*(//|#|\*|--)\s*`), regexp.MustCompile(`(//|#|\*|--).*shortcut:`)
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -210,25 +220,24 @@ func shortcuts(t *testing.T, root, re string) (found []string, n int) {
 			}
 			return nil
 		}
-		switch filepath.Ext(p) {
-		case ".go", ".sh", ".tmpl", ".py", ".js", ".cedar", ".toml", ".service", ".socket", ".conf", ".yml":
-		default:
-			if d.Name() != "Containerfile" {
-				return nil
-			}
+		if !d.Type().IsRegular() || filepath.Ext(p) == ".md" {
+			return nil
 		}
 		b, err := os.ReadFile(p)
 		if err != nil {
 			t.Fatal(err)
 		}
+		if bytes.IndexByte(b, 0) >= 0 { // a picture, or a program that somebody built here
+			return nil
+		}
 		lines := strings.Split(string(b), "\n")
 		for i := 0; i < len(lines); i++ {
-			if !strings.Contains(lines[i], "shortcut:") {
+			if !marks.MatchString(lines[i]) {
 				continue
 			}
 			n++
 			block := lines[i]
-			for j := i + 1; j < len(lines) && comment.MatchString(lines[j]) && !strings.Contains(lines[j], "shortcut:"); j++ {
+			for j := i + 1; j < len(lines) && comment.MatchString(lines[j]) && !marks.MatchString(lines[j]); j++ {
 				block += " " + comment.ReplaceAllString(lines[j], "")
 			}
 			if names.MatchString(block) {

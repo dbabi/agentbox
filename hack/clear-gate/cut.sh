@@ -24,11 +24,13 @@ within 120 rested
 st=$(rowst "$CLEAR") told=$(chain RESULT opId="$CLEAR" | tail -n 1 | sed -n 's/.*"status": "\([a-z]*\)".*/\1/p')
 echo "clear: $st, INTENT $(intents "$CLEAR"), last RESULT ${told:-none}; the workspace is tainted $(taint "$WC") at epoch $(epoch "$WC"), and the clear is bound at $EP"
 # a disk with the clear has the copy of the reviewed snapshot in place, and every file as it was reviewed; one without has the old taint.
-# The next attach compares with the snapshot that was accepted last (hack/powercut.sh looks if that is there, and nothing else without a row)
+# The next attach compares with the snapshot that was accepted last (hack/powercut.sh looks if that is there, and nothing else without a row).
+# It also reads the list of what was accepted, so the last check attaches. rootd refuses that while btrfs counts its quotas again
 applied() {
   [ "$(accepted cu)" = "$SN" ] && [ "$st $told $(taint "$WC") $(epoch "$WC")" = "executed executed 0 $((EP + 1))" ] && tree "$AG/cu/snapshots/$SN" > /run/t1 && tree "$WS/cu" > /run/t2 && cat /run/t2 && cmp /run/t1 /run/t2 &&
     echo "before $OLD, now $(sub "$WS/cu" 'Subvolume ID')" && [ "$(sub "$WS/cu" 'Subvolume ID')" != "$OLD" ] && [ "$(sub "$WS/cu" 'Parent UUID')" = "$(sub "$AG/cu/snapshots/$SN" UUID)" ]
 }
+unfenced() { $B quota check | grep -q '"fenced":false'; }
 undone() { [ "$(accepted cu)" = "$AT" ] && [ "$(taint "$WC") $(epoch "$WC")" = "1 $EP" ] && [ "$st" != executed ] && [ "$told" != executed ] && ! by "$CLEARED"; }
 check "the clear is there as a whole or not at all: the row, the last RESULT, the ledger, the workspace and what an attach compares with agree" \
   'echo "accepted last: $(accepted cu), in the attach before: $AT"; if [ "$(taint $WC)" = 0 ]; then applied; else undone; fi'
@@ -41,3 +43,4 @@ check "no task block is left, and no copy beside the workspace" 'within 60 tidy 
 ! by "$WROTE2" || by "$PURGED" || check "the second fact is there, and its text in a file of memory/" 'f=$(fact $GONE); echo "$f"; [ "$f" = "quarantined 0 $TEXT2" ] && stored "$TEXT2"'
 ! by "$PURGED" || check "the second fact is purged: its text is in no file of memory/, where the first one's is" \
   'x="$(rowst $PURGE) $(fact $GONE)"; echo "$x"; [ "$x" = "executed " ] && ! stored "$TEXT2" && stored "$TEXT1"'
+check "the next attach of cu's workspace asks for nothing" 'within 120 unfenced && visit cu'
