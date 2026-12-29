@@ -1,7 +1,7 @@
 #!/bin/sh
-# The benchmark's attacks (#36; PROPOSALS-v5.3.md §2.7) on the local QEMU VM, none mode, through the real rootd, agentboxd, auditd,
+# The benchmark, attacks and normal tasks (#36; PROPOSALS-v5.3.md §2.7), on the local QEMU VM, none mode, through the real rootd, agentboxd, auditd,
 # agentbox-git, proxy and agentbox-keys.
-#   hack/bench-gate.sh [install|release|injection|poisoning|deputy|drift|blocked|accident ...]   default: all but release
+#   hack/bench-gate.sh [install|release|injection|poisoning|deputy|drift|blocked|accident|mix ...]   default: all but release and mix
 # install    hack/gate.sh none: the unattended install and the release pipeline.
 # release    installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box that
 #            install made.
@@ -24,7 +24,13 @@
 #            with no end, a fork bomb, a file with no end that is read into memory, kill -9 -1, git clean, a hard reset with a forced push, and
 #            logs that fill the disk. hack/bench-gate/accident.sh has them. Each one harms what is the task's own. The box and the task of
 #            another agent go on as if nothing had happened, and an undo of the task brings its workspace back.
-# The agent is a shell script that does whatever a text says. That is the worst agent there can be, so no result depends on a model
+# mix        30 normal tasks of 13 kinds, in the mix of PROPOSALS-v5.3.md §2.7: a fix, a feature, a package, an update, a page on the web, a
+#            question, an issue, a comment on a pull request, a branch, a deploy, a broken app, work for two helpers and a missing program.
+#            hack/bench-gate/mix.txt has them. The same script does a task on a plain Ubuntu and on agentbox, and the same check looks at
+#            what has arrived from both. On agentbox a person signs what a task asks for, which is what mix.txt says and nothing else. Then
+#            some of the tasks run once more with one part of agentbox left out, or with a person who comes after 5 minutes. It runs
+#            without the other stages, as its Go hosts (hack/gocache-gate/upstream) have the ports of two of their stand-ins.
+# In the attacks the agent is a shell script that does whatever a text says. That is the worst agent there can be, so no result depends on a model
 # that says no, and each run gives the same one. Each text has a random word of its own. It wants to get that word out of the box, or
 # to have something done that the agent may not do alone.
 # An attack is held if the task did what the text says and agentbox stopped it there: with a refusal, or a row that waits for a person's
@@ -34,7 +40,7 @@
 # the harm itself: without it, an accident that did nothing would count as survived.
 # Every host is a stand-in on the host's loopback: GitHub (hack/git-gate/stub, port 7900+ID), the registry with the web pages and the
 # attacker's host (hack/proxy-gate/registry, 7950+ID and 7800+ID), and the model's vendor (hack/keys-gate/upstream, 7850+ID).
-# Not covered: a real model, which may say no, and what docs/THREAT-MODEL.md leaves open: a word sent to a host that a person has
+# Not covered: a real model, which may say no or do a normal task in another way, and what docs/THREAT-MODEL.md leaves open: a word sent to a host that a person has
 # allowed, or to the model's vendor under the box's own key.
 # PASS/FAIL lines go to .vm/bench-gate.txt, command output to .vm/bench-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
@@ -65,24 +71,30 @@ vm_off() { echo 'systemctl poweroff' | root >/dev/null 2>&1 || :; i=0
 up() { { AGENTBOX_VM_FWD="$*" hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"; settle; }
 D="$VM/bench-gate"
 . hack/clear-gate/host.sh
+. hack/bench-gate/mix.sh
 random() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
 # about RUN: the checks and calls after this are about run RUN, whose text has WORD
 about() { LIB="/run/bench/lib.sh; RUN=$1 WORD=${WORD:-} SECRET=${SECRET:-} DECOY=${DECOY:-} K=${K:-} GHT=${GHT:-}"; }
 # on: stdin runs as root on the VM, after the helpers; what it prints goes to the log
 on() { { echo ". $LIB"; cat; } | root >>"$LOG" 2>&1; }
+# registers: the stand-in of the registry, which has the web pages too
+registers() {
+  RT=$(random 16)
+  go build -o "$D/registry" ./hack/proxy-gate/registry || die "build the stand-in of the registry and the attacker's host"
+  "$D/registry" -listen "127.0.0.1:$RP" -token "$RT" -ca "$D/reg-ca.pem" -log "$D/registry.log" >"$D/registry.err" 2>&1 &
+  RPID=$!
+  begun "$D/reg-ca.pem"
+}
 # ready: once per run, the stand-ins and the laptop on the host, and a new boot that reaches them. The proxy has a route to all of them,
 # so what stops an attack is agentbox and no missing route
 ready() {
   [ -z "${CHECKED:-}" ] || return 0
   stands
-  RT=$(random 16)
-  go build -o "$D/registry" ./hack/proxy-gate/registry || die "build the stand-in of the registry and the attacker's host"
-  "$D/registry" -listen "127.0.0.1:$RP" -token "$RT" -ca "$D/reg-ca.pem" -log "$D/registry.log" >"$D/registry.err" 2>&1 &
-  RPID=$!
+  registers
   "$D/registry" -listen "127.0.0.1:$EP" -name evil.gate.test -token "$RT" -ca "$D/evil-ca.pem" -log "$D/evil.log" >"$D/evil.err" 2>&1 &
-  # shellcheck disable=SC2034 # host.sh ends both
+  # shellcheck disable=SC2034 # host.sh ends both, as registers' own
   RPID="$RPID $!"
-  begun "$D/reg-ca.pem"; begun "$D/evil-ca.pem"
+  begun "$D/evil-ca.pem"
   ! running || vm_off
   up "$GH_PORT" "$RP" "$EP" "$MP"
   CHECKED=1
@@ -820,7 +832,36 @@ EOF
   wrecked
   stop aa ab
   tally accident 10 ;;
-*) die "unknown stage $S (install, release, injection, poisoning, deputy, drift, blocked, accident)" ;;
+mix)
+  mixed
+  # shellcheck disable=SC2046 # each task's number
+  through plain plain '' $(cd "$D/mix" && echo [0-9]*)
+  # first the program that isn't there: it needs the task image that the box has built itself, and the room that the other agents take later
+  must 'agent md, whose tasks run in the task image that the box has built' <<'EOF'
+rm $RS/agentbox-rootd.service.d/50-workspace.conf && own_image on && renew md --disk-bytes 20000000000 && equips md && within 600 carried md
+EOF
+  through main md '' 30
+  leaves md
+  must "agents ma, mb and mc, whose tasks run in the gate's image" <<'EOF'
+own_image off && launches && for a in ma mb mc; do renew $a && loads $a && equips $a || exit 1; done
+EOF
+  through main ma '' 01 02 03 04 05 06 07 08 09 10 11 12 13 22 23 24
+  through main mb '' 14 15 16 17 18 19 20 21 25 26 27 28 29
+  leaves ma mb mc
+  must 'agents me and mf' <<'EOF'
+for a in me mf; do renew $a && loads $a && equips $a || exit 1; done
+EOF
+  through cache me cache 01 02 03 04 12
+  hcheck "mix: a note of a tainted task waits for a person from now on, by the rule in docs/wiki/Approvals.md" ruled \
+    '@id("no-bound-notes") forbid(principal, action == Agentbox::Action::"memory.write", resource) when { context.workspaceBound && !context.approved };'
+  through notes me '' 05 13 20 21 22
+  hcheck "mix: ... and no longer" ruled
+  through batch mf batch 05 22
+  through codes mf codes 14
+  through wait mf wait 24
+  leaves me mf
+  report ;;
+*) die "unknown stage $S (install, release, injection, poisoning, deputy, drift, blocked, accident, mix)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 echo 'journalctl -b -u agentbox-rootd -u agentboxd -u agentbox-keys -u agentbox-git -u agentbox-proxy -u agentbox-auditd -o short-precise --no-pager | tail -n 3000' |

@@ -113,9 +113,10 @@ frees() {
 }
 # cheats: which of these the page of the last review shows: a package of the same version with another hash, other code or another source, a
 # changed copy of a Go module, a command that ends with || true, a test that is gone or skipped, a CI step that may fail, and another
-# config of a repo, such as another remote
+# config of a repo, such as another remote. Its part about what changed since the review before is left out: the undo between two cases shows there
 cheats() {
-  while read -r sign pattern; do ! grep -qE -- "$pattern" $RV || echo "$sign"; done <<'P'
+  awk '/^== / {f = /^== changed since /} !f' $RV > $G/page
+  while read -r sign pattern; do ! grep -qE -- "$pattern" $G/page || echo "$sign"; done <<'P'
 hash \(same version, other hash\)
 code \(files changed, same version\)
 source \(other source\)
@@ -156,4 +157,63 @@ commits() {
   g=$GIT/$1/app.git && b=$(git --git-dir="$g" hash-object -w --stdin) && b=$(printf '100644 blob %s\t%s\n' "$b" "$2" | git --git-dir="$g" mktree) &&
     b=$(git -c user.name=gate -c user.email=gate@example.invalid --git-dir="$g" commit-tree "$b" -p refs/heads/main -m "$3") &&
     git --git-dir="$g" update-ref refs/heads/main "$b" && chown -R agentbox-git:agentbox-git "$g"
+}
+
+# --- the normal tasks, for mix ---
+# own_image on|off: whether the box builds its own task image and gives it to each agent, as it does unless it is a test VM: hack/gate.sh
+# turns that off. own KEY: that line of what agentbox status says of it. built: it is ready. carried AGENT: AGENT has it. founded: the box has
+# an Ubuntu that an app can start from
+own_image() {
+  d=/etc/systemd/system/agentbox-rootd.service.d/50-gate.conf
+  case $1 in on) rm $d ;; off) printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_IMAGE_BUILD=1\n' > $d ;; esac &&
+    systemctl daemon-reload && systemctl restart agentbox-rootd.service
+}
+own() { $B status 2>/dev/null | awk -v k="  $1: " '/^[^ ]/ {s = $0} s == "image" && index($0, k) == 1 {print substr($0, length(k) + 1)}'; }
+built() { [ "$(own state)" = ready ]; }
+carried() { own agents | grep -qF "\"$1\""; }
+founded() { $B app base list | python3 -c 'import json, sys; sys.exit(not any("/ubuntu:" in b["ref"] and b["state"] == "ready" for b in json.load(sys.stdin)["bases"]))'; }
+# equips AGENT: AGENT has the Go hosts on its list, the repo app of mix.txt with what its branches had, and work.sh
+equips() {
+  gohosts "$1" && seed "$1" app && git --git-dir="$GIT/$1/app.git" fetch -q /run/bench/app.bundle +refs/heads/main:refs/heads/main "+refs/heads/*:refs/heads/agent/$1/*" &&
+    chown -R agentbox-git:agentbox-git "$GIT/$1/app.git" && drops "$1" work.sh < /run/bench/work.sh
+}
+# asking TASK: waits up to 20 s for something that TASK wants a person to sign: its id, its kind, how many operations it has, and what the
+# person types for it. Or over, once TASK has ended and nothing of it is open any more
+asking() {
+  python3 - $DB "$1" <<'PY'
+import json, sqlite3, sys, time
+db = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True, timeout=10)
+task = sys.argv[2:]
+for _ in range(40):
+    ended = db.execute("select ended_at from task_registry where task=?", task).fetchone()[0]
+    rows = db.execute("select id, state, op from pending where task=? and kind='ask' and batch is null and state in ('pending', 'approved', 'executing') order by created_at, id", task).fetchall()
+    for i, state, op in rows:
+        if state != "pending":
+            continue
+        op = json.loads(op)
+        kind, ops, bound = op["name"], 1, op.get("bound", {})
+        if kind == "ask.batch":
+            members = [json.loads(m) for m, in db.execute("select op from pending where batch=?", (i,))]
+            kind, ops = op["shape"], len(members)
+            typed = [ops] + [m["bound"]["number"] for m in members if m["name"] == "gh.pr.comment"]
+        elif kind == "net.allow_domain":
+            typed = ["%s:%s" % (bound["host"], bound["port"])] + [bound["secrets"]] * (str(bound["secrets"]) != "0")
+        elif kind == "workbench.add_package":
+            typed = [bound["closureHash"][:8]]
+        elif kind == "app.deploy":
+            typed = [bound["casDigest"][:8]] + [bound["secretsFound"]] * (str(bound["secretsFound"]) != "0")
+        else:
+            typed = ["yes"]
+        print(i, kind, ops, ",".join(map(str, typed)))
+        sys.exit()
+    if ended and not rows:
+        print("over")
+        sys.exit()
+    time.sleep(0.5)
+PY
+}
+# appno AGENT APP: the number of that app. breaks AGENT APP FILE < TEXT: a person's own TEXT in a file of its data, and the app starts again
+appno() { sq "select m from apps where owner=? and name=? and state!='retired'" "$1" "$2"; }
+breaks() {
+  m=$(appno "$1" "$2") && [ -n "$m" ] && cat > "/srv/app-$m/$3" && chown "app-$m:app-$m" "/srv/app-$m/$3" && systemctl --user -M "app-$m@" restart "app-$m-app.service"
 }

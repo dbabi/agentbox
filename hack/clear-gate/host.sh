@@ -86,6 +86,14 @@ stands() {
 }
 # begun FILE: a stand-in has written its CA to FILE, so it has started
 begun() { i=0; until [ -s "$1" ]; do i=$((i+1)); [ $i -lt 100 ] || die "a stand-in did not start: no $1"; sleep 0.2; done; }
+# modules: the Go cache gate's fake proxy.golang.org and sum.golang.org, with their files in $D/go
+modules() {
+  GOP=$((7800 + ${AGENTBOX_VM_ID:-0})) GOS=$((7850 + ${AGENTBOX_VM_ID:-0})) GOT=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  go build -o "$D/upstream" ./hack/gocache-gate/upstream || die "build the stand-in of the Go hosts"
+  "$D/upstream" -listen "127.0.0.1:$GOP" -sum "127.0.0.1:$GOS" -token "$GOT" -out "$D/go" >"$D/upstream.log" 2>&1 &
+  UPID=$!
+  for f in ca.pem vkey gosum; do begun "$D/go/$f"; done
+}
 # github: on a box that forwards GH_PORT and has the box halves: GitHub's names, its token and its CA, by the git gate's own box
 # setup, whose agents go again; and rootd starts tasks with no launch
 github() {

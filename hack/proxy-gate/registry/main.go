@@ -155,7 +155,7 @@ func (r *Registry) makeCert() ([]byte, error) {
 		return nil, err
 	}
 	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: r.name},
-		DNSNames: []string{r.name, "ctl." + r.name}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(48 * time.Hour),
+		DNSNames: []string{r.name, "*." + r.name}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(48 * time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, leaf, ca, &key.PublicKey, caKey)
 	if err != nil {
