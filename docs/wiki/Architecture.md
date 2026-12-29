@@ -725,12 +725,15 @@ sudo /var/lib/agentbox/current/bin/agentbox procedural show
 - An attach is also refused while installed packages changed since then, for example after a task ran `npm install`. A session runs their code without asking you.
   If only packages changed, `agentbox attach` lists the changes that need a look in your terminal, and asks for their number. Type it, and the session starts.
   If control files changed too, or in a script, use the digest that the refusal prints: `--ack-dependency-changes=<digest>`. Each of the two digests needs its own flag.
-  The refusal and the list name a command that shows the changed files. For a [tainted](Clearing-Taint.md) workspace it is `agentbox taint review <name>`, else a `diff` that gives their names.
+  The refusal and the list name a command that shows the changed files. For a [tainted](Clearing-Taint.md) workspace it is `agentbox taint review <name>`, which shows what changed since your last clear.
+  For a clean one it is a `diff` with your last accepted snapshot. It names the files whose content changed.
+  If a refusal names no command because more than 50 packages changed, `agentbox attach status --agent <name> --changes` prints it.
   [Approvals](Approvals.md#installed-packages) says what to look for. The `routine` changes never ask.
 - The first attach to an agent asks for all its installed packages, because the box has nothing to compare them with.
   After an [import](Encryption-and-Recovery.md#import-it-on-the-new-box) that is so for each agent, until you clear its workspace.
+  It is also so if the box can't read your last accepted snapshot, or can't compare with it within 10 minutes.
 - The box keeps a snapshot of the workspace as you last accepted it, and compares the next attach with that.
-  A file in it takes disk space until your next clear, also after somebody deletes it. With less than 1 GiB of the agent's disk left, the session's first lines say so.
+  A file in it takes disk space until your next clear, or until you next accept changes at an attach, also after somebody deletes it. With less than 1 GiB of the agent's disk left, the session's first lines say so.
 - The control files are the workspace's, and these files in `session-home`:
   - the CLIs' instruction files: `~/.claude/CLAUDE.md`, rules, skills, agents and commands, Codex's skills and plugins in `~/.agents`, `~/.npmrc` and `~/.local/bin`;
   - what else Claude Code runs or obeys without a question: `~/.claude/keybindings.json`, `~/.claude/settings.local.json`, `~/.claude/session-env`, `~/.claude/dev-mods`, background jobs, workflows, and the `env` map in `~/.claude.json`;

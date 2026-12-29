@@ -170,7 +170,8 @@ func (s *server) changes(agent string, gone func(done <-chan struct{}) bool) rep
 		rep["digest"] = found.control
 	}
 	if found.deps != "" {
-		rep["dependencyDigest"] = found.deps
+		found.setLook(acct, s.isClean(acct))
+		rep["dependencyDigest"], rep["look"] = found.deps, found.look
 	}
 	return rep
 }

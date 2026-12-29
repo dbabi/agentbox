@@ -21,7 +21,7 @@ func (a anyAccount) Lookup(string) (Account, error) { return Account(a), nil }
 const (
 	asksControl  = "workspace or session-home control paths changed since the last accepted state: "
 	asksPackages = "high-risk dependency changes since the last accepted state: "
-	noAccepted   = "there is no accepted snapshot to compare with, so every installed package is new"
+	noAccepted   = "there is no accepted snapshot that agentbox can compare with, so every installed package is new"
 )
 
 // attachable gives s, whose tasks know one agent, what the check before an attach needs (#453): the agent's directories under the attach

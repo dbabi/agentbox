@@ -18,7 +18,9 @@ import (
 // none, sends nothing more. A change in between is another list with a question of its own.
 func TestAttachAsks(t *testing.T) {
 	errs := stderrTo(t)
-	const typedAhead, look = "make test", "agentbox taint review claude shows their files"
+	const typedAhead = "make test"
+	// longer than the terminal is wide: a human has to be able to copy it
+	const look = "sudo diff -rq --no-dereference /var/lib/agentbox/data/agents/claude/snapshots/snap_x /var/lib/agentbox/data/workspaces/claude | cat -v names the files"
 	refused := func(digest string, names ...string) string {
 		rep := map[string]any{"ok": false, "error": "high-risk changes", "dependencyDigest": digest, "look": look}
 		r := depreport.Report{By: "depcheck", Base: "snap_x"}
