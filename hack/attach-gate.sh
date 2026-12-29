@@ -72,10 +72,11 @@
 #          workspace stops no task, but refuses big's attach, as one in its session-home does, until the command that
 #          the refusal gives ran. rootd starts at most 5 s later with one in each dir that it clears then, and one that
 #          an earlier rootd had moved aside, and deletes them all. agent remove takes big away with one in its
-#          workspace and one in its session-home. With 16 MiB left under rootd's LimitDATA=, a check of such symlinks
-#          ends rootd: systemd has it back within 15 s, a running task runs on, and a live session ends, its block kept
-#          until --ack-restart. Every attach is INTENT, a tainted session writer, RESULT; no session unit is left; the
-#          chain verifies.
+#          workspace and one in its session-home, and a new big while a session of it waits at its prompt (#1084): that
+#          one ends, its end line says why, and a task of the next big starts. With 16 MiB left under rootd's LimitDATA=,
+#          a check of such symlinks ends rootd: systemd has it back within 15 s, a running task runs on, and a live
+#          session ends, its block kept until --ack-restart. Every attach is INTENT, a tainted session writer, RESULT; no
+#          session unit is left; the chain verifies.
 # attach-deps  The check of the installed packages at an attach (#453), with an agent whose tasks change them. Its first
 #          attach is refused, naming the package that a task installed, until --ack-dependency-changes quotes the digest of
 #          that refusal. The workspace as that attach found it is then the reviewed snapshot, which later attaches are
@@ -773,6 +774,17 @@ check "audit: each attach is an INTENT, a tainted session writer of workspace:at
   [ "$(grep WRITER_DEL /tmp/gate-audit | grep -c "session:ses_")" -ge 3 ]'
 check "#979 agent remove of big, with such a chain in its workspace and in its session-home, ends within a minute; a task of at's starts meanwhile" '
   deep $BW/x && deep $BH/x || exit 1; t=$(date +%s); $B agent remove --name big & p=$!; ran at; r=$?; wait $p && e=$(( $(date +%s) - t )) && echo "removed after $e s" && [ $e -le 60 ] && [ $r = 0 ]'
+# #1084: big's session-home has a login, so the end of its session looks for that in a workspace that is gone
+$B agent add --name big >/tmp/gate-g0 2>&1
+mkdir -p $BH/.claude && printf '{"claudeAiOauth":{"accessToken":"%s"}}\n' $TOK > $BH/.claude/.credentials.json && chmod 0600 $BH/.claude/.credentials.json && chown -R ag-big:ag-big $BH/.claude
+printf 'touch /workspace/.gate-open\n' > /tmp/gate-g1-in
+( { { typed /tmp/gate-g1-in; sleep 90; } | $B attach --agent big --cli bash; echo "attach-exit=$?"; } >/tmp/gate-g1 2>&1 & )
+for i in $(seq 300); do [ -e $BW/.gate-open ] && break; sleep 0.2; done
+check "#1084 agent remove of a new agent big, while a session of it waits at its prompt, ends the session within a minute. The end line says that the agent was removed, and no task block is left" '
+  cat /tmp/gate-g0; [ -e $BW/.gate-open ] && t=$(date +%s) && $B agent remove --name big; r=$?; e=$(( $(date +%s) - t )); echo "removed after $e s";
+  for i in $(seq 50); do grep -q "^attach-exit=" /tmp/gate-g1 && break; sleep 0.2; done; cat -v /tmp/gate-g1;
+  [ $r = 0 ] && [ $e -le 60 ] && grep -qF "[agentbox] session ended; the agent was removed" /tmp/gate-g1 && grep -qx "attach-exit=1" /tmp/gate-g1 && $B attach status | grep -qF "\"blocks\":[]"'
+check "  ... a task of the next agent of that name starts" '$B agent add --name big && ran big'
 check "the audit chain verifies" '$B audit verify'
 check "no session unit or container is left and no unit failed" '[ -z "$(systemctl --user -M ag-at@ list-units --all --no-legend "agentbox-attach-*")" ] &&
   ! ls /sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice | grep -q attach && [ -z "$(systemctl --failed --no-legend --plain)" ]'
