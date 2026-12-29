@@ -88,7 +88,9 @@ type diff struct {
 	source int64              // of these files, the bytes still to read
 
 	high, routine []depreport.Item
-	said          map[id]bool        // the packages with an item, or with an entry that they are gone
+	said          map[id]bool        // the packages with an item
+	told          map[id]*pin        // the pin that the item of a package's files is for
+	went          map[id]bool        // those with an entry that their files are gone, which says nothing of a pin that S has
 	moved         map[string]bool    // the directories where a pin of go's changed
 	hashes        map[[3]string]bool // the workspace or the directory of a go.sum, a module there, and a hash of it that an item is for
 	inVendor      map[[2]string]bool // the directory of a vendor/, and a module there with another hash or none that an item is for
@@ -107,7 +109,7 @@ var maxSource int64 = 1 << 30
 func Report(base, snapshot, cache string) (*depreport.Report, error) {
 	d := &diff{l: &wsfs.Limit{Ctx: context.Background(), Entries: wsfs.MaxEntries}, trees: [2]string{base, snapshot}, venvs: depreport.Venvs{},
 		pkgs: map[id]*pkg{}, code: [2]map[id]int{{}, {}}, given: map[id]int{}, goDirs: [2]map[string]bool{{}, {}}, named: map[string]bool{}, goCode: [2]map[id]bool{{}, {}}, locks: map[string]bool{},
-		above: map[string]bool{}, direct: map[id]bool{}, source: maxSource, said: map[id]bool{}, moved: map[string]bool{}, hashes: map[[3]string]bool{}, inVendor: map[[2]string]bool{}, goes: map[[3]string]string{}}
+		above: map[string]bool{}, direct: map[id]bool{}, source: maxSource, said: map[id]bool{}, told: map[id]*pin{}, went: map[id]bool{}, moved: map[string]bool{}, hashes: map[[3]string]bool{}, inVendor: map[[2]string]bool{}, goes: map[[3]string]string{}}
 	if cache != "" {
 		d.zips.dir = path.Join(cache, "blobs")
 	}

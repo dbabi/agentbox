@@ -299,6 +299,7 @@ func (d *diff) pack(g *pkg) error {
 			lost++
 		}
 	}
+	gone := d.code[1][g.id] == 0 && lost == d.code[0][g.id]
 	var x, y *pin // of the base and of S
 	same := false
 	was, is := installs(base, now)
@@ -310,9 +311,9 @@ func (d *diff) pack(g *pkg) error {
 	moved := !same && len(base)+len(now) > 0
 	switch {
 	case same:
-	case len(now) > 0:
+	case len(now) > 0 && !gone:
 		y = &now[0]
-	case len(base) > 0: // S has no pin of it, so it is still the one that the base has, unless what is left of it is another package's now
+	case len(base) > 0: // S has no pin of it, or none of its files: so it is still the one that the base has, unless what is left of it is another package's now
 		x, y, same = &base[0], &base[0], !less || d.given[g.id] == 0
 	}
 	if g.eco == "go" && (moved || same && x.hash != y.hash) {
@@ -331,7 +332,6 @@ func (d *diff) pack(g *pkg) error {
 	// can't say that, because a task can take a package off them. A Go file needs its package in S's modules.txt: go can compile another one for
 	// a newer Go version
 	verified := d.goCode[0][g.id] && kept(base, now)
-	gone := d.code[1][g.id] == 0 && lost == d.code[0][g.id]
 	var files, ok []change
 	for _, c := range g.files {
 		if verified && c.zip == sameZip && (path.Ext(c.path) != ".go" || d.named[path.Dir(c.path)]) || c.verb == deleted && (gone || g.isTools() || g.eco == "go" && same && d.dropped(g, c.path)) {
@@ -346,7 +346,7 @@ func (d *diff) pack(g *pkg) error {
 			why = depreport.SameZip
 		}
 		d.item("", why, g.id, x, y, ok)
-		d.said[g.id] = gone
+		d.went[g.id] = gone
 	}
 	if len(files) == 0 {
 		return nil
@@ -387,7 +387,7 @@ func (d *diff) pack(g *pkg) error {
 		}
 	}
 	d.item(class, why, g.id, x, y, files)
-	d.said[g.id] = true
+	d.said[g.id], d.told[g.id] = true, y
 	return nil
 }
 
@@ -549,11 +549,15 @@ func (d *diff) alone(i id, base, now []pin, y pin) {
 func (d *diff) pinsAlone() {
 	for i, now := range d.pins[1] {
 		base, seen := ofFiles(d.pins[0][i]), map[pin]bool{} // two lockfiles can have one pin
+		told := ofTree(now)
+		if y := d.told[i]; y != nil && y.at != "" { // no list of the tree has it, and two lockfiles can have two pins
+			told = []pin{*y}
+		}
 		for _, y := range now {
 			key := y
 			key.at = ""
 			is := func(x pin) bool { return equal(x, y) }
-			if y.at == "" || seen[key] || slices.ContainsFunc(base, is) || d.said[i] && slices.ContainsFunc(ofTree(now), is) {
+			if y.at == "" || seen[key] || slices.ContainsFunc(base, is) || d.said[i] && slices.ContainsFunc(told, is) {
 				continue
 			}
 			seen[key] = true
@@ -562,7 +566,7 @@ func (d *diff) pinsAlone() {
 	}
 	for i, base := range d.pins[0] {
 		at := slices.IndexFunc(base, func(p pin) bool { return p.at != "" })
-		if at < 0 || len(d.pins[1][i]) > 0 || d.code[1][i] > 0 || d.said[i] || d.isBroken(base[at]) {
+		if at < 0 || len(d.pins[1][i]) > 0 || d.code[1][i] > 0 || d.said[i] || d.went[i] || d.isBroken(base[at]) {
 			continue // a package that keeps its code keeps its pin
 		}
 		d.item("", depreport.Removed, i, &base[at], nil, nil)

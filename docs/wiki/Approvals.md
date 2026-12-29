@@ -399,7 +399,7 @@ A line starts with the kind of the change. `direct` means that your project name
 **What the number accepts.** You trust the code of these packages with it. If you don't want to, don't sign:
 
 1. Have a task of the agent delete the folder, such as `node_modules`.
-2. Run the review again. The packages that the task deleted are `routine`, or gone from the list.
+2. Run the review again. The packages that the task deleted are `routine`, or gone from the list. An `anomaly` of the lockfile stays. The next install goes by that lockfile, so have a task put the old one back.
 3. After the clear, let the next task install the packages again. That download taints the workspace again.
 
 **If the check fails,** the list says `check failed` and has every package that changed, and one more item for the failure. Run the review again. If it fails again, `sudo journalctl -g depcheck` on the box says why. Only `check failed: size` stays as it is: more than about 250,000 files of packages are new or changed, and the check can't list so many. You can still clear the workspace.
