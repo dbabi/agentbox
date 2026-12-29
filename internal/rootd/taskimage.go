@@ -19,6 +19,7 @@ import (
 	"agentbox/internal/image"
 	"agentbox/internal/image/build"
 	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/rootd/attach"
 	"agentbox/internal/rootd/quota"
 	"agentbox/internal/rootd/rmtree"
 	"agentbox/internal/task"
@@ -422,6 +423,7 @@ func (m *taskImages) loadNow(a Account, l *imageLoad, then func() error) error {
 	if err := m.t.ensurePodman(a); err != nil {
 		return err
 	}
+	m.dropContainers(a) // before the images: a container keeps its own
 	held := false
 	if then == nil {
 		if unlock := m.benchLocks.lockWithin(a.Name, 100*time.Millisecond); unlock != nil { // else a build or a rollback runs, which prunes
@@ -444,6 +446,19 @@ func (m *taskImages) loadNow(a Account, l *imageLoad, then func() error) error {
 		return then()
 	}
 	return m.loadBench(a, held)
+}
+
+// dropContainers removes the containers that a's tasks and sessions left. Each one goes as its task or session ends, but podman can't
+// remove it while a's disk is full (#1001). It does so only while nothing of a's runs, and no session is about to start: rm -f ends a
+// container that runs. loadNow's locks are held.
+func (m *taskImages) dropContainers(a Account) {
+	_, open, err := attach.Blocked(m.t.db, a.Name)
+	if err == nil && !open && !m.t.agentLive(a.UID) {
+		err = m.podman(5*time.Minute, a, "rm", "-f", "-a", "-t", "0")
+	}
+	if err != nil {
+		log.Printf("task image: agent %s keeps what containers it has left until the next check: %v", a.Name, err)
+	}
 }
 
 // give puts image cfg from its archive in a's podman, by the name repo and its id's first 12 digits, unless a's podman

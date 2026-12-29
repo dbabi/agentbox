@@ -20,6 +20,7 @@ import (
 	"agentbox/internal/image"
 	"agentbox/internal/image/build"
 	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/rootd/attach"
 	"agentbox/internal/task"
 )
 
@@ -48,6 +49,7 @@ type imageRig struct {
 	fail    error  // and its error
 	builds  int
 	stores  map[string]map[string][]string       // by agent: its podman's images by id, each with its names
+	left    map[string]string                    // by agent: the image of a container that its podman still has
 	calls   []string                             // podman's, as "<agent>: <args>", and "sync"
 	busy    int                                  // podman calls that run
 	loading func(a Account)                      // runs in each podman load; nil: nothing
@@ -57,7 +59,7 @@ type imageRig struct {
 func newImageRig(t *testing.T, names ...string) *imageRig { return imageRigOn(t, newRig(t), names...) }
 
 func imageRigOn(t *testing.T, on *rig, names ...string) *imageRig {
-	r := &imageRig{rig: on, dir: t.TempDir(), rel: t.TempDir(), agents: imageAgents{}, text: "one", stores: map[string]map[string][]string{}}
+	r := &imageRig{rig: on, dir: t.TempDir(), rel: t.TempDir(), agents: imageAgents{}, text: "one", stores: map[string]map[string][]string{}, left: map[string]string{}}
 	for i, n := range names {
 		r.agents[n] = uint32(70001 + i)
 	}
@@ -194,10 +196,15 @@ func (r *imageRig) runPodman(_ time.Duration, a Account, args ...string) error {
 		ims[args[1]] = nil
 	case "tag":
 		ims[args[1]] = append(ims[args[1]], args[2])
+	case "rm":
+		delete(r.left, a.Name)
 	case "rmi":
 		for _, id := range args[1:] {
 			if len(ims[id]) > 1 && !slices.Contains(args, "-f") {
 				return errors.New("unable to delete image by ID with more than one tag: please force removal")
+			}
+			if r.left[a.Name] == id && !slices.Contains(args, "-f") {
+				return errors.New("image is in use by a container")
 			}
 			delete(ims, id)
 		}
@@ -293,7 +300,7 @@ func TestTaskImageLoads(t *testing.T) {
 	id := strings.TrimPrefix(cfgOf("one"), "sha256:")
 	im, _ := r.m.recorded()
 	for _, a := range []string{"claude", "codex"} {
-		steps = append(steps, a+": pause", a+": image exists "+nameOf("one"), a+": rmi -f -i "+id, a+": load -q -i "+r.m.archive(im), a+": image exists "+id,
+		steps = append(steps, a+": pause", a+": rm -f -a -t 0", a+": image exists "+nameOf("one"), a+": rmi -f -i "+id, a+": load -q -i "+r.m.archive(im), a+": image exists "+id,
 			a+": run --rm --pull=never --network=none --userns=keep-id --read-only --cap-drop=all --security-opt=no-new-privileges --security-opt=seccomp=/s.json --log-driver=none "+cfgOf("one")+" /usr/bin/true",
 			"sync", a+": untag "+id, a+": tag "+id+" "+nameOf("one"))
 	}
@@ -418,6 +425,50 @@ func TestTaskImageCutLoad(t *testing.T) {
 	}
 }
 
+// #1001: a task or a session that ends while its agent's disk is full leaves its container, and podman keeps an image that a container
+// uses. So the next pass removes the container, and then the older image goes too. It does so only while nothing of the agent's runs, and
+// no session is about to: rm -f would end that one's container.
+func TestTaskImageLeftContainer(t *testing.T) {
+	r := newImageRig(t, "claude")
+	r.ensure(t)
+	one, two := strings.TrimPrefix(cfgOf("one"), "sha256:"), strings.TrimPrefix(cfgOf("two"), "sha256:")
+	r.touch(t)
+	r.sums(t)
+	r.set(func() { r.text = "two" })
+	r.ensure(t)
+	pass := func(when string, keeps bool) {
+		t.Helper()
+		r.set(func() { r.left = map[string]string{"claude": one} })
+		r.podman()
+		r.ensure(t)
+		_, left := r.left["claude"]
+		if _, older := r.stores["claude"][one]; left != keeps || older != keeps || r.stores["claude"][two] == nil {
+			t.Errorf("%s: claude's podman keeps the container %v and the older image %v, want %v; images %q; calls %q", when, left, older, keeps, r.stores["claude"], r.podman())
+		}
+	}
+	app := filepath.Dir(filepath.Join(r.t.cfg.Cgroup, task.CgroupDir(r.agents["claude"], ids.New(ids.Task))))
+	populate(t, app, "populated 1")
+	pass("while a task runs", true)
+	populate(t, app, "populated 0")
+	must(t, attach.Begin(r.db, "claude", "ses_new", time.Now()))
+	pass("while a session is about to start", true)
+	must(t, attach.End(r.db, "claude", "ses_new", nil))
+	r.set(func() {
+		r.refuse = func(a Account, args []string) error {
+			if a.Name == "claude" && args[0] == "rm" {
+				return errors.New("disk quota exceeded")
+			}
+			return nil
+		}
+	})
+	pass("while the disk is still full", true)
+	if rep := r.begin("claude"); rep["ok"] != true {
+		t.Errorf("a start then: %v", rep)
+	}
+	r.set(func() { r.refuse = nil })
+	pass("with room again", false)
+}
+
 // The daily check finds agents' tasks on the image. podman's word that the image is there can fail to come: out of time on a
 // busy box, or killed in a full share of memory. A forced removal would then take the live task's container with the image,
 // so only an agent with nothing running gets one.
@@ -447,8 +498,8 @@ func TestTaskImageCheckLive(t *testing.T) {
 		})
 		r.ensure(t)
 		got := r.podman()
-		if len(got) < 2 || got[1] != "claude: "+c.rmi {
-			t.Errorf("%s: podman calls %q, want %q after the first", c.events, got, c.rmi)
+		if i := slices.IndexFunc(got, func(s string) bool { return strings.Contains(s, ": rmi ") }); i < 0 || got[i] != "claude: "+c.rmi {
+			t.Errorf("%s: podman calls %q, want %q as the first rmi", c.events, got, c.rmi)
 		}
 		if loaded := slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, ": load ") }); loaded != c.loads {
 			t.Errorf("%s: loaded again %v, want %v", c.events, loaded, c.loads)
