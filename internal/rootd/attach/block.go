@@ -101,9 +101,10 @@ func ClearTask(db *sql.DB, id string) error {
 	return err
 }
 
-// Clear deletes every block of agent: the agent was removed.
+// Clear deletes every block of agent, which was removed, but that of a session: it goes once the session has ended. An attach whose session
+// hasn't begun gets none then (Rename).
 func Clear(db *sql.DB, agent string) error {
-	_, err := db.Exec(`DELETE FROM task_block WHERE agent=?`, agent)
+	_, err := db.Exec(`DELETE FROM task_block WHERE agent=? AND NOT (reason=? AND session GLOB 'ses_*')`, agent, Live)
 	if err == nil {
 		_, err = db.Exec(`DELETE FROM task_leftover WHERE agent=?`, agent)
 	}
