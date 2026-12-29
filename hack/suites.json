@@ -19,6 +19,7 @@
   {"name": "m7-os-exec", "run": "hack/osexec-gate.sh install refused stops fallback trial room"},
   {"name": "m8-clear", "run": "hack/clear-gate.sh install review ack stale holders crash restore disk-full deps npm npm-push branches history big ids"},
   {"name": "m8-powercut", "run": "DISKBUS=virtio hack/clear-gate.sh install cuts"},
+  {"name": "m9-bench-attacks", "run": "hack/bench-gate.sh install injection poisoning deputy drift blocked accident"},
   {"name": "m8-bus", "run": "hack/bus-gate.sh install chain deputy provenance taint audit-down inbox limits cancel restart grants canary ids"},
   {"name": "m8-memory", "run": "hack/memory-gate.sh install write quarantine read-taint bound session epoch cap forget review purge digest exports postinstall note audit-down canary retire ids"},
   {"name": "m9-export", "run": "hack/export-gate.sh install export"},
