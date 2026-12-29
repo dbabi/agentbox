@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"agentbox/internal/bus"
-	"agentbox/internal/fault"
 	"agentbox/internal/ids"
 	"agentbox/internal/memory"
 	"agentbox/internal/ops"
@@ -309,10 +308,6 @@ func (s *server) factPurge(r request, user string) reply {
 // factAsk makes the approval, for an approver to sign on the laptop. Every refusal of a decision has a word.
 func (s *server) factAsk(o ops.Op, user, agent string, args, bound map[string]any) reply {
 	rep := s.humanP(o, user, agent, args, bound, nil)
-	if rep["ok"] == true && fault.On("phone-tells") {
-		box, _ := s.phoneReady()
-		queueClick(s.db, "agentbox: an approval waits", str(rep, "pending")+" is "+o.Name, "https://"+box+"/#"+str(rep, "pending"))
-	}
 	if rep["ok"] != true && rep["reason"] == nil {
 		rep["reason"] = ops.EffectFailed.String()
 	}
@@ -341,9 +336,6 @@ func (s *server) factAllows(f map[string]any, decision string) *reviewRefusal {
 	state := str(f, "state")
 	if t := num(f, "expiresAt"); state != memory.Forgotten && t != 0 && t <= s.clock().UnixMilli() {
 		state = memory.Expired
-	}
-	if fault.On("release-forgotten") {
-		return nil
 	}
 	if state != memory.Quarantined && (state != memory.Active || decision == "release") {
 		return &reviewRefusal{"not_quarantined", state}
@@ -452,7 +444,7 @@ func (s *server) signedFact(id string, p pendingP) (map[string]any, *reviewRefus
 
 // factFenced is BUSY while the quota fence is up, for a row that was approved before.
 func (s *server) factFenced() *reviewRefusal {
-	if s.fenced.Load() && !fault.On("fence-signed") {
+	if s.fenced.Load() {
 		return &reviewRefusal{ops.Busy.String(), ops.ReviewRefusals["quota_fence"]}
 	}
 	return nil
@@ -536,9 +528,6 @@ func (s *server) dropReviews(purge, fact string) *reviewRefusal {
 		return s.pendingRows(`state IN (`+states+`) AND json_extract(op, '$.name') = 'memory.review' AND json_extract(op, '$.args.factId') = ?`, fact)
 	}
 	open, err := reviews(`'pending','approved'`)
-	if fault.On("purge-reviews") {
-		return nil
-	}
 	for _, id := range open {
 		if rep := s.pendingDeny(request{ID: id}, "the purge "+purge+" of its fact"); rep["ok"] != true {
 			log.Printf("pending %s: %v", id, rep["error"])
@@ -548,7 +537,7 @@ func (s *server) dropReviews(purge, fact string) *reviewRefusal {
 	if err == nil {
 		left, err = reviews(`'pending','approved','executing'`)
 	}
-	if err == nil && len(left) == 0 && !fault.On("purge-rootd") {
+	if err == nil && len(left) == 0 {
 		err = bus.Truncate("rootd.db", s.db)
 	}
 	switch {

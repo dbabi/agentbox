@@ -104,8 +104,6 @@ func (s *Server) factCall(call, agent string, n int, r factReq, gone func() bool
 			return factRefusal(call, "", err)
 		}
 		return rep
-	case "memory.fault":
-		return map[string]any{"ok": s.memory.End(accounts.WorkspaceSubject(agent, accounts.UIDBase+n), 1<<40, now) == nil}
 	default:
 		return s.oneFact(call, r, now, gone)
 	}

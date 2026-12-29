@@ -37,7 +37,6 @@ import (
 	"agentbox/internal/bus"
 	"agentbox/internal/canary"
 	"agentbox/internal/decide"
-	"agentbox/internal/fault"
 	"agentbox/internal/ids"
 	"agentbox/internal/memory"
 	"agentbox/internal/ops"
@@ -236,7 +235,8 @@ func (s *Server) Control(line []byte) map[string]any {
 	return s.control(line, func() bool { return false })
 }
 
-// control is Control for a caller of whom gone says whether it has hung up. Only box.import and a call about one fact (oneFact) ask that.
+// control is Control for a caller of whom gone says whether it has hung up. Only agent.retire, box.import and a call about one fact (oneFact)
+// ask that.
 func (s *Server) control(line []byte, gone func() bool) map[string]any {
 	var r struct {
 		Call, Task, Agent string
@@ -303,7 +303,7 @@ func (s *Server) control(line []byte, gone func() bool) map[string]any {
 		if !agentRe.MatchString(r.Agent) || r.N < 0 {
 			return map[string]any{"ok": false, "error": "bad agent name or number"}
 		}
-		if err := s.retire(r.Agent, r.N); err != nil {
+		if err := s.retire(r.Agent, r.N, gone); err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}
 		}
 		return map[string]any{"ok": true}
@@ -343,7 +343,7 @@ func (s *Server) control(line []byte, gone func() bool) map[string]any {
 		}
 		v := s.Speed()
 		return map[string]any{"ok": true, "known": v.Known, "slow": v.Slow, "tookMs": v.Took.Milliseconds()}
-	case "memory.fault", "memory.list", "memory.get", "memory.counts", "memory.bound", "memory.digest", "memory.release", "memory.reject", "memory.purge":
+	case "memory.list", "memory.get", "memory.counts", "memory.bound", "memory.digest", "memory.release", "memory.reject", "memory.purge":
 		if s.memory == nil {
 			break
 		}
@@ -806,12 +806,6 @@ func (s *Server) answer(t *task, line []byte, after *func(bool)) (reply []byte) 
 			return unavailable("gate.rootd_reply")
 		}
 		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": r.ID, "result": json.RawMessage(out)})
-		if fault.On("status-cause") {
-			b = bytes.Replace(b, []byte(`"open":[`), []byte(`"taintSource":"a web page","open":[`), 1)
-		}
-		if fault.On("status-intent") && o.Name == "ask.status" {
-			log.Printf("fault: %v", s.audit(map[string]any{"type": "READ_INTENT", "reader": "task:" + t.id, "source": workspaceOf(t)}))
-		}
 		return b
 	}
 	res := map[string]any{"opId": rr.OpID}
@@ -885,15 +879,6 @@ func (s *Server) taskCall(t *task, r rpcReq, gd func(ops.Denial, string) []byte)
 		}
 		if r.Params == nil || d.Decode(&p) != nil || p.Source != TaintSelfSource {
 			return rpcError(r.ID, -32602, "invalid params", nil)
-		}
-		if fault.On("fetch-no-taint") {
-			return ok(map[string]any{})
-		}
-		if fault.On("fetch-late-taint") {
-			time.AfterFunc(10*time.Second, func() {
-				s.audit(map[string]any{"type": "TAINT", "subject": "task:" + t.id, "source": TaintSelfSource})
-			})
-			return ok(map[string]any{})
 		}
 		if err := s.audit(map[string]any{"type": "TAINT", "subject": "task:" + t.id, "source": TaintSelfSource}); err != nil {
 			log.Printf("task %s: task.taint_self: %v", t.id, err)

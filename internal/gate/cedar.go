@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"agentbox/internal/alarm"
-	"agentbox/internal/fault"
 	"agentbox/internal/ids"
 	"agentbox/internal/memory"
 	"agentbox/internal/ops"
@@ -105,9 +104,6 @@ func workspaceOf(t *task) string { return accounts.WorkspaceSubject(t.agent, int
 // budgetOf is task's spend left in whole cents, rootd's budget.left; any failure is 0, so every side effect asks
 // (Appendix D budget-ask).
 func (s *Server) budgetOf(task string) int64 {
-	if fault.On("session-bound") && strings.HasPrefix(task, "ses_") { // rootd has no task with this id, so a session has nothing left
-		return 1000
-	}
 	var line []byte
 	var err error
 	if s.BudgetLeft != nil {
@@ -307,7 +303,7 @@ func workspaceBound(o ops.Op, args map[string]any, item any, t *task, v taintVie
 		return !named || scope == ownScope(t)
 	}
 	f, _ := item.(*memory.Fact)
-	return f != nil && !fault.On("forget-unbound") && f.BoundTo == v.bound.Subject && f.BoundEpoch == v.bound.Epoch
+	return f != nil && f.BoundTo == v.bound.Subject && f.BoundEpoch == v.bound.Epoch
 }
 
 // cedarDenial is Cedar's Deny d of op o as task t sent it with params raw: the denial by cedar, which names its rule

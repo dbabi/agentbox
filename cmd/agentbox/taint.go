@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"agentbox/internal/fault"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
 	"agentbox/internal/render"
@@ -186,9 +185,6 @@ func (r *review) show(ack string, in, out *os.File) error {
 	} else if err != nil {
 		return err
 	}
-	if noIn == nil && noOut == nil && fault.On("review-asks") {
-		fmt.Fprint(out, "Type yes to end the notes: ")
-	}
 	if ask {
 		if typed(out, in, []render.Prompt{{Label: "Type the number of changed control paths to accept them", Want: strconv.FormatInt(r.head.ControlPaths, 10)}}) != nil {
 			fmt.Fprintln(out, "nothing is pending: that is not their number")
@@ -353,7 +349,6 @@ func reviewDoc(h *rootd.ReviewHead, parts []render.Part) render.Doc {
 		switch n := boundNotes(parts); {
 		case n == 1:
 			foot = append(foot, "this clear ends this note; to read it"+read)
-		case n > 1 && fault.On("review-silent"):
 		case n > 1:
 			foot = append(foot, fmt.Sprintf("this clear ends these %d notes; to read them%s", n, read))
 		}

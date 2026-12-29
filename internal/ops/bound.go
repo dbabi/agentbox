@@ -1,11 +1,6 @@
 package ops
 
-import (
-	"slices"
-	"strings"
-
-	"agentbox/internal/fault"
-)
+import "slices"
 
 // TaintRow is one subject in auditd's answer to a taint.get (§9). Since is when it became tainted, in Unix ms: 0 for a clean one.
 type TaintRow struct {
@@ -28,10 +23,6 @@ type Writer struct {
 // agentboxd and rootd both ask this function, so they can't differ.
 // An agent has one workspace: a second one would change this rule, and the module cache too.
 func BoundTo(task, workspace string, subjects []TaintRow, writers []Writer) (TaintRow, bool) {
-	if fault.On("session-bound") && len(writers) == 1 && writers[0].Workspace == workspace {
-		task = strings.TrimPrefix(writers[0].Holder, "session:")
-		writers = []Writer{{"task:" + task, workspace}}
-	}
 	i := slices.IndexFunc(subjects, func(r TaintRow) bool { return r.Subject == workspace })
 	if i < 0 || !subjects[i].Tainted || len(writers) != 1 || writers[0] != (Writer{"task:" + task, workspace}) {
 		return TaintRow{}, false

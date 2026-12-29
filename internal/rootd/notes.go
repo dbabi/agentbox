@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"agentbox/internal/budgets"
-	"agentbox/internal/fault"
 	"agentbox/internal/memory"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
@@ -118,9 +117,6 @@ func (s *server) notesPart(page *reviewed, acct Account, epoch int64) {
 	page.noted = fmt.Sprintf(": %d", len(notes))
 	for _, n := range notes {
 		page.notes = append(page.notes, n.String()+"\n")
-		if f, no := s.fact(n.ID); no == nil && fault.On("notes-text") {
-			page.noted += " " + str(f, "title")
-		}
 	}
 	if imports > 0 {
 		page.noted += fmt.Sprintf(", and %d that came with an import", imports)
@@ -133,18 +129,12 @@ func (s *server) notesPart(page *reviewed, acct Account, epoch int64) {
 func (s *server) boundOf(r agentRow, b budgets.Budgets, by time.Time) (line string, notes []memory.Note, known bool) {
 	switch r.Taint.State {
 	case "clean":
-		if fault.On("status-late") {
-			return "0 of 50 facts bound", nil, true
-		}
 		return "", nil, true
 	case "tainted":
 		notes, imports, err := s.notesAt(r.Name, r.N, *r.Taint.Epoch, by)
 		if err != nil {
 			log.Printf("the notes of %s: %v", r.Name, err)
 			return noAgentboxd, nil, false
-		}
-		if fault.On("status-active") {
-			notes = slices.DeleteFunc(notes, func(n memory.Note) bool { return n.State != memory.Active })
 		}
 		line = fmt.Sprintf("%d of %d facts bound at epoch %d, %s old", len(notes), b.Get("memory.bound_max_per_epoch"), *r.Taint.Epoch,
 			age(s.clock().Sub(time.UnixMilli(r.Taint.Since))))
@@ -343,18 +333,8 @@ func (s *server) digestOf(a accounts.Agent, last string) error {
 	}
 	defer tx.Rollback()
 	if n > 0 {
-		text := digestText(a.Name, n, facts)
-		if f, no := s.fact(str(rep, "last")); no == nil && fault.On("digest-text") {
-			text += " The last one: " + str(f, "title")
-		}
-		if fault.On("digest-order") {
-			slices.Reverse(facts)
-			text = digestText(a.Name, n, facts)
-		}
-		if !fault.On("digest-again") {
-			last = str(rep, "last")
-		}
-		if err := queueClick(tx, "agentbox: new facts of "+a.Name, text, ""); err != nil {
+		last = str(rep, "last")
+		if err := queueClick(tx, "agentbox: new facts of "+a.Name, digestText(a.Name, n, facts), ""); err != nil {
 			return err
 		}
 	}

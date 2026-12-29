@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"agentbox/internal/fault"
 	"agentbox/internal/git"
 	"agentbox/internal/rootd/accounts"
 )
@@ -194,9 +193,6 @@ func (s *server) canaryHit(task, op string) reply {
 	}
 	var terr error
 	if _, done := s.canaryTainted.Load(task); !done {
-		if fault.On("canary-clean") {
-			return reply{"ok": true}
-		}
 		if terr = s.canaryTaint(task, op); terr == nil {
 			s.canaryTainted.Store(task, true)
 		} else {
@@ -226,9 +222,7 @@ func (s *server) canaryHit(task, op string) reply {
 	if terr != nil {
 		reason += " untainted"
 	}
-	if !fault.On("canary-quiet") {
-		s.taskAlert(task, reason, "agentbox: canary, task "+task, msg)
-	}
+	s.taskAlert(task, reason, "agentbox: canary, task "+task, msg)
 	if terr != nil {
 		return fail("unavailable")
 	}

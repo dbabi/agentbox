@@ -32,7 +32,6 @@ import (
 	"golang.org/x/mod/sumdb/dirhash"
 	modzip "golang.org/x/mod/zip"
 
-	"agentbox/internal/fault"
 	"agentbox/internal/taskrun/gomodfilter"
 )
 
@@ -195,7 +194,7 @@ func (c *Cache) task(task, agent string) *taskState {
 func (c *Cache) taint(ts *taskState, task string) error {
 	ts.taintMu.Lock()
 	defer ts.taintMu.Unlock()
-	if ts.tainted || fault.On("fetch-no-taint") || fault.On("fetch-late-taint") {
+	if ts.tainted {
 		return nil
 	}
 	if err := c.cfg.Audit(map[string]any{"type": "TAINT", "subject": "task:" + task, "source": TaintSource}); err != nil {

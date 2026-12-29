@@ -11,7 +11,6 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"agentbox/internal/fault"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/accounts"
 )
@@ -281,7 +280,7 @@ func epochsMatch(tx *sql.Tx, want map[string]int64) (map[string]int64, error) {
 // too. The workspace must be tainted, at the epoch that epochsMatch has compared, and r's task must be a writer of it. It is no
 // violation: a task can end between the view and the INTENT.
 func boundIntent(tx *sql.Tx, r *request) (why string, err error) {
-	if o, _ := ops.Lookup(r.Name); !o.WorkspaceBindable || len(r.TaintEpochs) != 1 || fault.On("session-bound") {
+	if o, _ := ops.Lookup(r.Name); !o.WorkspaceBindable || len(r.TaintEpochs) != 1 {
 		return "", nil
 	}
 	for ws := range r.TaintEpochs {
