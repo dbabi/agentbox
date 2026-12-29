@@ -594,7 +594,7 @@ func (r *reading) room() error {
 				weights["/"+dir] += len(m) + lineCost
 			}
 		}
-		return cmp.Or(strings.TrimPrefix(attach.Most(weights), "/"), ".")
+		return attach.Most(weights)
 	})
 }
 

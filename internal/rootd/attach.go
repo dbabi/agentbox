@@ -150,7 +150,7 @@ func (s *server) changes(agent string, gone func(done <-chan struct{}) bool) rep
 	s.looks.Store(ctx, cancel)
 	defer s.looks.Delete(ctx)
 	if s.stopping.Load() { // the stop may have looked there already
-		cancel(errStopping)
+		return stopped(sockAdmin, request{Op: "attach.changes"})
 	}
 	if gone != nil {
 		go func() {
@@ -166,7 +166,10 @@ func (s *server) changes(agent string, gone func(done <-chan struct{}) bool) rep
 	}
 	p := attach.Paths{Workspace: filepath.Join(acct.Snaps, snap), SessionHome: attach.AgentPaths(s.attachRoot(), agent, "").SessionHome}
 	found, err := s.checkAttach(ctx, acct, p, snap)
-	if err != nil {
+	switch {
+	case err != nil && context.Cause(ctx) == errStopping:
+		return cutOff
+	case err != nil:
 		return reply{"ok": false, "error": found.step + ": " + wayOut(err, agent, "ask again")} // a walk error names a workspace path
 	}
 	found.report.Snapshot = ""
