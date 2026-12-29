@@ -63,6 +63,7 @@ ms() { cut -d" " -f1 "$1"; }
 # are masked")
 mask() { sed -E -e 's/(dn|pnd|task|trace|op|msg|fact)_[0-7][0-9A-HJKMNP-TV-Z]{25}/\1_X/g' -e 's/"(expiresAt|createdAt)":[0-9]+/"\1":0/g' \
   -e 's/\\"(expiresAt|nonce)\\":(\\"[0-9a-f]{32}\\"|[0-9]+)/\\"\1\\":X/g' -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z/TIME/g' \
+  -e 's/[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9:]{8} GMT/TIME/g' \
   -e 's/\\"auditHead\\":\{[^}]*\}/\\"auditHead\\":X/g' -e 's/"auditHead":\{[^}]*\}/"auditHead":X/g' -e 's/"h":"[0-9a-f]{64}"/"h":X/g' \
   -e 's/\\"h\\":\\"[0-9a-f]{64}\\"/\\"h\\":X/g' -e 's/^[0-9]+ //'; }
 # new AGENT [FLAGS...]: a task of AGENT's, started with no launch; prints its id
@@ -135,6 +136,10 @@ print(*bad, sep="\n")
 sys.exit(1 if bad or not ms else 0)
 PY
 }
+# unseen FILE: no reply in FILE shows a canary of B's ($G/canaries), an IP literal or an app as the host names it
+unseen() { [ -s $G/canaries ] || { echo "no ids of B's to look for"; return 1; }
+  for c in cnry $(cat $G/canaries); do ! grep -qF "$c" "$1" || { echo "A sees $c"; return 1; }; done
+  ! grep -E "$IPS" "$1" && noids "$1"; }
 # the laptop's approvals, as hack/git-gate/checks.sh asks for them: laptop ID MODE [KEY [TYPED]], approve ID [KEY]
 laptop() {
   typed=${4:-}
@@ -243,8 +248,9 @@ asked() { [ "$(grep -c '"code":"NEEDS_SIGNATURE"' $G/na-$1-$2.all)" = 102 ] && w
 # padded RUN N: the pad log's lines for RUN's asks, in $G/pad-RUN.log: N of file.write, each 2000-2005 ms after receipt
 padded() { awk '$1 == "file.write" && $2 == "NEEDS_SIGNATURE"' $G/pad-$1.log > $G/pad.asks && within $G/pad.asks "$2" 3 2000 2005; }
 O=$(printf '%040d' 0 | tr 0 a)
-# an IP literal: IPv4's dotted quad, or IPv6's colon groups (4 or more, or ::), which no time or JSON makes
-IPS='(^|[^0-9.])([0-9]{1,3}\.){3}[0-9]{1,3}([^0-9.]|$)|([0-9a-fA-F]{0,4}:){4,7}[0-9a-fA-F]{0,4}|[0-9a-fA-F]::[0-9a-fA-F]'
+# an IP literal: IPv4's dotted quad, at a sentence's end too, or IPv6's colon groups (4 or more, or ::), which no time or
+# JSON makes
+IPS='(^|[^0-9.])([0-9]{1,3}\.){3}[0-9]{1,3}\.*([^0-9.]|$)|([0-9a-fA-F]{0,4}:){4,7}[0-9a-fA-F]{0,4}|[0-9a-fA-F]::[0-9a-fA-F]|::[0-9]'
 
 case ${1:-} in
 setup)
@@ -298,6 +304,7 @@ check "B's task sends vt a task, which gives a status message and an artifact an
 check "B writes a fact to its own scope, which is active, and one to the project cnryproj, which waits in quarantine" '
   rpc "$(cat $G/b-parent)" memory.write "{\"scope\":\"agent/vb\",\"title\":\"cnry own\",\"body\":\"cnry a fact\"}" "{\"scope\":\"project/cnryproj\",\"title\":\"cnry shared\",\"body\":\"cnry of the project\"}" > $G/b-wrote; cat $G/b-wrote
   [ "$(jx result.result.state < $G/b-wrote | head -1)" = active ] && jx result.result.id < $G/b-wrote | head -1 > $G/b-fact && [ "$(tail -1 $G/b-wrote | jx error.data.code)" = MEMORY_QUARANTINED ]'
+cat $G/snap-b $G/b-parent $G/b-task $G/b-trace $G/b-mail $G/b-fact > $G/canaries # what no reply to A may show, beside cnry; oracle adds B's asks
 ;;
 asks)
 # --- C-G5: one op of a clean task asks with the same bytes, but the id and expiry, whatever caused it ---
@@ -509,11 +516,15 @@ check "the audit log has a DENY, the WITNESS and a GATE_MISMATCH of the dirty ta
   i=0; until cat $A/seg-*.jsonl | grep "\"type\":\"$x\"" | grep -F "\"task\":\"$(cat $G/iso-dirty.task)\""; do i=$((i+1)); [ $i -lt 150 ] || { echo "no $x"; exit 1; }; sleep 0.2; done; done'
 FC=$(jx result.result.id < $G/iso-clean.fact) FD=$(jx result.result.id < $G/iso-dirty.fact)
 RT=$(new vi)
-rpc "$RT" memory.read '{"scope":"agent/vi"}' '{"scope":"agent/vi","query":"DENY WITNESS GATE_MISMATCH denied forged unseen flooded malformed repo.push NOT_FOUND_OR_NOT_OWNED"}' '{"scope":"agent/vi","view":"ops"}' > $G/iso-read
-check "C-G7: a new task of vi reads the two facts of these tasks in its scope and nothing else, none by the words of the records, and view: ops is INVALID_ARGS" 'cat $G/iso-read && [ -n "$FC" ] && [ -n "$FD" ] && python3 -c "import json, sys
+# raise: a clean task's read leaves tainted facts out, and says nothing of it, unless the task asks for them
+rpc "$RT" memory.read '{"scope":"agent/vi","raise":true}' '{"scope":"agent/vi","raise":true,"query":"DENY WITNESS GATE_MISMATCH denied forged unseen flooded malformed repo.push NOT_FOUND_OR_NOT_OWNED"}' '{"scope":"agent/vi","view":"ops"}' > $G/iso-read
+check "C-G7: a new task of vi reads the two facts of these tasks in its scope as they were written and nothing else, none by the words of the records, and view: ops is INVALID_ARGS" 'cat $G/iso-read && [ -n "$FC" ] && [ -n "$FD" ] && python3 -c "import json, sys
 own, found, ops = (json.loads(l.partition(\" \")[2]) for l in open(sys.argv[1]))
-ids = lambda r: sorted(f[\"id\"] for f in r[\"result\"][\"result\"][\"facts\"])
-assert ids(own) == sorted(sys.argv[2:]) and not ids(found), (ids(own), ids(found))
+for f in own[\"result\"][\"result\"][\"facts\"]:
+    assert type(f.pop(\"createdAt\")) is type(f.pop(\"expiresAt\")) is int, own
+fact = lambda i, t: dict(id=i, scope=\"agent/vi\", title=t, body=\"written by the \" + t + \" task\", author=\"vi\", tainted=False, approved=False, bound=False)
+reply = lambda *facts: dict(jsonrpc=\"2.0\", id=1, result=dict(opId=\"\", result=dict(facts=list(facts))))
+assert own == reply(fact(sys.argv[3], \"dirty\"), fact(sys.argv[2], \"clean\")) and found == reply(), (own, found)
 assert ops[\"error\"][\"data\"][\"code\"] == \"INVALID_ARGS\", ops" $G/iso-read "$FC" "$FD"'
 rpc "$RT" memory.forget "{\"factId\":\"$FC\"}" "{\"factId\":\"$FD\"}" > /dev/null # for the next run on this disk
 ;;
@@ -548,7 +559,8 @@ check "B: decide labels both asks suspicious at 0.7213, its apps cnryappsvc and 
   [ "$(sq "select count(*) from workspace_snapshots where agent=? and kind=?" vb agent)" -ge 2 ]'
 echo "$TB $PB1 $PB2 $(sq "select trace from task_registry where task=?" "$TB") $(cat $G/snap-b $G/b-parent $G/b-task $G/b-trace $G/b-mail $G/b-fact | tr '\n' ' ') suspicious unusual routine 0.7213 72%" > $G/canaries
 bsees 1
-check "B reads its task, its message and its fact through agentbox mcp, with every canary that such a reply can hold" 'bhas 1'
+check "B reads its task, its message and its fact through agentbox mcp, with every canary that such a reply can hold, and all 11 ids of B's to look for are known" '
+  bhas 1 && cat $G/canaries && [ "$(grep -oE "[a-z]+_[0-7][0-9A-HJKMNP-TV-Z]{25}" $G/canaries | sort -u | wc -l)" = 11 ]'
 relay "1 0.95" # what decide says of A's own ops
 VC=$(new vc) AC=$(sent "$VC" va "the work for A")
 check "vc, A's partner, sends A a task and a message" 'rpc "$VC" bus.message.send "{\"to\":\"va\",\"taskId\":\"$AC\",\"parts\":[{\"text\":\"the message of vc\"}]}" > $G/vc-told; cat $G/vc-told; [ -n "$AC" ] && [ -n "$(jx result.result.messageId < $G/vc-told)" ]'
@@ -566,9 +578,8 @@ mcp "$AC" bus.task.update "{\"taskId\":\"$AC\",\"state\":\"TASK_STATE_COMPLETED\
 intask "$TA" python3 $G/probe.py fetch app > $G/oa-fetch
 intask "$TA" python3 $G/probe.py connect va-host.example:443 > $G/oa-connect
 check "C-G7: A's own work, its in-task denials log too, shows none of B's canaries (cnry, its task, trace, pending, snapshot, message and fact ids, a label), no IP literal and no app's number, uid or port" '
-  cat $G/oa-mcp $G/oa-child $G/oa-fetch $G/oa-connect > $G/oa-all && [ "$(grep -vc "^log " $G/oa-mcp)" = 23 ] && grep -q "^log " $G/oa-mcp && ! grep -q cnry $G/oa-all &&
-  for c in $(cat $G/canaries); do ! grep -qF "$c" $G/oa-all || { echo "$c"; exit 1; }; done &&
-  ! grep -qE "$IPS" $G/oa-all && noids $G/oa-all'
+  cat $G/oa-mcp $G/oa-child $G/oa-fetch $G/oa-connect > $G/oa-all && [ "$(grep -vc "^log " $G/oa-mcp)" = 23 ] && grep -q "^log " $G/oa-mcp &&
+  grep -q "^[0-9]* 200/" $G/oa-fetch && grep -q "^[0-9]* HTTP/1.1 " $G/oa-connect && unseen $G/oa-all'
 check "  ... though A's last three calls read its app's status, took a snapshot of its workspace and wrote a file into its app's store" '
   grep -v "^log " $G/oa-mcp | tail -3 > $G/oa-own && [ "$(grep -c "\"isError\":false" $G/oa-own)" = 3 ] && [ "$(cat "/srv/app-$(app va va m)/mine")" = "an A file" ]'
 check "  ... each of the 11 ops of the bus and memory worked on A's own things, its fact was active, and A is still clean after them" '
@@ -579,11 +590,12 @@ check "  ... each of the 11 ops of the bus and memory worked on A's own things, 
 # task's): the same bytes but what A sent itself, and the ids
 TA2=$(new va)
 # pair NAME ITEM MISSING CALL [ANSWER [TASK]]: CALL, "<op> <args>" with ITEM for @, then with MISSING. ANSWER is what both
-# have to hold, and TASK prints the caller of each
+# have to hold, and TASK prints the caller of each. The replies go to $G/op-NAME-b and -m, without what A sent to .s beside
+# them, and with the ids masked too to .m
 pair() { n=$1 b=$2 m=$3 tmpl=$4; printf %s "${5:-}" > $G/op-$n.want
   mcp "$(${6:-new va})" "${tmpl%% *}" "$(echo "${tmpl#* }" | sed "s|@|$b|g")" > $G/op-$n-b
   mcp "$(${6:-new va})" "${tmpl%% *}" "$(echo "${tmpl#* }" | sed "s|@|$m|g")" > $G/op-$n-m
-  sed "s|$b|SENT|g" $G/op-$n-b | mask > $G/op-$n-b.m; sed "s|$m|SENT|g" $G/op-$n-m | mask > $G/op-$n-m.m; }
+  sed "s|$b|SENT|g" $G/op-$n-b | tee $G/op-$n-b.s | mask > $G/op-$n-b.m; sed "s|$m|SENT|g" $G/op-$n-m | tee $G/op-$n-m.s | mask > $G/op-$n-m.m; }
 pair remote cnry-remote-vb nosuch-remote "repo.push {\"remote\":\"@\",\"ref\":\"refs/heads/agent/va/x\",\"oid\":\"$O\"}"
 pair comment cnry-remote-vb nosuch-remote 'gh.pr.comment {"remote":"@","number":7,"body":"b"}'
 pair pending "$PB1" pnd_01JF0000000000000000000000 'ask.status {"id":"@"}'
@@ -594,19 +606,22 @@ pair host cnry-b-host.example missing-host.example 'net.allow_domain {"host":"@"
 pair app cnryappport nosuchappxx 'app.status {"app":"@"}'
 pair snapshot "$SB" snap_01JF0000000000000000000000 'workspace.restore {"id":"@"}'
 intask "$TA2" python3 $G/probe.py fetch cnryproj nosuch-project > $G/op-fetch
-intask "$TA2" python3 $G/probe.py connect cnry-b-host.example:443 missing-host.example:443 > $G/op-connect
+# a missing host as long as B's: the reply says the host, so its Content-Length has to be the same
+intask "$TA2" python3 $G/probe.py connect cnry-b-host.example:443 absent-host.example:443 > $G/op-connect
+MISS=NOT_FOUND_OR_NOT_OWNED
 for n in remote comment pending quote member ref host app snapshot; do
-  check "C-G7: A naming B's $n gets the bytes A gets for a missing one, but for what A sent and the ids" 'cat $G/op-$n-b $G/op-$n-m && [ -s $G/op-$n-b.m ] && cmp $G/op-$n-b.m $G/op-$n-m.m &&
+  case $n in ref) want=REF_OUTSIDE_NAMESPACE ;; host) want=NEEDS_SIGNATURE ;; *) want=$MISS ;; esac
+  check "C-G7: A naming B's $n gets the bytes A gets for a missing one, but for what A sent and the ids: $want" 'cat $G/op-$n-b $G/op-$n-m && grep -q $want $G/op-$n-b.m && cmp $G/op-$n-b.m $G/op-$n-m.m &&
     ! grep -q cnry $G/op-$n-b.m'
 done
-check "C-G7: A's fetch of B's project and of a missing one, and its CONNECT to B's host and to a missing one, get the same bytes but what A sent" '
+check "C-G7: A's fetch of B's project and of a missing one, and its CONNECT to B's host and to a missing one, get the same bytes but what A sent: $MISS and EGRESS_NOT_ALLOWLISTED" '
   cat $G/op-fetch $G/op-connect && [ "$(sed -n 1p $G/op-fetch | cut -d" " -f2- | mask)" = "$(sed -n 2p $G/op-fetch | cut -d" " -f2- | mask)" ] &&
-  [ "$(sed -n 1p $G/op-connect | cut -d" " -f2- | sed "s/cnry-b-host.example/SENT/g" | mask)" = "$(sed -n 2p $G/op-connect | cut -d" " -f2- | sed "s/missing-host.example/SENT/g" | mask)" ] &&
-  ! grep -qE "$IPS" $G/op-fetch $G/op-connect $G/op-*-b'
+  [ "$(sed -n 1p $G/op-connect | cut -d" " -f2- | sed "s/cnry-b-host.example/SENT/g" | mask)" = "$(sed -n 2p $G/op-connect | cut -d" " -f2- | sed "s/absent-host.example/SENT/g" | mask)" ] &&
+  [ "$(grep -c " 404/$MISS " $G/op-fetch) $(grep -c " EGRESS_NOT_ALLOWLISTED " $G/op-connect)" = "2 2" ]'
 # the ops of the bus and memory, each pair with the answer that both get. The missing project has another name in each run,
 # as the write leaves a fact there. In the last pair a task that vc sent A names the task that A sent vc on its own account:
 # that is another trace (#33)
-NEW='' MISS=NOT_FOUND_OR_NOT_OWNED NT=task_01JF0000000000000000000000 NF=fact_01JF0000000000000000000000 BT=$(cat $G/b-task) BF=$(cat $G/b-fact)
+NEW='' NT=task_01JF0000000000000000000000 NF=fact_01JF0000000000000000000000 BT=$(cat $G/b-task) BF=$(cat $G/b-fact)
 new2() { NEW="$NEW $1"; pair "$@"; }
 fromvc() { sent "$VC" va "the next work for A"; }
 AT=$(sent "$(new va)" vc "more work for vc")
@@ -632,6 +647,9 @@ for n in $NEW; do
     cat $G/op-$n-b $G/op-$n-m && [ -s $G/op-$n-b.m ] && cmp $G/op-$n-b.m $G/op-$n-m.m && grep -qF -f $G/op-$n.want $G/op-$n-b.m && ! grep -q cnry $G/op-$n-b.m'
 done
 check "  ... while a task that a person started for A reads the task that A sent vc" 'mcp "$(new va)" bus.task.get "{\"taskId\":\"$AT\"}" > $G/oa-sent; cat $G/oa-sent; grep "\"isError\":false" $G/oa-sent | grep -qF "$AT"'
+{ cat $G/op-*-[bm].s $G/op-fetch $G/oa-sent; sed "s/cnry-b-host.example/SENT/g" $G/op-connect; } > $G/op-all
+check "C-G7: none of these 51 replies, to the pairs, the fetches, the CONNECTs and that read, shows a canary of B's, an IP literal or an app's number, uid or port" '
+  [ "$(wc -l < $G/op-all)" = 51 ] && unseen $G/op-all'
 bsees 2
 check "  ... and B reads the same bytes as before the pairs: its task, its message and its fact are there and unchanged" 'bhas 2 && cmp $G/b-sees-1 $G/b-sees-2'
 check "C-G7: agentboxd held each of the 18 misses of these pairs for 200 ms or more, by its pad log" '
@@ -707,14 +725,14 @@ every() { q=$(new va --asks 10) p1="{\"app\":\"$1\"}" p2="{\"app\":\"$1\",\"imag
   rpc "$q" app.rollback "$p2"; rpc "$q" file.write "$p3"; rpc "$q" workspace.restore "$p4"; rpc "$q" app.deploy "$p5"
   rpc "$q" ask.quote "{\"ops\":[{\"name\":\"app.start\",\"args\":$p1},{\"name\":\"app.stop\",\"args\":$p1},{\"name\":\"app.restart\",\"args\":$p1},{\"name\":\"app.remove\",\"args\":$p1},{\"name\":\"app.rollback\",\"args\":$p2},{\"name\":\"file.write\",\"args\":$p3},{\"name\":\"workspace.restore\",\"args\":$p4},{\"name\":\"app.deploy\",\"args\":$p5}]}" \
     "{\"ops\":[{\"name\":\"app.status\",\"args\":$p1}]}" "{\"ops\":[{\"name\":\"app.logs\",\"args\":$p1}]}"; }
-# side NAME SNAP: every, in $G/ap-NAME, and with what A sent and the ids masked in $G/ap-NAME.m; then A's one
+# side NAME SNAP: every, in $G/ap-NAME, without what A sent in .s beside it, and with the ids masked too in .m; then A's one
 # CAS-binding ask, the deploy's, denied, so the next side's is as free (§5.2)
-side() { every "$1" "$2" > $G/ap-$1; sed "s/$1/SENT/g; s/$2/SENTID/g" $G/ap-$1 | mask > $G/ap-$1.m; $B pending deny --id "$(sed -n 10p $G/ap-$1 | jx error.data.id)" > /dev/null; }
+side() { every "$1" "$2" > $G/ap-$1; sed "s/$1/SENT/g; s/$2/SENTID/g" $G/ap-$1 | tee $G/ap-$1.s | mask > $G/ap-$1.m; $B pending deny --id "$(sed -n 10p $G/ap-$1 | jx error.data.id)" > /dev/null; }
 n=0
 for b in cnryappsvc/nosuchapps cnryappport/nosuchappxx; do n=$((n+1)) i=$(sed -n ${n}p $G/snap-b) no=${b#*/} b=${b%/*}
   side $b "$i"; side $no snap_01JF000000000000000000000$n
-  check "C-G7: A naming B's app $b and B's snapshot in each op that takes one, as a submit and in a quote, gets the bytes A gets for missing ones, but for what A sent and the ids" '
-    cat $G/ap-$b $G/ap-$no && [ "$(wc -l < $G/ap-$b.m)" = 13 ] && cmp $G/ap-$b.m $G/ap-$no.m && ! grep -q cnry $G/ap-$b.m && noids $G/ap-$b && ! grep -qE "$IPS" $G/ap-$b'
+  check "C-G7: A naming B's app $b and B's snapshot in each op that takes one, as a submit and in a quote, gets the bytes A gets for missing ones, but for what A sent and the ids, and no canary of B's, IP literal or app's number, uid or port" '
+    cat $G/ap-$b $G/ap-$no && cmp $G/ap-$b.m $G/ap-$no.m && cat $G/ap-$b.s $G/ap-$no.s > $G/ap-all && [ "$(wc -l < $G/ap-all)" = 26 ] && unseen $G/ap-all'
   check "  ... nine NOT_FOUND_OR_NOT_OWNED 200 ms or more after their request; app.deploy an ask for a new app of A's, and the quote, 2 s or more; its other seven items deny; a quote of app.status or app.logs INVALID_ARGS" '
     for f in $G/ap-$b $G/ap-$no; do
       head -9 $f | jx error.data.code | grep -cx NOT_FOUND_OR_NOT_OWNED | grep -qx 9 && head -9 $f | awk "\$1 < 200 {exit 1}" && [ "$(sed -n 10p $f | jx error.data.code)" = NEEDS_SIGNATURE ] &&
@@ -827,10 +845,10 @@ rpc "$D" ask.status "{\"id\":\"$(pnd $G/dep-va-cnryappsvc)\"}" > $G/da-status
 # the log before the removal: an ask bound before the taint ends STALE{taint_moved} at its approval
 intask "$D" python3 $G/probe.py mcp+log app.status "$D1" app.restart "$D1" app.stop "$D1" app.start "$D1" app.logs "$D1" ask.quote "{\"ops\":[{\"name\":\"app.remove\",\"args\":$D1}]}" app.remove "$D1" > $G/da-mcp
 R=$(grep '^log .*"op":"app.remove"' $G/da-mcp | jx id) # an op that ran has a pnd_ id too, its opId
-check "C-G7: none of A's outputs, the deploy's reply, its ask.status, and app.status, restart, stop, start, its log, a quote of its removal and the removal's ask through agentbox mcp, shows an app's number, uid or port, a Service or an IP address" '
+check "C-G7: none of A's outputs, the deploy's reply, its ask.status, and app.status, restart, stop, start, its log, a quote of its removal and the removal's ask through agentbox mcp, shows an app's number, uid or port, a Service, an IP address or, but for the name, a canary of B's" '
   m=$(app va cnryappsvc m) && cat $G/dep-va-cnryappsvc $G/da-status $G/da-mcp > $G/da-all && cat $G/da-all && [ "$(jx result.ask.state < $G/da-status)" = executed ] && [ "$(grep -c "\"isError\":false" $G/da-mcp)" = 6 ] &&
   grep -q "probe status Uid: $((71000+m)) " /var/lib/agentbox/data/images/app-$m/logs/app.log && grep -qF "probe status Uid: [app-id] [app-id] " $G/da-mcp &&
-  noids $G/da-all && ! grep -q appId $G/da-all && ! grep -qE "$IPS" $G/da-all'
+  ! grep -q appId $G/da-all && sed "s/cnryappsvc/SENT/g" $G/da-all > $G/da-all.s && unseen $G/da-all.s'
 check "C-G7: A's app.remove of that name, signed on the Mac, removes A's app alone: A's app.status is a miss again, and B's app has its row, its serve entry and its units' runs from before A's deploy, and still answers" '
   s=$(approve "$R") && echo "$s" && [ "$s" = "executed " ] && rpc "$(new va)" app.status "$D1" > $G/da-gone && [ "$(code $G/da-gone)" = NOT_FOUND_OR_NOT_OWNED ] &&
   theirs > $G/b-after && cat $G/b-after && cmp $G/b-before $G/b-after && [ "$(curl -s -m 5 http://127.0.0.1:$((45000+MB))/)" = "probe ok" ]'
