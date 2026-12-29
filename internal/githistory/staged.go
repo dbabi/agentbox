@@ -98,25 +98,22 @@ func (e *extra) must(text string, not bool) {
 }
 
 func (e *extra) make(was *repo, old *known, tags map[oid]bool) error {
-	p := e.p
-	if p.index { // else nothing is staged, as in a bare repo
-		top := ""
-		head, ok := p.refs.Head(&p.common.refs)
-		if head != "" {
-			x := e.reader()
-			c, err := x.Commit(head)
-			if lost := x.lost(); lost != nil {
-				return lost
-			}
-			top, ok = c.Tree, err == nil
+	p, top := e.p, ""
+	head, ok := p.refs.Head(&p.common.refs)
+	if head != "" {
+		x := e.reader()
+		c, err := x.Commit(head)
+		if lost := x.lost(); lost != nil {
+			return lost
 		}
-		if !ok {
-			e.must("HEAD can't be read, so all that is staged counts as new\n", true)
-			top = ""
-		}
-		if err := e.compare(top, p.staged, ""); err != nil {
-			return err
-		}
+		top, ok = c.Tree, err == nil
+	}
+	if !ok {
+		e.must("HEAD can't be read, so all that is staged counts as new\n", true)
+		top = ""
+	}
+	if err := e.compare(top, p.staged, ""); err != nil { // for git no index is an empty one
+		return err
 	}
 	for _, o := range p.store().tags {
 		if has(old.tags, o) || tags[o] {
@@ -203,6 +200,12 @@ func (e *extra) compare(was string, now *dir, prefix string) error {
 // path does that for one name: HEAD has was there and the index has now. One that isn't there has no name.
 func (e *extra) path(was, now item, prefix string) error {
 	rel := prefix + max(was.name, now.name)
+	if now.later && was.name != "" { // the next commit deletes what HEAD has there
+		if err := e.path(was, item{}, prefix); err != nil {
+			return err
+		}
+		was = item{}
+	}
 	switch {
 	case now.clash:
 		e.must(shown.Line("staged", "in conflict, "+shown.Not, rel, false), true)
@@ -212,7 +215,7 @@ func (e *extra) path(was, now item, prefix string) error {
 			if ok, err := e.there(rel, true); err != nil || !ok {
 				return err
 			}
-		} else if was.dir != nil && was.id == now.id && !now.dir.clash {
+		} else if was.dir != nil && was.id == now.id && !now.dir.part {
 			return nil
 		}
 		top := ""
@@ -227,7 +230,7 @@ func (e *extra) path(was, now item, prefix string) error {
 			return err
 		}
 	default:
-		if ok, err := e.inWork(now, rel); err != nil || ok {
+		if ok, err := e.inWork(now, rel, true); err != nil || ok { // the list of files shows it only in those that have it
 			return err
 		}
 	}
@@ -268,6 +271,9 @@ func (r *run) look() bool {
 
 // there reports whether a work tree has a directory at rel, or if dir is false anything else.
 func (e *extra) there(rel string, dir bool) (bool, error) {
+	if len(e.work) == 0 {
+		return e.p.index, nil // then no list of files shows what the index lacks. A bare repo has no index, and lacks nothing
+	}
 	for _, above := range e.work {
 		if !e.r.look() {
 			return true, nil
@@ -283,35 +289,37 @@ func (e *extra) there(rel string, dir bool) (bool, error) {
 	return false, nil
 }
 
-// inWork reports whether a work tree has at rel what is staged there.
-func (e *extra) inWork(i item, rel string) (bool, error) {
+// inWork reports whether one of the work trees has at rel what is staged there, or if all is set, whether each one does.
+func (e *extra) inWork(i item, rel string, all bool) (ok bool, err error) {
 	for _, above := range e.work {
 		if !e.r.look() {
 			return false, nil
 		}
-		at := above + rel
-		switch i.mode {
-		case gitdir.ModeLink:
-			if to, ok := e.t.roots.Links[at]; ok && blobID(int64(len(to)), strings.NewReader(to)) == i.id {
-				return true, nil
-			}
-		case gitdir.ModeRepo:
-			sub := e.t.at[at+"/.git"]
-			if sub == nil {
-				sub = e.t.at[e.t.roots.Leads[at+"/.git"]]
-			}
-			if sub != nil {
-				if id, _ := sub.refs.Head(&sub.common.refs); id == i.id.String() {
-					return true, nil
-				}
-			}
-		default:
-			if ok, err := e.isFile(i, at); err != nil || ok {
-				return ok, err
-			}
+		if ok, err = e.isAt(i, above+rel); err != nil || ok != all {
+			return ok, err
 		}
 	}
-	return false, nil
+	return ok, nil
+}
+
+// isAt reports whether the work tree has i at the path at.
+func (e *extra) isAt(i item, at string) (bool, error) {
+	switch i.mode {
+	case gitdir.ModeLink:
+		to, ok := e.t.roots.Links[at]
+		return ok && blobID(int64(len(to)), strings.NewReader(to)) == i.id, nil
+	case gitdir.ModeRepo:
+		sub := e.t.at[at+"/.git"]
+		if sub == nil {
+			sub = e.t.at[e.t.roots.Leads[at+"/.git"]]
+		}
+		if sub == nil {
+			return false, nil
+		}
+		id, _ := sub.refs.Head(&sub.common.refs)
+		return id == i.id.String(), nil
+	}
+	return e.isFile(i, at)
 }
 
 // isFile reports whether the file at is the staged one i.

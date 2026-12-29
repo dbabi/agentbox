@@ -34,8 +34,13 @@ type entry struct {
 	name  string // with a "/" at the end for a directory
 	mode  uint32
 	id    oid
-	stage int // 0, or 1 to 3 in a conflict
-	at    int // where the id is in the index
+	stage int  // 0, or 1 to 3 in a conflict
+	at    int  // where the id is in the index
+	later bool // git add -N made it: it only announces the file, and no commit takes it
+}
+
+func (e entry) compare(o entry) int {
+	return cmp.Or(strings.Compare(e.name, o.name), cmp.Compare(e.stage, o.stage))
 }
 
 func (e entry) isDir() bool { return e.mode == gitdir.ModeDir }
@@ -67,16 +72,25 @@ func (r *run) readIndex(t *tree, p *repo) (why string, err error) {
 	if err != nil {
 		return depreport.BadIndex, err
 	}
-	files := [][]byte{b}
+	files, later := [][]byte{b}, x.later
 	if name := "sharedindex." + x.shared.String(); x.shared != (oid{}) { // git looks for it in our own git dir, and then beside the index
 		rest, err := wsfs.ReadFile(t.root, filepath.Join(p.dir, name), maxIndex-int64(len(b)))
+		var more *parsed
 		if err == nil {
-			_, err = parseIndex(rest)
+			more, err = parseIndex(rest)
 		}
 		if err != nil {
 			return depreport.BadIndex, fmt.Errorf("%s: %w", name, err)
 		}
-		files = append(files, rest)
+		files, later = append(files, rest), later || more.later
+	}
+	switch {
+	case later && x.split:
+		return depreport.BadIndex, errors.New("a split index with a file of git add -N, whose name can be in the other file")
+	case p.sparse && later: // git makes a sparse index of such a one, and loses other files as it does
+		return depreport.BadIndex, errors.New("a file of git add -N in a sparse checkout")
+	case p.sparse && x.split: // one file changes entries of the other by their number, and git first takes whole directories there as one entry
+		return depreport.BadIndex, errors.New("a split index in a sparse checkout")
 	}
 	var listed []entry
 	if why, err := r.git(depreport.BadIndex, r.objects(p.store()), []string{"GIT_INDEX_FILE=" + filepath.Join(t.root, at)}, func(out io.Reader) (err error) {
@@ -125,6 +139,7 @@ func staged(out io.Reader) (l []entry, err error) {
 // parsed is what the file of an index has.
 type parsed struct {
 	entries []entry
+	later   bool // git add -N made one of them
 	split   bool
 	shared  oid    // of the file with the rest of a split one
 	table   []byte // the ids of directories, and
@@ -156,6 +171,8 @@ func parseIndex(b []byte) (*parsed, error) {
 		flags := binary.BigEndian.Uint16(b[at+60:])
 		e.stage = int(flags >> 12 & 3)
 		if at += 62; flags&0x4000 != 0 { // with more of them
+			e.later = b[at]&0x20 != 0
+			x.later = x.later || e.later
 			at += 2
 		}
 		kept := ""
@@ -242,7 +259,7 @@ func varint(b []byte) (n uint64, size int) {
 type dir struct {
 	items []item // sorted as git sorts a tree
 	count int    // of the entries of the index below it: a directory in a sparse one is one
-	clash bool   // a path below it is in conflict
+	part  bool   // a path below it is in conflict or only announced, so a commit takes no such directory
 	id    oid    // of the tree that git makes of it now
 	was   oid    // another tree that is the same but for old modes, once one is known
 }
@@ -252,6 +269,7 @@ type item struct {
 	mode  uint32
 	id    oid
 	clash bool // it is in conflict, so it has no single mode and id
+	later bool // as in entry
 	dir   *dir
 }
 
@@ -272,16 +290,21 @@ func (x *parsed) dirs(listed []entry) (*dir, error) {
 	sparse := map[string]bool{}
 	i := 0
 	for _, e := range x.entries {
+		as := entry{name: e.name, mode: e.mode, id: e.id, stage: e.stage}
 		switch {
-		case x.split && !e.isDir(): // git puts the two files together
+		case x.split && !e.isDir(): // git puts the two files together, and leaves out a name that ourConfig refuses
+			if n, ok := slices.BinarySearchFunc(listed, e, entry.compare); e.name != "" && (!ok || listed[n] != as) {
+				return nil, fmt.Errorf("git doesn't read %q", e.name)
+			}
 		case e.isDir() && !x.split && strings.HasSuffix(e.name, "/"):
 			for i < len(listed) && strings.HasPrefix(listed[i].name, e.name) {
 				i++
 			}
 			sparse[e.name] = true
-		case i == len(listed) || listed[i] != entry{e.name, e.mode, e.id, e.stage, 0}:
+		case i == len(listed) || listed[i] != as:
 			return nil, fmt.Errorf("git reads another file than %q", e.name)
 		default:
+			listed[i].later = e.later // which git doesn't list
 			i++
 		}
 	}
@@ -294,7 +317,7 @@ func (x *parsed) dirs(listed []entry) (*dir, error) {
 		default:
 			return nil, fmt.Errorf("%q has the mode %o", e.name, e.mode)
 		}
-		if i > 0 && cmp.Or(strings.Compare(listed[i-1].name, e.name), cmp.Compare(listed[i-1].stage, e.stage)) >= 0 {
+		if i > 0 && listed[i-1].compare(e) >= 0 {
 			return nil, fmt.Errorf("%q isn't in git's order", e.name)
 		}
 		if i > 0 && listed[i-1].name == e.name && listed[i-1].stage == 0 {
@@ -313,7 +336,7 @@ func makeDir(l []entry, n int, sparse map[string]bool) (*dir, error) {
 		if name == "" || name == "." || name == ".." {
 			return nil, fmt.Errorf("%q is no path", e.name)
 		}
-		it := item{name: name, mode: e.mode, id: e.id}
+		it := item{name: name, mode: e.mode, id: e.id, later: !below && e.later}
 		if below {
 			prefix := e.name[:n+len(name)+1]
 			for i < len(l) && strings.HasPrefix(l[i].name, prefix) {
@@ -328,7 +351,7 @@ func makeDir(l []entry, n int, sparse map[string]bool) (*dir, error) {
 			}
 			it.dir, it.mode, it.id = sub, gitdir.ModeDir, sub.id
 			d.count += sub.count
-			d.clash = d.clash || sub.clash
+			d.part = d.part || sub.part
 			if _, both := slices.BinarySearchFunc(d.items, name, func(i item, name string) int { return strings.Compare(i.key(), name) }); both {
 				return nil, fmt.Errorf("%q is a file and a directory", prefix)
 			}
@@ -336,9 +359,9 @@ func makeDir(l []entry, n int, sparse map[string]bool) (*dir, error) {
 			for i < len(l) && l[i].name == e.name {
 				i++
 			}
-			if d.count += i; e.stage != 0 {
-				it.clash, d.clash = true, true
-			}
+			d.count += i
+			it.clash = e.stage != 0
+			d.part = d.part || it.clash || it.later
 		}
 		d.items, l = append(d.items, it), l[i:]
 	}
@@ -457,7 +480,7 @@ func (t *table) node(of func(name string) *dir, depth int) error {
 // is reports whether the tree id is the directory d. git wrote modes such as 100664 long ago, which are 100644 in an index.
 func (r *run) is(p *repo, id oid, d *dir) (bool, error) {
 	switch {
-	case d == nil || d.clash:
+	case d == nil || d.part:
 		return false, nil
 	case id == d.id || id == d.was:
 		return true, nil

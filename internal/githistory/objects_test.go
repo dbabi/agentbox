@@ -152,10 +152,7 @@ func TestObjectsThatLie(t *testing.T) {
 		{"the index of a pack with two offsets swapped", func(b *box) (string, string) {
 			b.git("", "repack", "-adq")
 			at := b.one(".git/objects/pack/*.idx")
-			b.resum(at, func(s []byte) {
-				n := int(binary.BigEndian.Uint32(s[8+255*4:]))
-				swap(s[8+256*4+n*24:], 4)
-			})
+			b.resum(at, mixUp)
 			return depreport.BadObjects, strings.TrimPrefix(at, ".git/")
 		}},
 		{"a changed pack", func(b *box) (string, string) {
@@ -169,7 +166,7 @@ func TestObjectsThatLie(t *testing.T) {
 		}},
 		{"a pack of the base whose index changed", func(b *box) (string, string) {
 			at := b.one(".git/objects/pack/*.idx")
-			b.resum(at, func(s []byte) { swap(s[8+256*4+int(binary.BigEndian.Uint32(s[8+255*4:]))*24:], 4) })
+			b.resum(at, mixUp)
 			return depreport.BadObjects, strings.TrimPrefix(at, ".git/")
 		}},
 		{"a pack of the base that is there as it was", func(b *box) (string, string) { return "", "" }},
@@ -184,6 +181,42 @@ func TestObjectsThatLie(t *testing.T) {
 		{"a chain of indexes of several packs", func(b *box) (string, string) {
 			b.put(".git/objects/pack/multi-pack-index.d/multi-pack-index-chain", []byte(strings.Repeat("ab", 20)+"\n"))
 			return depreport.BadTable, "objects/pack/multi-pack-index.d"
+		}},
+		{"an index of several packs that names one elsewhere", func(b *box) (string, string) {
+			name := b.manyIndex()
+			there := "../info/" + name[8:]
+			for _, end := range []string{".idx", ".pack"} {
+				s, err := os.ReadFile(b.at(".git/objects/pack/" + name + end))
+				b.no(err)
+				b.put(".git/objects/pack/"+there+end, s)
+			}
+			b.resum(".git/objects/pack/"+there+".idx", mixUp)
+			var id oid
+			b.resum(".git/objects/pack/multi-pack-index", func(s []byte) {
+				copy(chunk(s, 12, "PNAM"), there)
+				swap(chunk(s, 12, "OOFF"), 8)
+				copy(id[:], chunk(s, 12, "OIDL"))
+			})
+			b.git("", "multi-pack-index", "verify") // it goes there too, and finds the same places
+			if text := b.git("", "cat-file", "-p", id.String()); text == b.git("", "-c", "core.multiPackIndex=false", "cat-file", "-p", id.String()) {
+				b.t.Errorf("git reads the right object: %q", text)
+			}
+			return depreport.BadTable, "objects/pack/multi-pack-index"
+		}},
+		{"an index of several packs that names one without an index of its own", func(b *box) (string, string) {
+			b.no(os.Remove(b.at(".git/objects/pack/" + b.manyIndex() + ".idx")))
+			return depreport.BadTable, "objects/pack/multi-pack-index"
+		}},
+		{"an index of several packs as git writes it", func(b *box) (string, string) {
+			b.manyIndex()
+			return "", ""
+		}},
+		{"a pack with a line break in its name", func(b *box) (string, string) {
+			b.git("", "repack", "-adq")
+			at := strings.TrimSuffix(b.one(".git/objects/pack/*.idx"), ".idx")
+			b.no(os.Rename(b.at(at+".idx"), b.at(".git/objects/pack/a\nb.idx")), os.Rename(b.at(at+".pack"), b.at(".git/objects/pack/a\nb.pack")))
+			b.resum(".git/objects/pack/a\nb.idx", mixUp)
+			return depreport.BadObjects, "objects/pack/a\nb.idx"
 		}},
 		{"a commit-graph with another parent", func(b *box) (string, string) {
 			b.commit("", "c", "more\n")
@@ -214,6 +247,12 @@ func TestObjectsThatLie(t *testing.T) {
 				d := chunk(s, 8, "CDAT")
 				copy(d[:20], d[36:56])
 			})
+			return depreport.BadTable, "objects/info/commit-graphs/commit-graph-chain"
+		}},
+		{"a chain of commit-graphs behind another one", func(b *box) (string, string) {
+			b.commit("", "c", "more\n")
+			b.git("", "commit-graph", "write", "--reachable")
+			b.put(".git/objects/info/commit-graphs/commit-graph-chain", []byte(strings.Repeat("ab", 20)+"\n"))
 			return depreport.BadTable, "objects/info/commit-graphs/commit-graph-chain"
 		}},
 		{"a commit-graph with a commit that git pruned", func(b *box) (string, string) {
@@ -295,12 +334,23 @@ func TestObjectsThatLie(t *testing.T) {
 				shows(t, h, 0, lists(".git", 1, b.says("", lie, "patch against the empty tree", added("a", "one\n")), 0, "", 0), beside)
 				return
 			}
-			shows(t, h, 0, fmt.Sprintf("== .git unread: %s %s\n", why, at), beside)
+			shows(t, h, 0, fmt.Sprintf("== .git unread: %s %s\n", why, depreport.Shown(at)), beside)
 			if want := fmt.Sprintf("snapshot \".git\" is unread: %s %q\n", why, at); !strings.Contains(said, want) || strings.Contains(said, "beside") {
 				t.Errorf("the log has %q", said)
 			}
 		})
 	}
+}
+
+// mixUp gives the first object in the index s of a pack the place of the second one, and that one its place.
+func mixUp(s []byte) { swap(s[8+256*4+int(binary.BigEndian.Uint32(s[8+255*4:]))*24:], 4) }
+
+// manyIndex packs all objects, writes the index of several packs, and is the name of the only pack in it.
+func (b *box) manyIndex() string {
+	b.t.Helper()
+	b.git("", "repack", "-adq")
+	b.git("", "multi-pack-index", "write")
+	return strings.TrimSuffix(filepath.Base(b.one(".git/objects/pack/*.idx")), ".idx")
 }
 
 func sum(s string) []byte {
