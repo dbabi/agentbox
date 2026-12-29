@@ -197,8 +197,14 @@ PY
 put() { runuser -u "ag-$1" -- sh -c 'printf %s "$2" > "$1"' sh "$WS/$1/$2" "$3"; }
 # taintself AGENT TASK: TASK taints itself on its gate socket (task.taint_self, the Go module filter's call)
 taintself() { rpc "$1" "$2" task.taint_self '{"source":"cache:go"}' | grep -qF '"result":{}'; }
-# agent NAME: NAME is an agent, added if not
-agent() { $B agent list | grep -q "\"name\":\"$1\"" || $B agent add --name "$1" >/dev/null; }
+# agent NAME [OPTION...]: NAME is an agent, added with these options if not
+agent() { $B agent list | grep -q "\"name\":\"$1\"" || $B agent add --name "$@" >/dev/null; }
+# stuffs AGENT: AGENT writes files into its workspace until its disk limit takes no more; swells AGENT SIZE: it writes one of SIZE
+stuffs() {
+  runuser -u "ag-$1" -- sh -c 'cd "$1" && for size in 64M 1M 64K 4K; do while i=$((${i:-0} + 1)) && fallocate -l $size "log.$i"; do :; done; done' sh "$WS/$1" 2> $G/stuffs
+  tail -n 1 $G/stuffs; grep -qF 'Disk quota exceeded' $G/stuffs
+}
+swells() { runuser -u "ag-$1" -- fallocate -l "$2" "$WS/$1/more" 2>&1; }
 # cnsetup: cn.gate.test answers $CN for this boot (gate-dns, which relays the rest to slirp's DNS), a NAT rule sends
 # agentbox-proxy's https connections to it on to the Mac's stub at 10.0.2.2:$UP, which only this allow_private4 tuple
 # admits, and cn.gate.test:443 is on common.list: a CONNECT there gets its tunnel, and taints its task

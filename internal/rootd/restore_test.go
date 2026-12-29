@@ -384,7 +384,7 @@ func (u *undoRig) startTaskOf(t *testing.T) (string, reply) {
 	return id, u.s.tasks.start(id, "claude", "admin:"+req)
 }
 
-// #360 TestUndoPends: task.undo is a human-started workspace.restore P, {ok, pending, h}, and nothing changes until
+// #360 TestUndoPends: task.undo is a human-started workspace.restore P, {ok, pending, h, preRestore}, and nothing changes until
 // it runs: the tree, the snapshots, the workspace's epoch, the chain, which has no restore, and the task block. It
 // refuses what the undo refused before it was signed, each with no P and no block: a malformed task id, a task with no
 // start snapshot, an agent gone, a live task of the agent, an attach of it, another undo of it, and a nested
@@ -397,7 +397,7 @@ func TestUndoPends(t *testing.T) {
 	me, _ := user.Current()
 	rep := u.undo(task)
 	id, _ := rep["pending"].(string)
-	if rep["ok"] != true || !ids.Is(ids.Pending, id) || len(rep) != 3 || rep["h"] != u.hOf(id) {
+	if rep["ok"] != true || !ids.Is(ids.Pending, id) || len(rep) != 4 || rep["h"] != u.hOf(id) || rep["preRestore"] != u.loaded(t, id).Bound["preRestore"] {
 		t.Fatalf("task.undo: %v", rep)
 	}
 	var tk, agent, kind, human, state string
