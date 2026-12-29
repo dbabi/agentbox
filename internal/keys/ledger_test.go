@@ -32,7 +32,7 @@ func TestLedger(t *testing.T) {
 	if err := l.Reserve("a2", "ga", "trace_1", "task_1", "m", 60, lim, now); over(err) != "agent" {
 		t.Fatalf("over the share: %v", err)
 	}
-	// past both, the trace refuses: so an agent that works for ga learns nothing about ga's share (§10)
+	// past both, the trace refuses, which says nothing about ga's share to an agent that works for ga (§10)
 	if err := l.Reserve("a2", "ga", "trace_1", "task_1", "m", 91, lim, now); over(err) != "trace" {
 		t.Fatalf("over the share and the trace: %v", err)
 	}

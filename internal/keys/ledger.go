@@ -72,8 +72,8 @@ func NextDay(t time.Time) time.Time { return time.UnixMilli((dayOf(t) + 1) * 86_
 
 // Reserve books nanos for id against the day of agent, the one that pays, the trace and the box day, all in one
 // transaction, or refuses with *Over and books nothing. Only the trace and the payer's share decide its refusal (§6.3),
-// unless the box backstop trips. The trace comes first: a request past both then tells an agent that works for the payer
-// nothing about that share (§10).
+// unless the box backstop trips. The trace comes first, so the refusal of a request past both says nothing about that share
+// to another agent that does the payer's work (§10).
 func (l *Ledger) Reserve(id, agent, trace, task, model string, nanos int64, lim Limits, now time.Time) error {
 	tx, err := l.db.Begin()
 	if err != nil {
