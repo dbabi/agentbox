@@ -64,7 +64,7 @@ func changed(paths string) string {
 // changedBoth is the one for changed packages too (#453), each as rootd names it.
 func changedBoth(paths, packages string) string {
 	return strings.Replace(changed(paths), "; review them, then", "; high-risk dependency changes since the last accepted state: "+packages+
-		"; review them (agentbox taint review at shows their files), then", 1) + " " + ackDeps
+		"; review them (agentbox taint review at shows what changed in the packages since the last clear), then", 1) + " " + ackDeps
 }
 
 // TestGateRefusalStatus runs the refusal checks of the CLI, attach and tasks gates with stand-ins (#216). Each check

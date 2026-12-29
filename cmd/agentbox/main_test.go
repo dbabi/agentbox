@@ -653,14 +653,16 @@ func TestAttachStatusChanges(t *testing.T) {
 	}
 }
 
-// #453: rootd's reply is all that attach status --changes prints on standard output. On standard error it says how the next attach starts,
-// with a flag for each check that found something. A check that takes more than 3 s says first what the human waits for.
+// #453: rootd's reply is all that attach status --changes prints on standard output. On standard error it says how to see the files of the
+// packages, and how the next attach starts, with a flag for each check that found something. A check that takes more than 3 s says first what
+// the human waits for.
 func TestAttachStatusChangesNext(t *testing.T) {
 	const next, checks = "agentbox attach --agent foo", "agentbox: rootd is checking foo's workspace, which can take minutes\n"
 	for _, c := range []struct{ reply, errs string }{
 		{`{"changes":[],"ok":true}`, next + "\n"},
 		{`{"digest":"c1","ok":true}`, next + " --ack-control-changes=c1\n"},
 		{`{"dependencyDigest":"d1","ok":true}`, next + " --ack-dependency-changes=d1\n"},
+		{`{"dependencyDigest":"d1","look":"a review","ok":true}`, "a review\n" + next + " --ack-dependency-changes=d1\n"},
 		{`{"dependencyDigest":"d1","digest":"c1","ok":true}`, checks + next + " --ack-control-changes=c1 --ack-dependency-changes=d1\n"},
 		{`{"error":"control paths: no","ok":false}`, ""},
 	} {
