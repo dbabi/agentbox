@@ -9,9 +9,9 @@ the task got. Test VMs only.
   probe.py mcp NAME ARGS...      one tools/call each through the real agentbox mcp (MCP 2026-07-28): its reply lines. In
                                  ARGS @NAME:KEY is the last value of KEY in the reply that NAME got before
   probe.py mcp+log NAME ARGS...  the same, then each line of the task's own denials log, after "log "
-  probe.py fetch PROJECT...      git's first request of a fetch of each project on the git socket: "<ms> <status> <body>",
-                                 the body's newlines as \\n
-  probe.py connect HOST:PORT...  a CONNECT for each on the egress socket: "<ms> <status line> <body>"
+  probe.py fetch PROJECT...      git's first request of a fetch of each project on the git socket:
+                                 "<ms> <status>/<denial code> <reply>", the reply with its head, its newlines as \\n
+  probe.py connect HOST:PORT...  a CONNECT for each on the egress socket: "<ms> <reply>", the same way
   probe.py misses OUT N REMOTE ID PROJECT AGENT FACT TASK
                                  C-G7's latency probes, N of each op, the five ops at once: repo.push{remote},
                                  ask.status{id}, a git fetch, memory.forget{factId} and bus.task.get{taskId}, each naming
@@ -78,6 +78,11 @@ def http_code(reply):
     status = head[0].split(" ")[1] if head and len(head[0].split(" ")) > 1 else "?"
     den = [h.split("code=", 1)[1].split(" ")[0] for h in head if h.lower().startswith("agentbox-denial:") and "code=" in h]
     return status + "/" + (den[0] if den else "-")
+
+
+def one_line(reply):
+    """An HTTP reply, its head and its body, on one line, each newline as \\n."""
+    return reply.decode("utf-8", "replace").strip().replace("\r\n", "\\n").replace("\n", "\\n")
 
 
 def fetch(project):
@@ -171,14 +176,12 @@ def main(a):
     elif a[1] == "fetch":
         for pr in a[2:]:
             ms, rep = fetch(pr)
-            body = rep.split(b"\r\n\r\n", 1)[-1].decode("utf-8", "replace").strip().replace("\n", "\\n")
-            print("%d %s %s" % (ms, http_code(rep), body), flush=True)
+            print("%d %s %s" % (ms, http_code(rep), one_line(rep)), flush=True)
     elif a[1] == "connect":
         for hp in a[2:]:
             req = "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n" % (hp, hp)
             ms, rep = talk(EGRESS, req.encode(), until_close=True)
-            print("%d %s %s" % (ms, rep.split(b"\r\n", 1)[0].decode("utf-8", "replace"), rep.split(b"\r\n\r\n", 1)[-1].decode("utf-8", "replace").strip()),
-                  flush=True)
+            print("%d %s" % (ms, one_line(rep)), flush=True)
     elif a[1] == "misses":
         misses(a[2], int(a[3]), *a[4:10])
     elif a[1] == "appmisses":

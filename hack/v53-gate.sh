@@ -52,10 +52,10 @@
 #            decide's label for its asks; B itself reads each one that a reply can hold. A's own work (asks, quotes,
 #            ask.status, a fetch, a CONNECT, its app's status, a snapshot, a file, and each op of the bus and memory, which
 #            has to succeed) shows none of them, no IP literal and no app's number, uid or port; A's probes that name each
-#            of B's items get the bytes they get for a missing one, and so does a task that vc sent A and that names the
-#            task A sent vc: each time the answer that is due, with nothing of B's in it, no IP literal and no app's number.
-#            agentboxd's pad log has each of the 18 misses of the bus and memory at 200 ms or more, and B reads the same
-#            bytes before and after them.
+#            of B's items get the bytes they get for a missing one, for a fetch and a CONNECT the reply's head too, and so
+#            does a task that vc sent A and that names the task A sent vc: each time the answer that is due, with nothing
+#            of B's in it, no IP literal and no app's number. agentboxd's pad log has each of the 18 misses of the bus and
+#            memory at 200 ms or more, and B reads the same bytes before and after them.
 # latency    C-G7: 50 concurrent tasks of A send 10,000 probes of each of repo.push{remote}, ask.status{id}, a git fetch,
 #            memory.forget{factId} and bus.task.get{taskId}, each naming B's live item or a missing one at random: every
 #            miss leaves 200-215 ms after its request and the pad log of rootd or agentboxd has it 200-205 ms after

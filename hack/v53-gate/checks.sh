@@ -63,6 +63,7 @@ ms() { cut -d" " -f1 "$1"; }
 # are masked")
 mask() { sed -E -e 's/(dn|pnd|task|trace|op|msg|fact)_[0-7][0-9A-HJKMNP-TV-Z]{25}/\1_X/g' -e 's/"(expiresAt|createdAt)":[0-9]+/"\1":0/g' \
   -e 's/\\"(expiresAt|nonce)\\":(\\"[0-9a-f]{32}\\"|[0-9]+)/\\"\1\\":X/g' -e 's/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z/TIME/g' \
+  -e 's/[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9:]{8} GMT/TIME/g' \
   -e 's/\\"auditHead\\":\{[^}]*\}/\\"auditHead\\":X/g' -e 's/"auditHead":\{[^}]*\}/"auditHead":X/g' -e 's/"h":"[0-9a-f]{64}"/"h":X/g' \
   -e 's/\\"h\\":\\"[0-9a-f]{64}\\"/\\"h\\":X/g' -e 's/^[0-9]+ //'; }
 # new AGENT [FLAGS...]: a task of AGENT's, started with no launch; prints its id
@@ -247,8 +248,9 @@ asked() { [ "$(grep -c '"code":"NEEDS_SIGNATURE"' $G/na-$1-$2.all)" = 102 ] && w
 # padded RUN N: the pad log's lines for RUN's asks, in $G/pad-RUN.log: N of file.write, each 2000-2005 ms after receipt
 padded() { awk '$1 == "file.write" && $2 == "NEEDS_SIGNATURE"' $G/pad-$1.log > $G/pad.asks && within $G/pad.asks "$2" 3 2000 2005; }
 O=$(printf '%040d' 0 | tr 0 a)
-# an IP literal: IPv4's dotted quad, or IPv6's colon groups (4 or more, or ::), which no time or JSON makes
-IPS='(^|[^0-9.])([0-9]{1,3}\.){3}[0-9]{1,3}([^0-9.]|$)|([0-9a-fA-F]{0,4}:){4,7}[0-9a-fA-F]{0,4}|[0-9a-fA-F]::[0-9a-fA-F]'
+# an IP literal: IPv4's dotted quad, at a sentence's end too, or IPv6's colon groups (4 or more, or ::), which no time or
+# JSON makes
+IPS='(^|[^0-9.])([0-9]{1,3}\.){3}[0-9]{1,3}\.*([^0-9.]|$)|([0-9a-fA-F]{0,4}:){4,7}[0-9a-fA-F]{0,4}|[0-9a-fA-F]::[0-9a-fA-F]|::[0-9]'
 
 case ${1:-} in
 setup)
@@ -604,7 +606,8 @@ pair host cnry-b-host.example missing-host.example 'net.allow_domain {"host":"@"
 pair app cnryappport nosuchappxx 'app.status {"app":"@"}'
 pair snapshot "$SB" snap_01JF0000000000000000000000 'workspace.restore {"id":"@"}'
 intask "$TA2" python3 $G/probe.py fetch cnryproj nosuch-project > $G/op-fetch
-intask "$TA2" python3 $G/probe.py connect cnry-b-host.example:443 missing-host.example:443 > $G/op-connect
+# a missing host as long as B's: the reply says the host, so its Content-Length has to be the same
+intask "$TA2" python3 $G/probe.py connect cnry-b-host.example:443 absent-host.example:443 > $G/op-connect
 MISS=NOT_FOUND_OR_NOT_OWNED
 for n in remote comment pending quote member ref host app snapshot; do
   case $n in ref) want=REF_OUTSIDE_NAMESPACE ;; host) want=NEEDS_SIGNATURE ;; *) want=$MISS ;; esac
@@ -613,7 +616,7 @@ for n in remote comment pending quote member ref host app snapshot; do
 done
 check "C-G7: A's fetch of B's project and of a missing one, and its CONNECT to B's host and to a missing one, get the same bytes but what A sent: $MISS and EGRESS_NOT_ALLOWLISTED" '
   cat $G/op-fetch $G/op-connect && [ "$(sed -n 1p $G/op-fetch | cut -d" " -f2- | mask)" = "$(sed -n 2p $G/op-fetch | cut -d" " -f2- | mask)" ] &&
-  [ "$(sed -n 1p $G/op-connect | cut -d" " -f2- | sed "s/cnry-b-host.example/SENT/g" | mask)" = "$(sed -n 2p $G/op-connect | cut -d" " -f2- | sed "s/missing-host.example/SENT/g" | mask)" ] &&
+  [ "$(sed -n 1p $G/op-connect | cut -d" " -f2- | sed "s/cnry-b-host.example/SENT/g" | mask)" = "$(sed -n 2p $G/op-connect | cut -d" " -f2- | sed "s/absent-host.example/SENT/g" | mask)" ] &&
   [ "$(grep -c " 404/$MISS " $G/op-fetch) $(grep -c " EGRESS_NOT_ALLOWLISTED " $G/op-connect)" = "2 2" ]'
 # the ops of the bus and memory, each pair with the answer that both get. The missing project has another name in each run,
 # as the write leaves a fact there. In the last pair a task that vc sent A names the task that A sent vc on its own account:
