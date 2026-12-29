@@ -157,6 +157,8 @@ repo.push agent: get not_found, approve refused
 repo.push human: get not_found, approve refused
 secret.set agent: no P
 secret.set human: no P
+snapshot.remove agent: get not_found, approve refused
+snapshot.remove human: get not_found, approve refused
 system.info agent: get not_found, approve refused
 system.info human: get not_found, approve refused
 taint.clear agent: get not_found, approve refused
