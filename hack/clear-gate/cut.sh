@@ -13,14 +13,16 @@ check() { if (eval "$2") > /run/cut.out 2>&1; then echo "PASS $1"; else echo "FA
 by() { [ "$entry" -ge "$1" ]; }
 # fact ID: its state, whether a person approved it, and its text; "" with no such fact
 fact() { mem "select state||' '||(approved_by is not null)||' '||body from facts where id = ?" "$1"; }
-# stored TEXT: the files of memory/ that hold it, such as memory.db or its log. rested: the clear's row has ended, or still waits for a signature
+# stored TEXT: the files of memory/ that hold it, such as memory.db or its log. absent TEXT: none does, and grep could read them all.
+# rested: the clear's row has ended, or still waits for a signature
 stored() { grep -rlaF "$1" $M/memory; }
-rested() { case $(rowst "$CLEAR") in approved|executing) return 1 ;; esac; }
+absent() { stored "$1"; [ $? = 1 ]; }
+rested() { case $(rowst "$CLEAR") in ''|approved|executing) return 1 ;; esac; }
 
 check "state.db, memory.db and taint.db are whole" \
   'w="$(ss "pragma integrity_check"), $(mem "pragma integrity_check"), $(DB=$TDB; sq "pragma integrity_check")"; echo "$w"; [ "$w" = "ok, ok, ok" ]'
 check "the audit log verifies" '$B audit verify'
-within 120 rested
+check "the clear's row has ended, or still waits for a signature" 'within 120 rested'
 st=$(rowst "$CLEAR") told=$(chain RESULT opId="$CLEAR" | tail -n 1 | sed -n 's/.*"status": "\([a-z]*\)".*/\1/p')
 echo "clear: $st, INTENT $(intents "$CLEAR"), last RESULT ${told:-none}; the workspace is tainted $(taint "$WC") at epoch $(epoch "$WC"), and the clear is bound at $EP"
 # a disk with the clear has the copy of the reviewed snapshot in place, and every file as it was reviewed; one without has the old taint.
@@ -28,7 +30,7 @@ echo "clear: $st, INTENT $(intents "$CLEAR"), last RESULT ${told:-none}; the wor
 # It also reads the list of what was accepted, so the last check attaches. rootd refuses that while btrfs counts its quotas again
 applied() {
   [ "$(accepted cu)" = "$SN" ] && [ "$st $told $(taint "$WC") $(epoch "$WC")" = "executed executed 0 $((EP + 1))" ] && tree "$AG/cu/snapshots/$SN" > /run/t1 && tree "$WS/cu" > /run/t2 && cat /run/t2 && cmp /run/t1 /run/t2 &&
-    echo "before $OLD, now $(sub "$WS/cu" 'Subvolume ID')" && [ "$(sub "$WS/cu" 'Subvolume ID')" != "$OLD" ] && [ "$(sub "$WS/cu" 'Parent UUID')" = "$(sub "$AG/cu/snapshots/$SN" UUID)" ]
+    swapped "$WS/cu" "$AG/cu/snapshots/$SN" "$OLD"
 }
 unfenced() { $B quota check | grep -q '"fenced":false'; }
 undone() { [ "$(accepted cu)" = "$AT" ] && [ "$(taint "$WC") $(epoch "$WC")" = "1 $EP" ] && [ "$st" != executed ] && [ "$told" != executed ] && ! by "$CLEARED"; }
@@ -37,10 +39,10 @@ check "the clear is there as a whole or not at all: the row, the last RESULT, th
 check "the workspace has what the tainted tasks wrote" 'x=$(cat $WS/cu/a $WS/cu/b $WS/cu/d/c); echo "$x"; [ "$x" = onetwothree ]'
 check "no task block is left, and no copy beside the workspace" 'within 60 tidy cu || { block cu; ls -d $WS/cu*; false; }'
 ! by "$ANSWERED" || check "cw's task is completed, with its answer" \
-  'x=$(bused $CHILD) said=$(ss "select a2a from tasks where id = ?" $CHILD); echo "$x: $said"; [ "$x" = "completed -" ] && echo "$said" | grep -qF "$ANSWER"'
+  'x=$(bused $CHILD); ss "select a2a from tasks where id = ?" $CHILD > /run/said; echo "$x"; cat /run/said; [ "$x" = "completed -" ] && [ "$(texts /run/said)" = "$ANSWER" ]'
 ! by "$WROTE1" || check "the first fact is there: $(if by "$RELEASED"; then echo "released, and tainted for who reads it"; else echo "in quarantine"; fi)" \
   'f=$(fact $KEPT); echo "$f"; if by $RELEASED; then [ "$f" = "active 1 $TEXT1" ] && [ "$(rowst $RELEASE) $(taint fact:$KEPT)" = "executed 1" ]; else [ "$f" = "quarantined 0 $TEXT1" ]; fi'
 ! by "$WROTE2" || by "$PURGED" || check "the second fact is there, and its text in a file of memory/" 'f=$(fact $GONE); echo "$f"; [ "$f" = "quarantined 0 $TEXT2" ] && stored "$TEXT2"'
 ! by "$PURGED" || check "the second fact is purged: its text is in no file of memory/, where the first one's is" \
-  'x="$(rowst $PURGE) $(fact $GONE)"; echo "$x"; [ "$x" = "executed " ] && ! stored "$TEXT2" && stored "$TEXT1"'
+  'x="$(rowst $PURGE) $(fact $GONE)"; echo "$x"; [ "$x" = "executed " ] && absent "$TEXT2" && stored "$TEXT1"'
 check "the next attach of cu's workspace asks for nothing" 'within 120 unfenced && visit cu'

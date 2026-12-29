@@ -265,7 +265,7 @@ EOF
 tree \$AG/cs/snapshots/$S3 > \$G/t1 && tree \$WS/cs > \$G/t2 && cat \$G/t2 && [ "\$(cut -d' ' -f 7 \$G/t1 | tr '\n' ' ')" = "dir dir/inside late old " ] && cmp \$G/t1 \$G/t2
 EOF
   vcheck "  ... and the workspace is another subvolume than before, made of that snapshot" <<EOF
-echo "before $I, now \$(sub \$WS/cs 'Subvolume ID')" && [ -n "$I" ] && [ "\$(sub \$WS/cs 'Subvolume ID')" != "$I" ] && [ "\$(sub \$WS/cs 'Parent UUID')" = "\$(sub \$AG/cs/snapshots/$S3 UUID)" ]
+swapped \$WS/cs \$AG/cs/snapshots/$S3 "$I"
 EOF
   stop cs ;;
 holders)

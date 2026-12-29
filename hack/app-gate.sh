@@ -352,7 +352,7 @@ ok=0; for i in 1 2 3 4 5 6 7 8; do deploy da web race > /dev/null; id=$(pnd $G/r
     ok=$((ok+1)); deny $id; done; touch $G/stop; wait; [ $ok -ge 1 ]
 EOF
   # --- a full store, and a context of a million names ---
-  vcheck "three agents fill a 40 MiB store: fa and fb ask, fc's deploy that doesn't fit is BUSY twice; then a person reviews and clears workspace fd, executed within 60 s of the approval, clean and one epoch up, and fc's third deploy is BUSY too, with one ALERT cas_full in all; meanwhile a signed taint.clear INTENT sent to auditd every 2 s is ACKed within 1 s, and agent remove of dd executes" <<'EOF'
+  vcheck "three agents fill a 40 MiB store: fa and fb ask, fc's deploy that doesn't fit is BUSY twice; then a person reviews and clears workspace fd, executed within 60 s of the approval, clean and one epoch up, and fc's third deploy is BUSY too, each for want of room in the store, with one ALERT cas_full in all; meanwhile a signed taint.clear INTENT sent to auditd every 2 s is ACKed within 1 s, and agent remove of dd executes" <<'EOF'
 asend() { $B audit send --timeout 10s --socket /run/agentbox-audit/rootd.sock "$1"; }
 . /tmp/clearrec.sh && collected && budget cas.max_bytes=41943040 && for a in fa fb fc; do ctx $a fill && head -c 16777216 /dev/urandom > $WS/$a/fill/blob && chown ag-$a $WS/$a/fill/blob; done &&
   asend '{"type":"TAINT","subject":"workspace:zz#99","source":"gate"}' &&
@@ -367,7 +367,7 @@ asend() { $B audit send --timeout 10s --socket /run/agentbox-audit/rootd.sock "$
   cat $G/acks; echo "$(code $G/a1) $(code $G/b1) $(code $G/c1) $(code $G/c2) $(code $G/c3) alerts $(( $(alerts cas_full) - a0 ))"
   cat $AU/seg-*.jsonl | grep '"type":"DENY"' | grep '"op":"app.deploy"' | tail -4; sq "select group_concat(kind || ' ' || size, ', ') from cas"
   journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep -E 'DENY by=floor op=app.deploy|cas' | tail -8
-  [ "$(code $G/a1) $(code $G/b1) $(code $G/c1) $(code $G/c2) $(code $G/c3)" = "NEEDS_SIGNATURE NEEDS_SIGNATURE BUSY BUSY BUSY" ] && [ $(( $(alerts cas_full) - a0 )) = 1 ] &&
+  [ "$(code $G/a1) $(code $G/b1) $(code $G/c1) $(code $G/c2) $(code $G/c3)" = "NEEDS_SIGNATURE NEEDS_SIGNATURE BUSY BUSY BUSY" ] && crowded $G/c1 && crowded $G/c2 && crowded $G/c3 && [ $(( $(alerts cas_full) - a0 )) = 1 ] &&
   [ "$(grep -c . $G/acks)" -ge 3 ] && ! grep -qv '^[0-9]*$' $G/acks && [ "$(sort -n $G/acks | tail -1)" -lt 1000 ] &&
   [ "$(sq "select state from ids where kind='agent' and name='dd'")" = retired ]; r=$?
   deny "$(pnd $G/a1)"; deny "$(pnd $G/b1)"; budget; exit $r

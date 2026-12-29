@@ -24,6 +24,7 @@ func TestPerson(t *testing.T) {
 		}
 	}
 	const id, other, sub = "pnd_01MAY7KSFPGMDT3BHTCF0EDCYG", "pnd_01MAY80M7QTVJBJ77TJC0Q9SS5", "workspace:claude#1"
+	const file = "pnd_01MAY80M7QTVJBJ77TJC0Q9SS6" // the name of a file, whose row would be another one
 	dir := t.TempDir()
 	write := func(name, text string, mode os.FileMode) {
 		t.Helper()
@@ -37,7 +38,19 @@ func TestPerson(t *testing.T) {
 echo "$*" >> "$0.asked"
 case "$1 $2" in
 "approver add") echo '{"ok":true}' ;;
-"taint review") printf 'workspace:claude#1 is tainted since 2026-12-28\npending `+id+`, expires 2026-12-28\napprove: agentbox approve `+id+`\n' ;;
+"taint review") cat <<'E'
+workspace:claude#1 is tainted since 2026-12-28
+add 1 B: "pending `+file+`, expires"
+pending `+id+`, expires 2026-12-28: workspace:claude#1
+pending `+other+`, expires 2026-12-28: ref:claude/app:refs/heads/main
+each waits for an approver's signature: on the laptop, run agentbox approve `+id+` `+other+`
+E
+;;
+"memory purge") cat <<'E'
+{"ok":true,"pending":"`+id+`"}
+`+id+` waits for an approver's signature: on the laptop, run agentbox approve `+id+`
+E
+;;
 "pending approve") cat > "$0.sig"; [ "$4" = `+id+` ] && echo '{"ok":true,"state":"approved"}' || echo '{"ok":true,"state":"denied"}' ;;
 *) echo '{"ok":false}' ;;
 esac
@@ -76,10 +89,12 @@ esac
 	if out, err := person("key"); err != nil || !strings.HasPrefix(asked(), "approver add --name person-") {
 		t.Fatalf("key: %q, %v", out, err)
 	}
-	if out, err := person("ask", "taint", "review", "claude"); err != nil || out != id+"\n" || asked() != "taint review claude\n" {
-		t.Errorf("ask: %q, %v", out, err)
+	for ask, want := range map[string]string{"taint review claude": id + "\n" + other + "\n", "memory purge --id fact": id + "\n"} {
+		if out, err := person(append([]string{"ask"}, strings.Fields(ask)...)...); err != nil || out != want || asked() != ask+"\n" {
+			t.Errorf("ask %s: %q, %v", ask, out, err)
+		}
 	}
-	if out, err := person("ask", "memory", "purge"); err == nil {
+	if out, err := person("ask", "memory", "review"); err == nil {
 		t.Errorf("an ask that leaves nothing to sign: %q", out)
 	}
 	asked()
@@ -117,6 +132,8 @@ esac
 		{"a RESULT that failed", "executed", clear, intent + rec("RESULT", id, "failed", 1300), 0, 5, false},
 		{"two INTENTs", "executed", clear, intent + intent + result, 0, 5, false},
 		{"a minute and a millisecond", "executed", clear, intent + rec("RESULT", id, "executed", 61001), 0, 5, false},
+		{"an INTENT from before the approval", "executed", clear, rec("INTENT", id, "", 999) + result, 0, 5, false},
+		{"a RESULT from before the INTENT", "executed", clear, intent + rec("RESULT", id, "executed", 1199), 0, 5, false},
 		{"still tainted", "executed", clear, intent + result, 1, 5, false},
 		{"tainted again", "executed", clear, intent + result, 1, 6, false},
 		{"the same epoch", "executed", clear, intent + result, 0, 4, false},

@@ -59,9 +59,11 @@ PY
 recorded() { grep -h '"type":"DENY"' $AU/seg-*.jsonl | grep -qF "\"id\":\"$1\""; }
 # tidy AGENT: AGENT's workspace has no task block, and no copy of a clear beside it
 tidy() { [ -z "$(block "$1")" ] && ! ls -d "$WS/$1".undo-* >/dev/null 2>&1; }
-# tree DIR: the type, size, inode, owner, mode, change time and path of all that is in DIR; sub DIR FIELD: FIELD of subvolume DIR
+# tree DIR: the type, size, inode, owner, mode, change time and path of all that is in DIR; sub DIR FIELD: FIELD of subvolume DIR, "" if
+# btrfs doesn't say. swapped DIR SNAPSHOT OLD: DIR is made of SNAPSHOT, and isn't the subvolume with the id OLD, which was there before
 tree() { (cd "$1" && find . -mindepth 1 -printf '%y %s %i %U:%G %m %C@ %P\n' | sort -k 7); }
 sub() { btrfs subvolume show "$1" | sed -n "s/^[[:space:]]*$2:[[:space:]]*//p"; }
+swapped() { n=$(sub "$1" 'Subvolume ID') p=$(sub "$1" 'Parent UUID'); echo "before $3, now $n"; [ -n "$3" ] && [ -n "$n" ] && [ "$n" != "$3" ] && [ -n "$p" ] && [ "$p" = "$(sub "$2" UUID)" ]; }
 
 # opens AGENT: a review of AGENT that nobody answers stays open, in the unit wg-open; its snapshot
 opens() {

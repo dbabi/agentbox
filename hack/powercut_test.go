@@ -201,9 +201,18 @@ func TestPowercutBoot(t *testing.T) {
 	if out, err := run("AGENTBOX_POWERCUT_CHECKS="+mine, "CHECKS=ssh: connect refused", "MORE=PASS mine\\nchecks=done"); err == nil || strings.Contains(out, "mine") {
 		t.Errorf("the caller's checks ran on a box that didn't boot: %v\n%s", err, out)
 	}
-	if out, err := run("AGENTBOX_POWERCUT_CHECKS=" + mine + ".gone"); err == nil || !strings.Contains(out, "can't read "+mine+".gone") ||
-		f.read(filepath.Join(f.vm, "booted")) != "" {
-		t.Errorf("boot with a file of checks that isn't there: %v\n%s", err, out)
+	for _, p := range []string{mine + ".gone", f.tmp} { // the second is a directory
+		if out, err := run("AGENTBOX_POWERCUT_CHECKS="+p, "MORE=checks=done"); err == nil || !strings.Contains(out, "can't read "+p) || f.read(filepath.Join(f.vm, "booted")) != "" {
+			t.Errorf("boot with %s for a file of checks: %v\n%s", p, err, out)
+		}
+	}
+	// one that can't be read to its end goes to the VM without the line that says it is whole
+	cat := filepath.Join(f.bin, "cat")
+	os.WriteFile(cat, []byte("#!/bin/sh\n[ \"$1\" != '"+mine+"' ] || exit 1\nexec /bin/cat \"$@\"\n"), 0o755)
+	run("AGENTBOX_POWERCUT_CHECKS=" + mine)
+	os.Remove(cat)
+	if s := strings.Join(f.sshIn(" sh -s"), ""); !strings.Contains(s, "x\nentry=7\n") || strings.Contains(s, "checks=done") {
+		t.Errorf("a file of checks that can't be read, as it reaches the VM: %q", s)
 	}
 	if out, err := run("WANT=agentbox-gen-1-$(reboot)"); err == nil || !strings.Contains(out, "names no valid entry") {
 		t.Errorf("an entry name with shell syntax accepted: %v\n%s", err, out)
@@ -394,9 +403,9 @@ qemu-img convert -O qcow2 /var/tmp/b.raw /w/base.qcow2`)...)
 }
 
 // TestPowercutSnapshotCheck runs powercut.sh boot's rootd.db check on a fake rootd.db and snapshot dirs (#216 R137), with
-// plain dirs for subvolumes. A subvolume with no row fails it. A row with no subvolume fails it too, unless it is a
-// task-start snapshot past its workspace's newest 5: prune deletes its subvolume before its row, so a cut between leaves
-// that row (#222). What rootd puts right while the check waits is no failure.
+// plain dirs for subvolumes. A subvolume with no row fails it. A row with no subvolume fails it too, unless it is one that
+// prune deletes: it deletes the subvolume before the row, so a cut between leaves that row (#222). What rootd puts right
+// while the check waits is no failure.
 func TestPowercutSnapshotCheck(t *testing.T) {
 	py, err := exec.LookPath("python3")
 	if err != nil {
@@ -422,13 +431,21 @@ func TestPowercutSnapshotCheck(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name  string
-		rows  string // kind:id, oldest first; t is task-start, b clean-baseline, r the reviewed snapshot that attach_baseline names
+		rows  string // kind:id, oldest first; t is task-start, c that of a task with a parent, w that of another workspace, a agent, b clean-baseline, r the reviewed snapshot that attach_baseline names, o one that an open restore names
 		subs  string // ids, fN a file, aN in the archive of a removed agent with the same name, dN one that rootd deletes after the first look
 		fails bool
 	}{
 		{"rows and subvolumes agree", "t:1 t:2 t:3 b:9", "1 2 3 9", false},
 		{"rows prune was deleting", "t:1 t:2 t:3 t:4 t:5 t:6 t:7", "3 4 5 6 7", false},
 		{"the 5th newest row with no subvolume", "t:1 t:2 t:3 t:4 t:5 t:6 t:7", "4 5 6 7", true},
+		{"those of tasks with a parent count apart", "t:1 t:2 t:3 c:4 c:5 c:6", "2 3 4 5 6", true},
+		{"so do those of another workspace", "t:1 t:2 t:3 t:4 t:5 w:6", "2 3 4 5 6", true},
+		{"so do an agent's own", "t:1 a:2 a:3 a:4 a:5 a:6", "2 3 4 5 6", true},
+		{"one of a task with a parent that prune was deleting", "c:1 c:2 c:3 c:4 c:5 c:6 t:7", "2 3 4 5 6 7", false},
+		{"an agent's own that prune was deleting", "a:1 a:2 a:3 a:4 a:5 a:6 a:7 a:8 a:9 a:10 a:11", "2 3 4 5 6 7 8 9 10 11", false},
+		{"the 10th newest of an agent's own with no subvolume", "a:1 a:2 a:3 a:4 a:5 a:6 a:7 a:8 a:9 a:10", "2 3 4 5 6 7 8 9 10", true},
+		{"one that an open restore names, which prune spares", "t:1 t:2 t:3 t:4 t:5 t:6 o:1", "2 3 4 5 6", true},
+		{"one past the 5 while a restore of another is open", "t:1 t:2 t:3 t:4 t:5 t:6 o:2", "2 3 4 5 6", false},
 		{"a clean-baseline row with no subvolume", "b:1 t:2", "2", true},
 		{"a subvolume with no row", "t:1", "1 8", true},
 		{"a snapshot that is no subvolume", "t:1", "f1", true},
@@ -441,6 +458,7 @@ func TestPowercutSnapshotCheck(t *testing.T) {
 		{"one of another attach beside it", "t:1 r:5", "1 5 6", true},
 		{"the one before it, which rootd is about to delete", "t:1 r:5", "1 5 d6", false},
 		{"a reviewed one that only an older agent of the name has, in its archive", "t:1 r:5", "1 a5", true},
+		{"one that both have, where the live one is no subvolume", "t:1 r:5", "1 a5 f5", true},
 	} {
 		dir := t.TempDir()
 		code := strings.NewReplacer("/var/lib/agentbox/", dir+"/", "os.stat(subs[r]).st_ino != 256", "not os.path.isdir(subs[r])").Replace(string(m[1]))
@@ -468,12 +486,17 @@ db.execute("CREATE TABLE workspace_snapshots(id TEXT PRIMARY KEY, workspace TEXT
 db.execute("CREATE TABLE ids(kind TEXT, n INTEGER, name TEXT)")
 db.executemany("INSERT INTO ids VALUES(?, ?, ?)", [("app", 1, "web"), ("agent", 1, "pc"), ("agent", 2, "pc")])
 db.execute("CREATE TABLE attach_baseline(agent TEXT PRIMARY KEY, snapshot TEXT NOT NULL DEFAULT '')")
+db.execute("CREATE TABLE task_registry(task TEXT PRIMARY KEY, parent TEXT)")
+db.executemany("INSERT INTO task_registry VALUES(?, ?)", [("t", None), ("c", "t")])
+db.execute("CREATE TABLE pending(state TEXT, op TEXT)")
 for r in sys.argv[2:]:
     k, i = r.split(":")
     if k == "r":
         db.execute("INSERT INTO attach_baseline VALUES('pc', ?)", (i and "snap_" + i,))
-        continue
-    db.execute("INSERT INTO workspace_snapshots VALUES(?, 'ws', 'pc', '', ?, '', 0)", ("snap_" + i, {"t": "task-start", "b": "clean-baseline"}[k]))
+    elif k == "o":
+        db.execute("INSERT INTO pending VALUES('approved', ?)", ('{"name":"workspace.restore","args":{"id":"snap_%s"}}' % i,))
+    else:
+        db.execute("INSERT INTO workspace_snapshots VALUES(?, ?, 'pc', ?, ?, '', 0)", ("snap_" + i, "ws" + "2" * (k == "w"), k, {"a": "agent", "b": "clean-baseline"}.get(k, "task-start")))
 db.commit()`
 		if out, err := exec.Command(py, append([]string{"-c", mk, filepath.Join(dir, "rootd.db")}, strings.Fields(c.rows)...)...).CombinedOutput(); err != nil {
 			t.Fatalf("%s: fake rootd.db: %v\n%s", c.name, err, out)

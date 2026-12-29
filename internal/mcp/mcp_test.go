@@ -561,6 +561,7 @@ func TestOplessDenials(t *testing.T) {
 		{"UNKNOWN_OP for a name the registry lacks", "no.such_op", `{}`, unknown, ops.Sent{}, "- UNKNOWN_OP gate"},
 		{"UNKNOWN_OP for an op that rootd runs", "repo.push", push, unknown, both, ""},
 		{"UNKNOWN_OP for an op that the gate runs", "memory.write", `{}`, unknown, both, ""},
+		{"UNKNOWN_OP that names an op that rootd runs", "repo.push", push, ops.Deny(ops.UnknownOp, "", ops.Slots{Op: "repo.push", By: "gate"}), both, ""},
 		{"CAP_REACHED{connections}", "repo.push", push, conns, both, ""},
 		{"the floor's BUSY", "repo.push", push, ops.Deny(ops.Busy, "", ops.Slots{By: "floor"}), both, ""},
 		{"the forwarder's BROKER_UNAVAILABLE", "repo.push", push, ops.Deny(ops.BrokerUnavailable, "gate", ops.Slots{By: "forwarder"}), both, ""},

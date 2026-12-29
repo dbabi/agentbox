@@ -553,8 +553,8 @@ func fakeAdminTalk(t *testing.T, talk func(line string, next func() string, w io
 // #967: each command that milestone 8 adds has its line in the usage text, and sends its call to rootd-admin.sock, which
 // answers no agent.
 func TestMilestone8Commands(t *testing.T) {
-	if filepath.Base(AdminSocket) != "rootd-admin.sock" {
-		t.Errorf("the commands ask %s", AdminSocket)
+	if unit, err := os.ReadFile("../../systemd/agentbox-rootd-admin.socket"); err != nil || !strings.Contains(string(unit), "\nListenStream="+AdminSocket+"\n") {
+		t.Errorf("the commands ask %s, which isn't where rootd-admin.sock listens: %v", AdminSocket, err)
 	}
 	got := fakeAdmin(t, `{"ok":false,"error":"the test"}`)
 	text := filepath.Join(t.TempDir(), "text")
