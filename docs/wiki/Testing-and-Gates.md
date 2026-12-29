@@ -1415,7 +1415,7 @@ These three passed on 2026-12-28 at `93e391d` (`gates` run 52255541196), each on
 - `m4-accounts` with its stage `fence`: 120 PASS, 0 FAIL.
 - `m6-phone` with its stage `memory`: 239 PASS, 0 FAIL.
 
-The day before, these passed in the same way at `d5e5003` (run 52390504142). No line of their scripts has changed since:
+The day before, these passed in the same way at `d5e5003` (run 52390504142):
 
 - `m6-mcp`, which has the two checks of `m4-cli` about shared memory: 69 PASS, 0 FAIL.
 - `m8-clear` and `m8-bus`, whose check of the IDs now reads the facts too: 245 and 131 PASS, 0 FAIL.
