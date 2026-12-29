@@ -8,8 +8,8 @@ import (
 	"io"
 	"log"
 	"net"
+	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -24,21 +24,29 @@ import (
 )
 
 // attach is agent.attach (§4.2): rootd owns the session PTY and relays its output through the filter. Before the
-// session: the task block, INTENT, the session registered as a tainted writer of workspace:<agent>#<N> (§5.2), and its
-// proxy and keys sockets (#90). After it: the sockets revoked, then the token scan, which lifts the block only when the
-// workspace holds no session-home token.
+// session: the task block, a snapshot of the workspace and the check of what changed in it (#453), INTENT, the session registered
+// as a tainted writer of workspace:<agent>#<N> (§5.2), and its proxy and keys sockets (#90). After it: the sockets revoked, then
+// the token scan, which lifts the block only when the workspace holds no session-home token.
 func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
-	refuse := func(format string, a ...any) {
-		msg := fmt.Sprintf(format, a...)
-		log.Printf("agent.attach %s: refused: %s", r.Name, msg)
-		c.Write(encode(reply{"ok": false, "error": msg}))
+	undo := func() {} // takes back what the attach has made so far, before the answer: whoever is refused can try again at once
+	deny := func(rep reply) {
+		undo()
+		why := fmt.Sprint(rep["error"])
+		if rep["reason"] != nil {
+			why = fmt.Sprintf("%v: %s", rep["reason"], why)
+		}
+		log.Printf("agent.attach %s: refused: %s", r.Name, why)
+		// a refusal can be larger than the socket holds, and an admin who stopped the CLI doesn't read it: s.live would keep the agent
+		c.SetWriteDeadline(time.Now().Add(replyTimeout))
+		c.Write(encode(rep))
 	}
+	refuse := func(format string, a ...any) { deny(reply{"ok": false, "error": fmt.Sprintf(format, a...)}) }
 	if !agentRe.MatchString(r.Name) || r.Workspace != "" && r.Workspace != r.Name {
 		refuse("bad agent or workspace name (one workspace per agent: data/workspaces/<agent>)")
 		return
 	}
-	if rep := s.fenceDeny("agent.attach"); rep != nil {
-		c.Write(encode(rep))
+	if rep := s.notNow(r); rep != nil {
+		deny(rep)
 		return
 	}
 	if r.CLI == "" {
@@ -55,87 +63,80 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	root := s.attachRoot()
 	id, opID := ids.New(ids.Session), ids.New(ids.Op)
 	start := time.Now()
-	// an approved restore of the agent waits for its task block: no session may keep it (#30)
-	if on, err := restorePending(s.db, r.Name, s.clock().UnixMilli()); err != nil {
-		refuse("the agent's approved restores: %v", err)
-		return
-	} else if on {
-		log.Printf("agent.attach %s: refused: restore_pending", r.Name)
-		c.Write(encode(reply{"ok": false, "reason": "restore_pending", "error": "an approved workspace.restore of " + r.Name +
-			" waits for its task block: attach after it runs (agentbox pending list)"}))
+	if !s.snapshots() { // rootd sets them up on every box
+		refuse(cantSnapshot)
 		return
 	}
-	if s.tasks != nil {
-		a, err := s.tasks.cfg.Accounts.Lookup(r.Name)
-		if err != nil {
-			refuse("%v", err)
-			return
-		}
-		rep := s.tasks.kernelGate() // no agent starts on this kernel (#116)
-		if rep == nil {
-			rep = s.tasks.imageGate("agent.attach", a) // no image to run yet (#757)
-		}
-		if rep != nil {
-			log.Printf("agent.attach %s: refused: %v: %v", r.Name, rep["reason"], rep["error"])
-			c.Write(encode(rep))
-			return
-		}
-	}
-	if err := attach.Begin(s.db, r.Name, id, start); err != nil {
+	acct, err := s.tasks.cfg.Accounts.Lookup(r.Name)
+	if err != nil {
 		refuse("%v", err)
 		return
+	}
+	rep := s.tasks.kernelGate() // no agent starts on this kernel (#116)
+	if rep == nil {
+		rep = s.tasks.imageGate("agent.attach", acct) // no image to run yet (#757)
+	}
+	if rep != nil {
+		deny(rep)
+		return
+	}
+	// until the INTENT's ACK the block has the snapshot's name, as an undo's has: no session ran, so rootd's next start lifts it (#453)
+	loose := []string{ids.New(ids.Snap)}
+	snap, block := loose[0], "undo:"+loose[0]
+	if err := attach.Begin(s.db, r.Name, block, start); err != nil {
+		refuse("%v", err)
+		return
+	}
+	undo = func() { // nothing ran: no scan to wait for
+		undo = func() {}
+		s.dropAttach(acct, loose...)
+		if err := attach.End(s.db, r.Name, block, nil); err != nil {
+			log.Printf("agent.attach %s: task block: %v", r.Name, err)
+		}
+		s.retryRestores(r.Name) // one that was approved meanwhile (#30)
 	}
 	s.live.Store(r.Name, id)
 	// not Delete: once this block is gone, the agent's next attach has its own mark (#954)
 	defer s.live.CompareAndDelete(r.Name, id)
-	unblock := func() { attach.End(s.db, r.Name, id, nil) } // nothing ran: no scan to wait for
 	// after live has the session: the nightly raises its flag before it looks there (#744)
 	if rep := s.rebootPending(); rep != nil {
-		unblock()
-		log.Printf("agent.attach %s: refused: %v", r.Name, rep["reason"])
-		c.Write(encode(rep))
+		deny(rep)
 		return
 	}
 	p := attach.AgentPaths(root, r.Name, id)
 	attach.RemoveRun(p) // one that a crashed rootd left is no control path; Prepare says why if it can't go
-	// the control-path gate (§4.2), after Begin: no task can change the workspace from here on, and only an attach
-	// writes session-home
-	cur, err := s.controls(r.Name, p, func(done <-chan struct{}) bool { return hungUp(c, done) })
-	var changed []string
-	if err == nil {
-		changed, err = attach.ControlChanges(s.db, r.Name, cur)
-	}
-	acked := "" // the digest of the changes the admin accepts: the INTENT records it, and only then is cur the baseline
-	if err == nil && len(changed) > 0 {
-		// the ack quotes the digest of the list it accepts (#210): a change made after the refusal makes a new list
-		d := attach.Digest(changed, cur)
-		if r.AckControlChanges != d {
-			unblock()
-			list := quoted(changed[:min(len(changed), 50)])
-			stale := ""
-			if r.AckControlChanges != "" {
-				stale = "; the --ack-control-changes digest does not match this list"
-			}
-			// the digest accepts every path, so it is printed only with every path (#210)
-			next := "review them, then attach with --ack-control-changes=" + d
-			if len(changed) > 50 {
-				list = append(list, fmt.Sprintf("... %d more", len(changed)-50))
-				next = fmt.Sprintf("agentbox attach status --agent %s --changes lists all %d, with the digest for --ack-control-changes", r.Name, len(changed))
-			}
-			refuse("workspace or session-home control paths changed since the last accepted state: %s%s; %s", strings.Join(list, ", "), stale, next)
-			return
+	// after Begin: no task can change the workspace from here on, and only an attach writes session-home. The checks read a snapshot, so
+	// that what is accepted is what they saw
+	asked, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	go func() {
+		if hungUp(c, asked.Done()) {
+			cancel(errHungUp)
 		}
-		acked = d
+	}()
+	if rep := s.toCheck(acct, snap); rep != nil {
+		deny(rep)
+		return
 	}
+	found, err := s.checkAttach(asked, acct, attach.Paths{Workspace: filepath.Join(acct.Snaps, snap), SessionHome: p.SessionHome}, snap)
 	if err != nil {
-		unblock()
-		refuse("control paths: %s", wayOut(err, r.Name, "attach again")) // a walk error names a workspace path
+		refuse("%s: %s", found.step, wayOut(err, r.Name, "attach again")) // a walk error names a workspace path
+		return
+	}
+	loose = append(loose, found.named) // once the new one is accepted
+	log.Printf("agent.attach %s: compared with %s: %s, %d high-risk, %d routine", r.Name, found.against(),
+		many(int64(len(found.changed)), "control path"), len(found.report.High), found.routine())
+	holder, ws := "session:"+id, accounts.WorkspaceSubject(r.Name, int(acct.UID))
+	clean := s.isClean(acct)
+	found.setLook(acct, clean)
+	// each ack quotes the digest of what it accepts (#210): a change made after the refusal gives another one
+	if rep := found.refusal(r.Name, r.AckControlChanges, r.AckDependencyChanges); rep != nil {
+		deny(rep)
 		return
 	}
 	// a saved Claude login that can't be used refuses: the session must not go on with the box's key in silence (#370)
 	login, useLogin, err := s.sessionLogin(r.Name, r.CLI, p.SessionHome)
 	if err != nil {
-		unblock()
 		refuse("%s: save it again with agentbox attach login --agent %s, or go back to the box's API key with agentbox attach logout --agent %s",
 			escaped(err.Error()), r.Name, r.Name)
 		return
@@ -145,18 +146,41 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	ts, err := attach.Tokens(p.SessionHome)
 	seen.Add(ts)
 	if err != nil {
-		unblock()
 		refuse("%s: make it a regular JSON file, or remove it, then attach again", escaped(err.Error()))
 		return
 	}
 	o, _ := ops.Lookup("agent.attach")
 	args := map[string]any{"name": r.Name, "workspace": r.Name}
-	if acked != "" {
-		args["ackControlChanges"] = acked
+	if found.control != "" {
+		args["ackControlChanges"] = found.control
 	}
-	holder, ws := "session:"+id, accounts.WorkspaceSubject(r.Name, uid)
+	if found.deps != "" {
+		args["ackDependencyChanges"] = found.deps
+	}
+	// on a nearly full disk a person frees space in the session, but none that a snapshot holds. So there this attach's own one goes before
+	// the session, unless it is to be the reviewed one. Else it goes after: a delete can raise the quota fence, which would freeze the session
+	low := s.lowDisk(acct)
+	if low && found.control == "" && found.deps == "" {
+		if s.dropAttach(acct, snap); s.fencedNow() {
+			deny(fenceReply("agent.attach"))
+			return
+		}
+	}
+	// the check can take minutes: the nightly stops only a session that runs, and a removal leaves this attach's task block
+	if rep := s.notNow(r); rep != nil {
+		deny(rep)
+		return
+	}
+	if now, err := s.tasks.cfg.Accounts.Lookup(r.Name); err != nil || now.UID != acct.UID {
+		refuse("agent %s was removed during the check", r.Name)
+		return
+	}
+	if err := context.Cause(asked); err != nil {
+		refuse("%v", err)
+		return
+	}
+	cancel(nil) // from here on the session's own watch sees a hang-up
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": opID, "name": o.Name, "origin": "admin", "args": ops.Classify(o.Args, args)}); err != nil {
-		unblock()
 		refuse("audit: the INTENT was not ACKed, no session: %v", err)
 		return
 	}
@@ -165,21 +189,26 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 			log.Printf("agent.attach %s %s: RESULT not audited: %v", r.Name, id, err)
 		}
 	}
-	if acked != "" { // after the INTENT's ACK: an ack the audit log never recorded accepts nothing (#210)
-		if err := attach.SaveBaseline(s.db, r.Name, cur); err != nil {
-			unblock()
-			result("failed", "control-path baseline: "+err.Error())
-			refuse("control paths: the accepted state was not saved, no session: %v", err)
+	if err := attach.Rename(s.db, r.Name, block, id); err != nil {
+		result("failed", "task block: "+err.Error())
+		refuse("%v", err)
+		return
+	}
+	block = id
+	if found.control != "" || found.deps != "" { // after the INTENT's ACK: an ack the audit log never recorded accepts nothing (#210)
+		if err := attach.SaveBaseline(s.db, r.Name, found.paths, snap); err != nil {
+			result("failed", "accepted state: "+err.Error())
+			refuse("the accepted state was not saved, no session: %v", err)
 			return
 		}
-		log.Printf("agent.attach %s: %d control path change(s) acknowledged", r.Name, len(changed))
+		log.Printf("agent.attach %s: accepted %s, %d high-risk and %d routine: %s is the reviewed snapshot", r.Name,
+			many(int64(len(found.changed)), "control path"), len(found.report.High), found.routine(), snap)
 	}
 	// the session's output taints, so it registers as a writer first and is tainted before any byte runs (§5.2)
 	for _, rec := range []map[string]any{{"type": "WRITER_ADD", "holder": holder, "workspace": ws},
 		{"type": "TAINT", "subject": holder, "source": "attach"}} {
 		if err := s.audit(rec); err != nil {
 			s.audit(map[string]any{"type": "WRITER_DEL", "holder": holder})
-			unblock()
 			result("failed", "taint not registered")
 			refuse("audit: %s not ACKed, no session: %v", rec["type"], err)
 			return
@@ -189,7 +218,6 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	missing, err := s.tasks.openSession(id, r.Name, login.Hash)
 	if err != nil {
 		s.audit(map[string]any{"type": "WRITER_DEL", "holder": holder})
-		unblock()
 		result("failed", "session sockets: "+err.Error())
 		refuse("session sockets: %s", escaped(err.Error()))
 		return
@@ -207,7 +235,6 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		}
 		s.tasks.closeSession(id)
 		s.audit(map[string]any{"type": "WRITER_DEL", "holder": holder})
-		unblock()
 		result("failed", err.Error())
 		refuse("%s", escaped(err.Error())) // it can name a session-home path
 		return
@@ -223,17 +250,25 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	go func() { werr = seen.Watch(p.SessionHome, 2*time.Second, stop); close(watched) }()
 
 	log.Printf("agent.attach %s: session %s on %s, cli %s", r.Name, id, slave.Name(), r.CLI)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, end := context.WithCancel(context.Background())
+	defer end()
 	c.SetReadDeadline(time.Time{})
 	nonce := rand.Text() // for the end line: only agentbox attach gets it (#508)
-	if _, err := c.Write(encode(reply{"ok": true, "session": id, "nonce": nonce})); err != nil {
-		cancel()
+	rep = reply{"ok": true, "session": id, "nonce": nonce}
+	if clean {
+		rep["wasClean"] = true // agentbox attach says that this session taints it
+	}
+	if _, err := c.Write(encode(rep)); err != nil {
+		end()
 	}
 	for _, m := range missing { // before the session's first byte: the broker it goes without (#531)
 		io.WriteString(c, "[agentbox] session sockets: "+escaped(m)+"; the session runs without it: its requests there get 503 BROKER_UNAVAILABLE\r\n")
 	}
 	io.WriteString(c, credentialLine(login, useLogin))
+	if low && (found.base != "" || found.control != "" || found.deps != "") {
+		io.WriteString(c, "[agentbox] "+r.Name+" has less than 1 GiB of disk left. The reviewed snapshot keeps the space of each file in it, also of one "+
+			"that you delete here. A clear frees it: agentbox taint review "+r.Name+"\r\n")
+	}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	out := make(chan struct{})
@@ -259,13 +294,13 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		if _, err := io.Copy(filter, first); err != nil && !errors.Is(err, syscall.EIO) {
 			log.Printf("agent.attach %s %s: relay: %v", r.Name, id, err)
 		}
-		cancel()
+		end()
 	}()
 	go func() { // a session that writes nothing never fails a write: the admin's hang-up stops it too (#464)
 		defer wg.Done()
 		if hungUp(c, out) {
 			log.Printf("agent.attach %s %s: the admin's connection hung up: stopping the session", r.Name, id)
-			cancel()
+			end()
 		}
 	}()
 	runErr := s.cfg.Attach.Run(ctx, sess)
@@ -340,6 +375,7 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	}
 	result("executed", detail)
 	log.Printf("agent.attach %s: session %s ended (%v); %s", r.Name, id, runErr, status)
+	s.dropAttach(acct, loose...)
 	// one line with both results, the last the admin reads: agentbox attach exits 0 only on AttachClean (#213)
 	c.Write([]byte("\r\n[agentbox] session ended; " + status + "; " + exit + AttachEnd(nonce)))
 	c.CloseWrite()

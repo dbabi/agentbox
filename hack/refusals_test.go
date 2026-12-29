@@ -52,13 +52,19 @@ func runRefusals(t *testing.T, script, vars string, helpers []string, rs []refus
 	runGateCases(t, def, vars, cases)
 }
 
-// ack is a digest as a refusal prints it.
-var ack = "--ack-control-changes=" + strings.Repeat("a", 64)
+// ack and ackDeps are the digests as a refusal prints them.
+var ack, ackDeps = "--ack-control-changes=" + strings.Repeat("a", 64), "--ack-dependency-changes=" + strings.Repeat("b", 64)
 
 // changed is rootd's refusal for changed control paths, naming paths (each quoted already).
 func changed(paths string) string {
 	return "agentbox: attach: refused: workspace or session-home control paths changed since the last accepted state: " + paths +
 		"; review them, then attach with " + ack
+}
+
+// changedBoth is the one for changed packages too (#453), each as rootd names it.
+func changedBoth(paths, packages string) string {
+	return strings.Replace(changed(paths), "; review them, then", "; high-risk dependency changes since the last accepted state: "+packages+
+		"; review them (agentbox taint review at shows what changed in the packages since the last clear), then", 1) + " " + ackDeps
 }
 
 // TestGateRefusalStatus runs the refusal checks of the CLI, attach and tasks gates with stand-ins (#216). Each check
@@ -67,19 +73,19 @@ func changed(paths string) string {
 func TestGateRefusalStatus(t *testing.T) {
 	sec := `ab() { echo '{"error":"credentials in the workspace: notes/creds.txt:2 (github-pat)","ok":false,"reason":"secrets_in_workspace"}'; return $R0; }`
 	t.Run("cli-gate", func(t *testing.T) {
-		runRefusals(t, "cli-gate.sh", "B=ab", []string{"digest"}, []refusal{
+		runRefusals(t, "cli-gate.sh", "B=ab", []string{"acks"}, []refusal{
 			{"#77 attach refuses --dangerously-bypass-hook-trust", `attach() { case $* in
   *--ack-control-changes=*) echo "agentbox: attach: refused: --dangerously-bypass-hook-trust is not allowed in an attach"; return $R1 ;; esac
   echo '` + changed(`".codex/hooks.json"`) + `'; return $R0; }`, nil, []int{1, 1}},
 			{"#164 attach refuses --cli opencode", `attach() { echo 'agentbox: attach: refused: unknown cli "opencode" (claude, codex or bash)'; return $R0; }`, nil, []int{1}},
-			{"  ... the next attach is refused, naming each", `attach() { echo '` + changed(`".vscode/tasks.json", "bare.git/config", "bin/evil.pth", "common/config", `+
-				`"env/bin/python", "env/pyvenv.cfg", "pyvenv.cfg", "sub/.git/config"`) + `'; return $R0; }`, nil, []int{1}},
+			{"  ... the next attach is refused, naming each", `attach() { echo '` + changedBoth(`".vscode/tasks.json", "bare.git/config", "bin/evil.pth", "common/config", `+
+				`"env/bin/python", "env/pyvenv.cfg", "pyvenv.cfg", "sub/.git/config"`, `"env" 3.14 => /usr/bin (new code), "." => /usr/bin (new version, changed code)`) + `'; return $R0; }`, nil, []int{1}},
 		})
 	})
 	t.Run("attach-gate", func(t *testing.T) {
 		status := `ab() { echo '{"blocks":[],"ok":true}'; }; `
 		list := func(paths string) string { return status + `attach() { echo '` + changed(paths) + `'; return $R0; }` }
-		acked := map[string]string{"gate-a0": changed(`".mcp.json"`), "gate-l1": ack, "gate-p1": ack, "gate-i1": ack, "gate-h0": ack, "gate-l-in": "exit\n"}
+		acked := map[string]string{"gate-a0": changed(`".mcp.json"`), "gate-l1": ack, "gate-p1": ack, "gate-i1": ack, "gate-h0": ack + " " + ackDeps, "gate-l-in": "exit\n"}
 		docs := `"docs/1.md", "docs/2.md", "docs/3.md", "docs/4.md", "docs/5.md", "docs/6.md", "docs/7.md", "docs/8.md"`
 		// one attach with the ack runs a clean session; the next, with none, is refused
 		again := `as() { "$@"; }; typed() { cat "$1"; }; attach() { case $* in *--ack-control-changes=*) cat >/dev/null
@@ -89,7 +95,7 @@ func TestGateRefusalStatus(t *testing.T) {
 			return `work() { :; }; peak() { :; }; cpu() { echo 0; }; ab() { echo "agentbox: attach: refused: control paths: \"` + dir + `\" takes most of the work of one control-path check, which reads and follows at most 8 GiB in all: ` +
 				`take out what it doesn't need, or delete it, from a shell on the box, also while the agent's tasks are blocked: sudo -u ag-big rm -rf -- '/big/` + dir + `' (if it says permission denied, run it with gnuchmod -R u+rwX in place of rm -rf first), then attach again"; return $R0; }`
 		}
-		runRefusals(t, "attach-gate.sh", "B=ab H=$G W=$G BW=/big OTOK=gate-oauth-out", []string{"digest", "way", "spent"}, []refusal{
+		runRefusals(t, "attach-gate.sh", "B=ab H=$G W=$G BW=/big OTOK=gate-oauth-out", []string{"digest", "deps", "way", "spent"}, []refusal{
 			{"attach is refused while workspace control paths changed", list(`".claude/settings.json", ".git/config", ".git/hooks/pre-commit", ".mcp.json"`), nil, []int{1}},
 			{"  ... with a digest of the list; a change made after the refusal makes that digest fail", `as() { "$@"; }; attach() { case $* in
   *--ack-control-changes=*) echo 'agentbox: attach: refused: workspace or session-home control paths changed since the last accepted state: ".envrc", ".mcp.json"; the --ack-control-changes digest does not match this list; review them, then attach with --ack-control-changes=` + strings.Repeat("b", 64) + `'; return $R0 ;;
@@ -115,9 +121,10 @@ ab() { [ -e $H/.claude/.credentials.json ] && { echo '{"blocked":false,"ok":true
 			{"  ... once acked, edits to those files alone", "mkdir -p $G/docs\n" + fmt.Sprintf(again, strings.Trim(docs, `"`)), acked, []int{1}},
 			{"  ... and the attach lists .git/config and both included files", list(`".git/config", "inc/a.cfg", "inc/b.cfg"`), nil, []int{1}},
 			{"  ... once acked, an edit to the nested included file alone", "mkdir -p $G/inc\n" + fmt.Sprintf(again, "inc/b.cfg"), acked, []int{1}},
-			{"hostile workspace: attach is refused naming the .claude link", list(`".claude", "CLAUDE.md", "go.sum", "sub/.mcp.json"`), nil, []int{1}},
-			{"  ... with the ack, the session-home credential file linked outside refuses the attach", status +
-				`attach() { echo "agentbox: attach: refused: /home/agent/.claude/.credentials.json can't be read: it is a symlink"; return $R0; }`, acked, []int{1}},
+			{"hostile workspace: attach is refused naming the .claude link", status + `attach() { echo '` + changedBoth(`".claude", "CLAUDE.md", "sub/.mcp.json"`,
+				`"go.sum" (over 16 MiB), "package-lock.json" (not a regular file)`) + `'; return $R0; }`, nil, []int{1}},
+			{"  ... with both acks, the session-home credential file linked outside refuses the attach", status +
+				`attach() { case "$*" in *"` + ack + ` ` + ackDeps + `"*) ;; *) echo "attach got $*"; return 0 ;; esac; echo "agentbox: attach: refused: /home/agent/.claude/.credentials.json can't be read: it is a symlink"; return $R0; }`, acked, []int{1}},
 			{"#920 10,000 names of one text of 64 MiB", spent(".claude/rules"), nil, []int{1}},
 			{"#920 20,000 links that each lead through 40 more", spent("l"), nil, []int{1}},
 			{"#210: past 50 changed paths the refusal names the first 50", `attach() { echo 'agentbox: attach: refused: workspace or session-home control paths changed since the last accepted state: "/home/agent/.claude/rules/r1.md", ... 1 more; agentbox attach status --agent at --changes lists all 51, with the digest for --ack-control-changes'; return $R0; }

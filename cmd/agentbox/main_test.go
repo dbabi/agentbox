@@ -653,6 +653,67 @@ func TestAttachStatusChanges(t *testing.T) {
 	}
 }
 
+// #453: rootd's reply is all that attach status --changes prints on standard output. On standard error it says how to see the files of the
+// packages, and how the next attach starts, with a flag for each check that found something. A check that takes more than 3 s says first what
+// the human waits for.
+func TestAttachStatusChangesNext(t *testing.T) {
+	const next, checks = "agentbox attach --agent foo", "agentbox: rootd is checking foo's workspace, which can take minutes\n"
+	for _, c := range []struct{ reply, errs string }{
+		{`{"changes":[],"ok":true}`, next + "\n"},
+		{`{"digest":"c1","ok":true}`, next + " --ack-control-changes=c1\n"},
+		{`{"dependencyDigest":"d1","ok":true}`, next + " --ack-dependency-changes=d1\n"},
+		{`{"dependencyDigest":"d1","look":"a review","ok":true}`, "a review\n" + next + " --ack-dependency-changes=d1\n"},
+		{`{"dependencyDigest":"d1","digest":"c1","ok":true}`, checks + next + " --ack-control-changes=c1 --ack-dependency-changes=d1\n"},
+		{`{"error":"control paths: no","ok":false}`, ""},
+	} {
+		errs := stderrTo(t)
+		said := func() string { b, _ := os.ReadFile(errs); return string(b) }
+		fakeAdminFunc(t, func(string) string {
+			for range 1000 { // until the CLI said it, if it has to
+				if !strings.HasPrefix(c.errs, checks) || said() == checks {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			return c.reply + "\n"
+		})
+		out, err := stdout(t, func() error { return run([]string{"attach", "status", "--agent", "foo", "--changes"}) })
+		if string(out) != c.reply+"\n" || said() != c.errs || (err == nil) != strings.Contains(c.reply, `"ok":true`) {
+			t.Errorf("%s: printed %q, standard error %q, %v", c.reply, out, said(), err)
+		}
+	}
+}
+
+// #453: a session is an untrusted read of the workspace. The one that taints a clean workspace says so before it starts, on standard error.
+// With no terminal nobody is asked about changed packages: attach fails with rootd's words, and sends nothing more.
+func TestAttachSaysTaint(t *testing.T) {
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := os.Stdin
+	os.Stdin = null
+	t.Cleanup(func() { os.Stdin = saved; null.Close() })
+	const session = "\n\r\n" + rootd.AttachClean + "; nonce N\r\n"
+	for _, c := range []struct{ answer, errs, err string }{
+		{`{"nonce":"N","ok":true,"wasClean":true}` + session, "agentbox: this session taints foo's workspace until the next clear\n", ""},
+		{`{"nonce":"N","ok":true}` + session, "", ""},
+		{`{"dependencyDigest":"d1","error":"high-risk \u001b[2K","ok":false,"report":{"high":[{"name":"x","why":"new code"}]}}` + "\n", "", "attach: refused: high-risk \x1b[2K"},
+		{`{"ok":false,"report":1}` + "\n", "", "attach: refused: rootd's answer is not one that this CLI reads"},
+	} {
+		errs := stderrTo(t)
+		got := fakeAdminFunc(t, func(string) string { return c.answer })
+		_, err := stdout(t, func() error { return run([]string{"attach", "--agent", "foo", "--ack-dependency-changes", "d0"}) })
+		b, _ := os.ReadFile(errs)
+		if string(b) != c.errs || (err == nil) != (c.err == "") || err != nil && err.Error() != c.err {
+			t.Errorf("%s: standard error %q, %v", c.answer, b, err)
+		}
+		if r := got(); len(r) != 1 || !strings.HasPrefix(r[0], `{"ackControlChanges":"","ackDependencyChanges":"d0",`) {
+			t.Errorf("%s: rootd got %q", c.answer, r)
+		}
+	}
+}
+
 // #370: attach login sends the token it reads from standard input, joined if a paste broke it over lines, and says
 // nothing of it. attach logout sends the agent alone. Both need --agent, and neither takes the token as an argument.
 func TestAttachLogin(t *testing.T) {

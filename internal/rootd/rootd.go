@@ -185,9 +185,10 @@ func OpenDB(path string) (*sql.DB, error) {
 		{"pending", "label", pendingLabel},                                                                                                 // #31
 		{"task_registry", "result_sha256", "TEXT"}, {"task_registry", "result_len", resultLen}, {"task_registry", "reported", reportedCol}, // #355
 		{"task_registry", "commits", commitsCol}, {"task_registry", "boot", "TEXT"}, {"task_registry", "alerted", alertedCol}, // #136
-		{"task_denials", "n", denialsN},         // #355
-		{"task_requests", "taint", "TEXT"},      // #132
-		{"delegations", "tainted", sentTaint}} { // #33
+		{"task_denials", "n", denialsN},                            // #355
+		{"task_requests", "taint", "TEXT"},                         // #132
+		{"delegations", "tainted", sentTaint},                      // #33
+		{"attach_baseline", "snapshot", attach.BaselineSnapshot}} { // #453
 		if err := addColumn(db, c[0], c[1], c[2]); err != nil {
 			db.Close()
 			return nil, err
@@ -418,7 +419,7 @@ func Run(cfg Config) error {
 			pid, err := quota.Run("systemctl", "show", "-p", "MainPID", "--value", ProxyUnit)
 			return strings.TrimSpace(string(pid)) != "0", err
 		},
-		limitCache: quota.LimitSubvol, limitCAS: quota.LimitCAS, past: quota.Past, lifted: quota.Lifted,
+		limitCache: quota.LimitSubvol, limitCAS: quota.LimitCAS, past: quota.Past, lifted: quota.Lifted, freed: quota.Freed,
 		bench: benchState{dir: filepath.Join(gens.StateDir, "workbench"), build: build.RunUnit, room: quota.AgentRoom,
 			parse: devcontainerUnit(task.ControlDir)}}
 	s.audit = func(r map[string]any) error { return auditSend(cfg.AuditSocket, r, s.slowDisk) }
@@ -653,6 +654,8 @@ type server struct {
 	// checks is agent -> one control-path check at a time (controls, #920)
 	checks  keyLocks
 	reviews reviews // the open taint.review calls (review.go, #165)
+	// looks has how to end each check that agentbox attach status --changes waits for (changes, #453)
+	looks sync.Map
 	// depcheck compares the installed packages of two trees in a unit (depcheckUnit), and deps has one run at a time on the box (#35).
 	// history lists what only the git dirs of the second tree hold (historyUnit, #964)
 	depcheck func(ctx context.Context, a accounts.Agent, id, base, snapshot string) (out []byte, failed string)
@@ -683,6 +686,8 @@ type server struct {
 	past   func(step func() error) error
 	// lifted runs ask if 2/0 is full, with room in it for the service that ask asks (quota.Lifted); nil: it runs nothing (tests)
 	lifted func(ask func()) error
+	// freed waits until the space of deleted snapshots counts no more (quota.Freed)
+	freed func() error
 
 	// the OS planner (osplan.go, #739): nil in tests that plan nothing
 	osp *osPlanner
@@ -766,13 +771,15 @@ const drainTimeout = 60 * time.Second
 const expiryTick = 30 * time.Second
 
 // drain waits up to d for the request lines being handled and their replies; a new one gets the stopping refusal. A review
-// ends now, and deletes its snapshot (#165). It reports whether they all ended.
+// ends now, and deletes its snapshot (#165). So does attach status --changes, and first: its answer doesn't wait until each
+// review has cleaned up. It reports whether they all ended.
 // shortcut: an attach session is not waited for; its block stays, the next start stops it, and attach rescan lifts it.
 func (s *server) drain(d time.Duration) bool {
 	s.stopping.Store(true)
 	log.Printf("stop: new requests get stopping; waiting up to %v for those in flight", d)
 	done := make(chan struct{})
 	go func() {
+		s.looks.Range(func(_, end any) bool { end.(context.CancelCauseFunc)(errStopping); return true })
 		s.reviews.end(errStopping, func(*openReview) bool { return true })
 		s.reqs.Lock()
 		close(done)
@@ -912,10 +919,12 @@ type request struct {
 	Cols      int      `json:"cols,omitempty"`
 	Term      string   `json:"term,omitempty"`
 	UTF8      bool     `json:"utf8,omitempty"` // agentbox attach saw the terminal decode UTF-8 (#497)
-	// agent.attach --ack-control-changes (§4.2): the digest of the changes the admin accepts; attach.rescan --ack-restart
-	AckControlChanges string `json:"ackControlChanges,omitempty"`
-	AckRestart        bool   `json:"ackRestart,omitempty"`
-	Subject           string `json:"subject,omitempty"` // taint.review: an agent, or its workspace (#165)
+	// agent.attach --ack-control-changes and --ack-dependency-changes (§4.2, #453): the digests of the changes the admin accepts;
+	// attach.rescan --ack-restart
+	AckControlChanges    string `json:"ackControlChanges,omitempty"`
+	AckDependencyChanges string `json:"ackDependencyChanges,omitempty"`
+	AckRestart           bool   `json:"ackRestart,omitempty"`
+	Subject              string `json:"subject,omitempty"` // taint.review: an agent, or its workspace (#165)
 	// go.private.set (§5.3)
 	Patterns *string `json:"patterns,omitempty"`
 	// budget.set (§5.3): the whole budgets.toml, which rootd parses into the op's budgets arg, an integer per key
