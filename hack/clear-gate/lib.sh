@@ -101,14 +101,16 @@ took() {
 # session AGENT: the newest attach session of AGENT, from rootd's journal; newer AGENT SESSION: there is one after SESSION
 session() { journalctl -b -u agentbox-rootd.service -o cat --no-pager | sed -n "s/.*agent\.attach $1: session \(ses_[0-9A-Z]*\) on .*/\1/p" | tail -n 1; }
 newer() { [ "$(session "$1")" != "$2" ]; }
-# visit AGENT: an attach that only exits: it asked for nothing, and its scan was clean
+# visit AGENT [FLAG]: an attach, with FLAG, that only exits: it asked for nothing else, and its scan was clean
 visit() {
   last=$(session "$1")
-  { within 90 newer "$1" "$last"; sleep 3; echo exit; } | timeout 240 $B attach --agent "$1" --cli bash > $G/at.out 2>&1; r=$?; cat -v $G/at.out
+  { within 90 newer "$1" "$last"; sleep 3; echo exit; } | timeout 240 $B attach --agent "$1" --cli bash ${2:+"$2"} > $G/at.out 2>&1; r=$?; cat -v $G/at.out
   [ $r = 0 ] && grep -qF 'token scan: clean, tasks may start; session exited 0' $G/at.out
 }
 # barred AGENT PATH: an attach is refused because the control path PATH changed
 barred() { ! timeout 240 $B attach --agent "$1" --cli bash </dev/null > $G/at.out 2>&1 && cat -v $G/at.out && grep 'control paths changed' $G/at.out | grep -qF "\"$2\""; }
+# accepted AGENT: the snapshot of the workspace as a person accepted it last, in an attach or with a clear
+accepted() { sq 'select snapshot from attach_baseline where agent=?' "$1"; }
 # enter AGENT: an attach that stays open, in the unit wg-session, which types what comes into $G/at.in. answers N: it still
 # does what is typed: the answer to a sum, which the echo of what is typed doesn't show. leave: it exits
 enter() { : > $G/at.in && last=$(session "$1") && bg session "tail -n +1 -f \$G/at.in | \$B attach --agent $1 --cli bash > \$G/at.out 2>&1" && within 90 newer "$1" "$last"; }

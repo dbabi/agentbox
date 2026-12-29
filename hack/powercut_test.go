@@ -22,7 +22,7 @@ import (
 //   - df reports $DF_AVAIL KiB free; go build -o <file> writes "ELF-$GOARCH" there;
 //   - vm.sh boot records the disk it got and runs until poweroff (with AGENTBOX_BLKLOG set it returns at once);
 //     vm.sh ssh answers true and `uname -m` ($VMARCH), and keeps the command and stdin of any other call in
-//     ssh.<n>.cmd and ssh.<n>.in, answering $CHECKS to a root script.
+//     ssh.<n>.cmd and ssh.<n>.in, answering $CHECKS to a root script, and $MORE to one that gets the log entry.
 type pcFake struct{ dash, root, bin, tmp, vm, pc, calls string }
 
 func newPCFake(t *testing.T) *pcFake {
@@ -72,7 +72,8 @@ ssh) shift; case $* in
   true) ;;
   "uname -m") echo "$VMARCH" ;;
   *) n=$(ls "$VM" | grep -c '^ssh\..*\.in$'); printf '%s\n' "$*" > "$VM/ssh.$n.cmd"; cat > "$VM/ssh.$n.in"
-    case $* in *" sh -s") if grep -q poweroff "$VM/ssh.$n.in"; then touch "$VM/off"; else printf '%b\n' "$CHECKS"; fi ;; esac ;;
+    case $* in *" sh -s") if grep -q poweroff "$VM/ssh.$n.in"; then touch "$VM/off"
+      elif grep -q '^entry=' "$VM/ssh.$n.in"; then printf '%b\n' "$MORE"; else printf '%b\n' "$CHECKS"; fi ;; esac ;;
   esac ;;
 esac`,
 	}
@@ -90,7 +91,7 @@ func (f *pcFake) run(env []string, args ...string) (string, error) {
 	c := exec.Command(f.dash, append([]string{filepath.Join(f.root, "hack", "powercut.sh")}, args...)...)
 	c.Env = append(os.Environ(), "PATH="+f.bin+":"+os.Getenv("PATH"), "TMPDIR="+f.tmp, "AGENTBOX_VM_ID=3", "CALLS="+f.calls,
 		"PODMAN=", "FAKE_UNAME=", "FAIL_REPLAY=", "FAIL_MARKS=", "WANT=agentbox-gen-1-7.0.0-43-generic", "GG=5", "CHECKS=PASS boots\\nfails=0",
-		"MARKS=", "DF_AVAIL="+fmt.Sprint(100<<20), "VMARCH=x86_64")
+		"MARKS=", "DF_AVAIL="+fmt.Sprint(100<<20), "VMARCH=x86_64", "AGENTBOX_POWERCUT_CHECKS=", "MORE=")
 	c.Env = append(c.Env, env...)
 	out, err := c.CombinedOutput()
 	return string(out), err
@@ -174,6 +175,35 @@ func TestPowercutBoot(t *testing.T) {
 	}
 	if out, err := run("CHECKS=ssh: connect refused"); err == nil || !strings.Contains(out, "entry 7: FAIL no SSH") {
 		t.Errorf("a VM with no SSH accepted: %v\n%s", err, out)
+	}
+	// the caller's checks: a FAIL line of theirs counts, and so does an end that they don't reach
+	mine := filepath.Join(f.tmp, "mine.sh")
+	os.WriteFile(mine, []byte("echo PASS mine"), 0o644)
+	for _, c := range []struct{ more, want string }{
+		{"PASS mine\\nchecks=done", "boot: 2 entries, 0 failed"},
+		{"FAIL mine\\nchecks=done", "boot: 2 entries, 2 failed"},
+		{"PASS mine", "entry 9: FAIL the caller's checks stopped before their end\nboot: 2 entries, 2 failed"},
+	} {
+		out, err := run("AGENTBOX_POWERCUT_CHECKS="+mine, "MORE="+c.more)
+		if (err == nil) != strings.Contains(c.want, " 0 failed") || !strings.Contains(out, c.want) || !strings.Contains(out, "entry 7: "+c.more[:9]+"\n") {
+			t.Errorf("the caller's checks answer %q: %v, want %q\n%s", c.more, err, c.want, out)
+		}
+		var got []string
+		for _, s := range f.sshIn(" sh -s") {
+			if strings.HasPrefix(s, "x\nentry=") {
+				got = append(got, s)
+			}
+		}
+		if len(got) != 2 || got[0] != "x\nentry=7\necho PASS mine\necho checks=done\n" || !strings.HasPrefix(got[1], "x\nentry=9\n") {
+			t.Errorf("the caller's checks as they reach the VM: %q", got)
+		}
+	}
+	if out, err := run("AGENTBOX_POWERCUT_CHECKS="+mine, "CHECKS=ssh: connect refused", "MORE=PASS mine\\nchecks=done"); err == nil || strings.Contains(out, "mine") {
+		t.Errorf("the caller's checks ran on a box that didn't boot: %v\n%s", err, out)
+	}
+	if out, err := run("AGENTBOX_POWERCUT_CHECKS=" + mine + ".gone"); err == nil || !strings.Contains(out, "can't read "+mine+".gone") ||
+		f.read(filepath.Join(f.vm, "booted")) != "" {
+		t.Errorf("boot with a file of checks that isn't there: %v\n%s", err, out)
 	}
 	if out, err := run("WANT=agentbox-gen-1-$(reboot)"); err == nil || !strings.Contains(out, "names no valid entry") {
 		t.Errorf("an entry name with shell syntax accepted: %v\n%s", err, out)
@@ -377,13 +407,13 @@ func TestPowercutSnapshotCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := regexp.MustCompile(`(?s)\n  python3 - <<'P'\n(.*?)\nP\n`).FindSubmatch(src)
-	if m == nil || !bytes.Contains(m[1], []byte("os.stat(p).st_ino != 256")) {
+	if m == nil || !bytes.Contains(m[1], []byte("os.stat(subs[r]).st_ino != 256")) {
 		t.Fatal("no python check with its subvolume test in powercut.sh")
 	}
 	for _, c := range []struct {
 		name  string
-		rows  string // kind:id, oldest first; t is task-start, b clean-baseline
-		subs  string // ids, fN a file
+		rows  string // kind:id, oldest first; t is task-start, b clean-baseline, r the reviewed snapshot that attach_baseline names
+		subs  string // ids, fN a file, aN in the archive of a removed agent with the same name
 		fails bool
 	}{
 		{"rows and subvolumes agree", "t:1 t:2 t:3 b:9", "1 2 3 9", false},
@@ -392,13 +422,24 @@ func TestPowercutSnapshotCheck(t *testing.T) {
 		{"a clean-baseline row with no subvolume", "b:1 t:2", "2", true},
 		{"a subvolume with no row", "t:1", "1 8", true},
 		{"a snapshot that is no subvolume", "t:1", "f1", true},
+		{"a removed agent's", "b:1 t:2 t:3", "a1 a2 3", false},
+		{"a subvolume with no row in an archive", "t:1", "1 a8", true},
+		{"the reviewed one of an attach, which has no row", "t:1 r:5", "1 5", false},
+		{"the reviewed one is a clear's", "t:1 b:2 r:2", "1 2", false},
+		{"no reviewed one yet", "t:1 r:", "1", false},
+		{"a reviewed one that is gone", "t:1 r:5", "1", true},
+		{"one of another attach beside it", "t:1 r:5", "1 5 6", true},
 	} {
 		dir := t.TempDir()
-		code := strings.NewReplacer("/var/lib/agentbox/rootd.db", dir+"/rootd.db", "/var/lib/agentbox/data/agents", dir+"/agents",
-			"os.stat(p).st_ino != 256", "not os.path.isdir(p)").Replace(string(m[1]))
-		snaps := filepath.Join(dir, "agents", "pc", "snapshots")
+		code := strings.NewReplacer("/var/lib/agentbox/", dir+"/", "os.stat(subs[r]).st_ino != 256", "not os.path.isdir(subs[r])").Replace(string(m[1]))
+		snaps, archived := filepath.Join(dir, "data/agents/pc/snapshots"), filepath.Join(dir, "data/archive/agent-1/agent/snapshots")
 		os.MkdirAll(snaps, 0o755)
+		os.MkdirAll(archived, 0o755)
 		for _, id := range strings.Fields(c.subs) {
+			if a, ok := strings.CutPrefix(id, "a"); ok {
+				os.Mkdir(filepath.Join(archived, "snap_"+a), 0o755)
+				continue
+			}
 			if f, ok := strings.CutPrefix(id, "f"); ok { // a file, not a subvolume
 				os.WriteFile(filepath.Join(snaps, "snap_"+f), nil, 0o644)
 				continue
@@ -408,8 +449,14 @@ func TestPowercutSnapshotCheck(t *testing.T) {
 		mk := `import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
 db.execute("CREATE TABLE workspace_snapshots(id TEXT PRIMARY KEY, workspace TEXT, agent TEXT, task TEXT, kind TEXT, tree_digest TEXT, created_at INTEGER)")
+db.execute("CREATE TABLE ids(kind TEXT, n INTEGER, name TEXT)")
+db.executemany("INSERT INTO ids VALUES(?, ?, ?)", [("app", 1, "web"), ("agent", 1, "pc"), ("agent", 2, "pc")])
+db.execute("CREATE TABLE attach_baseline(agent TEXT PRIMARY KEY, snapshot TEXT NOT NULL DEFAULT '')")
 for r in sys.argv[2:]:
     k, i = r.split(":")
+    if k == "r":
+        db.execute("INSERT INTO attach_baseline VALUES('pc', ?)", (i and "snap_" + i,))
+        continue
     db.execute("INSERT INTO workspace_snapshots VALUES(?, 'ws', 'pc', '', ?, '', 0)", ("snap_" + i, {"t": "task-start", "b": "clean-baseline"}[k]))
 db.commit()`
 		if out, err := exec.Command(py, append([]string{"-c", mk, filepath.Join(dir, "rootd.db")}, strings.Fields(c.rows)...)...).CombinedOutput(); err != nil {

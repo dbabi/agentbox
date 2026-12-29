@@ -73,6 +73,7 @@ func TestAttach(t *testing.T) {
 		Svc: func(string, map[string]any) (map[string]any, error) { return nil, ErrNoSvc }, MakeDir: func(string, string, uint32) error { return nil }}}
 	s := &server{db: db, tasks: tk, audit: logAudit, cfg: Config{AttachRoot: root, Attach: fr, Tasks: TaskConfig{Cgroup: filepath.Join(root, "cg")},
 		Alert: func(_, m string) error { alerts = append(alerts, m); return nil }}}
+	attachable(t, s)
 	fr.run = func(sess attach.Session) error {
 		if b, ok, _ := attach.Blocked(db, "at"); !ok || b.Reason != attach.Live {
 			t.Error("tasks must be blocked while the attach is live")
@@ -313,19 +314,18 @@ func TestAttach(t *testing.T) {
 
 	// auditd down: no session, no block left behind, and (#210) an ack the INTENT never recorded accepts nothing
 	os.WriteFile(filepath.Join(p.Workspace, "CLAUDE.md"), []byte("planted"), 0o644)
-	cur, _ := attach.Controls(t.Context(), p)
-	changed, _ := attach.ControlChanges(db, "at", cur)
+	cur := s.changes("at", nil)
 	s.audit = func(map[string]any) error { return io.ErrUnexpectedEOF }
 	cli, srv = pair(t)
-	go s.attach(srv, request{Op: "agent.attach", Name: "at", AckControlChanges: attach.Digest(changed, cur)}, nil)
+	go s.attach(srv, request{Op: "agent.attach", Name: "at", AckControlChanges: cur["digest"].(string)}, nil)
 	if l, _ := bufio.NewReader(cli).ReadString('\n'); !strings.Contains(l, "INTENT was not ACKed") {
 		t.Fatalf("auditd down: %s", l)
 	}
 	if _, ok, _ := attach.Blocked(db, "at"); ok {
 		t.Fatal("a refused attach left a block")
 	}
-	if c, err := attach.ControlChanges(db, "at", cur); err != nil || !slices.Equal(c, []string{"CLAUDE.md"}) {
-		t.Fatalf("after an ack with auditd down, the changes are %q %v, want CLAUDE.md still", c, err)
+	if c := s.changes("at", nil); !slices.Equal(c["changes"].([]string), []string{`"CLAUDE.md"`}) || c["digest"] != cur["digest"] {
+		t.Fatalf("after an ack with auditd down, the changes are %q, want CLAUDE.md still", c)
 	}
 }
 
@@ -356,6 +356,7 @@ func TestAttachSessionSockets(t *testing.T) {
 			f.add(strings.TrimSpace("audit " + r["type"].(string) + " " + st))
 			return nil
 		}}
+	attachable(t, s)
 	var during []liveRow
 	fr.run = func(sess attach.Session) error {
 		if !slices.Equal(sess.Argv[:5], []string{"/usr/local/bin/agentbox", "attachrun", "--session", sess.ID, "--"}) ||
@@ -426,6 +427,7 @@ func TestAttachWithLogin(t *testing.T) {
 	s.cfg.Attach, s.cfg.Tasks = fr, TaskConfig{Cgroup: filepath.Join(s.cfg.AttachRoot, "cg")}
 	s.tasks = &tasks{db: s.db, cfg: TaskConfig{Accounts: anyAccount{Name: "claude", GID: uint32(os.Getgid())}, Svc: f.call,
 		MakeDir: func(string, string, uint32) error { return nil }}}
+	attachable(t, s)
 	ws, file := attach.AgentPaths(s.cfg.AttachRoot, "claude", "").Workspace, filepath.Join(home, task.LoginFile)
 	var sess attach.Session
 	fr.run = func(x attach.Session) error { sess = x; return nil }
@@ -555,6 +557,7 @@ func TestAttachSessionNotGone(t *testing.T) {
 	fr := &fakeRunner{}
 	s := &server{db: db, tasks: tk, audit: logAudit, cfg: Config{AttachRoot: root, Attach: fr, Tasks: TaskConfig{Cgroup: cgRoot},
 		Alert: func(_, m string) error { alerts = append(alerts, m); return nil }}}
+	attachable(t, s)
 	var cg string
 	fr.run = func(sess attach.Session) error {
 		cg = sessionCgroup(cgRoot, os.Getuid(), sess.ID)
@@ -627,6 +630,7 @@ func TestAttachEndLine(t *testing.T) {
 	fr := &fakeRunner{}
 	s := &server{db: db, tasks: tk, audit: func(map[string]any) error { return nil },
 		cfg: Config{AttachRoot: root, Attach: fr, Tasks: TaskConfig{Cgroup: filepath.Join(root, "cg")}}}
+	attachable(t, s)
 	var held *os.File
 	var got string // what the session got: its argv, env, mounts
 	// session runs one attach whose session writes out on its terminal, keeps it open in held if hold, and returns err. With
@@ -769,6 +773,7 @@ func TestAttachASCII(t *testing.T) {
 	}}
 	s := &server{db: db, tasks: tk, audit: func(map[string]any) error { return nil },
 		cfg: Config{AttachRoot: root, Attach: fr, Tasks: TaskConfig{Cgroup: filepath.Join(root, "cg")}}}
+	attachable(t, s)
 	for _, u8 := range []bool{true, false} {
 		cli, srv := pair(t)
 		done := make(chan struct{})
@@ -825,6 +830,7 @@ func attachDeepCodexHome(t *testing.T, levels int, after time.Duration) {
 	}}
 	s := &server{db: db, tasks: tk, audit: func(map[string]any) error { return nil },
 		cfg: Config{AttachRoot: root, Attach: fr, Tasks: TaskConfig{Cgroup: filepath.Join(root, "cg")}}}
+	attachable(t, s)
 	rmtreetest.FewFiles(t, 1024)
 	for i := range 2 {
 		cli, srv := pair(t)
@@ -906,6 +912,7 @@ func TestAttachHangUp(t *testing.T) {
 	})
 	s := &server{db: db, tasks: tk, audit: func(map[string]any) error { return nil },
 		cfg: Config{AttachRoot: root, Attach: run, Tasks: TaskConfig{Cgroup: filepath.Join(root, "cg")}}}
+	attachable(t, s)
 	// idle starts an attach and returns once the session sits at its prompt; l is rootd's reply
 	var l string
 	idle := func() (*net.UnixConn, *bufio.Reader, chan struct{}) {
@@ -975,11 +982,6 @@ func TestAttachHangUp(t *testing.T) {
 	}
 }
 
-// anyAccount is the one account every agent name resolves to.
-type anyAccount Account
-
-func (a anyAccount) Lookup(string) (Account, error) { return Account(a), nil }
-
 func pair(t *testing.T) (cli, srv *net.UnixConn) {
 	t.Helper()
 	sock := filepath.Join(t.TempDir(), "s")
@@ -1042,6 +1044,7 @@ func TestAttachTextUnreadable(t *testing.T) {
 		Svc: func(string, map[string]any) (map[string]any, error) { return nil, ErrNoSvc }, MakeDir: func(string, string, uint32) error { return nil }}}
 	s := &server{db: db, tasks: tk, audit: audit, cfg: Config{AttachRoot: root, Tasks: TaskConfig{Cgroup: filepath.Join(root, "cg")},
 		Attach: &fakeRunner{run: func(attach.Session) error { ran++; return nil }}}}
+	attachable(t, s)
 	run := func() string {
 		cli, srv := pair(t)
 		done := make(chan struct{})
@@ -1108,6 +1111,7 @@ func TestAttachKeepsNextSession(t *testing.T) {
 			}
 			return nil
 		}}}}
+	attachable(t, s)
 	start := func(ready chan bool) (over func()) {
 		t.Helper()
 		cli, srv := pair(t)
@@ -1156,6 +1160,8 @@ func TestAttachImagePending(t *testing.T) {
 	quickStop(t, os.Getuid(), os.Getgid())
 	fr := &fakeRunner{run: func(attach.Session) error { t.Error("a refused attach ran"); return nil }}
 	s := &server{db: r.db, tasks: r.t, audit: r.t.audit, cfg: Config{AttachRoot: t.TempDir(), Attach: fr}}
+	fb := &copyBtrfs{}
+	r.t.cfg.Btrfs = fb
 	for _, tc := range []struct{ kernel, reason, has string }{
 		{"", "task_image_pending", "agentbox status"},
 		{"no agent starts until agentbox os update", "kernel_stale", "agentbox os update"},
@@ -1170,8 +1176,8 @@ func TestAttachImagePending(t *testing.T) {
 		if !strings.Contains(string(out), `"reason":"`+tc.reason+`"`) || !strings.Contains(string(out), `"ok":false`) || !strings.Contains(string(out), tc.has) {
 			t.Errorf("%s: got %s", tc.reason, out)
 		}
-		if b, on, err := attach.Blocked(r.db, "claude"); on || err != nil || len(r.recs()) != 0 {
-			t.Errorf("%s: a refused attach left block %+v, %v, records %v", tc.reason, b, err, r.recs())
+		if b, on, err := attach.Blocked(r.db, "claude"); on || err != nil || len(r.recs()) != 0 || fb.count("") != 0 {
+			t.Errorf("%s: a refused attach left block %+v, %v, records %v, and called btrfs %d times", tc.reason, b, err, r.recs(), fb.count(""))
 		}
 	}
 }
@@ -1187,7 +1193,9 @@ func TestAttachRebootPending(t *testing.T) {
 	defer db.Close()
 	quickStop(t, os.Getuid(), os.Getgid())
 	fr := &fakeRunner{run: func(attach.Session) error { t.Error("an attach ran while the box waits to reboot"); return nil }}
-	s := &server{db: db, audit: func(r map[string]any) error { t.Errorf("a record: %v", r); return nil }, cfg: Config{AttachRoot: root, Attach: fr}}
+	s := &server{db: db, tasks: &tasks{db: db, cfg: TaskConfig{Accounts: anyAccount{Name: "at"}}}, audit: func(r map[string]any) error { t.Errorf("a record: %v", r); return nil },
+		cfg: Config{AttachRoot: root, Attach: fr}}
+	fb := attachable(t, s)
 	s.rebooting.Store(true)
 	cli, srv := pair(t)
 	go func() {
@@ -1199,7 +1207,7 @@ func TestAttachRebootPending(t *testing.T) {
 		t.Errorf("got %s", out)
 	}
 	_, live := s.live.Load("at")
-	if b, on, err := attach.Blocked(db, "at"); on || err != nil || live {
-		t.Errorf("a refused attach left block %+v, %v, live %v", b, err, live)
+	if b, on, err := attach.Blocked(db, "at"); on || err != nil || live || fb.count("snapshot") != 0 {
+		t.Errorf("a refused attach left block %+v, %v, live %v, and took %d snapshots", b, err, live, fb.count("snapshot"))
 	}
 }

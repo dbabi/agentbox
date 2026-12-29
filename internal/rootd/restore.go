@@ -294,7 +294,7 @@ func (s *server) undoSettled(id string) {
 
 // releaseUndos lifts each task block an undo held when an earlier rootd stopped, at start once recovery settled the
 // rows: a bind's, and an execution's that is no longer executing. One still executing keeps its block until the
-// sweep's reconcile settles it.
+// sweep's reconcile settles it. An attach's block goes as well if rootd stopped during its check (#453): no session ran.
 func (s *server) releaseUndos() {
 	rows, err := s.db.Query(`DELETE FROM task_block WHERE session LIKE 'undo:%' AND NOT EXISTS(SELECT 1 FROM pending p
 		WHERE task_block.session = 'undo:' || p.id AND p.state = 'executing') RETURNING agent, session`)
@@ -312,7 +312,7 @@ func (s *server) releaseUndos() {
 	err = rows.Err()
 	rows.Close()
 	for _, l := range lifted {
-		log.Printf("task block %s lifted: its undo ended when an earlier rootd stopped", l)
+		log.Printf("task block %s lifted: what held it ended when an earlier rootd stopped", l)
 	}
 	if err != nil {
 		log.Printf("the undo task blocks an earlier rootd left: %v", err)

@@ -421,10 +421,10 @@ func (r *clearRig) replaced(t *testing.T, after func(Accounts) Accounts) {
 // hostileNames are what a task can put into a path that an error of btrfs or of a walk shows: a terminal control, and a credential.
 const hostileNames = "\x1b[2J/ghp_0123456789abcdefghijABCDEFGHIJ012345"
 
-// refusedWrite gives the live a.txt, and no copy of it, the time of a write that a full quota or disk refused.
-func (r *clearRig) refusedWrite(t *testing.T) {
+// refusedWrite gives the live file, and no copy of it, the time of a write that a full quota or disk refused.
+func (r *clearRig) refusedWrite(t *testing.T, file string) {
 	t.Helper()
-	f, err := os.Open(filepath.Join(r.ws, "a.txt")) // it stays open: a clear deletes it, and a copy would get its inode number
+	f, err := os.Open(filepath.Join(r.ws, file)) // it stays open: a clear deletes it, and a copy would get its inode number
 	must(t, err)
 	t.Cleanup(func() { f.Close() })
 	fi, err := f.Stat()
@@ -473,7 +473,7 @@ func TestClearRefusedWrite(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			r := newClearRig(t)
 			r.put(t, "b.txt", "one\n")
-			r.refusedWrite(t)
+			r.refusedWrite(t, "a.txt")
 			id, snap := r.waits(t)
 			if live, err := treeDigest(r.ws); err != nil || live == str(r.loaded(t, id).bound, "treeDigest") {
 				t.Fatalf("the live tree has the digest of S: %v", err)
@@ -1583,7 +1583,7 @@ func TestClearFullQuota(t *testing.T) {
 		return made(a, n)
 	}
 
-	r.refusedWrite(t)
+	r.refusedWrite(t, "a.txt")
 	id, snap := r.waits(t)
 	if rep := r.approve(t, id); rep["state"] != "executed" || !limits() {
 		t.Errorf("a clear: %v; the limits hold after it: %v", rep, limits())
@@ -2207,14 +2207,15 @@ func TestClearAttach(t *testing.T) {
 				t.Errorf("checked %d, %s: an attach asks about %q, want %q", checked, when, got, want)
 			}
 		}
-		cur, err := r.s.controls("claude", attach.AgentPaths(r.s.attachRoot(), "claude", ""), nil)
+		tree, err := attach.ControlTree(t.Context(), attach.Paths{Workspace: r.ws, SessionHome: r.home()})
 		must(t, err)
+		cur := tree.Paths
 		const npmrc = "/home/agent/.npmrc"
 		if cur[npmrc] == "" {
 			t.Fatalf("%s is no control path: %v", npmrc, cur)
 		}
 		// what the last attach accepted
-		must(t, attach.SaveBaseline(r.s.db, "claude", map[string]string{"gone/CLAUDE.md": "x", ".vscode/tasks.json": "y", npmrc: cur[npmrc]}))
+		must(t, attach.SaveBaseline(r.s.db, "claude", map[string]string{"gone/CLAUDE.md": "x", ".vscode/tasks.json": "y", npmrc: cur[npmrc]}, ""))
 		asks("before the clear", ".vscode/tasks.json", "CLAUDE.md", "gone/CLAUDE.md", "home")
 		id, _ := r.waits(t)
 		if rep := r.approve(t, id); rep["state"] != "executed" {

@@ -3,8 +3,8 @@
 # #910 and #959) on the local QEMU VM, none mode, through the real rootd, auditd, agentboxd, agentbox-git and proxy: a human reviews
 # what changed in a tainted workspace (#165) or what a tainted branch holds (#956), signs its clear with the laptop's own agentbox
 # approve, and the next task is clean.
-#   hack/clear-gate.sh [install|release|review|ack|stale|holders|crash|restore|disk-full|deps|npm|npm-push|branches|history|big|ids ...]
-#   default: all but release
+#   hack/clear-gate.sh [install|release|review|ack|stale|holders|crash|restore|disk-full|deps|npm|npm-push|branches|history|big|ids|cuts ...]
+# With no stage: all but release and cuts.
 # install    hack/gate.sh none: the unattended install and the release pipeline.
 # release    installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box that
 #            install made.
@@ -72,6 +72,17 @@
 #            long the review and the clear's own digest took.
 # ids        A task's call is denied. Then each task, pending, snapshot and denial id of this and the stages before it has its
 #            form (C-G1).
+# cuts       A power cut (ARCHITECTURE.md §11 Power loss). A person accepts a control path of a workspace in an attach, which keeps the
+#            snapshot of that attach. Then the box runs with every write to its disk logged (hack/powercut.sh log): the
+#            person clears that workspace, a task sends another agent work and reads its answer, a tainted task stores two facts, and
+#            the laptop releases one and purges the other. Then the box boots from the disk as it was at eight flushes from the
+#            clear's approval to its end, and at the last flush before each of the five other answers. Each time the databases are
+#            whole, the audit log verifies, the clear is there as a whole or not at all, and all that was answered by then is there
+#            (hack/clear-gate/cut.sh). What the next attach compares with is the clear's snapshot, or still that of the attach. One disk at least has the clear's INTENT and ends it failed, and one ends it executed. It comes
+#            last, since it leaves the box off. It needs 25 GiB free, and the podman machine on a Mac or sudo podman on Linux.
+#            The box needs a virtio disk: DISKBUS=virtio for its install. Only there does a flush follow each write that must be on
+#            the disk at once (hack/powercut.sh). With NVMe the last flush before an answer would miss that answer's last write.
+#            Not covered: writes that reach the disk in another order, and an answer that only a flush of another program made last.
 # Not covered: a clear from the phone, which can't make one; the clear's purge of the Go module cache (hack/gocache-gate.sh
 # clear); a phone approval of a restore after a clear (hack/workspace-gate.sh phone).
 # PASS/FAIL lines go to .vm/clear-gate.txt, command output to .vm/clear-gate.log; exit 1 on any FAIL.
@@ -99,8 +110,8 @@ wait_boot() {
 settle() { echo '[ "$(timeout 600 systemctl is-system-running --wait)" = running ] || systemctl --failed --no-pager' | root >>"$LOG" 2>&1 || :; }
 vm_off() { echo 'systemctl poweroff' | root >/dev/null 2>&1 || :; i=0
   while running; do i=$((i+1)); [ $i -lt 60 ] || kill "$(cat "$VM/qemu.pid")"; sleep 2; done; }
-# up PORT...: a boot that forwards PORT too
-up() { { AGENTBOX_VM_FWD="$*" hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"; settle; }
+# up PORT...: a boot that forwards PORT too, by the command BOOT if it is set
+up() { { AGENTBOX_VM_FWD="$*" ${BOOT:-hack/vm.sh boot} >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"; settle; }
 # shellcheck disable=SC2034 # the host half reads LIB, and RPID below
 LIB=/run/cg/lib.sh D="$VM/clear-gate"
 . hack/clear-gate/host.sh
@@ -481,6 +492,12 @@ EOF
 packages; [ "$N" = 1,1 ] && grep -qx 'drift, 1 added (files changed, same version): gatepkg 1.0.0, py/.venv' \$RV && grep '^add .*: py/\.venv/lib/python[^/]*/site-packages/gatepkg/__pycache__/__init__\.[^/]*\.pyc\$' \$RV
 EOF
   hcheck "  ... and $W is cleared" cleans "$W"
+  vcheck "deps, from outside: a line is added to a package of the clean workspace, which has no review: an attach is refused, and the command that it names shows the one file" <<'EOF'
+f=npm/node_modules/gate-lib-07/lib/05.js; n=$(stat -c %s $WS/dp/$f) && runuser -u ag-dp -- sh -c 'echo "// from outside" >> "$1"' sh $WS/dp/$f
+timeout 240 $B attach --agent dp --cli bash </dev/null > $G/at.out 2>&1; r=$?; cat -v $G/at.out; c=$(sed -n 's/.*; review them (\(sudo diff .* | cat -v\) names their files), then attach with --ack-dependency-changes=.*/\1/p' $G/at.out)
+sh -c "${c:-false}" > $G/look 2>&1; cat -v $G/look; runuser -u ag-dp -- truncate -s "$n" $WS/dp/$f && # as it was, for the reviews to come
+  [ $r = 1 ] && grep -qF '"gate-lib-07" 1.0.0 (' $G/at.out && [ "$(wc -l < $G/look)" = 1 ] && grep -xE "Files $AG/dp/snapshots/snap_[0-9A-Z]{26}/$f and $WS/dp/$f differ" $G/look
+EOF
 
   # --- depcheck while it runs, and killed ---
   vcheck "A-G17 (g): a task taints itself and makes 100,000 files in 100 packages" <<'EOF'
@@ -904,7 +921,96 @@ EOF
 idforms task pnd snap dn
 EOF
   stop ci ;;
-*) die "unknown stage $S (install, release, review, ack, stale, holders, crash, restore, disk-full, deps, npm, npm-push, branches, history, big, ids)" ;;
+cuts)
+  [ "$(cat "$VM/diskbus")" = virtio ] || die "cuts: the box needs a virtio disk: DISKBUS=virtio hack/clear-gate.sh install cuts"
+  r=$(hack/powercut.sh room 2>&1) || die "cuts: $r"
+  begin cu cv cw
+  vcheck "cuts: a person accepts the .mcp.json of $W in an attach, and the box keeps the snapshot of that attach, which has no row" <<'EOF'
+runuser -u ag-cu -- mkdir $WS/cu/d && put cu a zero && put cu b zero && put cu d/c zero && put cu .mcp.json '{}' && barred cu .mcp.json &&
+  visit cu "$(grep -o -e '--ack-control-changes=[0-9a-f]\{64\}' $G/at.out | tail -n 1)" && s=$(accepted cu) && echo "$s" && [ -d "$AG/cu/snapshots/$s" ] && [ -z "$(srow "$s")" ]
+EOF
+  AT=$(box 'accepted cu') || :
+  vcheck "cuts: then tainted tasks change three files of it" <<'EOF'
+dirty cu a one && dirty cu b two && dirty cu d/c three
+EOF
+  vm_off
+  BOOT='hack/powercut.sh log boot'; up
+  halves '' pending:pg workspace:wg clear:cg bus:bus
+  LIB=/run/bus/lib.sh
+  vcheck "cuts: the box runs with every write to its disk logged, and rootd starts tasks with no launch" <<'EOF'
+setup
+EOF
+  # answered: the log sector that the next entry goes to, noted once an answer is in. word TEXT: TEXT with 16 random digits
+  answered() { hack/powercut.sh at || die "cuts: no log"; }
+  word() { echo "$1-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"; }
+  # --- the clear, whose review wants the digest of that .mcp.json ---
+  review cu
+  review cu "--ack-control-changes=$(box digest)"
+  CLEAR=$P SN=$(box reviewed) EP=$(box "epoch $W") OLD=$(box 'sub $WS/cu "Subvolume ID"') || :
+  sign "$CLEAR"
+  a0=$(answered)
+  hcheck "cuts: a person approves the clear of $W" approved "$(submit "$CLEAR")"
+  vcheck "  ... and it runs" <<EOF
+waits $CLEAR executed && [ "\$(taint $W) \$(epoch $W)" = "0 $((EP + 1))" ]
+EOF
+  a1=$(answered)
+  # --- the other answers ---
+  ANSWER=$(word answer) TEXT1=$(word kept) TEXT2=$(word gone)
+  vcheck "cuts: a task of cv sends cw a task" <<'EOF'
+t=$(new cv) && [ -n "$t" ] && c=$(child cv $t cw "what is the answer?") && echo "$t $c" | tee $G/pair
+EOF
+  CHILD=$(box 'cut -d " " -f 2 $G/pair') || :
+  vcheck "  ... which answers, and cv's task reads that" <<EOF
+read t c < \$G/pair && reply cw \$c $ANSWER && reads cv \$t \$c | grep -x $ANSWER
+EOF
+  a2=$(answered)
+  # stores TEXT: cv's task, which is tainted, stores TEXT as a fact of the project app, and is told that it waits in quarantine: its id
+  stores() {
+    box "read t c < \$G/pair && rpc cv \$t memory.write '{\"scope\":\"project/app\",\"title\":\"a fact\",\"body\":\"$1\"}' > \$G/fact.out; cat \$G/fact.out >&2
+[ \"\$(code \$G/fact.out)\" = MEMORY_QUARANTINED ] && mem 'select id from facts where body = ?' $1"
+  }
+  vcheck "cuts: cv's task is tainted from here on" <<'EOF'
+read t c < $G/pair && taintself cv $t
+EOF
+  KEPT=$(stores "$TEXT1") || :
+  a3=$(answered)
+  GONE=$(stores "$TEXT2") || :
+  a4=$(answered)
+  # asks ARGS: the pending id that boxadmin's agentbox ARGS makes
+  asks() { box "runuser -u boxadmin -- \$B $* | grep -o 'pnd_[0-9A-Z]*' | head -n 1"; }
+  # runs ID: the laptop signs row ID, and it has run: "approved" is all that the laptop says
+  runs() { laptop "$1" yes && box "waits $1 executed"; }
+  RELEASE=$(asks memory review --release --id "$KEPT") || :
+  hcheck "cuts: it stores two facts, which wait in quarantine, and the laptop releases the first" runs "$RELEASE"
+  a5=$(answered)
+  PURGE=$(asks memory purge --id "$GONE") || :
+  hcheck "cuts: the laptop purges the second" runs "$PURGE"
+  a6=$(answered)
+  ! failed || die "cuts: the logged run failed; see $OUT and $LOG"
+  vm_off
+  # --- the cuts ---
+  log "cuts: the log has $a6 sectors; the clear ran in $a0 to $a1, and the other answers came at $a2, $a3, $a4, $a5 and $a6"
+  if ! { F=$(hack/powercut.sh window "$a0" "$a1" 8) && ANSWERED=$(hack/powercut.sh window "$a1" "$a2" 1) && WROTE1=$(hack/powercut.sh window "$a2" "$a3" 1) &&
+    WROTE2=$(hack/powercut.sh window "$a3" "$a4" 1) && RELEASED=$(hack/powercut.sh window "$a4" "$a5" 1) && PURGED=$(hack/powercut.sh window "$a5" "$a6" 1); } 2>>"$LOG"; then
+    die "cuts: an answer came with no flush before it; see $LOG"
+  fi
+  {
+    carries '' pending:pg workspace:wg clear:cg bus:bus
+    cat <<EOF
+. $LIB
+CLEAR=$CLEAR SN=$SN EP=$EP OLD=$OLD AT=$AT CHILD=$CHILD KEPT=$KEPT GONE=$GONE RELEASE=$RELEASE PURGE=$PURGE ANSWER=$ANSWER TEXT1=$TEXT1 TEXT2=$TEXT2
+CLEARED=${F##* } ANSWERED=$ANSWERED WROTE1=$WROTE1 WROTE2=$WROTE2 RELEASED=$RELEASED PURGED=$PURGED
+EOF
+    cat hack/clear-gate/cut.sh
+  } > "$D/cut.sh"
+  # shellcheck disable=SC2086 # an argument for each entry
+  replays() { AGENTBOX_POWERCUT_CHECKS="$D/cut.sh" hack/powercut.sh boot "$@" > "$VM/powercut-clear.txt" 2>&1; r=$?; cat "$VM/powercut-clear.txt"; return $r; }
+  # shellcheck disable=SC2086
+  hcheck "cuts: the disk at each of these flushes boots, and all that was answered by then is there: $F; $ANSWERED $WROTE1 $WROTE2 $RELEASED $PURGED" replays $F $ANSWERED $WROTE1 $WROTE2 $RELEASED $PURGED
+  hcheck "  ... one of them has the clear's INTENT and ended it failed" grep -E '^entry [0-9]+: clear: failed, INTENT 1,' "$VM/powercut-clear.txt"
+  hcheck "  ... and one of them ended it executed" grep -E '^entry [0-9]+: clear: executed, INTENT 1,' "$VM/powercut-clear.txt"
+  ;;
+*) die "unknown stage $S (install, release, review, ack, stale, holders, crash, restore, disk-full, deps, npm, npm-push, branches, history, big, ids, cuts)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 echo 'journalctl -b -u agentbox-rootd -u agentbox-accounts -u agentboxd -u agentbox-git -u agentbox-auditd -o short-precise --no-pager | tail -n 3000' | root > "$VM/clear-gate-journal.txt" 2>&1 || :
