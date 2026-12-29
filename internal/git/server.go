@@ -65,7 +65,8 @@ type Server struct {
 	mu    sync.Mutex
 	tasks map[string]*task
 	// retireMu has a call of agent.retire that waits for the store run before a later one is answered. rootd sends that one
-	// once it gave up on the first, and then a new agent may take the name (#1014)
+	// once it gave up on the first, and then a new agent may take the name (#1014). So a call that rootd gave up on before its
+	// turn came does nothing
 	retireMu sync.Mutex
 	importMu sync.Mutex               // one repo.import at a time
 	spools   map[string]chan struct{} // AgentSpools per agent
@@ -254,13 +255,13 @@ func (s *Server) control(ctx context.Context, line []byte, k *ctlConn) map[strin
 	case "repo.check":
 		return s.check(r)
 	case "agent.retire":
-		moved, err := s.retire(r.Agent, r.N)
+		moved, err := s.retire(r.Agent, r.N, k.gone)
 		if err != nil {
 			return bad(err)
 		}
 		return ok("moved", moved)
 	case "repo.import":
-		n, err := s.importRepo(ctx, r.Agent, r.Project, r.Undo)
+		n, err := s.importRepo(ctx, r.Agent, r.Project, r.Undo, k.gone)
 		if err != nil {
 			return bad(err)
 		}
@@ -366,12 +367,15 @@ func RetiredName(agent string, n int) string { return ".retired/" + agent + "#" 
 // without its taint rows, and a second call finishes the move, its sync too. What a push that still ran brought under the
 // name since then goes there as well: its rows join those that are there, and its repos get a name of their own beside the
 // others, #<n>.2 (#1023). moved says whether git/<agent> was there.
-func (s *Server) retire(agent string, n int) (moved bool, err error) {
+func (s *Server) retire(agent string, n int, gone func() bool) (moved bool, err error) {
 	if !reAgent.MatchString(agent) || n < 1 || n > 999 {
 		return false, errors.New("bad agent or n")
 	}
 	s.retireMu.Lock()
 	defer s.retireMu.Unlock()
+	if gone() {
+		return false, errHungUp
+	}
 	to := RetiredName(agent, n)
 	tx, err := s.store.Begin()
 	if err != nil {
@@ -519,7 +523,7 @@ func (s *Server) ServeControl(l net.Listener) error {
 				log.Printf("svc-git.sock: refused a peer that is not root")
 				return
 			}
-			var k ctlConn
+			k := ctlConn{c: c}
 			defer k.close()
 			c.SetReadDeadline(time.Now().Add(idle))
 			ctx, lines, hangUp := ctlLines(c)
@@ -546,7 +550,8 @@ func (s *Server) ServeControl(l net.Listener) error {
 	}
 }
 
-// ctlLines gives the lines that come on c. It reads ahead, so ctx ends as soon as the client hangs up, in the middle of a call too.
+// ctlLines gives the lines that come on c. It reads ahead, so ctx ends soon after the client hangs up, in the middle of a call too. A call
+// that has to know it at once asks ctlConn.gone.
 func ctlLines(c net.Conn) (ctx context.Context, lines <-chan []byte, hangUp func()) {
 	ctx, hangUp = context.WithCancel(context.Background())
 	in := make(chan []byte)
