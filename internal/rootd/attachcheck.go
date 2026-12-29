@@ -59,8 +59,9 @@ const (
 // reads and holds (#920). It ends with an error once ctx does.
 //
 // A reviewed snapshot that is gone or that can't be read counts as none, which only asks for more. So an error has rootd compare once more
-// without it, unless the workspace alone is in the way. A comparison that takes too long or finds too many changed files is no such error,
-// whatever it blames: the snapshot has a part in both. So each comparison has a reviewTime of its own.
+// without it, unless the workspace alone is in the way, with more files than rootd reads. The snapshot can have a part in all else that ends
+// a comparison, whatever the error blames: in the time, in the list of changed files, and in a file's extended attributes, which rootd reads
+// only to compare two files. So each comparison has a reviewTime of its own.
 func (s *server) checkAttach(ctx context.Context, acct Account, p attach.Paths, id string) (*attachCheck, error) {
 	f := &attachCheck{step: stepControl}
 	unlock := s.checks.take(acct.Name, ctx.Done())
@@ -77,7 +78,7 @@ func (s *server) checkAttach(ctx context.Context, acct Account, p attach.Paths, 
 	if err == nil {
 		err = s.compareAttach(ctx, f, acct, p, now, id, list)
 		var te *wsfs.TreeError
-		alone := errors.As(err, &te) && te.Root == p.Workspace && te.Why != wsfs.TooSlow && te.Why != tooManyListed
+		alone := errors.As(err, &te) && te.Root == p.Workspace && te.Why == wsfs.TooMuch
 		if err != nil && f.base != "" && ctx.Err() == nil && !alone {
 			log.Printf("attach check of %s: %s: %s: it counts as none", acct.Name, f.base, escaped(masked(err.Error())))
 			f.base = ""
