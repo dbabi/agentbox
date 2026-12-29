@@ -40,11 +40,11 @@ clears() { sq "select count(*) from pending where agent=? and json_extract(op, '
 ended() { echo "$(rowst "$1") $(reason "$1") $(intents "$1")"; }
 # baseline WS SNAP: SNAP is the one clean baseline of workspace subject WS
 baseline() { [ "$(sq "select group_concat(id) from workspace_snapshots where workspace=? and kind='clean-baseline'" "$1")" = "$2" ]; }
-# chain TYPE KEY=TEXT...: the audit chain's records of TYPE whose KEYs have these texts, one line each
+# chain TYPE KEY=TEXT...: the audit chain's records of TYPE whose KEYs have these texts, one line each. It fails if it finds no log
 chain() { python3 - "$AU" "$@" <<'PY'
 import glob, json, sys
 want = [a.split("=", 1) for a in sys.argv[3:]]
-for f in sorted(glob.glob(sys.argv[1] + "/seg-*.jsonl")):
+for f in sorted(glob.glob(sys.argv[1] + "/seg-*.jsonl")) or sys.exit("no log in " + sys.argv[1]):
     for l in open(f, encoding="utf-8", errors="replace"):
         try:
             r = json.loads(l)
@@ -58,10 +58,11 @@ PY
 # recorded ID: the audit chain has the record of denial ID
 recorded() { grep -h '"type":"DENY"' $AU/seg-*.jsonl | grep -qF "\"id\":\"$1\""; }
 # tidy AGENT: AGENT's workspace has no task block, and no copy of a clear beside it
-tidy() { [ -z "$(block "$1")" ] && ! ls -d "$WS/$1".undo-* >/dev/null 2>&1; }
-# tree DIR: the type, size, inode, owner, mode, change time and path of all that is in DIR; sub DIR FIELD: FIELD of subvolume DIR, "" if
-# btrfs doesn't say. swapped DIR SNAPSHOT OLD: DIR is made of SNAPSHOT, and isn't the subvolume with the id OLD, which was there before
-tree() { (cd "$1" && find . -mindepth 1 -printf '%y %s %i %U:%G %m %C@ %P\n' | sort -k 7); }
+tidy() { b=$(block "$1") && u=$(find "$WS" -maxdepth 1 -name "$1.undo-*") && [ -z "$b$u" ]; }
+# tree DIR: the type, size, inode, owner, mode, change time and path of all that is in DIR, if find could read all of it. sub DIR FIELD:
+# FIELD of subvolume DIR, "" if btrfs doesn't say. swapped DIR SNAPSHOT OLD: DIR is made of SNAPSHOT, and isn't the subvolume with the id
+# OLD, which was there before
+tree() { (cd "$1" && l=$(find . -mindepth 1 -printf '%y %s %i %U:%G %m %C@ %P\n') && printf '%s\n' "$l" | sort -k 7); }
 sub() { btrfs subvolume show "$1" | sed -n "s/^[[:space:]]*$2:[[:space:]]*//p"; }
 swapped() { n=$(sub "$1" 'Subvolume ID') p=$(sub "$1" 'Parent UUID'); echo "before $3, now $n"; [ -n "$3" ] && [ -n "$n" ] && [ "$n" != "$3" ] && [ -n "$p" ] && [ "$p" = "$(sub "$2" UUID)" ]; }
 

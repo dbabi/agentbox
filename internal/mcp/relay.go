@@ -95,9 +95,9 @@ func refused(method string, id json.RawMessage) Reply {
 	return Reply{ID: id, Denial: &d, Witness: ops.WitnessMalformed(d), Refused: true}
 }
 
-// taskCalls are taskrun's own gate calls whose results carry no agentboxd text, which gate call relays: an empty
-// result, or task.result's stop reason. task.fetch carries the prompt, so the check relays no task.fetch result.
-var taskCalls = map[string][]string{"task.probed": {""}, "task.taint_self": {""}, "task.result": {"completed", "failed"}}
+// taskCalls are taskrun's own gate calls, which are no ops of the registry. gate call relays the results that carry no
+// agentboxd text: an empty one, or task.result's stop reason. task.fetch carries the prompt, so the check relays no result of it.
+var taskCalls = map[string][]string{"task.fetch": nil, "task.probed": {""}, "task.taint_self": {""}, "task.result": {"completed", "failed"}}
 
 // Check is the in-task check of line, the gate's reply to the request with method, params and id, whose line the client
 // wrote as sent says (§5.6 Integrity): one JSON-RPC response to that id. A denial (-32010, its message its code) passes
@@ -128,6 +128,9 @@ func Check(method string, params, id json.RawMessage, sent ops.Sent, line []byte
 	same := sameID(env.ID, id)
 	if e := env.Error; e != nil {
 		d, w, ok := ops.CheckDenial(method, params, sent, e.Data)
+		if _, ours := taskCalls[method]; ours && d.Code == ops.UnknownOp.String() { // every gate has these
+			ok = false
+		}
 		if e.Code != ops.RPCDenial || !ok || d.Code != e.Message || !same && !sameID(env.ID, json.RawMessage("null")) {
 			return refused(method, id)
 		}

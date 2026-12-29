@@ -928,7 +928,7 @@ cuts)
   begin cu cv cw
   vcheck "cuts: a person accepts the .mcp.json of $W in an attach, and the box keeps the snapshot of that attach, which has no row" <<'EOF'
 runuser -u ag-cu -- mkdir $WS/cu/d && put cu a zero && put cu b zero && put cu d/c zero && put cu .mcp.json '{}' && barred cu .mcp.json &&
-  visit cu "$(grep -o -e '--ack-control-changes=[0-9a-f]\{64\}' $G/at.out | tail -n 1)" && s=$(accepted cu) && echo "$s" && [ -n "$s" ] && [ -d "$AG/cu/snapshots/$s" ] && [ -z "$(srow "$s")" ]
+  visit cu "$(grep -o -e '--ack-control-changes=[0-9a-f]\{64\}' $G/at.out | tail -n 1)" && s=$(accepted cu) && echo "$s" && [ -n "$s" ] && [ -d "$AG/cu/snapshots/$s" ] && r=$(srow "$s") && [ -z "$r" ]
 EOF
   AT=$(box 'accepted cu') || :
   vcheck "cuts: then tainted tasks change three files of it" <<'EOF'

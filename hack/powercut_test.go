@@ -214,6 +214,14 @@ func TestPowercutBoot(t *testing.T) {
 	if s := strings.Join(f.sshIn(" sh -s"), ""); !strings.Contains(s, "x\nentry=7\n") || strings.Contains(s, "checks=done") {
 		t.Errorf("a file of checks that can't be read, as it reaches the VM: %q", s)
 	}
+	// a search for the FAIL lines that doesn't get to its end isn't one that finds none: the same answer passes above
+	real, _ := exec.LookPath("grep")
+	grep := filepath.Join(f.bin, "grep")
+	os.WriteFile(grep, []byte("#!/bin/sh\ncase \"$*\" in *FAIL*/boot.txt) echo fails=0; exit 2 ;; esac\nexec "+real+" \"$@\"\n"), 0o755)
+	if out, err := run("AGENTBOX_POWERCUT_CHECKS="+mine, "MORE=PASS mine\\nchecks=done"); err == nil {
+		t.Errorf("a pass, though nobody could search for the FAIL lines:\n%s", out)
+	}
+	os.Remove(grep)
 	if out, err := run("WANT=agentbox-gen-1-$(reboot)"); err == nil || !strings.Contains(out, "names no valid entry") {
 		t.Errorf("an entry name with shell syntax accepted: %v\n%s", err, out)
 	}
@@ -431,15 +439,15 @@ func TestPowercutSnapshotCheck(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name  string
-		rows  string // kind:id, oldest first; t is task-start, c that of a task with a parent, w that of another workspace, a agent, b clean-baseline, r the reviewed snapshot that attach_baseline names, o one that an open restore names
-		subs  string // ids, fN a file, aN in the archive of a removed agent with the same name, dN one that rootd deletes after the first look
+		rows  string // kind:id, oldest first; t is task-start, c that of a task with a parent, a agent, b clean-baseline, and T and B are those of the removed agent with the same name; n is a row that names another agent, i a removed agent of the name with that number; r is the reviewed snapshot that attach_baseline names, o one that an open restore names
+		subs  string // ids, fN a file, aN in the archive of the removed agent, gN a file there, lN in one with the live agent's number, dN one that rootd deletes after the first look, x a snapshots dir that can't be listed
 		fails bool
 	}{
 		{"rows and subvolumes agree", "t:1 t:2 t:3 b:9", "1 2 3 9", false},
 		{"rows prune was deleting", "t:1 t:2 t:3 t:4 t:5 t:6 t:7", "3 4 5 6 7", false},
 		{"the 5th newest row with no subvolume", "t:1 t:2 t:3 t:4 t:5 t:6 t:7", "4 5 6 7", true},
 		{"those of tasks with a parent count apart", "t:1 t:2 t:3 c:4 c:5 c:6", "2 3 4 5 6", true},
-		{"so do those of another workspace", "t:1 t:2 t:3 t:4 t:5 w:6", "2 3 4 5 6", true},
+		{"so do those of another workspace", "t:1 t:2 t:3 t:4 t:5 T:6", "2 3 4 5 a6", true},
 		{"so do an agent's own", "t:1 a:2 a:3 a:4 a:5 a:6", "2 3 4 5 6", true},
 		{"one of a task with a parent that prune was deleting", "c:1 c:2 c:3 c:4 c:5 c:6 t:7", "2 3 4 5 6 7", false},
 		{"an agent's own that prune was deleting", "a:1 a:2 a:3 a:4 a:5 a:6 a:7 a:8 a:9 a:10 a:11", "2 3 4 5 6 7 8 9 10 11", false},
@@ -449,20 +457,31 @@ func TestPowercutSnapshotCheck(t *testing.T) {
 		{"a clean-baseline row with no subvolume", "b:1 t:2", "2", true},
 		{"a subvolume with no row", "t:1", "1 8", true},
 		{"a snapshot that is no subvolume", "t:1", "f1", true},
-		{"a removed agent's", "b:1 t:2 t:3", "a1 a2 3", false},
+		{"a removed agent's", "B:1 T:2 t:3", "a1 a2 3", false},
+		{"one of a removed agent that is only among the live one's", "T:1 t:2", "1 2", true},
+		{"a live agent's that is only in the archive", "t:1 T:2", "a1 a2", true},
+		{"a live agent's that is only in an archive with its number", "t:1", "l1", true},
+		{"one that is a file, with a good one in such an archive", "t:1", "l1 f1", true},
+		{"a row that names another agent", "n:1", "1", true},
+		{"a removed agent of the name with a higher number", "t:1 i:3", "1", false},
+		{"snapshots that can't be listed", "t:1", "1 x", true},
 		{"a subvolume with no row in an archive", "t:1", "1 a8", true},
 		{"the reviewed one of an attach, which has no row", "t:1 r:5", "1 5", false},
 		{"the reviewed one is a clear's", "t:1 b:2 r:2", "1 2", false},
 		{"no reviewed one yet", "t:1 r:", "1", false},
 		{"a reviewed one that is gone", "t:1 r:5", "1", true},
+		{"a reviewed one that is gone, and past what prune keeps", "t:1 t:2 t:3 t:4 t:5 t:6 r:1", "2 3 4 5 6", true},
 		{"one of another attach beside it", "t:1 r:5", "1 5 6", true},
 		{"the one before it, which rootd is about to delete", "t:1 r:5", "1 5 d6", false},
-		{"a reviewed one that only an older agent of the name has, in its archive", "t:1 r:5", "1 a5", true},
-		{"one that both have, where the live one is no subvolume", "t:1 r:5", "1 a5 f5", true},
+		{"a reviewed one that only an older agent of the name has, in its archive", "T:5 r:5", "a5", true},
+		{"one that both have", "T:5 r:5", "a5 5", false},
+		{"one that both have, where the live one is no subvolume", "T:5 r:5", "a5 f5", true},
+		{"one that both have, where the archived one is no subvolume", "T:5 r:5", "g5 5", true},
 	} {
 		dir := t.TempDir()
 		code := strings.NewReplacer("/var/lib/agentbox/", dir+"/", "os.stat(subs[r]).st_ino != 256", "not os.path.isdir(subs[r])").Replace(string(m[1]))
 		snaps, archived, goes := filepath.Join(dir, "data/agents/pc/snapshots"), filepath.Join(dir, "data/archive/agent-1/agent/snapshots"), ""
+		says := "integrity_check ok; "
 		os.MkdirAll(snaps, 0o755)
 		os.MkdirAll(archived, 0o755)
 		for _, id := range strings.Fields(c.subs) {
@@ -474,6 +493,20 @@ func TestPowercutSnapshotCheck(t *testing.T) {
 				os.WriteFile(filepath.Join(snaps, "snap_"+f), nil, 0o644)
 				continue
 			}
+			if g, ok := strings.CutPrefix(id, "g"); ok {
+				os.WriteFile(filepath.Join(archived, "snap_"+g), nil, 0o644)
+				continue
+			}
+			if l, ok := strings.CutPrefix(id, "l"); ok {
+				os.MkdirAll(filepath.Join(dir, "data/archive/agent-2/agent/snapshots/snap_"+l), 0o755)
+				continue
+			}
+			if id == "x" { // root could list a dir with no permissions
+				os.Mkdir(filepath.Join(dir, "data/agents/other"), 0o755)
+				os.WriteFile(filepath.Join(dir, "data/agents/other/snapshots"), nil, 0o644)
+				says = "Traceback "
+				continue
+			}
 			id, later := strings.CutPrefix(id, "d")
 			os.Mkdir(filepath.Join(snaps, "snap_"+id), 0o755)
 			if later {
@@ -483,8 +516,8 @@ func TestPowercutSnapshotCheck(t *testing.T) {
 		mk := `import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
 db.execute("CREATE TABLE workspace_snapshots(id TEXT PRIMARY KEY, workspace TEXT, agent TEXT, task TEXT, kind TEXT, tree_digest TEXT, created_at INTEGER)")
-db.execute("CREATE TABLE ids(kind TEXT, n INTEGER, name TEXT)")
-db.executemany("INSERT INTO ids VALUES(?, ?, ?)", [("app", 1, "web"), ("agent", 1, "pc"), ("agent", 2, "pc")])
+db.execute("CREATE TABLE ids(kind TEXT, n INTEGER, name TEXT, state TEXT)")
+db.executemany("INSERT INTO ids VALUES(?, ?, ?, ?)", [("app", 1, "web", "active"), ("agent", 1, "pc", "retired"), ("agent", 2, "pc", "active")])
 db.execute("CREATE TABLE attach_baseline(agent TEXT PRIMARY KEY, snapshot TEXT NOT NULL DEFAULT '')")
 db.execute("CREATE TABLE task_registry(task TEXT PRIMARY KEY, parent TEXT)")
 db.executemany("INSERT INTO task_registry VALUES(?, ?)", [("t", None), ("c", "t")])
@@ -495,8 +528,11 @@ for r in sys.argv[2:]:
         db.execute("INSERT INTO attach_baseline VALUES('pc', ?)", (i and "snap_" + i,))
     elif k == "o":
         db.execute("INSERT INTO pending VALUES('approved', ?)", ('{"name":"workspace.restore","args":{"id":"snap_%s"}}' % i,))
+    elif k == "i":
+        db.execute("INSERT INTO ids VALUES('agent', ?, 'pc', 'retired')", (i,))
     else:
-        db.execute("INSERT INTO workspace_snapshots VALUES(?, ?, 'pc', ?, ?, '', 0)", ("snap_" + i, "ws" + "2" * (k == "w"), k, {"a": "agent", "b": "clean-baseline"}.get(k, "task-start")))
+        n, a, k = 1 if k.isupper() else 2, "other" if k == "n" else "pc", k.lower()
+        db.execute("INSERT INTO workspace_snapshots VALUES(?, ?, ?, ?, ?, '', 0)", ("snap_" + i, "workspace:pc#%d" % n, a, k, {"a": "agent", "b": "clean-baseline"}.get(k, "task-start")))
 db.commit()`
 		if out, err := exec.Command(py, append([]string{"-c", mk, filepath.Join(dir, "rootd.db")}, strings.Fields(c.rows)...)...).CombinedOutput(); err != nil {
 			t.Fatalf("%s: fake rootd.db: %v\n%s", c.name, err, out)
@@ -504,7 +540,7 @@ db.commit()`
 		check := exec.Command(dash, "-c", code+`echo "$s"; exit $r`)
 		check.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "GOES="+goes)
 		out, err := check.CombinedOutput()
-		if (err != nil) != c.fails || !strings.HasPrefix(string(out), "integrity_check ok; ") {
+		if (err != nil) != c.fails || !strings.HasPrefix(string(out), says) {
 			t.Errorf("%s: %v, want fails=%v:\n%s", c.name, err, c.fails, out)
 		}
 	}

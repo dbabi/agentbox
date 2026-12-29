@@ -85,6 +85,8 @@ esac
 	write("audit/seg-000001.jsonl", "", 0o600)
 	db("rootd.db", `CREATE TABLE pending(id TEXT, h TEXT, state TEXT, reason TEXT, approved_at INTEGER, op TEXT)`)
 	db("audit/taint.db", `CREATE TABLE taint(subject TEXT, tainted INTEGER, epoch INTEGER)`)
+	write("memory/memory.db", "", 0o600)
+	db("memory/memory.db", `CREATE TABLE facts(id TEXT)`, `INSERT INTO facts VALUES('fact_1')`)
 
 	if out, err := person("key"); err != nil || !strings.HasPrefix(asked(), "approver add --name person-") {
 		t.Fatalf("key: %q, %v", out, err)
@@ -115,7 +117,8 @@ esac
 	rec := func(typ, id, status string, at int) string {
 		return fmt.Sprintf(`{"seq":1,"ts_wall":%d,"type":%q,"body":{"opId":%q,"status":%q}}`+"\n", at, typ, id, status)
 	}
-	const clear, purge = `{"name":"taint.clear","args":{"subject":"` + sub + `"},"taintEpochs":{"` + sub + `":4}}`, `{"name":"memory.purge","args":{},"taintEpochs":{}}`
+	const clear = `{"name":"taint.clear","args":{"subject":"` + sub + `"},"taintEpochs":{"` + sub + `":4}}`
+	const purge = `{"name":"memory.purge","args":{"factId":"fact_2"},"taintEpochs":{}}`
 	intent, result := rec("INTENT", id, "", 1200), rec("RESULT", id, "executed", 61000)
 	for _, c := range []struct {
 		name, state, op, recs string
@@ -123,7 +126,6 @@ esac
 		ends                  bool
 	}{
 		{"a clear", "executed", clear, rec("INTENT", other, "", 1100) + intent + result, 0, 5, true},
-		{"a purge", "executed", purge, intent + result, 1, 4, true},
 		{"a row that waits", "approved", clear, "", 1, 4, false},
 		{"a row that still runs", "executing", clear, intent + result, 0, 5, false},
 		{"a refusal", "refused", clear, intent + rec("RESULT", id, "failed", 1300), 1, 4, false},
@@ -137,6 +139,8 @@ esac
 		{"still tainted", "executed", clear, intent + result, 1, 5, false},
 		{"tainted again", "executed", clear, intent + result, 1, 6, false},
 		{"the same epoch", "executed", clear, intent + result, 0, 4, false},
+		{"a purge that leaves the fact", "executed", strings.Replace(purge, "fact_2", "fact_1", 1), intent + result, 1, 4, false},
+		{"a purge", "executed", purge, intent + result, 1, 4, true},
 	} {
 		write("audit/seg-000001.jsonl", c.recs, 0o600)
 		db("rootd.db", `UPDATE pending SET state='`+c.state+`', approved_at=1000, op='`+c.op+`' WHERE id='`+id+`'`)
@@ -145,5 +149,9 @@ esac
 		if (err == nil) != c.ends || c.ends && out != "1200 61000\n" {
 			t.Errorf("%s: %q, %v", c.name, out, err)
 		}
+	}
+	os.Remove(filepath.Join(dir, "memory/memory.db"))
+	if out, err := person("ends", id); err == nil {
+		t.Errorf("a purge that leaves no memory.db: %q", out)
 	}
 }

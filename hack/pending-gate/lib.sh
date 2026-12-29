@@ -182,8 +182,9 @@ PY
 #   person key           a throwaway approver key in /run, which root adds: from root, an approver counts at once
 #   person ask ARGS...   agentbox ARGS as the admin, a taint review or a memory purge: the ids of the rows that now wait
 #   person sign ID       the key's signature over row ID's H, given to pending approve as the admin
-#   person ends ID       waits for the end of row ID. It succeeds if the row is executed within 60 s of its approval, with one INTENT and
-#                        one RESULT after it, and if what it cleared is clean and one epoch up. Its output: when these two records were made, in ms
+#   person ends ID       waits for the end of row ID. It succeeds if the row is executed, with one INTENT and one RESULT, both within 60 s
+#                        after its approval, and if what it cleared is clean and one epoch up, or the fact that it purged is gone. Its output:
+#                        when these two records were made, in ms
 person() {
   python3 - "$@" <<'PY'
 import glob, json, re, sqlite3, subprocess, sys, time
@@ -229,6 +230,10 @@ if op["name"] == "taint.clear":
     now = row("audit/taint.db", "select tainted, epoch from taint where subject=?", subject)
     ok = ok and now == (0, op["taintEpochs"][subject] + 1)
     says.append("%s was bound at epoch %d; now tainted, epoch: %s" % (subject, op["taintEpochs"][subject], now))
+elif op["name"] == "memory.purge":
+    left = row("memory/memory.db", "select count(*) from facts where id=?", op["args"]["factId"])
+    ok = ok and left == (0,)
+    says.append("rows of %s: %d" % (op["args"]["factId"], *left))
 print("; ".join(says), file=sys.stderr)
 print(*(at for _, _, at in recs))
 sys.exit(not ok)
