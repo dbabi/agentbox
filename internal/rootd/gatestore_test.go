@@ -49,6 +49,9 @@ func TestGateFields(t *testing.T) {
 	json.Unmarshal(s.line("resolve-keys", []byte(`{"op":"task.list_live"}`)), &list)
 	if len(list.Tasks) != 2 || list.Tasks[0]["task"] != id || list.Tasks[0]["deadline"] != float64(dl) || list.Tasks[1]["task"] != ses || list.Tasks[1]["deadline"] != nil {
 		t.Errorf("task.list_live: %v, want the task's deadline %d, and none for the attach session", list.Tasks, dl)
+	} else if got, want := jsonOf(list.Tasks[0]["chain"]), jsonOf(sent["keys register"]["chain"]); got != want {
+		// without it a keys that restarted would book sent work for the agent that does it (#1013)
+		t.Errorf("task.list_live has the chain %s, the register had %s", got, want)
 	}
 	r.t.stop(id, "completed")
 	for svc, want := range map[string][2]string{
