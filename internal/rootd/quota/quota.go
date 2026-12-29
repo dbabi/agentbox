@@ -32,8 +32,8 @@ const (
 	Data       = Agentbox + "/data" // @var_lib_agentbox_data
 	Parent     = "2/0"
 	minReserve = 4 << 30
-	// slack is how far 2/0's limit may drift before Refresh moves it. The limit is set slack below its bound, so a
-	// drift never eats into the reserve.
+	// slack is how far below its bound Refresh sets 2/0's limit. What is written outside 2/0 later takes it, not the
+	// reserve. Refresh moves a limit with less than half of it left, so the half is there for Verify, which runs next.
 	slack = 64 << 20
 	// StoreMax is the most each of state/ and memory/ may hold.
 	StoreMax = 1 << 30
@@ -306,8 +306,8 @@ func fsSize(p string) (uint64, error) {
 }
 
 // Ensure brings quotas to the §4.1 state, idempotently: agentbox-reconcile runs it on every boot, so a hand edit or
-// a lost limit comes back at the next one. Verify checks the result once accounts.Reconcile has put the agents'
-// subvolumes back in their qgroups too.
+// a lost limit comes back at the next one. Once accounts.Reconcile has put the agents' subvolumes back in their qgroups
+// too, Refresh sets 2/0's limit and Verify checks the result.
 func Ensure() error {
 	for _, p := range Fillable {
 		if err := ensureSubvol(p); err != nil {
@@ -388,10 +388,7 @@ func Ensure() error {
 		}
 	}
 	// an assign or a remove can leave the numbers inconsistent; Refresh needs them right
-	if err := Settle(); err != nil {
-		return err
-	}
-	return Refresh()
+	return Settle()
 }
 
 // assign puts qgroup child in parent with no rescan. An assign of a subvolume that shares extents outside parent (a
@@ -411,9 +408,9 @@ func Settle() error {
 	return Rescan()
 }
 
-// Refresh moves 2/0's limit to ParentLimit when it is above Bound (usage outside 2/0 grew into the reserve) or more
-// than 2×slack below ParentLimit (that usage shrank). Run it only while qgroups are consistent: 2/0's referenced count
-// is wrong otherwise. agentbox-reconcile runs it at boot (Ensure) and rootd on its qgroup timer.
+// Refresh moves 2/0's limit to ParentLimit when it is less than slack/2 below Bound (usage outside 2/0 grew towards the
+// reserve) or more than 2×slack below ParentLimit (that usage shrank). Run it only while qgroups are consistent: 2/0's
+// referenced count is wrong otherwise. agentbox-reconcile runs it at boot and rootd on its qgroup timer.
 func Refresh() error {
 	size, free, err := fsSpace(Agentbox)
 	if err != nil {
@@ -447,10 +444,10 @@ func ParentUse() (rfer, limit uint64, err error) {
 	return q.Rfer, q.MaxRfer, nil
 }
 
-// keep says a 2/0 limit cur still holds: set, at most bound (or the 1-byte floor once bound is gone), and within
-// 2×slack of want, so a limit isn't rewritten for every byte written outside 2/0.
+// keep says a 2/0 limit cur still holds: set, at least slack/2 below bound (or the 1-byte floor once bound is gone), and
+// within 2×slack of want, so a limit isn't rewritten for every byte written outside 2/0.
 func keep(cur, want, bound uint64) bool {
-	return cur != 0 && (cur <= bound || cur == 1) && cur+2*slack >= want
+	return cur != 0 && (cur+slack/2 <= bound || cur == 1) && cur+2*slack >= want
 }
 
 // Verify checks the §4.1 state without changing anything.

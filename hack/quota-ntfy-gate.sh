@@ -6,10 +6,11 @@
 # install  hack/gate.sh none: the unattended install and the release pipeline; firstboot's install.sh puts in the
 #          ntfy package and agentbox-reconcile sets up quotas and ntfy.
 # quota    full-mode quotas, 2/0 over every fillable store, limited so that max(10%, 4 GiB) stays free when it is full;
-#          control state and generations outside it, the CAS cap; reconcile is idempotent. 1 GiB written outside 2/0
-#          lowers its limit by 1 GiB at the next reconcile, and removing it gives the space back at rootd's next check
-#          (#209). An agent-data writer at its 1/N quota gets EDQUOT while system state keeps writing; so does a writer
-#          that fills 2/0 itself (its limit lowered for the test), and the next reconcile restores the limit. ntfy's
+#          control state and generations outside it, the CAS cap; reconcile is idempotent, and passes while root writes
+#          outside 2/0 (#1082). 1 GiB written there lowers 2/0's limit by 1 GiB at the next reconcile, and removing it
+#          gives the space back at rootd's next check (#209). An agent-data writer at its 1/N quota gets EDQUOT while
+#          system state keeps writing; so does a writer that fills 2/0 itself (its limit lowered for the test), and the
+#          next reconcile restores the limit. ntfy's
 #          own subvolume is outside 2/0 with a 256 MiB limit of its own, and _ntfy filling it gets EDQUOT (#220). state/ and
 #          memory/, agentboxd's databases, are outside it too, with 1 GiB each: put into it by hand, `agentbox quota check`
 #          fails until the next reconcile takes them out (#950).
@@ -153,6 +154,12 @@ r=$(qg 2/0 referenced); btrfs qgroup limit $((r + (64 << 20))) 2/0 $M
 check "a writer into data/images (no own limit) that fills 2/0 gets EDQUOT" 'e=$(dd if=/dev/urandom of=$M/data/images/gate-fill bs=1M count=200 conv=fsync 2>&1); echo "$e" | grep -aq "Disk quota exceeded"'
 check "  ... while system state still writes 128 MiB, more than 2/0 had left" 'dd if=/dev/urandom of=$M/audit/gate-fill2 bs=1M count=128 conv=fsync && [ $(stat -c %s $M/audit/gate-fill2) = $((128 << 20)) ]'
 check "the next reconcile restores 2/0's limit" '$A reconcile && leaves'
+# #1082: what root writes outside 2/0 takes the limit's slack. A reconcile that keeps a limit near its bound fails a moment later
+late() { while :; do head -c 1048576 /dev/urandom >>$M/audit/gate-late; btrfs filesystem sync $M; done; }
+check "#1082 while root writes outside 2/0 all the time, reconcile passes with 2/0's limit 4, 8, 12, 18, 27 and 40 MiB below its bound" 'for d in 4 8 12 18 27 40; do
+  btrfs filesystem sync $M; leaves; btrfs qgroup limit $((b - (d << 20))) 2/0 $M || exit 1
+  late & w=$!; $A reconcile; r=$?; kill $w; wait $w; echo "from $d MiB: exit $r, $(stat -c %s $M/audit/gate-late) bytes written meanwhile"
+  rm $M/audit/gate-late && [ $r = 0 ] || exit 1; done'
 systemctl start agentbox-rootd.service ntfy.service # ntfy stopped with rootd (Requires=, #220)
 rm -f $M/audit/gate-fill $M/audit/gate-fill2 $M/data/images/gate-fill; rmdir $M/audit 2>/dev/null || :
 btrfs subvolume delete $W >/dev/null && btrfs subvolume sync $M && btrfs qgroup destroy 1/999 $M && rmdir $M/data/workspaces

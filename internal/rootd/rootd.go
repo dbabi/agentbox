@@ -628,7 +628,7 @@ type server struct {
 	agentOpMu sync.Mutex
 	exporting atomic.Pointer[boxExport] // the box.export or box.import that runs, nil for none (#117)
 	imports   importSteps
-	removed   chan struct{} // cap 1: agent.remove tells cleanupLoop; nil: no loop (tests)
+	removed   chan struct{} // cap 1: agent.remove or an import tells cleanupLoop; nil: no loop (tests)
 
 	store func(accounts.Agent, uint64) error
 	// storeApp makes an app's stores in its owner's 1/N (accounts.EnsureAppStore, #746); nil: none (tests)

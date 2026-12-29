@@ -183,6 +183,12 @@ func TestImportRepoFails(t *testing.T) {
 	fails("rootd hangs up at the first branch", b.s.control(ctx, []byte(line), &k), "context canceled")
 	b.audit.set(ack, 0)
 	fails("rootd has hung up", b.s.control(endedCtx(t), []byte(line), &k), "")
+	if rep := b.s.Control([]byte(`{"call":"repo.import","agent":"claude","project":"lib","undo":true}`)); rep["ok"] != true {
+		t.Fatalf("undo: %v", rep)
+	}
+	if _, err := b.s.importRepo(t.Context(), "claude", "lib", false, goneInTurn(t, &b.s.importMu)); err != errHungUp || Exists(b.s.Root, "claude", "lib") {
+		t.Errorf("a call that rootd gave up on before its undo ran: %v", err)
+	}
 	blob := gitIn(t, w, "rev-parse", "HEAD:a")
 	if err := os.Remove(filepath.Join(Repo(from, "claude", "lib"), "objects", blob[:2], blob[2:])); err != nil {
 		t.Fatal(err)

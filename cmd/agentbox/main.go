@@ -441,7 +441,12 @@ func cmdReconcile(args []string) (err error) {
 	if err := applyAccounts(false); err != nil {
 		return err
 	}
-	if err := quota.Verify(); err != nil { // after the accounts: their subvolumes are back in 1/N or 2/0 by now (#209)
+	// after the accounts: their subvolumes are back in 1/N or 2/0 by now (#209), and that can take minutes. Nothing comes
+	// between the two: what is written outside 2/0 meanwhile takes the limit's slack (#1082)
+	if err := quota.Refresh(); err != nil {
+		return err
+	}
+	if err := quota.Verify(); err != nil {
 		return err
 	}
 	if err := task.EnsureSkipMotd(task.PAMLogin); err != nil {

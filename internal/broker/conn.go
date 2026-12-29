@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -52,6 +53,26 @@ func AcceptRetry(l net.Listener, name string) (net.Conn, error) {
 		log.Printf("%s: accept: %v; retrying in %v", name, err, wait)
 		time.Sleep(wait)
 	}
+}
+
+// HungUp reports whether c's peer has closed its end, or can't be asked. poll tells it with POLLHUP, which on Linux a half-close doesn't
+// raise.
+func HungUp(c net.Conn) bool {
+	sc, ok := c.(syscall.Conn)
+	if !ok {
+		return true
+	}
+	raw, err := sc.SyscallConn()
+	if err != nil {
+		return true
+	}
+	n, perr := 0, error(unix.EINTR) // the runtime's own signals end a poll too
+	err = raw.Control(func(fd uintptr) {
+		for perr == unix.EINTR {
+			n, perr = unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLHUP}}, 0) // Linux reports it unasked, macOS doesn't
+		}
+	})
+	return err != nil || perr != nil || n > 0
 }
 
 func (l *listener) Accept() (net.Conn, error) {
