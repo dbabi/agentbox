@@ -6,6 +6,7 @@ import (
 	"errors"
 	"go/scanner"
 	"go/token"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -79,8 +80,8 @@ func code(b []byte) ([]byte, error) {
 const DefaultGo = "1.16"
 
 // GoVersion is the Go version of the module with this go.mod. If the file names one, "go mod vendor" writes that into a modules.txt for the
-// module. A whole file can take modfile too much memory, so it gets only the first line outside of a block that starts with "go". An
-// error in that one means that go doesn't take the file.
+// module. A whole file can take modfile too much memory, so it gets only the first line outside of a block that starts with "go", if that
+// can be a version: thousands of words take too much too. An error in that one means that go doesn't take the file.
 func GoVersion(b []byte) string {
 	const blanks = " \t\r"
 	block := false
@@ -94,9 +95,10 @@ func GoVersion(b []byte) string {
 			block = s != ")"
 		case len(s) > 1 && s[len(s)-1] == '(':
 			block = true
+		case strings.HasSuffix(s, ")") && strings.HasSuffix(strings.TrimRight(s[:len(s)-1], blanks), "("): // an empty block
 		case isGo && (rest == "" || len(version) < len(rest)): // the word "go"
-			if len(version) > maxLine {
-				return DefaultGo // no version is that long
+			if len(version) > maxLine && strings.ContainsAny(version, blanks+"()[]{},\"`") {
+				return DefaultGo // a version is one word, but one of any length: go takes 1.0 from 1.0x and whatever follows
 			}
 			f, err := modfile.ParseLax("go.mod", []byte("go "+version), nil)
 			if err != nil {
@@ -242,7 +244,9 @@ func (l *list) modulesTxt(b []byte) error {
 	return l.elsewhere(b)
 }
 
-// elsewhere adds a pin for each package in b whose files Owners would give to another module than its own. l has one for each module's line.
+// elsewhere adds a pin for each package in b whose files Owners would give to another module than its own, or to another version of that. In
+// the folder of its own module a package gets none, so of a module with packages in two versions Owners gives nothing there. l has one for
+// each module's line.
 func (l *list) elsewhere(b []byte) error {
 	lists := map[string]bool{} // the modules with a package
 	for _, p := range l.pins {
@@ -250,34 +254,25 @@ func (l *list) elsewhere(b []byte) error {
 			lists[p.Name] = true
 		}
 	}
-	packages := GoPackages(b)
-	// owner is the module of what lies in a folder: that of the nearest package, or else the nearest one of lists. "" is for a package right
-	// at the path of another module
-	owner := func(at string) string {
-		for ; ; at = at[:strings.LastIndexByte(at, '/')] {
-			switch m := packages[at]; {
-			case m != nil && lists[at] && m.Name != at:
-				return ""
-			case m != nil:
-				return m.Name
-			case lists[at]:
-				return at
-			}
+	packages := GoPackages(b) // two of one module and one version have the same pointer
+	own := map[string]bool{}  // the packages with a pin of their own
+	// a package comes after those above it
+	for _, s := range slices.Sorted(maps.Keys(packages)) {
+		m := packages[s]
+		if s == m.Name {
+			continue
 		}
-	}
-	var others []string
-	for s, m := range packages {
-		near := s
-		if !lists[s] {
-			near = owner(s[:strings.LastIndexByte(s, '/')]) // its own module is above it
+		at := s
+		for ok := false; !ok; ok = own[at] || lists[at] {
+			at = at[:strings.LastIndexByte(at, '/')] // its own module is above it
 		}
-		if near != m.Name {
-			others = append(others, s)
+		switch {
+		case lists[s]: // the path of another module: of its two pins neither is right
+		case own[at] && !lists[at] && packages[at] == m, !own[at] && at == m.Name:
+			continue
 		}
-	}
-	slices.Sort(others)
-	for _, s := range others {
-		if err := l.add(0, Pin{Name: packages[s].Name, Version: packages[s].Version, File: "vendor/" + s + "/"}); err != nil {
+		own[s] = true
+		if err := l.add(0, Pin{Name: m.Name, Version: m.Version, File: "vendor/" + s + "/"}); err != nil {
 			return err
 		}
 	}
