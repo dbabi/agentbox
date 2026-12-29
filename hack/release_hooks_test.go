@@ -1,6 +1,7 @@
 package hack
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -142,17 +143,69 @@ func TestNoMilestone7Shortcuts(t *testing.T) {
 	noShortcuts(t, `#(2[7-9]|3[0-2]|110|116|122|126|132|144|164|173|287|573)\b|(?i)\b(milestone |m)7\b|\bweeks? 1[12]\b|\b11([-–]| to )12\b`)
 }
 
+// TestNoMilestone8Shortcuts: nor does milestone 8 (#967): its issues, its number, weeks 13-14, its gate B-G11, or "comes with
+// memory". The issues that come after it stay open, #969 to #975, so a shortcut may name them. A wrong pattern would find
+// nothing, so a made-up comment for each spelling has to be found too.
+func TestNoMilestone8Shortcuts(t *testing.T) {
+	const re = `#(3[345]|165|292|453|910|949|95\d|96[0-8]|1013|1014|1031|1048|1053|1056)\b|(?i)\b(milestone |m)8\b|\bweeks? 1[34]\b|\b13([-–]| to )14\b|\bB-G11\b|comes with memory`
+	noShortcuts(t, re)
+	made := func(file, name string) bool {
+		d := t.TempDir()
+		if err := os.WriteFile(filepath.Join(d, file), []byte("# shortcut: a made-up limit,\n# until "+name+".\nx = 1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		found, n := shortcuts(t, d, re)
+		if n != 1 {
+			t.Errorf("%s: %d shortcut: comments", file, n)
+		}
+		return len(found) == 1
+	}
+	ours := []string{"milestone 8", "Milestone 8", "M8", "week 13", "Week 14", "weeks 13-14", "13–14", "13 to 14", "B-G11", "it comes with memory",
+		"#33", "#34", "#35", "#165", "#292", "#453", "#910", "#1013", "#1014", "#1031", "#1048", "#1053", "#1056"}
+	for i := 949; i <= 968; i++ {
+		ours = append(ours, fmt.Sprint("#", i))
+	}
+	for _, s := range ours {
+		if !made("x.py", s) {
+			t.Errorf("a shortcut that names %s isn't found", s)
+		}
+	}
+	for _, f := range []string{"x.go", "x.sh", "Containerfile"} {
+		if !made(f, "#968") {
+			t.Errorf("a shortcut in %s isn't found", f)
+		}
+	}
+	for _, s := range []string{"#969", "#970", "#971", "#972", "#973", "#974", "#975", "#330", "#9490", "milestone 80", "week 15"} {
+		if made("x.py", s) {
+			t.Errorf("a shortcut that names %s is taken for one of milestone 8", s)
+		}
+	}
+}
+
 // noShortcuts fails for each comment block of the repo's code that marks a shortcut and that re matches.
 func noShortcuts(t *testing.T, re string) {
+	t.Helper()
+	found, n := shortcuts(t, "..", re)
+	for _, f := range found {
+		t.Errorf("a shortcut of a finished milestone: %s", f)
+	}
+	if n < 10 {
+		t.Fatalf("%d shortcut: comments", n)
+	}
+}
+
+// shortcuts returns each comment block of the code under root that marks a shortcut and that re matches, and how many mark
+// one at all.
+func shortcuts(t *testing.T, root, re string) (found []string, n int) {
+	t.Helper()
 	names := regexp.MustCompile(re)
 	comment := regexp.MustCompile(`^\s*(//|#|\*|--)\s*`)
-	n := 0
-	filepath.WalkDir("..", func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			if p != ".." && (strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata" || d.Name() == "docs" || d.Name() == "node_modules") {
+			if p != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata" || d.Name() == "docs" || d.Name() == "node_modules") {
 				return filepath.SkipDir
 			}
 			return nil
@@ -179,12 +232,13 @@ func noShortcuts(t *testing.T, re string) {
 				block += " " + comment.ReplaceAllString(lines[j], "")
 			}
 			if names.MatchString(block) {
-				t.Errorf("%s:%d: a shortcut of a finished milestone: %s", p, i+1, block)
+				found = append(found, fmt.Sprintf("%s:%d: %s", p, i+1, block))
 			}
 		}
 		return nil
 	})
-	if n < 10 {
-		t.Fatalf("%d shortcut: comments", n)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return found, n
 }
