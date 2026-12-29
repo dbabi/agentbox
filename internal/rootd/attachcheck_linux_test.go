@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha512"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -567,16 +569,25 @@ func TestAttachCrash(t *testing.T) {
 	}
 }
 
+// lost is the item of a check whose comparison with the reviewed snapshot ended in why.
+func lost(why string) string {
+	return `"accepted snapshot" (agentbox can't compare with it, so a changed lockfile may be missing here: ` + why + ")"
+}
+
 // #453: a reviewed snapshot that is gone, or that rootd can't read, counts as none, as on a box that an older release set up. Then each
-// installed package is new, and the refusal says why. The list still knows the control paths.
+// installed package is new, and the refusal says why. The list still knows the control paths. One that was there is an item of its own,
+// also with no package left: no error lets an attach through.
 func TestAttachSnapshotGone(t *testing.T) {
 	r := newAttachRig(t)
 	r.installed(t)
 	r.put(t, ".mcp.json", "{}\n")
 	r.accepts(t)
+	const pad = `"left-pad" 1.3.0 (new code)`
+	const isGone, noDir = "open the snapshot: no such file or directory", "open the snapshot: not a directory"
 	for _, c := range []struct {
-		name string
-		lose func(dir string) error
+		name  string
+		lose  func(dir string) error
+		items []string
 	}{
 		{"none, as after an upgrade", func(string) error {
 			var file string
@@ -586,16 +597,19 @@ func TestAttachSnapshotGone(t *testing.T) {
 			must(t, err, db.Close())
 			r.s.tasks.sweepSnapshots()
 			return nil
-		}},
-		{"one that is gone", os.RemoveAll},
-		{"one that is no directory any more", func(dir string) error { return cmp.Or(os.RemoveAll(dir), os.WriteFile(dir, nil, 0o600)) }},
+		}, []string{pad}},
+		{"one that is gone", os.RemoveAll, []string{lost(isGone), pad}},
+		{"one that is no directory any more", func(dir string) error { return cmp.Or(os.RemoveAll(dir), os.WriteFile(dir, nil, 0o600)) }, []string{lost(noDir), pad}},
+		{"one that is gone, and no package is left", func(dir string) error {
+			return cmp.Or(os.RemoveAll(dir), os.RemoveAll(filepath.Join(r.ws, "node_modules")), os.Remove(filepath.Join(r.ws, "package-lock.json")))
+		}, []string{lost(isGone)}},
 	} {
 		keep, err := attach.Reviewed(r.s.db, "claude")
 		must(t, err, c.lose(filepath.Join(r.snaps, keep)))
 		says := rootdLog(t)
 		a := r.askOnly(t, "", "")
-		want := asksPackages + `"left-pad" 1.3.0 (new code); ` + noAccepted + "; review them (" + lookReview + "), then attach with --ack-dependency-changes=" + a.DependencyDigest
-		if a.OK || a.Error != want || a.Digest != "" || !strings.Contains(says.String(), "agent.attach claude: compared with no accepted snapshot: 0 control paths, 1 high-risk, 0 routine\n") {
+		want := asksPackages + strings.Join(c.items, ", ") + "; " + noAccepted + "; review them (" + lookReview + "), then attach with --ack-dependency-changes=" + a.DependencyDigest
+		if a.OK || a.Error != want || a.Digest != "" || !strings.Contains(says.String(), fmt.Sprintf("agent.attach claude: compared with no accepted snapshot: 0 control paths, %d high-risk, 0 routine\n", len(c.items))) {
 			t.Errorf("%s:\n got %+v\nwant %s\nthe journal:\n%s", c.name, a, want, says)
 		}
 		if a = r.askOnly(t, "", a.DependencyDigest); !a.OK {
@@ -876,7 +890,11 @@ func TestAttachSecondComparison(t *testing.T) {
 	r.put(t, "b.txt", "one\n")
 	r.put(t, "c.txt", "one\n")
 	base := r.accepts(t)
-	const all, second = asksPackages + `"left-pad" 1.3.0 (new code); ` + noAccepted + "; ", ": it counts as none\n" // the last is in the journal
+	const second = ": it counts as none\n" // in the journal
+	all := func(why string) string {
+		return asksPackages + lost(why) + `, "left-pad" 1.3.0 (new code); ` + noAccepted + "; "
+	}
+	digests := map[string]string{} // of the packages, by why the first comparison ended
 	// asks is an attach that is refused with an answer that starts with want, after a second comparison or not. Else it says what came.
 	asks := func(t *testing.T, want string, twice bool) (wrong string) {
 		t.Helper()
@@ -885,6 +903,7 @@ func TestAttachSecondComparison(t *testing.T) {
 		if a.OK || !strings.HasPrefix(a.Error, want) || strings.Contains(a.Error, "snap_") || strings.Contains(says.String(), second) != twice || r.reviewed(t) != base {
 			return fmt.Sprintf("want %q, and a second comparison: %v: %+v\n%s", want, twice, a, says)
 		}
+		digests[want] = a.DependencyDigest
 		return ""
 	}
 	gone := func(t *testing.T, names ...string) {
@@ -907,7 +926,7 @@ func TestAttachSecondComparison(t *testing.T) {
 		}
 		gone(t, "b.txt", "c.txt", "d.txt")
 		reviewEntries = entries - 1
-		if wrong := asks(t, all, true); wrong != "" {
+		if wrong := asks(t, all("the snapshot "+wsfs.TooMuch), true); wrong != "" {
 			t.Errorf("one too many in the reviewed snapshot: %s", wrong)
 		}
 	})
@@ -920,7 +939,7 @@ func TestAttachSecondComparison(t *testing.T) {
 			name, want string
 			stamps     func() func(wsfs.Entry) (string, error) // of one attach
 		}{
-			{"the reviewed snapshot takes it", all, func() func(wsfs.Entry) (string, error) {
+			{"the reviewed snapshot takes it", all("the snapshot " + wsfs.TooSlow), func() func(wsfs.Entry) (string, error) {
 				return func(e wsfs.Entry) (string, error) {
 					if e.Rel == "c.txt" { // which only that has
 						nap()
@@ -928,7 +947,7 @@ func TestAttachSecondComparison(t *testing.T) {
 					return stamp(e)
 				}
 			}},
-			{"the content of a file that npm wrote again takes it", all, func() func(wsfs.Entry) (string, error) {
+			{"the content of a file that npm wrote again takes it", all(`"` + leftPad + `" ` + wsfs.TooSlow), func() func(wsfs.Entry) (string, error) {
 				n := 0
 				return func(e wsfs.Entry) (string, error) {
 					if e.Rel == leftPad {
@@ -965,19 +984,28 @@ func TestAttachSecondComparison(t *testing.T) {
 	})
 
 	t.Run("attributes", func(t *testing.T) { // of a file that both have, since rootd reads no other's
+		const tooMany = "has too many extended attributes, or too large ones"
 		stamp, n := treediff.Stamp, 0
 		lower(t, &treediff.Stamp, func(e wsfs.Entry) (string, error) {
 			if e.Rel == leftPad {
-				if n++; n == 2 { // in the workspace
-					return "", e.Stop("has too many extended attributes, or too large ones")
+				if n++; n == 2 { // in the workspace, and as wsfs says it, with the file's name
+					var te *wsfs.TreeError
+					errors.As(e.Stop(tooMany), &te)
+					te.Path = e.Rel
+					return "", te
 				}
 			}
 			return stamp(e)
 		})
-		if wrong := asks(t, all, true); wrong != "" {
+		if wrong := asks(t, all(`"`+leftPad+`" `+tooMany), true); wrong != "" {
 			t.Error(wrong)
 		}
 	})
+
+	// one try can end in another error than the next, and what the admin accepts is the same
+	if all := slices.Compact(slices.Sorted(maps.Values(digests))); len(digests) != 6 || len(all) != 2 || all[0] != "" {
+		t.Errorf("the digests of the packages so far: %q", digests)
+	}
 
 	t.Run("list", func(t *testing.T) {
 		many := func(dir string) {
@@ -989,12 +1017,83 @@ func TestAttachSecondComparison(t *testing.T) {
 		base = r.accepts(t)
 		gone(t, "node_modules/old")
 		lower(t, &reviewListed, 40*(len("node_modules/old/f00.js")+listCost)-1) // one byte too short for 40 files, and left-pad fits
-		if wrong := asks(t, all, true); wrong != "" {
+		if wrong := asks(t, all(`"node_modules/old" `+tooManyListed), true); wrong != "" {
 			t.Errorf("the files that only the reviewed snapshot has fill it: %s", wrong)
 		}
 		many("node_modules/new")
 		if wrong := asks(t, stepPackages+`: "node_modules/new" `+tooManyListed, true); wrong != "" {
 			t.Errorf("the workspace fills it: %s", wrong)
+		}
+
+		// only the reviewed snapshot shows that a pin has another hash whose package isn't installed
+		gone(t, "node_modules/new")
+		const pin = "node_modules/lodash 4.17.21"
+		lock := npmLock("node_modules/left-pad 1.3.0", pin)
+		r.put(t, "package-lock.json", lock)
+		base = r.accepts(t)
+		sum := func(s string) string { h := sha512.Sum512([]byte(s)); return base64.StdEncoding.EncodeToString(h[:]) }
+		r.put(t, "package-lock.json", strings.Replace(lock, sum(pin), sum("another"), 1))
+		if wrong := asks(t, asksPackages+`"lodash" 4.17.21 (same version, other hash); `, false); wrong != "" {
+			t.Errorf("another hash: %s", wrong)
+		}
+		gone(t, "node_modules")
+		reviewListed = 0
+		if wrong := asks(t, asksPackages+lost(`"node_modules/left-pad" `+tooManyListed)+"; "+noAccepted+"; ", true); wrong != "" {
+			t.Errorf("another hash, and files whose deletion fills the list: %s", wrong)
+		}
+		base = r.accepts(t)
+		if a := r.ask(t, "", ""); !a.OK {
+			t.Errorf("the attach after the one that accepted it: %+v", a)
+		}
+	})
+
+	// rootd holds an item for each package, and puts all of them into the digest and the answer. So it takes as many as a review does
+	t.Run("packages", func(t *testing.T) {
+		all := []string{"node_modules/a", "node_modules/b", "node_modules/c"}
+		write := func(text string) {
+			for _, dir := range all {
+				r.put(t, dir+"/index.js", text)
+				r.put(t, dir+"/LICENSE", text) // a package counts once, however many files it has
+			}
+		}
+		write("one\n")
+		base = r.accepts(t)
+		write("two\n")
+		three := func() int { return 3 * countOf(depreport.Package{Eco: "npm", Name: "a", Dir: all[0]}.Item(0, 0, 0)) }
+		lower(t, &reviewLines, three())
+		if wrong := asks(t, asksPackages+`"a" (`, false); wrong != "" {
+			t.Errorf("as many as fit: %s", wrong)
+		}
+		reviewLines--
+		if wrong := asks(t, stepPackages+`: "node_modules" `+wsfs.TooLong, true); wrong != "" {
+			t.Errorf("one byte too many in the workspace: %s", wrong)
+		}
+		gone(t, all[1:]...)
+		if wrong := asks(t, asksPackages+lost(`"node_modules" `+wsfs.TooLong)+`, "a" (`, true); wrong != "" {
+			t.Errorf("two of them only in the reviewed snapshot: %s", wrong)
+		}
+
+		// if no directory has more than half of them, the refusal names the workspace, and no command that would delete all of it
+		gone(t, "node_modules")
+		all = []string{"a/node_modules/a", "b/node_modules/a", "c/node_modules/a"}
+		write("one\n")
+		reviewLines = three() - 1
+		if wrong := asks(t, stepPackages+": '"+r.ws+"' "+wsfs.TooLong+": delete what it doesn't need", true); wrong != "" {
+			t.Errorf("packages of three trees: %s", wrong)
+		}
+		reviewLines++
+		base = r.accepts(t)
+		write("two\n")
+		gone(t, "b", "c")
+		reviewLines--
+		if wrong := asks(t, asksPackages+lost("the workspace "+wsfs.TooLong)+`, "a" (`, true); wrong != "" {
+			t.Errorf("packages of three trees, two of them only in the reviewed snapshot: %s", wrong)
+		}
+		reviewLines++
+		write("two\n")
+		lower(t, &reviewListed, 3*(len(all[0]+"/index.js")+len(all[0]+"/LICENSE")+2*listCost)-1)
+		if wrong := asks(t, stepPackages+": '"+r.ws+"' "+tooManyListed+": delete what it doesn't need", true); wrong != "" {
+			t.Errorf("files of three trees: %s", wrong)
 		}
 	})
 }
@@ -1198,12 +1297,25 @@ func TestAttachFailures(t *testing.T) {
 
 	runs := make(chan struct{})
 	r.s.depcheck = func(ctx context.Context, _ accounts.Agent, _, _, _ string) ([]byte, string) {
-		close(runs)
-		<-ctx.Done()
+		runs <- struct{}{}
+		select {
+		case <-ctx.Done():
+		case <-time.After(10 * time.Second):
+		}
 		return nil, "stopped"
 	}
 	if rep := r.s.changes("claude", func(<-chan struct{}) bool { <-runs; return true }); rep["ok"] != false || rep["error"] != "installed packages: the client is gone" {
 		t.Errorf("attach status --changes, whose human hangs up: %v", rep)
+	}
+	go func() { <-runs; r.s.drain(time.Second) }()
+	if rep := r.s.changes("claude", nil); rep["ok"] != false || rep["error"] != "installed packages: rootd is stopping" {
+		t.Errorf("attach status --changes, while rootd stops: %v", rep)
+	}
+	if rep := r.s.changes("claude", nil); rep["ok"] != false || rep["error"] != "control paths: rootd is stopping" {
+		t.Errorf("one that begins once rootd is stopping: %v", rep)
+	}
+	if _, dirs := r.kept(t); len(dirs) != 1 {
+		t.Errorf("they left %v", dirs)
 	}
 }
 

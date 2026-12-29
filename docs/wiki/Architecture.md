@@ -732,7 +732,7 @@ sudo /var/lib/agentbox/current/bin/agentbox procedural show
   [Approvals](Approvals.md#installed-packages) says what to look for. The `routine` changes never ask.
 - The first attach to an agent asks for all its installed packages, because the box has nothing to compare them with.
   After an [import](Encryption-and-Recovery.md#import-it-on-the-new-box) that is so for each agent, until you accept its packages at an attach or clear its workspace.
-  It is also so if the box can't read your last accepted snapshot, or can't compare with it within 10 minutes.
+  It is also so if the box can't read your last accepted snapshot, or can't compare with it within 10 minutes. The attach then always asks, and the list starts with `"accepted snapshot"` and the reason.
 - The box keeps a snapshot of the workspace as you last accepted it, and compares the next attach with that.
   A file in it takes disk space until your next clear, or until you next accept changes at an attach, also after somebody deletes it. With less than 1 GiB of the agent's disk left, the session's first lines say so.
 - The control files are the workspace's, and these files in `session-home`:

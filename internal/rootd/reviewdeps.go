@@ -71,11 +71,16 @@ func (l *changedFiles) add(root string, f depreport.File) error {
 	if l.listed += max(len(f.Path), len(depreport.Shown(f.Path))) + listCost; l.listed <= reviewListed { // Covers has them all as a page does, up to 8 times as long
 		return nil
 	}
+	return &wsfs.TreeError{Root: root, Path: l.most(), Why: tooManyListed}
+}
+
+// most is what to delete if they are too many: the deepest directory that has more than half of them, or "." if none has.
+func (l *changedFiles) most() string {
 	files := map[string]int{}
 	for _, f := range l.files {
 		files["/"+f.Of.Dir]++
 	}
-	return &wsfs.TreeError{Root: root, Path: strings.TrimPrefix(attach.Most(files), "/"), Why: tooManyListed}
+	return cmp.Or(strings.TrimPrefix(attach.Most(files), "/"), ".")
 }
 
 // changeOf is what the list has for a path of a dependency tree whose entries in the two trees are a and b, and whether it changed, by the

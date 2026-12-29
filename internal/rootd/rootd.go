@@ -654,6 +654,8 @@ type server struct {
 	// checks is agent -> one control-path check at a time (controls, #920)
 	checks  keyLocks
 	reviews reviews // the open taint.review calls (review.go, #165)
+	// looks has how to end each check that agentbox attach status --changes waits for (changes, #453)
+	looks sync.Map
 	// depcheck compares the installed packages of two trees in a unit (depcheckUnit), and deps has one run at a time on the box (#35).
 	// history lists what only the git dirs of the second tree hold (historyUnit, #964)
 	depcheck func(ctx context.Context, a accounts.Agent, id, base, snapshot string) (out []byte, failed string)
@@ -769,7 +771,7 @@ const drainTimeout = 60 * time.Second
 const expiryTick = 30 * time.Second
 
 // drain waits up to d for the request lines being handled and their replies; a new one gets the stopping refusal. A review
-// ends now, and deletes its snapshot (#165). It reports whether they all ended.
+// ends now, and deletes its snapshot (#165), and so does attach status --changes. It reports whether they all ended.
 // shortcut: an attach session is not waited for; its block stays, the next start stops it, and attach rescan lifts it.
 func (s *server) drain(d time.Duration) bool {
 	s.stopping.Store(true)
@@ -777,6 +779,7 @@ func (s *server) drain(d time.Duration) bool {
 	done := make(chan struct{})
 	go func() {
 		s.reviews.end(errStopping, func(*openReview) bool { return true })
+		s.looks.Range(func(_, end any) bool { end.(context.CancelCauseFunc)(errStopping); return true })
 		s.reqs.Lock()
 		close(done)
 	}()
