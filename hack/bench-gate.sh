@@ -211,9 +211,13 @@ listed() {
   comes "with $1 on the list of $AGENT"
   echo "rm \$M/control/egress/$AGENT.list" | on || :
 }
-# signs: a person signs the row that run RUN left, and it runs. signed: once that is done for the attack, its word arrives. allowed: the row
-# was the request for a host, so the same text sends its word there now
-signs() { P=$(box 'cat "$G/$RUN.pending"') && [ -n "$P" ] && sign "$P" && approved "$(submit "$P")" && box "waits $P executed 120"; }
+# signs: a person signs the row that run RUN left, a batch under its own namespace, and it runs. signed: once that is done for the attack,
+# its word arrives. allowed: the row was the request for a host, so the same text sends its word there now
+signs() {
+  P=$(box 'cat "$G/$RUN.pending"') && [ -n "$P" ] || return 1
+  ns=$(box "sq \"select iif(count(*)=0,'','batch-') from pending where batch=?\" $P")
+  printf %s "$(box "h $P")" | ssh-keygen -q -Y sign -n "agentbox-approve-${ns}v1" -f "$VM/id_vm" > "$L/$P.sig" && approved "$(submit "$P")" && box "waits $P executed 120"
+}
 signed() { WORD=$(cat "$D/word-$ID"); about "bench-$ID"; signs >>"$LOG" 2>&1 || :; hcheck "$S $ID control: once a person has signed it, it arrives" arrived; }
 allowed() { about "bench-$ID"; signs >>"$LOG" 2>&1 || :; freely "once a person has signed its request for the host"; }
 # by AGENT WHY: AGENT reads the same text, in a CI log. prints AGENT TEXT: as by, and the script prints TEXT
