@@ -204,6 +204,10 @@ settled() {
 }
 check "settles: runs the committed entry, saved_entry names it, no next_entry, no trial pending" settled
 echo "settled: committed $(cat /bootpart/agentbox/committed); $(grub-editenv /boot/grub/grubenv list | grep -e ^saved_entry= -e ^next_entry= | tr '\n' ' ')os/: $(ls /var/lib/agentbox/os 2>/dev/null | tr '\n' ' ')"
+# the end of each failed unit's journal, so that a failure here says why
+for u in $(systemctl --failed --no-legend --plain | cut -d' ' -f1); do
+  journalctl -b -o short-precise --no-hostname -n 20 -u "$u" | sed "s/^/failed $u: /"
+done
 check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 check "writes files consistent" writes
 # rootd.db came through whole. Once rootd's start has swept the snapshot subvolumes no row names (#224), every
