@@ -78,8 +78,9 @@
 #            the laptop releases one and purges the other. Then the box boots from the disk as it was at eight flushes from the
 #            clear's approval to its end, and at the last flush before each of the five other answers. Each time the databases are
 #            whole, the audit log verifies, the clear is there as a whole or not at all, and all that was answered by then is there
-#            (hack/clear-gate/cut.sh). What the next attach compares with is the clear's snapshot, or still that of the attach. One disk at least has the clear's INTENT and ends it failed, and one ends it executed. It comes
-#            last, since it leaves the box off. It needs 25 GiB free, and the podman machine on a Mac or sudo podman on Linux.
+#            (hack/clear-gate/cut.sh). The next attach compares with the clear's snapshot, or still with that of the attach before.
+#            One disk at least has the clear's INTENT and ends it failed, and one ends it executed. It comes last, since it leaves
+#            the box off. It needs 25 GiB free, and the podman machine on a Mac or sudo podman on Linux.
 #            The box needs a virtio disk: DISKBUS=virtio for its install. Only there does a flush follow each write that must be on
 #            the disk at once (hack/powercut.sh). With NVMe the last flush before an answer would miss that answer's last write.
 #            Not covered: writes that reach the disk in another order, and an answer that only a flush of another program made last.
