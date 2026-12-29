@@ -558,24 +558,24 @@ func FuzzControl(f *testing.F) {
 	useState(f, s)
 	useMemory(f)(s)
 	insert(f, s, "T1")
-	facts := []string{"fact_01JF0000000000000000000001", "fact_01JF0000000000000000000002", "fact_01JF0000000000000000000003", "fact_01JF0000000000000000000004"}
+	const note = "fact_01JF0000000000000000000005" // of claude's workspace (#963)
+	facts := []string{"fact_01JF0000000000000000000001", "fact_01JF0000000000000000000002", "fact_01JF0000000000000000000003", "fact_01JF0000000000000000000004", note}
 	// stock puts back the fact id as it was
 	stock := func(t testing.TB, id string) {
 		if err := s.memory.Purge(context.Background(), id, sum("b"), time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		if full, err := s.memory.Put(memory.Fact{ID: id, Scope: "project/site", State: memory.Quarantined, Author: "claude#1", First: "claude", Title: "t", Body: "b",
-			Meta: memory.Meta{Task: id, Trace: trace, Chain: []string{"agent:claude"}}}, memory.Limits{Rows: 9, Bytes: 100, File: fileMax}); full != nil || err != nil {
+		fact := memory.Fact{ID: id, Scope: "project/site", State: memory.Quarantined, Author: "claude#1", First: "claude", Title: "t", Body: "b",
+			Meta: memory.Meta{Task: id, Trace: trace, Chain: []string{"agent:claude"}}}
+		if id == note {
+			fact.Scope, fact.State, fact.Tainted, fact.BoundTo, fact.BoundEpoch = "agent/claude#1", memory.Active, true, "workspace:claude#1", 7
+		}
+		if full, err := s.memory.Put(fact, memory.Limits{Rows: 9, Bytes: 100, File: fileMax, Bound: 1}); full != nil || err != nil {
 			t.Fatal(full, err)
 		}
 	}
 	for _, id := range facts {
 		stock(f, id)
-	}
-	const note = "fact_01JF0000000000000000000005" // of claude's workspace (#963)
-	if full, err := s.memory.Put(memory.Fact{ID: note, Scope: "agent/claude#1", State: memory.Active, Tainted: true, Author: "claude#1", First: "claude", Title: "t", Body: "b",
-		BoundTo: "workspace:claude#1", BoundEpoch: 7}, memory.Limits{Rows: 9, Bytes: 100, File: fileMax, Bound: 1}); full != nil || err != nil {
-		f.Fatal(full, err)
 	}
 	for _, l := range []string{`{"call":"register","task":"T1","agent":"claude","chain":["T0"]}`, `{"call":"revoke","task":"T1"}`,
 		`{"call":"setup","request":"req_1","human":"boxadmin","agent":"claude","prompt":"make"}`, // #132
@@ -604,6 +604,8 @@ func FuzzControl(f *testing.F) {
 		there := slices.Contains(facts, r.FactID)
 		right := there && r.BodyHash == sum("b")
 		switch ok = rep["ok"] == true; {
+		case r.Call == "agent.retire" && r.Agent == "claude" && r.N == 1: // its note goes with it, even if the answer is an error
+			stock(t, note)
 		case !ok, r.Call == "list" && has("tasks"), r.Call == "agent.retire" && agentRe.MatchString(r.Agent) && r.N >= 0,
 			r.Call == "task.result" && r.Task == "T1" && rep["state"] != "",
 			r.Call == "memory.list" && has("facts") && (r.Agent == "" || agentRe.MatchString(r.Agent)), r.Call == "memory.counts" && has("authors"),
@@ -624,7 +626,8 @@ func FuzzControl(f *testing.F) {
 	of, hash := func(i int) string { return `"factId":"` + facts[i] + `"` }, `"bodyHash":"`+sum("b")+`"`
 	for _, l := range []string{`{"call":"memory.list","agent":"claude","all":true,"after":"` + facts[0] + `"}`, `{"call":"memory.counts"}`, `{"call":"memory.get",` + of(0) + `}`,
 		`{"call":"memory.bound","agent":"claude","n":1,"epoch":7}`, `{"call":"memory.digest","agent":"claude","n":1}`, `{"call":"memory.digest","agent":"claude","n":1,"after":"` + facts[0] + `"}`,
-		`{"call":"memory.release",` + of(1) + `,` + hash + `,"approvedBy":"boxadmin:ssh"}`, `{"call":"memory.reject",` + of(2) + `,` + hash + `}`, `{"call":"memory.purge",` + of(3) + `,` + hash + `}`} {
+		`{"call":"memory.release",` + of(1) + `,` + hash + `,"approvedBy":"boxadmin:ssh"}`, `{"call":"memory.reject",` + of(2) + `,` + hash + `}`, `{"call":"memory.purge",` + of(3) + `,` + hash + `}`,
+		`{"call":"memory.reject",` + of(4) + `,` + hash + `}`, `{"call":"memory.purge",` + of(4) + `,` + hash + `}`, `{"call":"agent.retire","agent":"claude","n":1}`} {
 		if !check(f, []byte(l)) { // a seed that is refused covers nothing
 			f.Fatalf("%s is refused", l)
 		}
