@@ -391,6 +391,9 @@ func (t *tasks) sweepSnapshots() {
 		if err != nil {
 			log.Printf("snapshot sweep %s: %v", a.Name, err)
 		}
+		if keep, _ := attach.Reviewed(t.db, acct.Name); keep != "" {
+			t.cfg.Btrfs.Delete(filepath.Join(acct.Snaps, keep))
+		}
 		t.dropLoose(acct, "snapshot sweep "+a.Name, snaps...)
 	}
 }
