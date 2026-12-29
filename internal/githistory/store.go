@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -54,13 +55,55 @@ func (r *run) check(s *store) {
 			}
 		}
 	}
-	if s.midx && !git(depreport.BadTable, "objects/pack/multi-pack-index", silent, "multi-pack-index", "verify") ||
-		s.graph != "" && !git(depreport.BadTable, s.graph, silent, "commit-graph", "verify") {
+	if s.midx {
+		const at = "objects/pack/multi-pack-index"
+		if !ok(at, depreport.BadTable, s.ownPacks(at)) || !git(depreport.BadTable, at, silent, "multi-pack-index", "verify") {
+			return
+		}
+	}
+	if s.graph != "" && !git(depreport.BadTable, s.graph, silent, "commit-graph", "verify") {
 		return
 	}
 	if !git(depreport.GitFailed, "", s.list, "cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)") {
 		s.commits, s.tags, s.trees = nil, nil, nil
 	}
+}
+
+// ownPacks reports an error unless the index of several packs at names only packs that check has seen (gitformat-pack, gitformat-chunk). A name
+// can lead git to a pack in another place, and git's own check goes there too.
+func (s *store) ownPacks(at string) error {
+	f, err := wsfs.Open(s.in.root, filepath.Join(s.name, at))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	head := make([]byte, 12+12*256) // it has at most 255 parts, and then a line for the end
+	n, err := f.ReadAt(head, 0)
+	if err != nil && err != io.EOF {
+		return err
+	}
+	packs := binary.BigEndian.Uint32(head[8:])
+	if int64(packs) > int64(len(s.packs)) { // a task can make such a file as long as it likes
+		return fmt.Errorf("it names %d packs, and %d are here", packs, len(s.packs))
+	}
+	for part := head[:n]; len(part) >= 12+24; part = part[12:] { // the id of each and where it starts
+		if string(part[12:16]) != "PNAM" {
+			continue
+		}
+		from, to := int64(binary.BigEndian.Uint64(part[16:])), int64(binary.BigEndian.Uint64(part[28:]))
+		names := bufio.NewReader(io.NewSectionReader(f, from, to-from))
+		for range packs {
+			name, err := names.ReadSlice(0)
+			if err != nil {
+				return fmt.Errorf("its names of packs: %w", err)
+			}
+			if pack, idx := strings.CutSuffix(string(name), ".idx\x00"); !idx || s.packs[pack] != 3 {
+				return fmt.Errorf("it names %q, which is no pack here", name)
+			}
+		}
+		return nil
+	}
+	return errors.New("it names no packs")
 }
 
 func silent(out io.Reader) error {

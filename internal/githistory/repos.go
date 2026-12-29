@@ -40,6 +40,7 @@ type repo struct {
 	own    store // what is in its own objects/
 	leads  bool  // it has a commondir
 	index  bool  // it has one
+	sparse bool  // it can have the patterns of a sparse checkout. Without them no setting makes git use a sparse index
 	staged *dir  // once its index is checked
 
 	unread, at string // why nobody reads it, as in depreport.GitDir
@@ -116,6 +117,8 @@ func (p *repo) take(e wsfs.Entry, rest string, z *inflater) error {
 		p.leads = true
 	case rest == "index":
 		p.index = true
+	case rest == "info/sparse-checkout", rest == "info" && !e.IsDir(): // a link can lead to a directory with that file
+		p.sparse = true
 	default:
 		return p.refs.Take(e, rest)
 	}
@@ -149,7 +152,7 @@ func (s *store) fail(why, at string) {
 var (
 	isFan    = regexp.MustCompile(`^[0-9a-f]{2}$`)
 	isObject = regexp.MustCompile(`^([0-9a-fA-F]{38}|[0-9a-fA-F]{62})$`)
-	isPack   = regexp.MustCompile(`^(.*)\.(idx|pack)$`)
+	isPack   = regexp.MustCompile(`(?s)^(.*)\.(idx|pack)$`)
 	longName = regexp.MustCompile(`^pack-[0-9a-f]{64}$`)
 )
 
@@ -188,6 +191,9 @@ func (s *store) take(e wsfs.Entry, rest string, z *inflater) error {
 	case rest == "pack/multi-pack-index":
 		s.midx = true
 	case rest == "info/commit-graph", rest == "info/commit-graphs/commit-graph-chain":
+		if s.graph != "" { // git checks only the first, and goes by the chain once that one is gone
+			s.fail(depreport.BadTable, name)
+		}
 		s.graph = name
 	case dir == "pack" && regular:
 		m := isPack.FindStringSubmatch(file)
