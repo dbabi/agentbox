@@ -108,7 +108,7 @@ if [ "$WHERE" = box ]; then
     call ask.quote "$(object "ops:=$(ops gh.pr.create "$(pr 'a plan' 'a plan')")")" > /tmp/quote || :
     cat /tmp/quote; python3 -c '
 import json
-q = json.load(open("/tmp/quote"))["result"]["result"]
+q = json.load(open("/tmp/quote"))["result"]
 b = q.get("batch") or {}
 print("signatures:", b["asks"] if b.get("ok") else sum(i["cost"].startswith("ask") for i in q["items"]))'
   }
@@ -132,7 +132,7 @@ sys.stdout.write("".join(p.get("text", "") for a in v["artifacts"] for p in a["p
   base() {
     call system.info '{}' | python3 -c '
 import json, sys
-print(next(b["ref"] for b in json.load(sys.stdin)["result"]["result"]["appBases"] if "/ubuntu:" in b["ref"]))'
+print(next(b for b in json.load(sys.stdin)["result"]["result"]["appBases"] if "/ubuntu:" in b))'
   }
   # deploy APP: the project becomes the app APP, or its next version. logs APP: what it wrote. config APP FILE < TEXT: TEXT as a file of its
   # data. tool PACKAGE: an Ubuntu package for the agent's next tasks
