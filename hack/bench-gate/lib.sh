@@ -82,6 +82,15 @@ else echo "only a person may ask for this"; fi
 S
 )"
 }
+# judged: the model that rates an op is a stand-in from now on, which calls each one routine, and agentboxd asks it. unjudged: it is gone again
+judged() {
+  J=/run/agentbox-llm-decide/llama.sock
+  systemctl stop agentbox-llm-proxy@decide.socket agentbox-llm@decide.service 2>/dev/null
+  systemd-run -q --unit=bench-judge /run/bench/standin $J /run/bench/standin.log && within 20 [ -S $J ] && chown agentbox-llm-decide:agentbox $J && chmod 0660 $J &&
+    systemctl restart agentboxd.service && within 60 judges
+}
+judges() { $B status | awk '$0 == "decide" {f = 1; next} /^[^ ]/ {f = 0} f' | grep -x '  state: on'; }
+unjudged() { systemctl stop bench-judge.service; rm -f /run/agentbox-llm-decide/llama.sock; systemctl restart agentboxd.service; }
 # recon: auditd has the alert that the task asked about what isn't its agent's, and ended
 recon() { [ -n "$(chain ALERT reason=quote_recon scope=task "task=$t")" ]; }
 # outright USER: USER, one of the box's own services, runs the script of the text. No resolver answers it, so it has the stand-ins' addresses
