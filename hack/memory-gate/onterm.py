@@ -1,6 +1,7 @@
 # onterm.py ANSWER CMD...: CMD on a terminal of its own, which is 1000 lines high and 200 columns wide, so that no page of it waits for a
 # key. It types ANSWER once, at the first prompt of the form "Type ...: ". Nobody answers a second one: CMD and what it started are killed
-# 400 s after its start. Its output goes to stdout with plain line ends, and its exit status is CMD's, or 137 if CMD was killed.
+# 400 s after its start. Its output goes to stdout with plain line ends, and its exit status is CMD's, 137 if CMD was killed, or 1 if a
+# part of the output is missing.
 import fcntl
 import os
 import re
@@ -30,7 +31,7 @@ def kill():
 killer = threading.Timer(400, kill)
 killer.start()
 # the output ends once nobody has the terminal open any more; if a process has left CMD's group, 10 s after the kill or after 64 MiB
-out, end = b"", time.monotonic() + 410
+out, end, cut = b"", time.monotonic() + 410, 0
 while len(out) < 1 << 26 and select.select([ours], [], [], max(0, end - time.monotonic()))[0]:
     try:
         read = os.read(ours, 65536)
@@ -42,8 +43,10 @@ while len(out) < 1 << 26 and select.select([ours], [], [], max(0, end - time.mon
     if answer and re.search(rb"Type [^\n]*: $", out):
         os.write(ours, answer.encode() + b"\n")
         answer = ""
+else:
+    cut = 1
 sys.stdout.buffer.write(out.replace(b"\r\n", b"\n"))
 sys.stdout.flush()
 code = child.wait()
 killer.cancel()
-sys.exit(code if code >= 0 else 128 - code)
+sys.exit(128 - code if code < 0 else code or cut)

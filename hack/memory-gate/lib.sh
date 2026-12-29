@@ -263,10 +263,10 @@ PY
 }
 
 # --- the quota fence, for hack/accounts-gate.sh fence (#79) ---
-# fenced true|false: rootd says so of the fence. frozen: the slice of the agent with uid $U is. loops AGENT: three tasks of AGENT take turns
-# to write a fact every two seconds to their agent, in AGENT's own slice, as a task's processes do, up to the 20 facts that each task may
-# store. looped: how many facts that has made in the scope $H
-fenced() { $B quota check > $G/quota.json; grep -qF "\"fenced\":$1" $G/quota.json; }
+# fenced true|false: rootd says so of the fence, and false only if the quotas of what agents own are right too. frozen: the slice of the agent
+# with uid $U is. loops AGENT: three tasks of AGENT take turns to write a fact every two seconds to their agent, in AGENT's own slice, as a
+# task's processes do, up to the 20 facts that each task may store. looped: how many facts that has made in the scope $H
+fenced() { $B quota check > $G/quota.json; case $1 in true) grep -qF '"fenced":true' $G/quota.json ;; *) grep -qF '"fenced":false,"ok":true' $G/quota.json ;; esac; }
 frozen() { grep -qx 'frozen 1' "/sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/cgroup.events"; }
 loops() {
   cat > $G/loop.sh <<'S'
