@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"net"
 	"os/exec"
 	"slices"
 	"strings"
 	"sync"
+
+	"agentbox/internal/broker"
 )
 
 // The clear of a branch's taint (§7 Ref clears, #959). auditd answers a push to a tainted branch with no new record, so one that runs
@@ -87,12 +90,19 @@ func (s *Server) locks(repo string) *repoLocks {
 	return l
 }
 
+var errHungUp = errors.New("rootd has hung up")
+
 // ctlConn is what a connection of svc-git.sock has between its calls.
 type ctlConn struct {
+	c       net.Conn // nil in Control, which has none
 	objects objects
 	held    ctlReq // the ref.hold that it got, while release is set
 	release func()
 }
+
+// gone reports whether rootd has hung up by now. The connection's ctx ends only once ctlLines gets to read that, and by then rootd's next
+// call can have its answer (#1076).
+func (k *ctlConn) gone() bool { return k.c != nil && broker.HungUp(k.c) }
 
 func (k *ctlConn) close() {
 	k.objects.close()

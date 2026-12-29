@@ -20,14 +20,18 @@ const ImportName = ".import"
 // that this box's tainted_commits lists come from that one's.
 //
 // No agent exists on this box until rootd has imported everything, so nobody reads a repo meanwhile. A call drops first what an earlier one
-// made of this repo, and with undo that is all it does.
-func (s *Server) importRepo(ctx context.Context, agent, project string, undo bool) (branches int, err error) {
+// made of this repo, and with undo that is all it does. One whose rootd is gone when its turn comes does nothing, or it could make the repo
+// after its undo.
+func (s *Server) importRepo(ctx context.Context, agent, project string, undo bool, gone func() bool) (branches int, err error) {
 	from := filepath.Join(s.Root, ImportName)
 	if !Exists(from, agent, project) { // or a bad name
 		return 0, errors.New("the import has no such repo")
 	}
 	s.importMu.Lock() // an undo waits for the call whose connection has ended
 	defer s.importMu.Unlock()
+	if gone() {
+		return 0, errHungUp
+	}
 	repo, name := Repo(s.Root, agent, project), RepoName(agent, project)
 	made, err := filepath.Glob(filepath.Join(filepath.Dir(repo), unmade(project)+"*"))
 	for _, d := range append(made, repo) {
