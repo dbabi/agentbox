@@ -328,7 +328,7 @@ func (s *server) clearSettled(id string, c clearP, clean bool, why string) reply
 	if err == nil {
 		defer unlock()
 		if paths, err = attach.Manifest(filepath.Join(acct.Snaps, c.snap)); err == nil {
-			before, err = attach.SaveWorkspace(s.db, c.agent, paths, c.snap)
+			before, err = attach.SaveWorkspace(s.db, c.agent, paths, "")
 		}
 	}
 	if err != nil {
