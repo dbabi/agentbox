@@ -35,9 +35,10 @@ applied() {
     swapped "$WS/cu" "$AG/cu/snapshots/$SN" "$OLD"
 }
 unfenced() { $B quota check | grep -q '"fenced":false'; }
-# without the clear the row and the log agree on that: it failed, as its RESULT says, or it never ran and has none
+# without the clear the row and the log agree on that: it failed, as its RESULT says, or it never ran and has none. One that rootd refuses
+# because auditd's answer to its INTENT came late has a RESULT failed too (intentLost in internal/rootd/state.go)
 undone() {
-  case "$st $told" in 'failed failed'|'refused none'|'expired none'|'pending none') ;; *) return 1 ;; esac
+  case "$st $told" in 'failed failed'|'refused failed'|'refused none'|'expired none'|'pending none') ;; *) return 1 ;; esac
   [ -n "$AT" ] && [ "$(accepted cu)" = "$AT" ] && [ "$(taint "$WC") $(epoch "$WC")" = "1 $EP" ] && ! by "$CLEARED"
 }
 check "the clear is there as a whole or not at all: the row, the last RESULT, the ledger, the workspace and what an attach compares with agree" \

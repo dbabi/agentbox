@@ -471,6 +471,7 @@ func TestCheck(t *testing.T) {
 		{"not JSON", "repo.create", `{}`, canary},
 		{"an op-less result", "no.such_op", `{}`, rpcResult(map[string]any{"opId": opID})},
 		{"task.fetch's prompt", "task.fetch", `{}`, rpcResult(map[string]any{"task": "task_x", "cli": "sh", "prompt": canary})},
+		{"an empty result of task.fetch", "task.fetch", `{}`, rpcResult(map[string]any{})},
 		{"a stop reason no gate gives", "task.result", `{}`, rpcResult(map[string]any{"stopped": canary})},
 		{"over 1 MiB", "repo.create", `{}`, rpcResult(map[string]any{"opId": opID, "x": strings.Repeat("a", MaxLine)})},
 		{"an op-less CAP_REACHED{connections}", "repo.push", push, rpcDenial("null", capped)}, // #355

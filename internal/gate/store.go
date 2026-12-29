@@ -199,7 +199,7 @@ func (s *Server) eachOpen(f func(*sql.Tx, bus.Task) error) error {
 // restarted brings the open rows up to date with live, the tasks that rootd has after a restart: a task that isn't there
 // ended while agentboxd was down, and one that is there was started.
 // shortcut: rootd still lists a task whose sockets it is closing, so the row of one that it stops during the restart can stay
-// open until the next restart, the sender's cancel or the end of the sender's task; have rootd leave it out if a box has that.
+// open until the next restart, a cancel or a stop of it, or the end of the sender's task (#1098).
 func (s *Server) restarted(live map[string]bool) error {
 	return s.eachOpen(func(tx *sql.Tx, t bus.Task) error {
 		if live[t.ID] {

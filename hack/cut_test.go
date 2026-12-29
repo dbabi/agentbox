@@ -42,10 +42,10 @@ ss() { case $1 in pragma*) echo ok ;; *) said ;; esac; }
 mem() { case "$1 $2" in pragma*) echo ok ;; *"$KEPT") echo "active 1 $TEXT1" ;; esac; }
 sq() { echo ok; }
 rowst() { echo executed; }
-# result STATUS: the audit log has the clear's INTENT and a RESULT with STATUS; no STATUS: no RESULT
+# result STATUS...: the audit log has the clear's INTENT, and then a RESULT with each STATUS
 result() {
   echo '{"seq":6,"type":"INTENT","body":{"opId":"pnd_c"}}' > "$AU/seg-000001.jsonl"
-  [ $# = 0 ] || echo '{"seq":7,"type":"RESULT","body":{"opId":"pnd_c","status":"'"$1"'"}}' >> "$AU/seg-000001.jsonl"
+  for status; do echo '{"seq":7,"type":"RESULT","body":{"opId":"pnd_c","status":"'"$status"'"}}' >> "$AU/seg-000001.jsonl"; done
 }
 result executed
 intents() { echo 1; }
@@ -60,14 +60,20 @@ block() { :; }
 visit() { :; }
 # early: the disk from before the clear
 early() { entry=1; taint() { echo 1; }; epoch() { echo 4; }; accepted() { echo "$AT"; }; result; rowst() { echo "$1" | sed "s/.*/$S/"; }; }
+# waiting: the disk from before a person decided about the two facts
+waiting() { entry=45; echo "$TEXT2" >> "$D/memory/memory.db"; mem() { case "$1 $2" in pragma*) echo ok ;; *"$KEPT") echo "quarantined 0 $TEXT1" ;; *) echo "quarantined 0 $TEXT2" ;; esac; }; }
 `
 	const whole, clean, answer, purge = "the clear is there as a whole", "no task block is left", "cw's task is completed", "the second fact is purged"
+	const sound, wrote, first, second, attach = "state.db, memory.db and taint.db are whole", "the workspace has what", "the first fact is there", "the second fact is there", "the next attach of cu's"
 	for _, c := range []struct{ name, does, finds string }{
 		{"nothing", "", ""},
 		{"nothing, before the clear", "S=refused; early", ""},
 		{"nothing, before the signature", "S=pending; early", ""},
 		{"nothing, before a signature that came too late", "S=expired; early", ""},
 		{"nothing, and a clear that a restart ended", "S=failed; early; result failed", ""},
+		{"nothing, and a clear that a restart ended after the first RESULT was in the log alone", "S=failed; early; result executed failed", ""},
+		{"nothing, and a clear that was refused because auditd's answer to its INTENT came late", "S=refused; early; result failed", ""},
+		{"nothing, before the two facts are decided", "waiting", ""},
 		{"nothing, and a clear that rootd ends after a while", `early; rowst() { echo >> "$D/looks"; case $(($(wc -l < "$D/looks"))) in 1|2) ;; 3|4) echo approved ;; 5|6) echo executing ;; *) echo refused ;; esac; }`, ""},
 		{"a clear that doesn't end", "S=executing; early", whole},
 		{"an approved clear that doesn't start", "S=approved; early", whole},
@@ -86,31 +92,44 @@ early() { entry=1; taint() { echo 1; }; epoch() { echo 4; }; accepted() { echo "
 		{"files that can't be read, in both trees", `listed() { echo "f 3 12 70001:70001 644 1 a"; return 1; }`, whole},
 		{"no log that could have a RESULT", `S=refused; early; rm "$AU"/*`, whole},
 		{"a RESULT that doesn't say how it ended", "S=refused; early; result ''", whole},
-		{"a RESULT that says failed, and a row that says refused", "S=refused; early; result failed", whole},
+		{"a RESULT that says failed, and a row that expired", "S=expired; early; result failed", whole},
 		{"a RESULT that says failed, and a row that waits", "S=pending; early; result failed", whole},
 		{"a row that says failed, and no RESULT", "S=failed; early", whole},
 		{"a row that says executed, and the box from before the clear", "S=executed; early", whole},
 		{"a RESULT that says executed, and the box from before the clear", "S=refused; early; result executed", whole},
+		{"a row and a RESULT that say executed, and the box from before the clear", "S=executed; early; result executed", whole},
 		{"the box from before the clear at another epoch", "S=refused; early; epoch() { echo 5; }", whole},
 		{"the box from before the clear, with the clear's snapshot accepted", `S=refused; early; accepted() { echo "$SN"; }`, whole},
 		{"the box from before the clear, once the person was told that it is done", "S=refused; early; entry=$CLEARED", whole},
 		{"nothing that says what was accepted", "S=refused; early; AT=", whole},
+		{"a database with a fault", `sq() { echo "row 1 missing from index"; }`, sound},
+		{"an audit log that doesn't verify", `agentbox() { [ "$1" != audit ] && echo '{"fenced":false}'; }`, "the audit log verifies"},
+		{"a file as it was before the tainted tasks", `printf zero > "$WS/cu/b"`, wrote},
 		{"a task block", "block() { echo ses_1; }", clean},
 		{"no answer about the task block", "block() { return 1; }", clean},
 		{"a copy beside the workspace", `mkdir "$WS/cu.undo-1"`, clean},
 		{"no answer about copies beside the workspace", `find() { [ "$1" = . ] && listed; }`, clean},
 		{"another answer around the one that was given", `said() { echo '{"artifacts":[{"name":"answer","parts":[{"text":"not '"$ANSWER"' any more"}]}]}'; }`, answer},
 		{"another part beside the answer", `said() { echo '{"artifacts":[{"name":"answer","parts":[{"text":"'"$ANSWER"'"},{"text":"more"}]}]}'; }`, answer},
+		{"the answer in a task that isn't completed", `bused() { echo "working -"; }`, answer},
 		{"no answer in the row", "said() { :; }", answer},
 		{"the answer in a message alone", `said() { echo '{"message":{"parts":[{"text":"'"$ANSWER"'"}]}}'; }`, answer},
+		{"a released fact that is still in quarantine", `mem() { case "$1 $2" in pragma*) echo ok ;; *"$KEPT") echo "quarantined 0 $TEXT1" ;; esac; }`, first},
+		{"a released fact, and a row that says failed", `rowst() { [ "$1" = pnd_r ] && echo failed || echo executed; }`, first},
+		{"a released fact that counts as clean", "taint() { echo 0; }", first},
+		{"a fact that nobody has released yet, and it is active", `waiting; mem() { case "$1 $2" in pragma*) echo ok ;; *"$KEPT") echo "active 1 $TEXT1" ;; *) echo "quarantined 0 $TEXT2" ;; esac; }`, first},
+		{"no second fact before its purge", `waiting; mem() { case "$1 $2" in pragma*) echo ok ;; *"$KEPT") echo "quarantined 0 $TEXT1" ;; esac; }`, second},
+		{"the second fact's text in no file before its purge", `waiting; echo "$TEXT1" > "$D/memory/memory.db"`, second},
 		{"no answer about the purged fact", `mem() { case "$1 $2" in pragma*) echo ok ;; *"$KEPT") echo "active 1 $TEXT1" ;; *) return 1 ;; esac; }`, purge},
 		{"the purged fact in its row", `mem() { case "$1 $2" in pragma*) echo ok ;; *"$KEPT") echo "active 1 $TEXT1" ;; *) echo "quarantined 0 x" ;; esac; }`, purge},
 		{"the purge, and a row that says failed", `rowst() { [ "$1" = pnd_p ] && echo failed || echo executed; }`, purge},
 		{"the first fact's text in no file either", `: > "$D/memory/memory.db"`, purge},
 		{"the purged text in the log", `echo "$TEXT2" > "$D/memory/memory.db-wal"`, purge},
 		{"a file that can't be searched", `grep() { [ "$2" != "$TEXT2" ] || return 2; command grep "$@"; }`, purge},
+		{"an attach that asks", "visit() { return 1; }", attach},
+		{"a quota fence that stays up", "agentbox() { :; }", attach},
 	} {
-		cmd := exec.Command("dash", "-c", box+strings.Join(own, "\n")+"\n"+c.does+"\n"+strings.ReplaceAll(read("clear-gate/cut.sh"), "/run/", "$D/run/"))
+		cmd := exec.Command("dash", "-c", box+strings.Join(own, "\n")+"\n"+c.does+"\n"+strings.ReplaceAll(read("clear-gate/cut.sh"), "/run/", "$D/run/")+"\necho end")
 		cmd.Env = append(os.Environ(), "D="+t.TempDir())
 		out, err := cmd.CombinedOutput()
 		found := regexp.MustCompile(`(?m)^FAIL .*`).FindAllString(string(out), -1)
@@ -118,7 +137,7 @@ early() { entry=1; taint() { echo 1; }; epoch() { echo 4; }; accepted() { echo "
 		if c.finds != "" {
 			right = len(found) == 1 && strings.HasPrefix(found[0], "FAIL "+c.finds)
 		}
-		if err != nil || !right || !strings.Contains(string(out), "\nPASS the next attach of cu's workspace asks for nothing\n") {
+		if err != nil || !right || !strings.HasSuffix(string(out), "\nend\n") {
 			t.Errorf("%s: %v, want a FAIL of %q alone:\n%s", c.name, err, c.finds, out)
 		}
 	}

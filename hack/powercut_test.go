@@ -439,7 +439,7 @@ func TestPowercutSnapshotCheck(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name  string
-		rows  string // kind:id, oldest first; t is task-start, c that of a task with a parent, a agent, b clean-baseline, and T and B are those of the removed agent with the same name; n is a row that names another agent, i a removed agent of the name with that number; r is the reviewed snapshot that attach_baseline names, o one that an open restore names
+		rows  string // kind:id, oldest first; t is task-start, c that of a task with a parent, a agent, b clean-baseline, and T and B are those of the removed agent with the same name; n is a row that names another agent, i a removed agent of the name with that number; r is the reviewed snapshot that attach_baseline names; o, p, e and d are those that an approved, a waiting, a running and a denied restore name, q one that another approved op names; z: the index of the rows has a fault
 		subs  string // ids, fN a file, aN in the archive of the removed agent, gN a file there, lN in one with the live agent's number, dN one that rootd deletes after the first look, x a snapshots dir that can't be listed
 		fails bool
 	}{
@@ -453,6 +453,10 @@ func TestPowercutSnapshotCheck(t *testing.T) {
 		{"an agent's own that prune was deleting", "a:1 a:2 a:3 a:4 a:5 a:6 a:7 a:8 a:9 a:10 a:11", "2 3 4 5 6 7 8 9 10 11", false},
 		{"the 10th newest of an agent's own with no subvolume", "a:1 a:2 a:3 a:4 a:5 a:6 a:7 a:8 a:9 a:10", "2 3 4 5 6 7 8 9 10", true},
 		{"one that an open restore names, which prune spares", "t:1 t:2 t:3 t:4 t:5 t:6 o:1", "2 3 4 5 6", true},
+		{"one that a restore names which waits for its approval", "t:1 t:2 t:3 t:4 t:5 t:6 p:1", "2 3 4 5 6", true},
+		{"one that a restore names which runs", "t:1 t:2 t:3 t:4 t:5 t:6 e:1", "2 3 4 5 6", true},
+		{"one that a restore names which is over", "t:1 t:2 t:3 t:4 t:5 t:6 d:1", "2 3 4 5 6", false},
+		{"one that another open op names", "t:1 t:2 t:3 t:4 t:5 t:6 q:1", "2 3 4 5 6", false},
 		{"one past the 5 while a restore of another is open", "t:1 t:2 t:3 t:4 t:5 t:6 o:2", "2 3 4 5 6", false},
 		{"a clean-baseline row with no subvolume", "b:1 t:2", "2", true},
 		{"a subvolume with no row", "t:1", "1 8", true},
@@ -477,11 +481,15 @@ func TestPowercutSnapshotCheck(t *testing.T) {
 		{"one that both have", "T:5 r:5", "a5 5", false},
 		{"one that both have, where the live one is no subvolume", "T:5 r:5", "a5 f5", true},
 		{"one that both have, where the archived one is no subvolume", "T:5 r:5", "g5 5", true},
+		{"a database with a fault", "t:1 z:1", "1", true},
 	} {
 		dir := t.TempDir()
 		code := strings.NewReplacer("/var/lib/agentbox/", dir+"/", "os.stat(subs[r]).st_ino != 256", "not os.path.isdir(subs[r])").Replace(string(m[1]))
 		snaps, archived, goes := filepath.Join(dir, "data/agents/pc/snapshots"), filepath.Join(dir, "data/archive/agent-1/agent/snapshots"), ""
 		says := "integrity_check ok; "
+		if strings.Contains(c.rows, "z:") {
+			says = "integrity_check *** in database main ***"
+		}
 		os.MkdirAll(snaps, 0o755)
 		os.MkdirAll(archived, 0o755)
 		for _, id := range strings.Fields(c.subs) {
@@ -522,18 +530,28 @@ db.execute("CREATE TABLE attach_baseline(agent TEXT PRIMARY KEY, snapshot TEXT N
 db.execute("CREATE TABLE task_registry(task TEXT PRIMARY KEY, parent TEXT)")
 db.executemany("INSERT INTO task_registry VALUES(?, ?)", [("t", None), ("c", "t")])
 db.execute("CREATE TABLE pending(state TEXT, op TEXT)")
+ops = {"o": ("approved", "workspace.restore"), "p": ("pending", "workspace.restore"), "e": ("executing", "workspace.restore"), "d": ("denied", "workspace.restore"), "q": ("approved", "memory.forget")}
+fault = 0
 for r in sys.argv[2:]:
     k, i = r.split(":")
     if k == "r":
         db.execute("INSERT INTO attach_baseline VALUES('pc', ?)", (i and "snap_" + i,))
-    elif k == "o":
-        db.execute("INSERT INTO pending VALUES('approved', ?)", ('{"name":"workspace.restore","args":{"id":"snap_%s"}}' % i,))
+    elif k in ops:
+        db.execute("INSERT INTO pending VALUES(?, ?)", (ops[k][0], '{"name":"%s","args":{"id":"snap_%s"}}' % (ops[k][1], i)))
+    elif k == "z":
+        fault, = db.execute("SELECT rootpage FROM sqlite_master WHERE type='index' AND tbl_name='workspace_snapshots'").fetchone()
     elif k == "i":
         db.execute("INSERT INTO ids VALUES('agent', ?, 'pc', 'retired')", (i,))
     else:
         n, a, k = 1 if k.isupper() else 2, "other" if k == "n" else "pc", k.lower()
         db.execute("INSERT INTO workspace_snapshots VALUES(?, ?, ?, ?, ?, '', 0)", ("snap_" + i, "workspace:pc#%d" % n, a, k, {"a": "agent", "b": "clean-baseline"}.get(k, "task-start")))
-db.commit()`
+db.commit()
+if fault:  # the index's page says that it has no entry
+    size, = db.execute("PRAGMA page_size").fetchone()
+    db.close()
+    with open(sys.argv[1], "r+b") as f:
+        f.seek((fault - 1) * size + 3)
+        f.write(bytes(2))`
 		if out, err := exec.Command(py, append([]string{"-c", mk, filepath.Join(dir, "rootd.db")}, strings.Fields(c.rows)...)...).CombinedOutput(); err != nil {
 			t.Fatalf("%s: fake rootd.db: %v\n%s", c.name, err, out)
 		}
