@@ -1334,6 +1334,8 @@ func TestPython(t *testing.T) {
 			"drift, 1 added, 1 changed (files changed, same version): python .venv 3.14.2 => /usr/bin, .venv: .venv/bin/python .venv/lib64\n"},
 		{"another Python", base, files{".venv/pyvenv.cfg": "home = /usr/bin\nversion_info = 3.14.3\n"},
 			"changed, 1 changed (new version, changed code): python .venv 3.14.2 => /usr/bin to 3.14.3 => /usr/bin, .venv: .venv/pyvenv.cfg\n"},
+		{"an older Python", base, files{".venv/pyvenv.cfg": "home = /usr/bin\nversion_info = 3.13.9\n"},
+			"changed, 1 changed (new version, changed code): python .venv 3.14.2 => /usr/bin to 3.13.9 => /usr/bin, .venv: .venv/pyvenv.cfg\n"},
 		{"another Python, and a package with a pyvenv.cfg of the one before", base, files{".venv/pyvenv.cfg": "home = /usr/bin\nversion_info = 3.14.3\n", site + "c/pyvenv.cfg": venv[".venv/pyvenv.cfg"]},
 			"drift, 1 added (files changed, in no lockfile): python c, " + site + "c: " + site + "c/pyvenv.cfg\n" +
 				"changed, 1 changed (new version, changed code): python .venv 3.14.2 => /usr/bin to 3.14.3 => /usr/bin, .venv: .venv/pyvenv.cfg\n"},
@@ -1368,24 +1370,24 @@ func TestLockfiles(t *testing.T) {
 		{"a broken npm-shrinkwrap.json that didn't change, and the file beside it is gone", files{"npm-shrinkwrap.json": "{", "package-lock.json": npm(a)}, files{"package-lock.json": gone}, ""},
 		{"a file that npm doesn't read", base.with(files{"npm-shrinkwrap.json": npm(a)}), files{"package-lock.json": npm("node_modules/a 9.0.0 0")},
 			"routine (same pins): npm package-lock.json, package-lock.json\n"},
-		{"kinds with no reader", base, files{"uv.lock": "x", "Cargo.lock": "x", "requirements.txt": "x", "app/requirements-dev.txt": "x", "yarn.lock": "x"},
-			"changed (no reader for it yet): cargo Cargo.lock, Cargo.lock\n" +
-				"changed (no reader for it yet): python requirements-dev.txt, app/requirements-dev.txt\n" +
-				"changed (no reader for it yet): python requirements.txt, requirements.txt\n" +
-				"changed (no reader for it yet): python uv.lock, uv.lock\n" +
-				"changed (no reader for it yet): npm yarn.lock, yarn.lock\n"},
+		{"of cargo's and python's", base, files{"uv.lock": "x", "Cargo.lock": "x", "requirements.txt": "--x", "app/requirements-dev.txt": "--x"},
+			"anomaly (doesn't parse): cargo Cargo.lock, Cargo.lock\n" +
+				"anomaly (doesn't parse): python requirements-dev.txt, app/requirements-dev.txt\n" +
+				"anomaly (doesn't parse): python requirements.txt, requirements.txt\n" +
+				"anomaly (doesn't parse): python uv.lock, uv.lock\n"},
+		{"a kind with no reader", base, files{"yarn.lock": "x"}, "changed (no reader for it yet): npm yarn.lock, yarn.lock\n"},
 		{"a yarn.lock beside a file of npm's that is new", files{"app/x": "x"}, files{"yarn.lock": "x", "package-lock.json": npm(a)},
 			"changed (no reader for it yet): npm yarn.lock, yarn.lock\n" +
 				"routine (no code changed): npm a 1.2.0, package-lock.json\n"},
 		{"a yarn.lock beside one that is gone", base, files{"yarn.lock": "x", "package-lock.json": gone},
 			"changed (no reader for it yet): npm yarn.lock, yarn.lock\n" +
 				"routine (removed): npm a 1.2.0, package-lock.json\n"},
-		{"one that is gone", base.with(files{"uv.lock": "x"}), files{"uv.lock": gone}, "changed (no reader for it yet): python uv.lock, uv.lock\n"},
+		{"one that is gone", base.with(files{"yarn.lock": "x"}), files{"yarn.lock": gone}, "changed (no reader for it yet): npm yarn.lock, yarn.lock\n"},
 		{"kinds that nothing here reads", base, files{"y/yarn.lock": "x", "pnpm-lock.yaml": "x", "poetry.lock": "x", "Pipfile.lock": "x", "Gemfile.lock": "x", "composer.lock": "x", "bun.lockb": "x", "requirements.in": "x", "notes.txt": "x"}, ""},
 		{"a project that is a venv", base.with(files{"pyvenv.cfg": "home = /usr/bin\nversion_info = 3.14.2\n"}), files{"package-lock.json": "{", "uv.lock": "x"},
 			"drift, 1 added, 1 changed (files changed, same version): python . 3.14.2 => /usr/bin, .: package-lock.json uv.lock\n" +
 				"anomaly (doesn't parse): npm package-lock.json, package-lock.json\n" +
-				"changed (no reader for it yet): python uv.lock, uv.lock\n"},
+				"anomaly (doesn't parse): python uv.lock, uv.lock\n"},
 		{"files in a tree and in a git dir with such a name", files{"node_modules/a/x": "x", ".git/HEAD": "ref: refs/heads/main\n", ".git/objects/x": "x", ".git/refs/heads/go.sum": "x"},
 			files{"node_modules/a/go.sum": "x", "node_modules/a/package-lock.json": npm("node_modules/b 1.0.0 1"), "node_modules/a/uv.lock": "x", ".git/refs/heads/go.sum": "y", ".git/refs/heads/uv.lock": "y"},
 			"drift, 3 added (files changed, in no lockfile): npm a, node_modules/a: node_modules/a/go.sum node_modules/a/package-lock.json node_modules/a/uv.lock\n"},

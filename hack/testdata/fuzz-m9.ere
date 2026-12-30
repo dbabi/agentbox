@@ -1,0 +1,1 @@
+^agentbox/internal/(approval FuzzParseP|audit FuzzHandle|depcheck Fuzz(Lockfile|TOML)|depreport FuzzReport|gate FuzzCall|mcp FuzzServe|ops Fuzz(BatchArgs|CheckArgs|Deny)|recovery FuzzDecrypt|render FuzzRender|rootd Fuzz(BuildP|Request|RootdDeny)|seed FuzzValidate)$

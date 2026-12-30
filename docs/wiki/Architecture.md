@@ -1863,7 +1863,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/linediff` | The line diff that a file write's approval and a workspace review show | Built (milestones 7 and 8) |
 | `internal/gitdir` | The branches, `HEAD` and stash of a repo in a workspace, read without running git, for a workspace review | Built (milestone 8) |
 | `internal/depreport` | Which installed package each changed file belongs to, and the report of the changed packages that a workspace review shows, with the strict reader of it | Built (milestone 8) |
-| `internal/depcheck`, `internal/depdiff` | The readers of the lockfiles of npm and Go and of what Python installers leave behind, and `agentbox depcheck`, which compares the installed packages of two snapshots | Built (milestone 8) |
+| `internal/depcheck`, `internal/depdiff` | The readers of the lockfiles of npm, Go, cargo and uv, of pip's requirements files and of what Python installers leave behind, and `agentbox depcheck`, which compares the installed packages of two snapshots | Built (milestone 8) |
 | `internal/treediff` | What changed between two trees of files | Built (milestones 7 and 8) |
 | `internal/devcontainer` | The reader of a repo's `devcontainer.json`: the keys it takes, and the report that rootd checks again | Built (milestone 7) |
 | `internal/applog` | What `app.logs` returns: an app's two logs as lines, with credentials, names and addresses replaced by fixed tokens | Built (milestone 7) |

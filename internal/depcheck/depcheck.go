@@ -1,6 +1,6 @@
-// Package depcheck reads what a project pins and what is installed in it (ARCHITECTURE.md §7 "Dependency report", #952):
-// the lockfiles of Go and npm, vendor/modules.txt, the RECORD files and pyvenv.cfg of a Python environment, and the
-// names that a Go file or a package.json names itself. The dependency report (#35) compares these pins before and
+// Package depcheck reads what a project pins and what is installed in it (ARCHITECTURE.md §7 "Dependency report", #952,
+// #969): the lockfiles of Go, npm, cargo and uv, the requirements files of pip, vendor/modules.txt, the RECORD files and
+// pyvenv.cfg of a Python environment, and the names that a Go file or a package.json names itself. The dependency report (#35) compares these pins before and
 // after a task, and Owners says which package a changed file belongs to.
 //
 // A task can write every one of these files. So a reader is a pure function of the file's bytes, and for a RECORD of its
@@ -26,12 +26,12 @@ import (
 // Pin is one package that a file names. A source in its Version can hold the password of a URL: mask it before you show
 // or log it.
 type Pin struct {
-	Eco     string // go, npm or python
+	Eco     string // cargo, go, npm or python
 	Name    string
 	Version string // "1.2.3", "1.2.3 => source", "=> source" with no version, or ""
 	Hash    string // the hashes that the package manager checks, but no MD5, sorted, a space between them; "" for none
 	File    string // what the package owns; a folder ends in "/"; "" for nothing
-	Direct  bool   // the project names it itself: GoImports, PackageJSON
+	Direct  bool   // the project names it itself: GoImports, PackageJSON, CargoLock, UVLock, Requirements
 }
 
 // Error is why a reader refuses a file. It never holds the file's bytes.
@@ -49,9 +49,9 @@ func (e *Error) Error() string {
 
 const (
 	tooLarge  = "too_large" // over MaxFile
-	tooMany   = "too_many"  // over MaxPins, maxTexts, maxLines or maxObjects
+	tooMany   = "too_many"  // over MaxPins, maxTexts, maxLines, maxObjects or maxValues
 	syntax    = "syntax"    // breaks a rule of its format or of its reader
-	badFormat = "version"   // a lockfileVersion other than 1, 2 or 3
+	badFormat = "version"   // a format of a lockfile that its reader doesn't know
 )
 
 // MaxFile is the most bytes of a file that a reader takes, MaxPins the most pins that it gives.
@@ -60,8 +60,8 @@ const MaxFile, MaxPins = 16 << 20, 200_000
 const (
 	maxText    = 1024     // bytes of a Name, a Version or a File
 	maxTexts   = 64 << 20 // bytes of all of them together. An entry of 6 bytes can have a path of 1,024
-	maxLine    = 4096     // bytes of a line of a go.mod, a go.work or a RECORD
-	maxLines   = 200_000  // of a go.mod, a go.work or a RECORD
+	maxLine    = 4096     // bytes of a line of a go.mod, a go.work or a RECORD, and of a requirement without its hashes
+	maxLines   = 200_000  // of a go.mod, a go.work, a RECORD or a requirements file
 	maxObjects = 400_000  // "{" in an npm lockfile, about twice as many as npm writes into 16 MiB
 )
 
@@ -82,6 +82,7 @@ type list struct {
 	eco   string
 	pins  []Pin
 	texts int
+	seen  map[Pin]bool // of a file in which equal pins come once
 }
 
 // fits counts n more bytes of text, and says whether they are within maxTexts.
@@ -150,13 +151,13 @@ func Split(s string) (version, source string) {
 	return version, source
 }
 
-// NeedsHash says whether a pin with no hash is odd, because its package comes from elsewhere. It isn't for a local folder, which is
-// in the workspace, for a package that comes in its parent's tarball, and for a Python one, whose lists have none.
+// NeedsHash says whether a pin of a lockfile with no hash is odd, because its package comes from elsewhere. It isn't for a local folder,
+// which is in the workspace, and for a package that comes in its parent's tarball.
 func NeedsHash(p Pin) bool {
-	_, source := Split(p.Version)
+	version, source := Split(p.Version)
 	switch p.Eco {
-	case "python":
-		return false
+	case "cargo", "python": // only a folder has no version there
+		return version != "" || source != "path" && !strings.HasPrefix(source, "file:")
 	case "go":
 		return !modfile.IsDirectoryPath(source)
 	}
@@ -166,7 +167,11 @@ func NeedsHash(p Pin) bool {
 
 // Reader is the reader for the lockfile at path, which its last part picks, or nil for a file that no reader takes.
 func Reader(path string) func([]byte) ([]Pin, error) {
-	switch path[strings.LastIndexByte(path, '/')+1:] {
+	switch name := path[strings.LastIndexByte(path, '/')+1:]; name {
+	case "Cargo.lock":
+		return CargoLock
+	case "uv.lock":
+		return UVLock
 	case "go.mod":
 		return GoMod
 	case "go.work":
@@ -175,6 +180,10 @@ func Reader(path string) func([]byte) ([]Pin, error) {
 		return GoSum
 	case "package-lock.json", "npm-shrinkwrap.json":
 		return NPMLock
+	default:
+		if IsRequirements(name) {
+			return Requirements
+		}
 	}
 	return nil
 }
@@ -217,7 +226,7 @@ func Owners(pins []Pin) func(path string) (Pin, bool) {
 
 // Compare orders the Versions of two pins of one package: order is below 0 if a is the older one, above 0 if b is, and
 // 0 if neither is, which two builds of one version also give. ok is false where there is no order: a version is missing
-// or isn't a semantic version, or the sources differ. Of two Python versions it only says whether they are one text.
+// or isn't one of its ecosystem, or the sources differ. Python's order is that of PEP 440.
 func Compare(eco, a, b string) (order int, ok bool) {
 	va, sa := Split(a)
 	vb, sb := Split(b)
@@ -225,14 +234,29 @@ func Compare(eco, a, b string) (order int, ok bool) {
 	case sa != sb:
 		return 0, false
 	case eco == "python":
-		return 0, va == vb && va != ""
-	case eco == "npm":
+		x, ok1 := parsePy(va)
+		y, ok2 := parsePy(vb)
+		if !ok1 || !ok2 {
+			return 0, va == vb && va != ""
+		}
+		return x.compare(y), true
+	case eco == "npm" || eco == "cargo":
 		va, vb = "v"+va, "v"+vb
 	}
 	if !full(va) || !full(vb) {
 		return 0, false
 	}
 	return semver.Compare(va, vb), true
+}
+
+// Key is one text for all forms of a version: for Python "1.0", "1.0.0" and "v1" are one version. Any other text is its own.
+func Key(eco, version string) string {
+	if eco == "python" {
+		if v, ok := parsePy(version); ok {
+			return v.key()
+		}
+	}
+	return version
 }
 
 // full says whether v is a whole semantic version. semver takes "v1.2" for v1.2.0 too, which npm and a go.mod don't.
