@@ -265,7 +265,7 @@ EOF
 tree \$AG/cs/snapshots/$S3 > \$G/t1 && tree \$WS/cs > \$G/t2 && cat \$G/t2 && [ "\$(cut -d' ' -f 7 \$G/t1 | tr '\n' ' ')" = "dir dir/inside late old " ] && cmp \$G/t1 \$G/t2
 EOF
   vcheck "  ... and the workspace is another subvolume than before, made of that snapshot" <<EOF
-echo "before $I, now \$(sub \$WS/cs 'Subvolume ID')" && [ -n "$I" ] && [ "\$(sub \$WS/cs 'Subvolume ID')" != "$I" ] && [ "\$(sub \$WS/cs 'Parent UUID')" = "\$(sub \$AG/cs/snapshots/$S3 UUID)" ]
+swapped \$WS/cs \$AG/cs/snapshots/$S3 "$I"
 EOF
   stop cs ;;
 holders)
@@ -928,7 +928,7 @@ cuts)
   begin cu cv cw
   vcheck "cuts: a person accepts the .mcp.json of $W in an attach, and the box keeps the snapshot of that attach, which has no row" <<'EOF'
 runuser -u ag-cu -- mkdir $WS/cu/d && put cu a zero && put cu b zero && put cu d/c zero && put cu .mcp.json '{}' && barred cu .mcp.json &&
-  visit cu "$(grep -o -e '--ack-control-changes=[0-9a-f]\{64\}' $G/at.out | tail -n 1)" && s=$(accepted cu) && echo "$s" && [ -n "$s" ] && [ -d "$AG/cu/snapshots/$s" ] && [ -z "$(srow "$s")" ]
+  visit cu "$(grep -o -e '--ack-control-changes=[0-9a-f]\{64\}' $G/at.out | tail -n 1)" && s=$(accepted cu) && echo "$s" && [ -n "$s" ] && [ -d "$AG/cu/snapshots/$s" ] && r=$(srow "$s") && [ -z "$r" ]
 EOF
   AT=$(box 'accepted cu') || :
   vcheck "cuts: then tainted tasks change three files of it" <<'EOF'
