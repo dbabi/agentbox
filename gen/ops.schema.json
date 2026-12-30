@@ -1685,6 +1685,21 @@
       ],
       "additionalProperties": false
     },
+    "snapshot.remove": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "id": {
+          "pattern": "^snap_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
     "system.info": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -3492,6 +3507,11 @@
       "additionalProperties": false
     },
     "secret.set": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "snapshot.remove": {
       "type": "object",
       "properties": {},
       "additionalProperties": false
@@ -7788,6 +7808,12 @@
       ]
     },
     "secret.set": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "snapshot.remove": {
       "class": "admin",
       "sig": "none",
       "rollback": "n/a",

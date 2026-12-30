@@ -103,6 +103,16 @@ func (i idsAccounts) Lookup(agent string) (Account, error) {
 	return Account{Name: a.Name, UID: uint32(a.UID()), GID: uint32(a.UID()), SubID: uint32(a.SubID()), Workspace: a.Workspace(), Snaps: a.Dir() + "/snapshots", Home: a.Home(), XDG: a.XDG(), Storage: a.Storage()}, nil
 }
 
+// stillThere is nil while the agent of a is: accounts.ErrNotFound once it was removed, also if a new agent has its name since. Only for a
+// caller that holds agentMu does it stay so.
+func (t *tasks) stillThere(a Account) error {
+	now, err := t.cfg.Accounts.Lookup(a.Name)
+	if err == nil && now.UID != a.UID {
+		err = accounts.ErrNotFound
+	}
+	return err
+}
+
 func (a Account) podmanEnv() []string {
 	return []string{"HOME=" + a.Home, "XDG_RUNTIME_DIR=/run/user/" + strconv.Itoa(int(a.UID)), "XDG_CONFIG_HOME=" + a.XDG + "/config", "XDG_DATA_HOME=" + a.XDG + "/data",
 		"CONTAINERS_STORAGE_CONF=" + a.XDG + "/config/containers/storage.conf"}

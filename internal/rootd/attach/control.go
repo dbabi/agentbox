@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"agentbox/internal/controlpaths"
 	"agentbox/internal/rootd/rmtree"
@@ -29,7 +30,7 @@ import (
 // BaselineSchema is the state the admin last accepted of each agent's workspace and session-home (§4.2: rootd refuses agent.attach
 // while control paths or installed packages changed since). snapshot is the agent's one reviewed snapshot, "" for none: the
 // workspace as it was accepted (#453). manifest is the list of the control paths with the state of each. No row is the empty
-// workspace. An older release reads the list alone, so its format stays.
+// workspace. An older release reads the list alone, so its format stays, but for a string that isn't UTF-8 (stored).
 const BaselineSchema = `
 CREATE TABLE IF NOT EXISTS attach_baseline(agent TEXT PRIMARY KEY, manifest TEXT NOT NULL CHECK(json_valid(manifest)),
   snapshot ` + BaselineSnapshot + `) STRICT;
@@ -692,7 +693,7 @@ var hashCap int64 = 64 << 20
 var maxEntries, maxBytes = 50_000, 32 << 20
 
 // printed is how many bytes s takes once it is quoted and in JSON, as a reply has it: up to six times its own. In
-// rootd.db it takes at most a fifth more.
+// rootd.db it takes at most a fifth more, or six bytes more (stored).
 func printed(s string) int {
 	b, _ := json.Marshal(strconv.QuoteToASCII(s))
 	return len(b)
@@ -798,10 +799,32 @@ func Baseline(db *sql.DB, agent string) (list map[string]string, snapshot string
 	if errors.Is(err, sql.ErrNoRows) {
 		return list, "", nil
 	}
+	var raw map[string]string
 	if err == nil {
-		err = json.Unmarshal([]byte(s), &list)
+		err = json.Unmarshal([]byte(s), &raw)
+	}
+	for p, v := range raw {
+		list[unstored(p)] = unstored(v)
 	}
 	return list, snapshot, err
+}
+
+// stored is s, a path or its state, as the list has it. JSON holds only UTF-8, and Go writes U+FFFD for any other byte. The list then had a
+// name that no file has, and each attach asked about that file again (#1034). So such a string is quoted, after a NUL byte, which no path
+// or link's target can have. An older release takes it for another name and still asks.
+func stored(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	return "\x00" + strconv.QuoteToASCII(s)
+}
+
+// unstored is what stored made s of.
+func unstored(s string) string {
+	if q, ok := strings.CutPrefix(s, "\x00"); ok {
+		s, _ = strconv.Unquote(q) // of a damaged row "", which is no path: the attach asks
+	}
+	return s
 }
 
 // Reviewed is the id of agent's reviewed snapshot, "" for none.
@@ -829,7 +852,11 @@ func WriteState(h io.Writer, p, v string, ok bool) { fmt.Fprintf(h, "%q %q %t\n"
 
 // SaveBaseline makes cur, the control paths of the snapshot with that id and of session-home, agent's accepted state.
 func SaveBaseline(db *sql.DB, agent string, cur map[string]string, snapshot string) error {
-	b, _ := json.Marshal(cur)
+	list := make(map[string]string, len(cur))
+	for p, v := range cur {
+		list[stored(p)] = stored(v)
+	}
+	b, _ := json.Marshal(list)
 	_, err := db.Exec(`INSERT INTO attach_baseline(agent, manifest, snapshot) VALUES(?,?,?)
 		ON CONFLICT(agent) DO UPDATE SET manifest=excluded.manifest, snapshot=excluded.snapshot`, agent, string(b), snapshot)
 	return err

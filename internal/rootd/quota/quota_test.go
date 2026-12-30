@@ -2,6 +2,7 @@ package quota
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -539,6 +540,51 @@ echo "$*" >>"${0%/*}/calls"
 		}
 		if got := strings.Split(strings.TrimSpace(string(b)), "\n"); (err != nil) != (fails > 0) || !slices.Equal(got, want) {
 			t.Errorf("step %d fails: %v, %q", fails, err, got)
+		}
+	}
+}
+
+// #1090: Held is what each subvolume holds, in the order asked, once a sync brought the counts up to date. One that is gone holds nothing,
+// and each step that fails is an error.
+func TestHeld(t *testing.T) {
+	d := t.TempDir()
+	if err := os.WriteFile(filepath.Join(d, "btrfs"), []byte(`#!/bin/sh
+echo "$1 $2" >>"${0%/*}/calls"
+[ $(wc -l <"${0%/*}/calls") != "$FAILS" ] || { echo "ERROR: no" >&2; exit 1; }
+case "$1 $2" in
+"--format=json qgroup") cat "${0%/*}/show" ;;
+"inspect-internal rootid") [ -e "$3" ] || { echo "ERROR: no such file" >&2; exit 1; }; echo "${3##*-}" ;;
+esac
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a, b := filepath.Join(d, "a-269"), filepath.Join(d, "b-272")
+	for p, s := range map[string]string{a: "", b: "", filepath.Join(d, "show"): `{"qgroup-show": [
+ {"qgroupid": "0/269", "referenced": 300, "max_referenced": "none", "exclusive": 30, "max_exclusive": "none", "parents": ["1/7"]},
+ {"qgroupid": "0/272", "referenced": 500, "max_referenced": "none", "exclusive": 50, "max_exclusive": "none", "parents": ["1/7"]}]}`} {
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", d+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, c := range []struct {
+		fails string // the step that fails
+		paths []string
+		want  string
+	}{
+		{"0", []string{b, a}, "[500 50 300 30]"}, {"0", []string{filepath.Join(d, "gone-269"), a}, "[0 0 300 30]"}, {"0", nil, "[]"},
+		{"1", []string{b, a}, ""}, {"2", []string{b, a}, ""}, {"3", []string{b, a}, ""}, {"4", []string{b, a}, ""},
+	} {
+		t.Setenv("FAILS", c.fails)
+		os.Remove(filepath.Join(d, "calls"))
+		held, err := Held(c.paths...)
+		calls, _ := os.ReadFile(filepath.Join(d, "calls"))
+		got := []uint64{}
+		for _, q := range held {
+			got = append(got, q.Rfer, q.Excl)
+		}
+		if (err != nil) != (c.want == "") || err == nil && (fmt.Sprint(got) != c.want || !strings.HasPrefix(string(calls), "filesystem sync\n--format=json qgroup\n")) {
+			t.Errorf("%q, step %s fails: %v, %v, want %s; after %q", c.paths, c.fails, got, err, c.want, calls)
 		}
 	}
 }

@@ -527,7 +527,7 @@ func TestAuditExport(t *testing.T) {
 // triage agent, none until onfailure.set names one. #31 adds decide's: its socket, here off. #29 adds the OS lock's. #757
 // adds the task image's: here a test box's own. #122 adds the agent CLIs': their floors, and here no task ran one yet. #116
 // adds the kernel's. #951 adds each agent's taint, once the box has an agent, and #963 its facts, if there is anything to say of them.
-// #983 adds to decide's what agentboxd, here not there to ask, knows of the box's speed. #1014 adds the removed agents that
+// #975 adds the agents near a cap on asks, here none. #983 adds to decide's what agentboxd, here not there to ask, knows of the box's speed. #1014 adds the removed agents that
 // aren't cleaned up after yet, if there are any.
 func TestStatusReply(t *testing.T) {
 	db, err := OpenDB(filepath.Join(t.TempDir(), "rootd.db"))
@@ -555,7 +555,7 @@ func TestStatusReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rep := s.admin(request{Op: "status"}, peer{}); fmt.Sprint(rep["taint"], rep["memory"]) != "map[claude:unknown: auditd doesn't answer] map[claude:unknown: agentboxd doesn't answer]" ||
-		rep["decide"] == nil || rep["cleanup"] != nil {
+		rep["decide"] == nil || rep["asks"] != nil || rep["cleanup"] != nil {
 		t.Errorf("status with an agent, and neither auditd nor agentboxd: %v", rep)
 	}
 	if _, err := accounts.Retire(db, "claude", time.UnixMilli(0), func(tx *sql.Tx) error { _, err := tx.Exec(queueCleanup, "claude"); return err }); err != nil {

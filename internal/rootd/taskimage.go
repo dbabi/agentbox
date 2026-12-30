@@ -19,6 +19,7 @@ import (
 	"agentbox/internal/image"
 	"agentbox/internal/image/build"
 	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/rootd/attach"
 	"agentbox/internal/rootd/quota"
 	"agentbox/internal/rootd/rmtree"
 	"agentbox/internal/task"
@@ -446,6 +447,17 @@ func (m *taskImages) loadNow(a Account, l *imageLoad, then func() error) error {
 	return m.loadBench(a, held)
 }
 
+// rmi removes images from a's podman by their ids. With -f the containers that use them go too: the one that a load ended in, and what a
+// task or a session left when it ended while a's disk was full, since podman can't remove a container then (#1001). Never while something
+// of a's runs, or a session is about to: -f ends the container of that one as well. loadNow's locks are held.
+func (m *taskImages) rmi(a Account, ids ...string) error {
+	args := []string{"rmi", "-f", "-i"}
+	if _, open, err := attach.Blocked(m.t.db, a.Name); open || err != nil || m.t.agentLive(a.UID) {
+		args = []string{"rmi", "-i"}
+	}
+	return m.podman(5*time.Minute, a, append(args, ids...)...)
+}
+
 // give puts image cfg from its archive in a's podman, by the name repo and its id's first 12 digits, unless a's podman
 // has it, as had says. check passes before podman reads the archive; nil: it has. The image gets its name last, once its
 // files are on the disk: podman takes an image that lost files to a power cut for whole. loadNow's locks are held.
@@ -459,13 +471,8 @@ func (m *taskImages) give(a Account, repo, cfg, archive string, check func() err
 				return false, err
 			}
 		}
-		// what a load left that ended before the name; -f: with the container it ended in. Never while something of the agent's
-		// runs: a call that ran out of time or memory looks like no image, and -f would take a live task's container too
-		rmi := []string{"rmi", "-f", "-i", id}
-		if m.t.agentLive(a.UID) {
-			rmi = []string{"rmi", "-i", id}
-		}
-		if err := m.podman(5*time.Minute, a, rmi...); err != nil {
+		// what a load left that ended before the name. A call that ran out of time or memory looks like no image too, while a's tasks run on it
+		if err := m.rmi(a, id); err != nil {
 			return false, err
 		}
 		t0 := time.Now()
@@ -503,18 +510,18 @@ func (m *taskImages) dropOld(a Account, r builtImage) {
 		log.Printf("task image: %v", err)
 		return
 	}
-	args := []string{"rmi", "-i"}
+	var old []string
 	for rows.Next() {
 		var d string
 		if rows.Scan(&d) == nil {
-			args = append(args, strings.TrimPrefix(d, "sha256:"))
+			old = append(old, strings.TrimPrefix(d, "sha256:"))
 		}
 	}
 	rows.Close()
-	if len(args) == 2 {
+	if len(old) == 0 {
 		return
 	}
-	if err := m.podman(5*time.Minute, a, args...); err != nil {
+	if err := m.rmi(a, old...); err != nil {
 		log.Printf("task image: agent %s keeps an older image until the next check: %v", a.Name, err)
 	}
 }

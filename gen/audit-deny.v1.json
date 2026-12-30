@@ -1195,6 +1195,7 @@
           "repo.merge",
           "repo.push",
           "secret.set",
+          "snapshot.remove",
           "system.info",
           "taint.clear",
           "update.policy.set",

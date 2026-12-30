@@ -37,7 +37,8 @@
 #            signature, a clean task asks for that snapshot back: only the laptop can approve it, and once it ran the file is
 #            back and the workspace is tainted at a new epoch.
 # disk-full  The disk is full: auditd refuses the proxy's TAINT DISK_FULL, and btrfs lets the data of all agents hold 1 byte. A
-#            review and its clear run, the limit is still 1 byte then, and no quota override is on.
+#            review and its clear run, and so do a task's undo and the removal of the snapshot that it took (#1090). The limit is still 1
+#            byte after each, and no quota override is on.
 # deps       The dependency report (#35, A-G17) of one workspace, over a clear for each step. A task vendors two Go modules and makes a
 #            Python venv with uv sync. The next one vendors the second package of one of them, locks gate-app-50 without an install,
 #            runs uv sync again and imports from the venv: nothing of it is high-risk, and the laptop asks for yes. With one byte of the
@@ -265,7 +266,7 @@ EOF
 tree \$AG/cs/snapshots/$S3 > \$G/t1 && tree \$WS/cs > \$G/t2 && cat \$G/t2 && [ "\$(cut -d' ' -f 7 \$G/t1 | tr '\n' ' ')" = "dir dir/inside late old " ] && cmp \$G/t1 \$G/t2
 EOF
   vcheck "  ... and the workspace is another subvolume than before, made of that snapshot" <<EOF
-echo "before $I, now \$(sub \$WS/cs 'Subvolume ID')" && [ -n "$I" ] && [ "\$(sub \$WS/cs 'Subvolume ID')" != "$I" ] && [ "\$(sub \$WS/cs 'Parent UUID')" = "\$(sub \$AG/cs/snapshots/$S3 UUID)" ]
+swapped \$WS/cs \$AG/cs/snapshots/$S3 "$I"
 EOF
   stop cs ;;
 holders)
@@ -382,6 +383,15 @@ EOF
   hcheck "disk-full: a review and a signed clear run" cleans "$W"
   vcheck "  ... auditd cleared $W, still takes no TAINT, the limit is still 1 byte, and no quota override is on" <<EOF
 [ "\$(taint $W)" = 0 ] && full
+EOF
+  U=$(box "\$B task undo --task \$(sq \"select task from workspace_snapshots where agent='cd' and kind='task-start'\") | sed -n 's/.*\"pending\":\"\(pnd_[0-9A-Z]*\)\".*/\1/p'") || :
+  sign "$U"
+  hcheck "disk-full: the undo of that task, signed on the laptop, is approved" approved "$(submit "$U")"
+  vcheck "  ... and runs: its file is gone, and the snapshot that it took has it" <<EOF
+waits $U executed 90; reason $U; [ "\$(rowst $U)" = executed ] && [ ! -e \$WS/cd/a ] && [ "\$(cat \$AG/cd/snapshots/\$(bnd $U preRestore)/a)" = one ] && full
+EOF
+  vcheck "disk-full: agentbox snapshot remove deletes that snapshot" <<EOF
+s=\$(bnd $U preRestore) && \$B snapshot list --agent cd && \$B snapshot remove --id \$s && [ ! -e \$AG/cd/snapshots/\$s ] && [ -z "\$(srow \$s)" ] && full
 EOF
   vcheck "disk-full: with the space back auditd takes the proxy's TAINT again, and a task starts and ends" <<'EOF'
 rm -f /var/tmp/gate-fill; sync; btrfs filesystem sync $M; within 60 roomy && $B quota check && t=$(tnew cd) && [ -n "$t" ] && tdone cd $t
@@ -928,7 +938,7 @@ cuts)
   begin cu cv cw
   vcheck "cuts: a person accepts the .mcp.json of $W in an attach, and the box keeps the snapshot of that attach, which has no row" <<'EOF'
 runuser -u ag-cu -- mkdir $WS/cu/d && put cu a zero && put cu b zero && put cu d/c zero && put cu .mcp.json '{}' && barred cu .mcp.json &&
-  visit cu "$(grep -o -e '--ack-control-changes=[0-9a-f]\{64\}' $G/at.out | tail -n 1)" && s=$(accepted cu) && echo "$s" && [ -n "$s" ] && [ -d "$AG/cu/snapshots/$s" ] && [ -z "$(srow "$s")" ]
+  visit cu "$(grep -o -e '--ack-control-changes=[0-9a-f]\{64\}' $G/at.out | tail -n 1)" && s=$(accepted cu) && echo "$s" && [ -n "$s" ] && [ -d "$AG/cu/snapshots/$s" ] && r=$(srow "$s") && [ -z "$r" ]
 EOF
   AT=$(box 'accepted cu') || :
   vcheck "cuts: then tainted tasks change three files of it" <<'EOF'

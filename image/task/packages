@@ -22,6 +22,9 @@ curl
 python3-pip
 # Claude Code finds and ends its commands' processes with ps
 procps
+# in an attach session, git pages with less and edits with vi, which vim-tiny is (GitEnv)
+less
+vim-tiny
 # Chromium's and ast-grep's archives are zips
 unzip
 # what the headless Chromium links to (its NEEDED entries on both architectures), and one font
