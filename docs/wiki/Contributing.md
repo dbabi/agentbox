@@ -346,7 +346,7 @@ A test skips when something it needs is missing.
 On a Mac with all of these, no test skips.
 GitHub sets `CI`. With `CI` set, a missing `minisign` or a missing seed checker fails the run instead of skipping.
 
-`go test ./internal/seed/` renders all six seeds: three encryption modes, each for UEFI and BIOS.
+`go test ./internal/seed/` renders the seed for each encryption mode, for UEFI and for BIOS, and those that ask for the disk.
 It checks each one with `hack/verify-seed.py`.
 
 ## Run the gates
@@ -395,7 +395,7 @@ Then run the gate that covers what you changed:
 |---|---|
 | Only docs | No gate. Check that each command you added works. |
 | `internal/seed/install-error.sh`, the second install in `hack/vm.sh` | `hack/archive-gate.sh` |
-| `internal/seed/`, `internal/recovery/`, `cmd/agentbox/main.go` | `hack/gate.sh <mode>` for each encryption mode the change affects. Also run `hack/gate.sh <mode> bios` if it touches disks, partitions or GRUB. Add `hack/gate.sh dup-serial` if it touches the disk guard. |
+| `internal/seed/`, `internal/recovery/`, `cmd/agentbox/main.go` | `hack/gate.sh <mode>` for each encryption mode the change affects. Also run `hack/gate.sh <mode> bios` if it touches disks, partitions or GRUB. Add `hack/gate.sh dup-serial` if it touches the disk guard, and `hack/gate.sh ask` and `hack/gate.sh ask bios` if it touches the question for the disk. |
 | `internal/rootd/gens/`, `cmd/agentbox/os.go` | `hack/apply-gate.sh <mode> install setup cycles breaks signed`, then `hack/osexec-gate.sh`. Add `cuts` to the first if it changes what is written to disk, or in what order. |
 | The OS executor in `internal/rootd/`, `cmd/agentbox/osbuild.go` | `hack/osexec-gate.sh` |
 | `internal/rootd/osunit.go`, `internal/rootd/gens/enable.go`, a rollback's arm, or what retention keeps | `hack/unit-rollback-gate.sh none install setup refusals units rollback` |
@@ -452,9 +452,9 @@ Times are from one Apple Silicon Mac, at the time of writing.
 | Command | Needs | Time |
 |---|---|---|
 | `hack/gate.sh dup-serial` | Mac | about 1.5 min |
-| `hack/gate.sh none`, `hack/gate.sh tpm2` | Mac | about 9-17 min |
+| `hack/gate.sh none`, `hack/gate.sh tpm2`, `hack/gate.sh ask` | Mac | about 9-17 min |
 | `hack/gate.sh tpm2+tang` | Mac, podman machine | about 20-30 min on an idle Mac, up to about 50 when several VMs run at once |
-| `hack/gate.sh none bios`, `hack/gate.sh tpm2 bios` | amd64 ISO. A Mac runs the amd64 VM in software emulation. | about 60-80 min |
+| `hack/gate.sh none bios`, `hack/gate.sh tpm2 bios`, `hack/gate.sh ask bios` | amd64 ISO. A Mac runs the amd64 VM in software emulation. | about 60-80 min |
 | `hack/apply-gate.sh tpm2 install setup cycles` | Mac | about 25-35 min |
 | `hack/apply-gate.sh tpm2` (all five scenarios) | Mac, podman machine | about 90 min |
 
@@ -595,7 +595,7 @@ Test: <the test, and what it checks>
 ## Pull requests
 
 - Open pull requests against `main`.
-- CI runs on every pull request and every push to `main` or a `release/` branch, on Ubuntu 26.04: the `lint` job (gofmt, `go vet`, staticcheck, shellcheck, govulncheck) and the `test` job (`go test`). On every such push, weekly, and on manual dispatch, the `bios` job also runs `hack/gate.sh none bios`, `hack/gate.sh tpm2 bios` and `hack/gate.sh tpm2+tang bios` under KVM.
+- CI runs on every pull request and every push to `main` or a `release/` branch, on Ubuntu 26.04: the `lint` job (gofmt, `go vet`, staticcheck, shellcheck, govulncheck) and the `test` job (`go test`). On every such push, weekly, and on manual dispatch, the `bios` job also runs `hack/gate.sh none bios`, `hack/gate.sh tpm2 bios`, `hack/gate.sh tpm2+tang bios` and `hack/gate.sh ask bios` under KVM.
 - CI runs no VM gate on a pull request, but for one that changes the VM scripts. If your change needs a gate, run it on a Mac or on an amd64 Linux machine with KVM. The weekly `gates` workflow runs all but one suite on `main`. Put the command, the commit and the PASS and FAIL counts in the pull request.
 - Never commit or attach `.vm/keys`, `.vm/id_vm`, a seed (`user-data`, `seed.iso` or a `.vm/gate-seed-*` directory), a `recovery.key` or a `luks.key`. The gate logs (`.vm/gate-*.txt`, `.vm/gate-*.log`, `.vm/install.log`, `.vm/boot-*.log`) are safe to attach. CI uploads the same files. A seed holds the admin password hash. `.gitignore` covers `recovery.key`, `luks.key`, `.vm/` and a `seed/` folder at the repo root, but check `git status` before you commit.
 - Do not put the details of a security problem in a public issue. [Security Model](Security-Model.md) says how to report it privately.

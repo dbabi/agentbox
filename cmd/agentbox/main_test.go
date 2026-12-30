@@ -218,6 +218,42 @@ func TestSeedDefaultsRender(t *testing.T) {
 	}
 }
 
+// TestSeedAsks: without --disk-serial and --boot the seed is one that asks on the PC's screen, and the command says so.
+func TestSeedAsks(t *testing.T) {
+	_, pub, _, err := recovery.GenerateKey(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		enc  string
+		args []string // more flags
+		head string   // of the seed; "" if the command fails
+		says bool
+	}{
+		{"tpm2+tang", nil, "# encryption=tpm2+tang boot=auto\n", true},
+		{"tpm2+tang", []string{"--disk-serial", "S1"}, "# encryption=tpm2+tang boot=uefi\n", false},
+		{"tpm2+tang", []string{"--disk-serial", "S1", "--boot", "bios"}, "# encryption=tpm2+tang boot=bios\n", false},
+		{"tpm2+tang", []string{"--boot", "uefi"}, "", false},
+		{"auto", []string{"--tang-url", "", "--tang-thp", ""}, "# encryption=auto boot=auto\n", true},
+		{"auto", []string{"--tang-url", "", "--tang-thp", "", "--disk-serial", "S1"}, "", false},
+	} {
+		dir := filepath.Join(t.TempDir(), "seed")
+		args := slices.Concat([]string{"seed", "--encryption", tc.enc}, seedArgs(t, pub, dir)[3:], tc.args) // seedArgs without its --disk-serial
+		var out []byte
+		var err error
+		warned := stderr(t, func() { out, err = stdout(t, func() error { return run(args) }) })
+		ud, _ := os.ReadFile(filepath.Join(dir, "user-data"))
+		if (err == nil) != (tc.head != "") || !strings.Contains(string(ud), tc.head) || strings.Contains(string(out), "the installer lists the PC's disks on its screen") != tc.says {
+			t.Errorf("%s %q: %v, printed %q, wrote %.300q", tc.enc, tc.args, err, out, ud)
+		}
+		for _, w := range []string{"a PC without a TPM 2.0 gets a disk that is NOT encrypted", "tpm2 mode protects against disk removal only"} {
+			if strings.Contains(warned, w) != (tc.enc == "auto" && err == nil) {
+				t.Errorf("%s %q: warned %q", tc.enc, tc.args, warned)
+			}
+		}
+	}
+}
+
 // TestSeedPrintsApprover: seed prints approver #1's name, key type and fingerprint, the first --ssh-key's as
 // `ssh-keygen -l` prints it, so the operator can check the key the box will trust for approvals.
 func TestSeedPrintsApprover(t *testing.T) {

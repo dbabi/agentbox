@@ -1,8 +1,8 @@
-This page installs agentbox on a physical machine from two USB sticks. One stick holds the zero-touch Ubuntu installer. The other holds your seed. The page covers what you need, the disk serial, a real seed, the sticks, the first boot and the checks after it. BIOS, UEFI and Secure Boot have their own sections near the end.
+This page installs agentbox on a physical machine from two USB sticks. One stick holds the zero-touch Ubuntu installer. The other holds your seed. The page covers what you need, a real seed, the sticks, the install, the first boot and the checks after it. BIOS, UEFI and Secure Boot have their own sections near the end.
 
 > **No real hardware has run agentbox yet.** Every install so far ran in a QEMU VM. agentbox is early alpha and not for production use. If you follow this page, yours may be the first real install. Expect rough edges, and please [report your result](#report-your-result).
 
-> **Warning: the install erases one disk completely, and it does not ask first.** The seed names that disk by its udev `ID_SERIAL`. The installer deletes every partition and all data on the one disk with that serial. Check the serial twice. Back up anything you want to keep from that disk.
+> **Warning: the install erases one disk completely.** It deletes every partition and all data on that disk. You choose the disk on the PC's screen, by typing the end of its serial number. If you put the disk's serial into the seed instead (`--disk-serial`), the install does not ask first. Back up anything you want to keep from that disk.
 
 **The steps at a glance**
 
@@ -10,7 +10,7 @@ This page installs agentbox on a physical machine from two USB sticks. One stick
 2. [Make your keys](#step-2-make-your-keys)
 3. [Build and host a release](#step-3-build-and-host-a-release)
 4. [Make the installer stick](#step-4-make-the-installer-stick)
-5. [Read the disk serial on the target](#step-5-read-the-disk-serial-on-the-target) (target machine)
+5. [Read the disk serial on the target](#step-5-read-the-disk-serial-on-the-target) (target machine), only for an install that asks nothing
 6. [Make a password hash](#step-6-make-a-password-hash)
 7. [Choose an encryption mode](#step-7-choose-an-encryption-mode)
 8. [Render and check the seed](#step-8-render-and-check-the-seed)
@@ -62,7 +62,7 @@ Time: the project estimates about one hour of hands-on work, plus the install it
 | TPM | A TPM 2.0 for the `tpm2` and `tpm2+tang` modes. The `none` mode needs no TPM. |
 | Network | Wired Ethernet with DHCP. The seed has no Wi-Fi settings and no proxy settings. |
 | Internet | HTTP access to the Ubuntu archive for the whole install. HTTPS access to your release host at first boot. |
-| Screen and keyboard | For the firmware boot menu and the installer shell. The install itself needs no input. |
+| Screen and keyboard | For the firmware boot menu, for the question which disk to erase, and for the installer shell. With the disk's serial in the seed, the install itself needs no input. |
 
 - The installer downloads packages from an Ubuntu mirror that it picks itself, often a country mirror such as `<country>.archive.ubuntu.com`, and from `security.ubuntu.com`. The VM tests saw this on both amd64 and arm64. Before that, the seed checks that `archive.ubuntu.com` (amd64) or `ports.ubuntu.com` (arm64) answers. A firewall must allow all of these hosts over HTTP.
 - The archive must stay reachable during the whole install. Several required packages are not on the ISO: minisign, podman, crun, systemd-container, systemd-zram-generator, the clevis packages and tpm2-tools.
@@ -204,7 +204,9 @@ If a partition of the stick is mounted, unmount it first with `sudo umount`.
 
 ## Step 5: read the disk serial on the target
 
-The seed names the disk to erase by its udev `ID_SERIAL`. Read it on the target machine:
+You can skip this step. A seed without a disk serial makes the installer ask on the PC's screen which disk to erase ([step 10](#step-10-install)). It also finds the boot mode and the TPM itself.
+
+Do this step only for an install that runs with nobody at the PC's screen. Its seed names the disk to erase by its udev `ID_SERIAL`. Read it on the target machine:
 
 1. Plug in only the installer stick. Leave the seed stick out.
 2. Power on. Open the firmware's one-time boot menu, and boot the stick. Pick the entry for the mode you plan to install in, UEFI or legacy BIOS (see [BIOS or UEFI](#bios-or-uefi)).
@@ -282,6 +284,7 @@ HASH='<paste the $y$ hash here>'
 - `--tang-thp` is the thumbprint of Tang's signing key. On the Tang host, `tang-show-keys` prints it. If Tang does not listen on port 80, add the port, for example `tang-show-keys 7500` for the test container.
 - agentbox has not tested a real Tang server. [Encryption and Recovery](Encryption-and-Recovery.md) has untested setup steps. The tests use a throwaway Tang container.
 - For a first test on a spare PC, `tpm2` is the shortest encrypted path. Use `none` if the PC has no TPM.
+- If you don't know whether the PC has a TPM 2.0, use `--encryption auto`. The installer takes `tpm2` if it finds one, and `none` if not. With `none`, the PC's screen says that the disk will not be encrypted, before you choose the disk. `auto` works only without `--disk-serial`.
 
 More: [Encryption and Recovery](Encryption-and-Recovery.md).
 
@@ -291,8 +294,6 @@ Replace each `<...>` with your value. Keep the single quotes.
 
 ```sh
 ./bin/agentbox seed \
-  --disk-serial '<ID_SERIAL from step 5>' \
-  --boot '<uefi or bios from step 5>' \
   --ssh-key "$(cat ~/.ssh/id_ed25519.pub)" \
   --password-hash "$HASH" \
   --minisign-pubkey "$(sed -n 2p ~/agentbox-keys/minisign.pub)" \
@@ -311,6 +312,14 @@ For the other modes, replace the four lines from `--encryption` to `--recovery-p
 |---|---|
 | `tpm2` | `--encryption tpm2 --recovery-pub ~/agentbox-keys/recovery.pub \` |
 | `none` | `--encryption none \` |
+| `tpm2` if the PC has a TPM 2.0, else `none` | `--encryption auto --recovery-pub ~/agentbox-keys/recovery.pub \` |
+
+With this seed, the installer asks on the PC's screen which disk to erase. For an install that asks nothing, add these two lines after the first one:
+
+```sh
+  --disk-serial '<ID_SERIAL from step 5>' \
+  --boot '<uefi or bios from step 5>' \
+```
 
 No `~/.ssh/id_ed25519.pub`? Make one with `ssh-keygen -t ed25519`.
 
@@ -318,16 +327,16 @@ The flags:
 
 | Flag | Default | Rule |
 |---|---|---|
-| `--disk-serial` | required | The exact udev `ID_SERIAL`. Letters, digits and `._:#+=@-`, 1 to 128 characters. |
-| `--boot` | `uefi` | `uefi` or `bios`. It must match how the firmware booted the installer. |
+| `--disk-serial` | none: the installer asks | The exact udev `ID_SERIAL` of the disk to erase. Letters, digits and `._:#+=@-`, 1 to 128 characters. |
+| `--boot` | `uefi` | Only with `--disk-serial`: `uefi` or `bios`. It must match how the firmware booted the installer. Without `--disk-serial`, the installer finds the boot mode itself. |
 | `--ssh-key` | at least one | One OpenSSH public key line. Repeat the flag for more keys. Types: `ssh-ed25519`, `sk-ssh-ed25519@openssh.com`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, or `ssh-rsa` of 3072 bits or more. The key data must be whole and valid for its type, as sshd reads it: a key cut short or with bytes added is refused. The key comment may use only letters, digits and `@._+-`. At least one key must be `ssh-ed25519` or `sk-ssh-ed25519@openssh.com`. The first one becomes approver #1, the key that signs approvals. Keys of those two types may hold at most 512 bytes of key data. ECDSA and RSA keys still log in. |
 | `--password-hash` | required | yescrypt, or sha512-crypt with `rounds=100000` or more |
 | `--minisign-pubkey` | required | Line 2 of `minisign.pub`: 56 characters that start with `RW` |
 | `--release-url` | required | `https://host[:port]/path`, port 1 to 65535, no query string |
 | `--release-sha256` | required | 64 lowercase hex digits, as `make release` printed them |
-| `--encryption` | `tpm2+tang` | `tpm2+tang`, `tpm2` or `none` |
+| `--encryption` | `tpm2+tang` | `tpm2+tang`, `tpm2` or `none`. Without `--disk-serial` also `auto`: `tpm2` if the PC has a TPM 2.0, else `none`. |
 | `--tang-url`, `--tang-thp` | none | For `tpm2+tang` only, and required there |
-| `--recovery-pub` | none | Required for `tpm2` and `tpm2+tang`. Refused with `none`. An RSA key of 4096 bits or more. |
+| `--recovery-pub` | none | Required for `tpm2`, `tpm2+tang` and `auto`. Refused with `none`. An RSA key of 4096 bits or more. |
 | `--ssh-from` | the private IPv4 ranges and IPv6 local and link-local addresses | An IPv4 or IPv6 prefix the firewall takes SSH from, such as `192.168.1.0/24`. Repeat the flag for more. Prefixes may not overlap. If your LAN uses addresses in `100.64.0.0/10`, give its prefix here: the default leaves that range out. SSH over Tailscale works whatever you set. |
 | `--hostname` | `agentbox` | A lowercase RFC 1123 label |
 | `--admin` | `boxadmin` | The admin user name: a lowercase letter, then up to 31 lowercase letters, digits or dashes. It is also approver #1's name. The seed refuses names that the Ubuntu installer reserves, such as `root` and `admin`, and names that already exist in the installed system. At first boot the admin joins the `agentbox-admin` group, so it runs agentbox's admin commands without `sudo`. |
@@ -343,13 +352,14 @@ wrote seed/user-data and seed/meta-data (0600: user-data holds the admin passwor
 approver #1: boxadmin, ssh-ed25519 SHA256:<43 characters> (check that ssh-keygen -lf on that key's .pub file prints the same SHA256:)
 recovery.pub SHA-256: <64 hex digits> (check that it matches what recovery keygen printed)
 wrote seed.iso (volume label cidata)
+no --disk-serial: the installer lists the PC's disks on its screen and erases the one whose serial number you type there
 ```
 
 - Check approver #1's fingerprint. `ssh-keygen -lf ~/.ssh/id_ed25519.pub` must print the same `SHA256:` value. If it does not, the seed took another key: put the key you want first.
 
 - Check that the SHA-256 matches the one `recovery keygen` printed in step 2. If it does not, someone replaced `recovery.pub`. Do not use this seed: make a new key pair and render the seed again.
-- `none` prints no `recovery.pub` line.
-- `tpm2` and `none` also print a warning about what they do not protect. That is expected.
+- `none` prints no `recovery.pub` line. With `--disk-serial`, the last line does not appear.
+- `tpm2`, `none` and `auto` also print a warning about what they do not protect. That is expected.
 - If a flag value is invalid, the seed lists every problem at once, writes nothing and exits 1. A misspelled flag exits 2. The seed checks the `--iso` path last, after it writes `seed/`.
 - A password hash in double quotes fails. The shell expands its `$` parts, and the seed refuses the result. Use `"$HASH"` from step 6, or put the hash in single quotes.
 
@@ -386,20 +396,49 @@ sudo dd if=seed.iso of=/dev/sdY bs=4M conv=fsync status=progress
 
 ## Step 10: install
 
-> **Last check.** This boot erases the disk whose `ID_SERIAL` is in the seed.
+> **Last check.** This boot erases a whole disk: the one that you choose on the screen, or the one whose `ID_SERIAL` is in the seed.
 
-1. In the firmware settings, check that USB is not first in the permanent boot order. With both sticks attached, a USB-first order reinstalls at every boot.
+1. In the firmware settings, check that USB is not first in the permanent boot order. With both sticks attached, a USB-first order starts the installer again at every boot. With the disk's serial in the seed, it then installs again without asking.
 2. Plug both sticks into the target.
-3. Power on and open the firmware's one-time boot menu. Pick the installer stick, in the same mode (UEFI or legacy) as in step 5.
+3. Power on and open the firmware's one-time boot menu. Pick the installer stick. If your seed names the disk, pick the same mode (UEFI or legacy) as in step 5.
 4. GRUB shows the installer menu for 30 seconds. To abort, turn the machine off now.
-5. The installer runs with no input. First it checks the disk serial, the archive and, in an encrypted mode, the TPM. Then it erases the disk and installs.
-6. When the install is done, the installer reboots the machine. (That is what happens in the VM tests.) Remove both sticks.
+5. The installer starts. It lists the PC's disks and asks which one to erase, as [below](#choose-the-disk-to-erase). If your seed names the disk, it does not ask.
+6. The installer checks the Ubuntu archive and, in an encrypted mode, the TPM. Then it erases the disk and installs, with no more input.
+7. When the install is done, the installer reboots the machine. (That is what happens in the VM tests.) Remove both sticks.
+
+### Choose the disk to erase
+
+The question looks like this:
+
+```text
+agentbox: which disk do you want to install on?
+The install erases that whole disk.
+
+    500 GB  Samsung SSD 870 EVO 500GB       serial number S4EVNX0N123456
+   1000 GB  WD BLACK SN850X 1000GB          serial number 23123X801234
+
+USB disks are not in this list.
+The disk will be encrypted. This PC's TPM unlocks it at each start.
+
+Type the last 4 or more characters of its serial number, then press Enter.
+Nothing is erased before that. To stop, switch the PC off.
+>
+```
+
+- Here, `1234` picks the WD BLACK disk. Capital and small letters count the same. The number is also on the disk's label.
+- The question waits as long as you need.
+- If your answer fits no disk, or more than one, nothing is erased. The screen says what was wrong and asks again.
+- Read the lines about encryption before you answer. They say whether this disk will be encrypted, and what unlocks it.
+- Once an answer fits one disk, the install starts. There is no second question.
+
+### When the installer stops
 
 The installer stops before it writes to any disk when:
 
-- no disk, or more than one disk, has the seed's `ID_SERIAL`, or another device's `/dev/disk/by-id` name contains it;
+- your seed names the disk, and no disk or more than one disk has that `ID_SERIAL`, or another device's `/dev/disk/by-id` name contains it;
+- your seed does not name the disk, and no internal disk has a serial number that the installer can use;
 - the Ubuntu archive does not answer (not yet tested in a VM);
-- an encrypted mode finds no TPM 2.0 at `/dev/tpmrm0` (not yet tested in a VM).
+- `tpm2` or `tpm2+tang` finds no TPM 2.0 at `/dev/tpmrm0` (not yet tested in a VM).
 
 After these checks, the installer erases the disk. A failure after that point leaves the disk half-installed, for example when a package download fails. Fix the cause and start again from step 10.
 
@@ -552,9 +591,9 @@ Do not post your seed, your keys or `recovery.bin`. Remove anything else you con
 
 ## BIOS or UEFI
 
-- `--boot` must match how the firmware booted the installer. Read it in the installer shell (step 5).
-- agentbox does not check this for you, and no test covers a mismatch. Check it twice.
-- Many boot menus list a USB stick twice, once with a `UEFI:` prefix. Pick the same kind of entry in step 5 and in step 10.
+- Without `--disk-serial`, the installer finds out itself how the firmware booted it, and installs for that mode.
+- With `--disk-serial`, `--boot` must match how the firmware booted the installer. Read it in the installer shell (step 5). agentbox does not check this for you, and no test covers a mismatch. Check it twice.
+- Many boot menus list a USB stick twice, once with a `UEFI:` prefix. If you did step 5, pick the same kind of entry there and in step 10. Otherwise pick the `UEFI:` one if there is one.
 - arm64 machines use UEFI only.
 - What has run: UEFI on arm64 and amd64 (VMs, NVMe disk, all three modes) and legacy BIOS on amd64 (VM, SATA disk, all three modes). In two one-off VM probes, the amd64 zero-touch image also booted as an emulated USB stick: under legacy BIOS, and under UEFI with Secure Boot off. Neither probe ran an install.
 - On a UEFI PC, your install would be the first.
@@ -590,11 +629,14 @@ During the install:
 | `agentbox: --disk-serial <S> matched 2 disks, need exactly 1` | Two disks report the same serial. Nothing was written. | Disconnect one of them. |
 | `agentbox: <by-id path> also contains <S> (curtin matches by-id substrings)` | Another device's `/dev/disk/by-id` name contains your serial. Nothing was written. | Disconnect that device. |
 | `agentbox: no TPM2 (/dev/tpmrm0): enable it in firmware or use --encryption=none` | No TPM 2.0 was found. Nothing was written. | Turn the TPM on in the firmware, or render a `none` seed. |
+| The list of disks lacks your disk | The installer does not see it, or it is a USB disk. Nothing was written. | Connect the disk inside the PC. Some PCs hide disks behind a RAID or RST setting in the firmware: choose AHCI there. |
+| `no serial number: cannot be used` beside a disk, or `agentbox: no internal disk has a serial number that the installer can use` | The disk reports no serial number, or one with characters that a seed can't hold. Nothing was written. | Use another disk. agentbox finds its disk by that number. |
+| `agentbox: the screen's keyboard gave no answer` | Someone pressed Ctrl-D at the question. Nothing was written. | Start again from step 10. |
 | `agentbox: the install failed at <step>`, then `An error occurred. Press enter to start a shell` | A step failed. The `agentbox: apt:` lines, if there are any, are apt's errors. | Press Enter. Read `journalctl -b` and the logs in `/var/log/installer/`. |
 | `agentbox: a package download failed; start the install again` | The box could not reach the Ubuntu archive, or the archive was in the middle of an update. | Check the box's network, then start again from step 10. If the same line comes back, wait two hours: an update of the archive can take more than one. |
 | The normal interactive installer appears | The installer found no seed. | Turn the machine off. Write `seed.iso` to the whole seed stick (step 9). Do not install from the screens. |
 | `Continue with autoinstall` | You booted the stock Ubuntu ISO, not the zero-touch image. | Turn the machine off. Boot the zero-touch stick. |
-| The machine installs again after the reboot | USB comes first in the boot order, and both sticks are attached. | Remove the sticks. Fix the boot order. |
+| After the reboot, the machine asks again which disk to erase, or installs again | USB comes first in the boot order, and both sticks are attached. | Turn the machine off, and remove the sticks. Fix the boot order. |
 | The stick does not boot with Secure Boot on | The firmware may not trust Ubuntu's shim. | See [Secure Boot](#secure-boot). |
 
 After the install:

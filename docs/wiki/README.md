@@ -136,7 +136,7 @@ Try it in a VM first.
 
 Before you install on a real machine:
 
-- The install wipes the whole target disk. It picks that disk by its exact udev `ID_SERIAL`, which you pass as `--disk-serial`. If the serial matches no disk, or more than one, the install stops before it writes anything.
+- The install wipes one whole disk. You choose it on the machine's screen, by the end of its serial number. Or you pass its exact udev `ID_SERIAL` as `--disk-serial`: then the install does not ask. If that serial matches no disk, or more than one, it stops before it writes anything.
 - The seed holds your admin password hash. Keep the seed files private.
 - Keep `recovery.key` offline. If the box cannot unlock its disk on its own and `recovery.key` is lost, the data is gone.
 

@@ -21,6 +21,13 @@ func FuzzValidate(f *testing.F) {
 	c := validConfig(f, EncTPM2Tang, "uefi")
 	f.Add(c.Hostname, c.AdminUser, c.AdminPasswordHash, c.SSHKeys[0], c.DiskSerial, c.Boot, c.Encryption, c.TangURL, c.TangThp,
 		c.MinisignPubKey, c.ReleaseURL, c.ReleaseSHA256, false, pub)
+	for _, enc := range []string{EncAuto, EncNone} { // no serial: the installer asks
+		key := pub
+		if enc == EncNone {
+			key = nil
+		}
+		f.Add(c.Hostname, c.AdminUser, c.AdminPasswordHash, c.SSHKeys[0], "", "", enc, "", "", c.MinisignPubKey, c.ReleaseURL, c.ReleaseSHA256, false, key)
+	}
 	f.Add("agentbox", "root", "$6$rounds=100000$salt$"+string(bytes.Repeat([]byte("a"), 86)), "ssh-rsa AAAAB3NzaC1yc2E=", "x'y", "bios", EncNone, "", "",
 		"RW", "http://10.0.2.2:8080/a.tgz", "", true, []byte{})
 	f.Add("box", "boxadmin", c.AdminPasswordHash, c.SSHKeys[0], "s", "uefi", EncTPM2Tang, "http://10.0.0.1:0/x", "t", c.MinisignPubKey,
@@ -64,8 +71,23 @@ func FuzzValidate(f *testing.F) {
 			t.Fatalf("approver key of %d bytes passed (%v)", len(blob), err)
 		}
 		want := "printf '%s\\n' '" + first[0] + " " + base64.StdEncoding.EncodeToString(blob) + " " + c.AdminUser + "' > /mnt/new" + ApproverPath + ";"
-		if line, _ := c.Approver(); !reUser.MatchString(c.AdminUser) || bytes.Count(ud, []byte(want)) != 1 || !strings.Contains(want, "'"+line+"'") {
-			t.Fatalf("the seed does not write approver #1 %q once as %q", first, want)
+		installs := []string{string(ud)}
+		if c.DiskSerial == "" {
+			installs = nil
+			for name, s := range seedFiles(t, ud) {
+				if strings.HasSuffix(name, ".yaml") {
+					installs = append(installs, s)
+				}
+			}
+			if n := map[string]int{EncAuto: 4}[c.Encryption]; len(installs) != max(n, 2) {
+				t.Fatalf("a seed without a serial holds %d installs", len(installs))
+			}
+		}
+		line, _ := c.Approver()
+		for _, s := range installs {
+			if !reUser.MatchString(c.AdminUser) || strings.Count(s, want) != 1 || !strings.Contains(want, "'"+line+"'") {
+				t.Fatalf("the seed does not write approver #1 %q once as %q", first, want)
+			}
 		}
 	})
 }

@@ -283,7 +283,7 @@ Know this before you install on real hardware:
 - The Mac from Part 1, with `bin/agentbox` built.
 - A target PC: amd64 (UEFI or legacy BIOS) or arm64 (UEFI), with one disk you can erase.
 - Wired Ethernet with DHCP. The install needs HTTP access to the Ubuntu package archive.
-- A TPM 2.0 for disk encryption. Without one, use `--encryption none`.
+- A TPM 2.0 for disk encryption. Without one, the disk is not encrypted.
 - Two USB sticks: one of 4 GB or more for the install ISO, and one of any size for the seed.
 - An HTTPS server you control, with a CA-trusted certificate. Firstboot downloads the agentbox release from it.
 - `podman` on the Mac, to make a password hash (`brew install podman`).
@@ -342,32 +342,7 @@ diskutil eject /dev/diskN
 
 Replace `N` with the stick's number from `diskutil list external`.
 
-### Step 4: read the disk's ID_SERIAL
-
-The seed names the install disk by its udev `ID_SERIAL`. Read it on the target PC:
-
-1. Plug in only the install stick. Boot it from the firmware's one-time boot menu.
-2. Without a seed, the installer starts in its normal interactive mode and waits. Do not start an install from its screens.
-3. Open a shell: press F2, or open Help and choose Enter shell.
-4. Run these four commands:
-
-```sh
-lsblk -d -o NAME,SIZE,MODEL,TRAN
-udevadm info --query=property --property=ID_SERIAL --value /dev/nvme0n1
-[ -d /sys/firmware/efi ] && echo uefi || echo bios
-test -c /dev/tpmrm0 && echo tpm2 || echo no-tpm
-```
-
-- `lsblk` lists the disks. The USB sticks show `usb` under `TRAN`. Pick the disk you want to erase. If it is not `nvme0n1`, use its name in the `udevadm` line, for example `/dev/sda`.
-- `udevadm` prints the `ID_SERIAL`. Copy it exactly. Do not use the `SERIAL` column of `lsblk`: it is a short form and never matches.
-- The third command prints the value for `--boot`.
-- The fourth command tells you if `--encryption tpm2` is possible.
-
-Then turn the PC off.
-
-If the serial in the seed is wrong, the install stops before it writes to any disk. It logs every disk's `ID_SERIAL`. Read them in the installer shell with `journalctl -b | grep 'agentbox: disk'`.
-
-### Step 5: make the seed
+### Step 4: make the seed
 
 The admin user needs a password hash for console login and sudo. SSH accepts keys only. On a Mac, run `mkpasswd` in a container. If `podman machine list` already shows a machine, skip `podman machine init`. If that machine is `Currently running`, also skip `podman machine start`.
 
@@ -379,13 +354,11 @@ podman run --rm -it docker.io/library/ubuntu:26.04 sh -c 'apt-get update -qq && 
 
 It asks for the password and prints a hash that starts with `$y$`. On Debian or Ubuntu, run `mkpasswd -m yescrypt` directly (package `whois`). The seed refuses weak hashes, such as `openssl passwd -6` output.
 
-Render the seed. Replace `<the $y$ hash>` with the hash from above. Replace each other `<...>` with your value from steps 2 and 4. Keep the single quotes.
+Render the seed. Replace `<the $y$ hash>` with the hash from above. Replace each other `<...>` with your value from step 2. Keep the single quotes.
 
 ```sh
 ./bin/agentbox seed \
-  --disk-serial '<ID_SERIAL from step 4>' \
-  --boot '<uefi or bios from step 4>' \
-  --encryption tpm2 --recovery-pub ~/agentbox-keys/recovery.pub \
+  --encryption auto --recovery-pub ~/agentbox-keys/recovery.pub \
   --ssh-key "$(cat ~/.ssh/id_ed25519.pub)" \
   --password-hash '<the $y$ hash>' \
   --minisign-pubkey "$(sed -n 2p ~/agentbox-keys/minisign.pub)" \
@@ -395,8 +368,9 @@ Render the seed. Replace `<the $y$ hash>` with the hash from above. Replace each
 uv run --with pyyaml python3 -I hack/verify-seed.py seed/user-data
 ```
 
-- No TPM: use `--encryption none` and leave out `--recovery-pub`.
-- `tpm2` protects the data if someone takes the disk without the PC. It does not protect against theft of the whole machine. The seed prints a warning that says so.
+- With `auto`, the installer encrypts the disk with a key that the PC's TPM 2.0 keeps. On a PC without one, the disk is not encrypted. The PC's screen says which of the two it is, before you choose the disk.
+- The TPM protects the data if someone takes the disk without the PC. It does not protect against theft of the whole machine. The seed prints a warning that says so.
+- This seed names no disk, so the installer asks on the PC's screen which one to erase. For an install that asks nothing, put the disk's serial into the seed: see [Installing on Real Hardware](Installing-on-Real-Hardware.md#step-5-read-the-disk-serial-on-the-target).
 - The default mode, `tpm2+tang`, also needs a Tang server on your LAN. See [Encryption and Recovery](Encryption-and-Recovery.md).
 - No `~/.ssh/id_ed25519.pub`? Make one with `ssh-keygen -t ed25519`. The seed needs at least one `ssh-ed25519` or `sk-ssh-ed25519@openssh.com` key. It refuses a seed with only ECDSA or RSA keys.
 - `seed` prints `approver #1:` with your key's fingerprint. `ssh-keygen -lf ~/.ssh/id_ed25519.pub` prints the same `SHA256:` value.
@@ -413,22 +387,18 @@ diskutil eject /dev/diskM
 
 The installer finds the seed by its volume label, `cidata`.
 
-### Step 6: install
+### Step 5: install
 
-1. In the firmware settings, check that USB is not first in the permanent boot order. With both sticks attached, a USB-first order reinstalls at every boot.
+1. In the firmware settings, check that USB is not first in the permanent boot order. With both sticks attached, a USB-first order starts the installer again at every boot.
 2. Plug both sticks into the PC.
-3. Open the firmware's one-time boot menu and pick the install stick, in the same mode (UEFI or legacy) that you used in step 4.
+3. Open the firmware's one-time boot menu and pick the install stick.
 4. GRUB shows its menu for 30 seconds. To abort, turn the PC off now.
-5. The install runs with no input. It erases the disk with your `ID_SERIAL`.
+5. The installer lists the PC's disks and asks which one to erase. Type the last 4 or more characters of its serial number, then press Enter. An answer that fits no disk erases nothing: the installer asks again. **The right answer starts the install, which erases that whole disk.** There is no second question.
 6. When the installer reboots the PC, remove both sticks.
 
-The install stops before any disk write if:
+The install stops before any disk write if no internal disk has a serial number, or if the Ubuntu archive does not answer (not yet tested in a VM).
 
-- the serial does not match exactly one disk
-- the Ubuntu archive does not answer (not yet tested in a VM)
-- an encrypted mode finds no TPM 2.0 (not yet tested in a VM)
-
-### Step 7: first boot
+### Step 6: first boot
 
 At first boot, `agentbox-firstboot.service` downloads the release. It checks the SHA-256 pin first, then the minisign signature, and only then installs it. On failure, it retries every 60 seconds.
 

@@ -180,6 +180,13 @@ taskrun's Go module filter (§6.2) listens on `127.0.0.1:8083` inside the contai
   - subiquity fails when nothing matches, but silently takes the first of several matches. curtin storage v1 re-resolves `serial` by `/dev/disk/by-id` substring.
   - So `early-commands[0]` is a disk guard. It logs every disk's `ID_SERIAL` to the journal (`journalctl -b | grep 'agentbox: disk'`). It exits 1 unless exactly one whole disk has that `ID_SERIAL` and no other by-id name contains it.
   - A guard failure, or subiquity's "matched no disk", stops the install before storage runs. Nothing is wiped.
+- **A seed that names no disk (#997).** With no `--disk-serial`, the person at the PC's screen chooses the disk in the live installer.
+  - The seed holds one install for each kind of PC: `uefi` and `bios`, and with `--encryption auto` each of them with `tpm2` and with `none`. Each one is the autoinstall and the early commands that a seed for that disk, boot mode and encryption would have, with a mark in place of the `ID_SERIAL`. cloud-init's `write_files` puts them and `internal/seed/ask.sh` into the live system's `/run`.
+  - `early-commands[0]` is `ask.sh`. It looks for `/sys/firmware/efi` and `/dev/tpmrm0`, lists the PC's internal disks, and takes an answer that is the end of exactly one serial number (`ID_SERIAL_SHORT`, else `ID_SERIAL`), four characters or more, or a whole one. Then it puts the disk's `ID_SERIAL` into the install that fits and writes that to `/autoinstall.yaml`. Subiquity reads this file again after the early commands ✓ (`subiquity/server/server.py`, 26.04.1), and only then does anything touch a disk.
+  - `early-commands[1]` runs the chosen install's own early commands, the disk guard first. So the guard, the archive check and the TPM precheck hold as in any other seed.
+  - **Where it asks.** On the kernel's last active console, which is the screen on a PC. Subiquity gives its commands no terminal, and its own client only prints while they run ✓. There is no time limit.
+  - **Which disks.** Every whole disk except USB ones, removable and read-only ones. A USB disk is known by its place in sysfs: udev calls a disk in a USB case `ata`. A disk whose `ID_SERIAL` is empty, or has a character that a seed refuses, is listed but can't be chosen. Only plain characters of a disk's own strings reach the terminal and the autoinstall.
+  - **`--encryption auto`** exists only here, because a PC without a TPM 2.0 then gets a disk that is not encrypted, and its screen says so before the answer. `tpm2` and `tpm2+tang` still stop without a TPM.
 - **TPM precheck.** In encrypted modes, an early command runs `test -c /dev/tpmrm0`. A box without an enabled TPM2 stops before any disk write, instead of failing at `clevis luks bind` after the disk was LUKS-formatted.
 - **A failed install (#891).** Subiquity runs `error-commands` once after any failure, as root in the live installer ✓: a failed early command, storage step, kernel or package install in the new system, its last `apt-get update`, or late command. Every console prints their output, then the prompt for a shell. The seed's one command runs `internal/seed/install-error.sh`, which cloud-init's `write_files` puts in the live system's `/run`. It prints ten lines at most:
   - `agentbox: the install failed at <step>`: the step's name, as subiquity and curtin have it.
@@ -2284,10 +2291,14 @@ autoinstall:
       # dracut hostonly would bake the installer's top-level root flags (subvolid=5) into the initramfs cmdline; GRUB owns them.
       # os.apply's nspawn rebuild sees no disks, so force the unlock modules and the root disk's driver chain (the loadable
       # modules behind udevadm info -a's DRIVERS==, recorded here from the real hardware; built-in drivers have no initstate).
+      # An NVMe disk that can have several controllers is a virtual device below its subsystem, which links to each of them
       # Ubuntu blacklists every watchdog module and systemd-modules-load honors that, so dracut loads the box's watchdog
       # driver (else softdog) with modprobe
-      DRV=; p=$(readlink -f "/sys/class/block/$(basename "$(readlink -f "$LUKSDEV")")")
-      while [ "${p#/sys/devices/}" != "$p" ]; do [ -e "$p/driver/module/initstate" ] && DRV="$DRV $(basename "$(readlink -f "$p/driver/module")")"; p=${p%/*}; done
+      DRV=; P=$(readlink -f "/sys/class/block/$(basename "$(readlink -f "$LUKSDEV")")")
+      case $P in /sys/devices/virtual/nvme-subsystem/*) P=$(readlink -f "${P%/*/*}"/nvme*[0-9]) ;; esac
+      for p in $P; do
+        while [ "${p#/sys/devices/}" != "$p" ]; do [ -e "$p/driver/module/initstate" ] && DRV="$DRV $(basename "$(readlink -f "$p/driver/module")")"; p=${p%/*}; done
+      done
       WD=$(sort -u /sys/bus/*/devices/*/modalias | xargs -n 1 modprobe -R 2>/dev/null | xargs -r modinfo -F filename 2>/dev/null |
         sed -n 's|.*/drivers/watchdog/\([^/.]*\)\.ko.*|\1|p' | head -n 1)
       printf '%s\n' 'hostonly="yes"' 'hostonly_cmdline="no"' 'add_dracutmodules+=" btrfs systemd-cryptsetup clevis clevis-pin-sss clevis-pin-tpm2 clevis-pin-tang "' \
@@ -2381,6 +2392,7 @@ autoinstall:
 - **`tpm2`:** the bind pin is `tpm2 '{}'` (no PCR policy, §3.1) and `ip=dhcp rd.neednet=1` is dropped. `clevis-pin-sss`, `clevis-pin-tang`, `clevis-decrypt-sss` and `clevis-decrypt-tang` are left out of the dracut config and the initrd checks.
 - **`none`:** no TPM precheck, keyfile, recovery key or `recovery.bin`, no `dm_crypt` entry, no `cryptsetup`, clevis or `tpm2-tools` packages, no LUKSDEV check, no clevis bind, no crypttab check, and no `ip=dhcp rd.neednet=1`. The btrfs volume is `proot`, and the driver chain is read from it. dracut forces only `btrfs`, and the initrd check is `btrfs.ko` plus the recorded drivers.
 - **BIOS:** a 1 MiB `bios_grub` partition, with `grub_device` set on the disk, no ESP, no `/boot/efi` bind and no check of its fstab line. Late-commands write `control/boot-disk` (§3.1, #742).
+- **No `--disk-serial` (`boot=auto`):** the `autoinstall:` above is not in the seed itself but in one file for each kind of PC, `<boot>-<encryption>.yaml`, and its early commands are in `<boot>-<encryption>.sh`. The seed's own `autoinstall:` has only the two early commands that ask for the disk and run the chosen file, and the error command (§3.1, #997).
 - **No `-y` on bind.** `clevis luks bind` is run **without `-y`**, so the Tang advertisement is verified against `thp` and not auto-trusted: a thp mismatch fails the install, it never prompts.
 
 **In the spec, not yet in the template.** The six items v5.2 listed here all landed in weeks 1–2 (`df25de6`, `be318d0`), with `TestRenderModes` wants. So did the signed-kernel step (`331a6d3`) and the grub unit masks (`7ac1443`). Still open:
