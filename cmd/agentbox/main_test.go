@@ -236,6 +236,8 @@ func TestSeedAsks(t *testing.T) {
 		{"tpm2+tang", []string{"--boot", "uefi"}, "", false},
 		{"auto", []string{"--tang-url", "", "--tang-thp", ""}, "# encryption=auto boot=auto\n", true},
 		{"auto", []string{"--tang-url", "", "--tang-thp", "", "--disk-serial", "S1"}, "", false},
+		{"tpm2+tang", []string{"--arch", "arm64"}, "", false}, // no image that they could go in
+		{"tpm2+tang", []string{"--console", "ttyS0"}, "", false},
 	} {
 		dir := filepath.Join(t.TempDir(), "seed")
 		args := slices.Concat([]string{"seed", "--encryption", tc.enc}, seedArgs(t, pub, dir)[3:], tc.args) // seedArgs without its --disk-serial
@@ -250,6 +252,37 @@ func TestSeedAsks(t *testing.T) {
 			if strings.Contains(warned, w) != (tc.enc == "auto" && err == nil) {
 				t.Errorf("%s %q: warned %q", tc.enc, tc.args, warned)
 			}
+		}
+	}
+}
+
+// TestSeedUSB: --usb, --arch and --console reach the build of the stick's image. It fails here, since the file beside the
+// image isn't the installer for that CPU, or for a console's name.
+func TestSeedUSB(t *testing.T) {
+	if _, err := exec.LookPath("xorriso"); err != nil {
+		t.Skip("xorriso not installed")
+	}
+	_, pub, _, err := recovery.GenerateKey(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{nil, "live-server-amd64.iso is not Ubuntu's installer"},
+		{[]string{"--arch", "arm64"}, "live-server-arm64.iso is not Ubuntu's installer"},
+		{[]string{"--console", "ttyS0", "--console", "a b"}, `console "a b"`},
+	} {
+		dir := t.TempDir()
+		for _, arch := range []string{"amd64", "arm64"} {
+			if err := os.WriteFile(filepath.Join(dir, "ubuntu-26.04.1-live-server-"+arch+".iso"), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := run(slices.Concat(seedArgs(t, pub, filepath.Join(dir, "seed")), []string{"--usb", filepath.Join(dir, "agentbox.iso")}, tc.args))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: %v, want %q in the error", tc.args, err, tc.want)
 		}
 	}
 }
