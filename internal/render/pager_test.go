@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"agentbox/internal/ptytest"
 )
 
 // noRead fails the test if the pager reads what the human types.
@@ -118,7 +120,7 @@ func TestPager(t *testing.T) {
 	if _, _, err := TermSize(r); err == nil || terminal(r) || terminal(&b) {
 		t.Errorf("a pipe or a buffer is a terminal: %v", err)
 	}
-	master, slave := openPTY(t, 33, 99)
+	master, slave := ptytest.Open(t, 33, 99)
 	defer master.Close()
 	out := make(chan string)
 	go func() {
@@ -278,7 +280,7 @@ func TestPagerParts(t *testing.T) {
 // #165: a human can make the window smaller at a stop. From the next page on each row fits it, those of a line that began on the
 // page before too, so no text of a task's comes to the left edge. A window that is too small ends the pager with no row more.
 func TestPagerResized(t *testing.T) {
-	master, slave := openPTY(t, 6, 80)
+	master, slave := ptytest.Open(t, 6, 80)
 	defer master.Close()
 	defer time.AfterFunc(20*time.Second, func() { master.Close() }).Stop() // a hangup ends every read
 	x := func(cols, rows int) string {

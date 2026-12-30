@@ -74,7 +74,7 @@ libs() { halves "" pending:pg workspace:wg clear:cg bus:bus export:eg; }
 ready() {
   [ -z "${CHECKED:-}" ] || return 0
   stands
-  SUM=$("$L/agentbox" recovery keygen --out "$L/keys" | sed -n 's/^recovery\.pub SHA-256: \([0-9a-f]\{64\}\) .*/\1/p') && [ -n "$SUM" ] || die "make the recovery key"
+  SUM=$("$L/agentbox" recovery keygen --no-passphrase --out "$L/keys" | sed -n 's/^recovery\.pub SHA-256: \([0-9a-f]\{64\}\) .*/\1/p') && [ -n "$SUM" ] || die "make the recovery key"
   ! running || vm_off
   up "$GH_PORT"
   CHECKED=1

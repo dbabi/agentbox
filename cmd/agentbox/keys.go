@@ -1,13 +1,11 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -201,14 +199,9 @@ func cmdSecret(args []string) error {
 	if *name == "" {
 		return errors.New("secret set: --name is required")
 	}
-	restore, prompt := noEcho(os.Stdin)
-	if prompt {
-		fmt.Fprintf(os.Stderr, "value for %s (not shown): ", *name)
-	}
-	v, err := bufio.NewReader(io.LimitReader(os.Stdin, 64<<10)).ReadString('\n')
-	restore()
-	if err != nil && !errors.Is(err, io.EOF) {
+	v, _, err := secretLine("value for " + *name + " (not shown): ")
+	if err != nil {
 		return err
 	}
-	return adminCall(map[string]any{"op": "secret.set", "name": *name, "value": strings.TrimRight(v, "\r\n")}, "secret set")
+	return adminCall(map[string]any{"op": "secret.set", "name": *name, "value": v}, "secret set")
 }

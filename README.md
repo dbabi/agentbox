@@ -115,7 +115,7 @@ Next, `caffeinate -i hack/gate.sh tpm2` tests an encrypted install, and `caffein
 
 You need an operator machine (macOS or Linux), a USB stick of 4 GB or more, an HTTPS host with a CA-trusted certificate, and a target machine: amd64 (UEFI or legacy BIOS) or arm64 (UEFI). The target needs one disk to install on, and wired Ethernet with DHCP and internet access. The encrypted modes also need a TPM 2.0. [Installing on real hardware][hw] has every command:
 
-1. [Build agentbox][hw-1] and [make your keys][hw-2]. Keep `recovery.key` offline: it can unlock the box's disk.
+1. [Build agentbox][hw-1] and [make your keys][hw-2]. Keep `recovery.key` offline, and its passphrase apart from it: together they can unlock the box's disk.
 2. [Build, sign and host a release][hw-3] on an HTTPS server.
 3. [Make a password hash][hw-5], [choose an encryption mode][hw-6], then [make the image for the stick][hw-7]. The image is Ubuntu's installer with your settings in it. It holds the password hash, so keep it private.
 4. [Write the image to the stick][hw-8]. The `dd` command erases the device you name.

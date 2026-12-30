@@ -17,6 +17,9 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"agentbox/internal/escape"
 	"agentbox/internal/fw"
@@ -42,7 +45,8 @@ const usage = `usage:
                 --encryption auto --recovery-pub recovery.pub   (tpm2 if the PC has a TPM, else none; only without --disk-serial, which has the installer ask on the PC's screen which disk to erase)
                 [--boot uefi|bios] [--hostname agentbox] [--admin boxadmin] [--ssh-from CIDR ...] [--dev]
                 [--usb agentbox.iso [--arch amd64|arm64] [--console ttyS0 ...]]
-  agentbox recovery keygen --out DIR
+  agentbox password-hash   (asks for the box's admin password and prints its hash, for seed --password-hash)
+  agentbox recovery keygen --out DIR [--no-passphrase]   (asks for a passphrase for recovery.key)
   agentbox recovery decrypt --key recovery.key --in recovery.bin --out -   (or --out FILE: a new 0600 file)
   agentbox export --to recovery.pub|-   (admin, on the box: once an approver signs it with agentbox approve, the agents' workspaces, repos, facts and messages and the audit log, encrypted to that key, on stdout)
   agentbox export verify --key recovery.key --in FILE   (on the laptop: whether FILE is a whole export that this key opens, and what it holds)
@@ -214,6 +218,8 @@ func run(args []string) error {
 	switch args[0] {
 	case "seed":
 		return cmdSeed(args[1:])
+	case "password-hash":
+		return cmdPasswordHash(args[1:])
 	case "recovery":
 		return cmdRecovery(args[1:])
 	case "export":
@@ -367,7 +373,7 @@ func cmdSeed(args []string) error {
 	var recPub, out, usb, arch string
 	fs.StringVar(&c.Hostname, "hostname", "agentbox", "box hostname")
 	fs.StringVar(&c.AdminUser, "admin", "boxadmin", "admin user name (installer-reserved names such as admin are refused)")
-	fs.StringVar(&c.AdminPasswordHash, "password-hash", "", "yescrypt hash (mkpasswd -m yescrypt), or sha512-crypt with rounds=100000 or more; console and sudo only")
+	fs.StringVar(&c.AdminPasswordHash, "password-hash", "", "hash of the admin password, as agentbox password-hash prints it (or yescrypt, or sha512-crypt with rounds=100000 or more); console and sudo only")
 	fs.Var(&keys, "ssh-key", "admin OpenSSH public key line (repeatable)")
 	fs.Var(&sshFrom, "ssh-from", "prefix the firewall accepts SSH from, e.g. 192.168.1.0/24 (repeatable; default: "+strings.Join(fw.DefaultSSHFrom, ", ")+")")
 	fs.StringVar(&c.DiskSerial, "disk-serial", "", "install disk udev ID_SERIAL; on the target run: udevadm info --query=property --property=ID_SERIAL --value /dev/DISK (lsblk SERIAL is the short form and never matches). Without it the installer asks on the PC's screen which disk to erase")
@@ -503,6 +509,27 @@ func cmdReconcile(args []string) (err error) {
 	return setupNtfy()
 }
 
+// cmdPasswordHash is `agentbox password-hash`: the hash of the box's admin password, for seed --password-hash. bcrypt is the
+// form that golang.org/x/crypto makes and Ubuntu's libxcrypt checks. At cost 12 a guess takes about 0.25 s, and so does a sudo.
+func cmdPasswordHash(args []string) error {
+	if err := parse(flag.NewFlagSet("password-hash", flag.ContinueOnError), args); err != nil {
+		return err
+	}
+	p, err := newSecret("Password for the box's admin user")
+	if err != nil {
+		return fmt.Errorf("password-hash: %w", err)
+	}
+	if p == "" {
+		return errors.New("password-hash: no password. Run it in your own terminal and type one")
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(p), 12)
+	if err != nil {
+		return fmt.Errorf("password-hash: %w", err)
+	}
+	fmt.Printf("$2b%s\n", h[3:]) // Go says $2a, under which libxcrypt has an odd rule for bytes above 0x7f; $2b is the same hash without it
+	return nil
+}
+
 func cmdRecovery(args []string) error {
 	if len(args) == 0 {
 		return errors.New("recovery: expected keygen or decrypt")
@@ -516,18 +543,33 @@ func cmdRecovery(args []string) error {
 	switch args[0] {
 	case "keygen":
 		out := fs.String("out", "", "directory for recovery.key (keep offline) and recovery.pub")
+		bare := fs.Bool("no-passphrase", false, "whoever gets a copy of recovery.key can then open the disk")
 		if err := parse(fs, args[1:]); err != nil {
 			return err
 		}
 		if *out == "" {
 			return errors.New("recovery keygen: --out is required")
 		}
-		priv, pub, sum, err := recovery.GenerateKey(*out)
+		passphrase := ""
+		if !*bare {
+			var err error
+			if passphrase, err = newSecret("Passphrase for recovery.key, 8 characters or more"); err != nil {
+				return fmt.Errorf("recovery keygen: %w", err)
+			}
+			if utf8.RuneCountInString(passphrase) < 8 {
+				return errors.New("recovery keygen: need a passphrase of 8 characters or more. Run it in your own terminal and type one (--no-passphrase makes a key without one)")
+			}
+		}
+		priv, pub, sum, err := recovery.GenerateKey(*out, passphrase)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("wrote %s (0600: keep it offline; it unlocks the box's disk)\nwrote %s (pass to `agentbox seed --recovery-pub`)\n"+
-			"recovery.pub SHA-256: %s (agentbox seed prints it again: check that they match)\n", priv, pub, sum)
+		how := "it"
+		if passphrase != "" {
+			how = "with its passphrase, which nobody can replace, it"
+		}
+		fmt.Printf("wrote %s (0600: keep it offline; %s unlocks the box's disk)\nwrote %s (pass to `agentbox seed --recovery-pub`)\n"+
+			"recovery.pub SHA-256: %s (agentbox seed prints it again: check that they match)\n", priv, how, pub, sum)
 		return nil
 	case "decrypt":
 		key := fs.String("key", "", "recovery.key")
@@ -539,11 +581,11 @@ func cmdRecovery(args []string) error {
 		if *key == "" || *in == "" || *out == "" {
 			return errors.New("recovery decrypt: --key, --in and --out are required")
 		}
-		privPEM, err := os.ReadFile(*key)
+		ct, err := os.ReadFile(*in)
 		if err != nil {
 			return err
 		}
-		ct, err := os.ReadFile(*in)
+		privPEM, err := recoveryKey(*key)
 		if err != nil {
 			return err
 		}
@@ -579,6 +621,18 @@ func cmdRecovery(args []string) error {
 		return nil
 	}
 	return fmt.Errorf("recovery: unknown subcommand %q", args[0])
+}
+
+// recoveryKey reads recovery.key at path, and asks for its passphrase if it has one.
+func recoveryKey(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return recovery.Unlock(b, func() (string, error) {
+		s, _, err := secretLine("Passphrase for " + path + " (not shown): ")
+		return s, err
+	})
 }
 
 // writeKey writes the LUKS key pt to w, then zeroes it. On a terminal it prints groups of 8 for typing at the box's
