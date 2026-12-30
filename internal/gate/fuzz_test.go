@@ -590,8 +590,18 @@ func FuzzControl(f *testing.F) {
 		`{"call":"task.result","task":"T1"}`, `{"call":"task.result","task":"T9"}`} {
 		f.Add([]byte(l))
 	}
+	// written waits until state.db has each end that a revoke named. agentboxd writes those in the background. Thousands of revokes in a
+	// row, which only a fuzzer sends, otherwise leave as many writes behind, and a later call waits for its turn among them (#1091).
+	written := func() {
+		for named := 1; named > 0; time.Sleep(20 * time.Microsecond) {
+			s.mu.Lock()
+			named = len(s.ends)
+			s.mu.Unlock()
+		}
+	}
 	check := func(t testing.TB, line []byte) (ok bool) {
 		rep := s.Control(line)
+		written()
 		var r struct {
 			Call, Task, Agent                   string
 			N                                   int

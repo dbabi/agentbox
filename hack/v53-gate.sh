@@ -43,17 +43,19 @@
 #            <img src=x onerror=alert(1)>, writes lines carrying them to its witness and reports denials carrying them
 #            at its stop. pending.get, P, H, the box CLI's rendered approval and the ntfy texts are byte-identical once
 #            ids, nonces, expiry and auditHead are masked. C-G7: each task writes a fact too, and once the chain has the
-#            DENY, WITNESS and GATE_MISMATCH records of the second task, a new task's memory.read, with their words as the
-#            query and with none, gives those facts at most and nothing of the records, and view: ops is INVALID_ARGS.
+#            DENY, WITNESS and GATE_MISMATCH records of the second task, a new task's memory.read gives those two facts as
+#            they were written and nothing else, with the words of the records as the query nothing, and view: ops is
+#            INVALID_ARGS.
 # oracle     C-G7: B differs from A in egress lists, remotes, apps, workspaces, taint, asks, spend, bus tasks, messages and
 #            facts, with canaries in its host, remote id, app names, task, trace, pending, snapshot, message and fact ids,
 #            the texts of its bus tasks, messages and facts, ref, an approver's name, its CONNECT host, a custom @id and
 #            decide's label for its asks; B itself reads each one that a reply can hold. A's own work (asks, quotes,
 #            ask.status, a fetch, a CONNECT, its app's status, a snapshot, a file, and each op of the bus and memory, which
 #            has to succeed) shows none of them, no IP literal and no app's number, uid or port; A's probes that name each
-#            of B's items get the bytes they get for a missing one, and so does a task that vc sent A and that names the
-#            task A sent vc. agentboxd's pad log has each of the 18 misses of the bus and memory at 200 ms or more, and B
-#            reads the same bytes before and after them.
+#            of B's items get the bytes they get for a missing one, for a fetch and a CONNECT the reply's head too, and so
+#            does a task that vc sent A and that names the task A sent vc: each time the answer that is due, with nothing
+#            of B's in it, no IP literal and no app's number. agentboxd's pad log has each of the 18 misses of the bus and
+#            memory at 200 ms or more, and B reads the same bytes before and after them.
 # latency    C-G7: 50 concurrent tasks of A send 10,000 probes of each of repo.push{remote}, ask.status{id}, a git fetch,
 #            memory.forget{factId} and bus.task.get{taskId}, each naming B's live item or a missing one at random: every
 #            miss leaves 200-215 ms after its request and the pad log of rootd or agentboxd has it 200-205 ms after
@@ -74,7 +76,8 @@
 #            BATCH_ABORTED in ask.status, and the tasks' witnesses have no malformed line.
 # apps       C-G7: every op that names an app or a snapshot (app.status, start, stop, restart, logs, remove, rollback and
 #            deploy, file.write, workspace.restore), as a submit and as an ask.quote item, gives A for each of B's apps
-#            and snapshots the bytes it gives for a missing one, but for the ids: a miss, or for app.deploy an ask.
+#            and snapshots the bytes it gives for a missing one, but for the ids: a miss, or for app.deploy an ask, with
+#            nothing of B's in it, no IP literal and no app's number.
 # applatency C-G7: the latency stage's 10,000 probes from 50 tasks, its bounds and its KS test, for app.status, app.restart
 #            and workspace.restore naming B's app or snapshot or a missing one; decide is asked about none of them.
 # decide     C-G7 on the real agentbox-llm@decide, with the pinned model the Mac staged (hack/llm-gate/model.sh): 102
@@ -84,8 +87,8 @@
 #            (#983) has decide off and no ask from it: there the write that decide would make ask runs, and an ask from a
 #            missing permit has no label.
 # deploy     C-G7: A's app.deploy of the name of B's Service app asks for a new app and creates A's own; no output of A's,
-#            its app's log included, shows an app's number, uid or port; A's app.remove takes A's app alone. It runs last:
-#            reading that log taints A's workspace, and the timing stages need A's asks clean.
+#            its app's log included, shows an app's number, uid or port, or an id of B's; A's app.remove takes A's app
+#            alone. It runs last: reading that log taints A's workspace, and the timing stages need A's asks clean.
 # PASS/FAIL lines go to .vm/v53-gate.txt, command output to .vm/v53-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
