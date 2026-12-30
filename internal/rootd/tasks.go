@@ -185,6 +185,8 @@ type tasks struct {
 	undos   sync.Map              // agent -> the hold of an undo's bind or restore of it in this process (attach rescan keeps it)
 	ws      keyLocks              // workspace subject -> its lock: one snapshot, restore or clear at a time (wsLock, #30)
 	diffs   keyLocks              // workspace subject -> one restore's diff at a time: it holds what two walks may (#914)
+	// stopping is task -> the reason of a stop that hasn't ended its row yet, for an agentboxd that restarts meanwhile (#1098)
+	stopping sync.Map
 	// starts is agent -> its lock, which a task's start holds from its pause check until its unit runs, and an attach
 	// through its pause check: ensurePodman may stop the user manager, which must not end what another start began (#851)
 	starts keyLocks
@@ -929,6 +931,7 @@ func (t *tasks) stopOne(id, reason string) reply {
 	m := t.stopLock(id)
 	m.Lock()
 	defer m.Unlock()
+	t.stopping.Store(id, reason)
 	t0 := time.Now()
 	cg := filepath.Join(t.cfg.Cgroup, task.CgroupDir(uid, id))
 	// 1-2: cgroup.kill is recursive, so it reaches the payload sub-cgroup; then wait for it to be empty
@@ -1006,6 +1009,7 @@ func (t *tasks) stopOne(id, reason string) reply {
 		log.Printf("task %s: registry: %v", id, err)
 		return reply{"ok": false, "reason": "registry", "task": id, "empty": empty}
 	}
+	t.stopping.Delete(id)
 	go t.drainAudit() // the WRITER_DEL end queued, never waited for (§4.2)
 	if n == 1 && t.wake != nil {
 		t.wake() // the end alert end queued (#136)
@@ -1089,6 +1093,8 @@ type liveRow struct {
 	Login  string   `json:"login,omitempty"`  // keys': the SHA-256 of an attach session's Claude login (#370)
 	// Deadline is the gate's too, in Unix ms, for the task's row in state.db (#950). An attach session has none.
 	Deadline int64 `json:"deadline,omitempty"`
+	// Stopping is the gate's too: why rootd is stopping the task, which is live until each of its sockets is closed (#1098).
+	Stopping string `json:"stopping,omitempty"`
 	uid      uint32
 }
 
@@ -1142,9 +1148,12 @@ func (t *tasks) listLive(withCanary, withSessions bool) reply {
 	if err != nil {
 		return fail("registry")
 	}
-	if !withCanary {
-		for i := range l {
+	for i := range l {
+		if !withCanary {
 			l[i].Canary = ""
+		}
+		if why, ok := t.stopping.Load(l[i].Task); ok {
+			l[i].Stopping = why.(string)
 		}
 	}
 	if withSessions {

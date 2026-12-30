@@ -1,6 +1,8 @@
 package rootd
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +31,8 @@ type cancelRig struct {
 	*busRig
 	agentboxd *gate.Server
 	state     *bus.DB
+	boot      func() error // starts agentboxd, on the state.db that the last one left
+	deaf      bool         // agentboxd doesn't answer rootd
 
 	xmu    sync.Mutex
 	saw    []string                     // what happened to the tasks, in this order
@@ -57,26 +61,31 @@ func newCancelRig(t *testing.T) *cancelRig {
 		l, _ := json.Marshal(rec)
 		return b.a.Handle("agentboxd", uint32(os.Getuid()), 1, l)
 	}
-	x.agentboxd = &gate.Server{Dir: dir, CLIs: []string{"claude"}, Budgets: b.s.cfg.Budgets,
-		Audit: func(rec map[string]any) error {
-			if rep := send(rec); !rep.OK {
-				return &audit.NACK{Code: rep.Code}
-			}
-			return nil
-		},
-		TaintGet: func(holder string) ([]byte, error) {
-			return json.Marshal(send(map[string]any{"type": "taint.get", "holder": holder}))
-		},
-		BudgetLeft: func(string) ([]byte, error) { return []byte(`{"ok":true,"cents":1234}`), nil },
-		// a task's socket takes the uid of its agent alone, and here every agent is this process
-		AgentIDs: func(string) (uint32, uint32, error) { return uint32(os.Getuid()), uint32(os.Getgid()), nil },
-		Forward:  x.forward}
-	x.agentboxd.Policy.Store(mustLoad(t, ""))
-	if x.state, err = bus.Open(filepath.Join(dir, "state.db")); err == nil {
-		t.Cleanup(func() { x.state.Close() })
-		err = x.agentboxd.UseState(x.state)
+	x.boot = func() error {
+		x.agentboxd = &gate.Server{Dir: dir, CLIs: []string{"claude"}, Budgets: b.s.cfg.Budgets,
+			Audit: func(rec map[string]any) error {
+				if rep := send(rec); !rep.OK {
+					return &audit.NACK{Code: rep.Code}
+				}
+				return nil
+			},
+			TaintGet: func(holder string) ([]byte, error) {
+				return json.Marshal(send(map[string]any{"type": "taint.get", "holder": holder}))
+			},
+			BudgetLeft: func(string) ([]byte, error) { return []byte(`{"ok":true,"cents":1234}`), nil },
+			// a task's socket takes the uid of its agent alone, and here every agent is this process
+			AgentIDs: func(string) (uint32, uint32, error) { return uint32(os.Getuid()), uint32(os.Getgid()), nil },
+			Forward:  x.forward}
+		x.agentboxd.Policy.Store(mustLoad(t, ""))
+		db, err := bus.Open(filepath.Join(dir, "state.db"))
+		if err != nil {
+			return err
+		}
+		t.Cleanup(func() { db.Close() })
+		x.state = db
+		return x.agentboxd.UseState(db)
 	}
-	if err != nil {
+	if err := x.boot(); err != nil {
 		t.Fatal(err)
 	}
 	c := &b.s.tasks.cfg
@@ -203,8 +212,14 @@ func (x *cancelRig) forward(req map[string]any) ([]byte, error) {
 
 // svcCall is agentboxd's svc-gate.sock, through JSON both ways, and an ok from each other service.
 func (x *cancelRig) svcCall(svc string, req map[string]any) (map[string]any, error) {
+	if req["call"] == "revoke" {
+		x.at("revoke "+svc, str(req, "task"))
+	}
 	if svc != "gate" {
 		return map[string]any{"ok": true}, nil
+	}
+	if x.deaf {
+		return nil, errors.New("connection reset by peer")
 	}
 	line, _ := json.Marshal(req)
 	out, err := json.Marshal(x.agentboxd.Control(line))
@@ -458,5 +473,58 @@ func TestPostAfterCancel(t *testing.T) {
 	}
 	if saw := x.log(mid); slices.ContainsFunc(saw, func(l string) bool { return strings.HasPrefix(l, "stop T completed") }) {
 		t.Errorf("agentboxd had the canceled task stopped as completed: %q", saw)
+	}
+}
+
+// #1098: agentboxd dies while rootd stops a task: after it answered rootd's revoke and before it stored the end, or before it
+// answered. The next one asks for the live tasks while rootd still waits for another service, so this task is among them. It
+// ends in agentboxd's row too, with rootd's reason, and gets no socket. A task beside it goes on and gets its own.
+func TestStopDuringRestart(t *testing.T) {
+	for _, c := range []struct{ reason, row string }{
+		{"canceled", "canceled"}, {"timeout", "failed timeout"}, {"completed", "completed"},
+	} {
+		for _, answered := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, answered %v", c.reason, answered), func(t *testing.T) {
+				x := newCancelRig(t)
+				beside, id := x.person(t, "claude", 0), x.person(t, "codex", 0)
+				x.deaf = !answered
+				dead, second, during := make(chan struct{}), make(chan reply, 1), "no restart"
+				x.on("revoke gate", func(string) { // the one write connection is taken, so agentboxd stores nothing from here on
+					held := make(chan struct{})
+					go x.state.Write(context.Background(), func(*sql.Tx) error { close(held); <-dead; return errors.New("agentboxd is dead") })
+					<-held
+				})
+				x.on("revoke proxy", func(string) {
+					go func() { second <- x.s.tasks.stop(id, "failed") }() // it waits for this one, and its reason counts for nothing
+					time.Sleep(20 * time.Millisecond)
+					x.state.Close()
+					close(dead)
+					err := x.boot()
+					line, _ := json.Marshal(x.s.handle(sockGate, peer{}, request{Op: "task.list_live"}))
+					if err := errors.Join(err, x.agentboxd.Rebind(line)); err != nil {
+						t.Error(err)
+					}
+					x.deaf, during = false, x.ended(id)
+				})
+				if rep := x.s.tasks.stop(id, c.reason); rep["ok"] != true || rep["stopped"] != true {
+					t.Fatalf("the stop: %v", rep)
+				}
+				if rep := <-second; rep["ok"] != true || rep["stopped"] != false {
+					t.Errorf("the second stop: %v", rep)
+				}
+				if want := c.row + "/live"; during != want {
+					t.Errorf("after the restart the task is %s, want %s", during, want)
+				}
+				if got, want := x.ended(id), c.row+"/"+c.reason; got != want {
+					t.Errorf("after the stop the task is %s, want %s", got, want)
+				}
+				if got := x.ended(beside); got != "working/live" || !x.agentboxd.Live(beside) || x.agentboxd.Live(id) {
+					t.Errorf("the task beside it is %s, with a socket: %v; the stopped one has a socket: %v", got, x.agentboxd.Live(beside), x.agentboxd.Live(id))
+				}
+				if _, kept := x.s.tasks.stopping.Load(id); kept {
+					t.Error("rootd keeps the reason of a stop that is over")
+				}
+			})
+		}
 	}
 }
