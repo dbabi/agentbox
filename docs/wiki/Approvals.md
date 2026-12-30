@@ -97,9 +97,27 @@ Every ask costs you attention, so the box limits them, and agents can see the li
 | Open asks per task | 3 |
 | Asks per task (its ask budget) | 3, or 1 for a task no human started. A task that another one sent has none, unless its sender gives it some of its own. `agentbox budget set --task <id> --asks <n>` raises a live task's budget, up to 10. |
 | Asks per agent in 24 hours | 20 |
+| Operations that an agent asks for in 24 hours | 40. A batch is one ask for several operations. |
 | Asks a day from tasks no human started, box-wide | 5 |
 
 The other limits are in the box's `budgets.toml`, which `agentbox budget set` replaces. An ask over a limit is refused: nothing waits, no alert goes out, and the audit log records the refusal with its reason.
+
+`agentbox status`, on the box, names each agent that asked in the last 24 hours and has at most 5 asks or 5 operations left:
+
+```text
+asks
+  claude: 17 of 20 asks in 24 h
+  codex: 16 of 20 asks in 24 h; 36 of 40 asked operations in 24 h
+```
+
+An agent at a limit can ask again as its asks get older than 24 hours. You can also raise the limit, for all agents. `agentbox budget set` replaces the whole file, so these commands keep the other limits you set. Run them on the box:
+
+```sh
+F=/var/lib/agentbox/control/budgets.toml
+{ grep -v '^ask.agent_24h' $F; echo 'ask.agent_24h = 30'; } | sudo /var/lib/agentbox/current/bin/agentbox budget set
+```
+
+If you never set a limit on this box, `grep` says that there is no such file, and the command still works. The limit on operations is `ask.agent_ops_24h`.
 
 Agents see their own asks through three operations, also as tools of `agentbox mcp`, the MCP server that a task's agent CLI runs:
 

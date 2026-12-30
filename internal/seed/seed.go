@@ -25,7 +25,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -44,11 +43,18 @@ var userDataTmpl string
 //go:embed install-error.sh
 var installError string
 
+//go:embed ask.sh
+var askDisk string
+
+// diskMark stands for the disk's ID_SERIAL in a seed without a DiskSerial, until ask.sh knows it.
+const diskMark = "@AGENTBOX_DISK@"
+
 // Encryption modes (ARCHITECTURE.md §3.1).
 const (
 	EncTPM2Tang = "tpm2+tang"
 	EncTPM2     = "tpm2"
 	EncNone     = "none"
+	EncAuto     = "auto" // only without a DiskSerial: EncTPM2 if the PC has a TPM 2.0, else EncNone, as its screen says
 )
 
 // Config is everything `agentbox seed` needs: public keys plus the admin password hash (keep the seed private).
@@ -58,12 +64,12 @@ type Config struct {
 	AdminPasswordHash string   // yescrypt ($y$...) or sha512-crypt with rounds >= 100000, e.g. from `mkpasswd -m yescrypt`
 	SSHKeys           []string // OpenSSH public keys
 	SSHFrom           []string // prefixes the firewall takes SSH from; none means fw.DefaultSSHFrom
-	DiskSerial        string   // udev ID_SERIAL: `udevadm info --query=property --property=ID_SERIAL --value /dev/DISK`
-	Boot              string   // "uefi" | "bios"
-	Encryption        string   // EncTPM2Tang | EncTPM2 | EncNone
+	DiskSerial        string   // udev ID_SERIAL: `udevadm info --query=property --property=ID_SERIAL --value /dev/DISK`; empty: ask.sh asks on the PC's screen
+	Boot              string   // "uefi" | "bios"; empty without a DiskSerial: ask.sh finds it
+	Encryption        string   // EncTPM2Tang | EncTPM2 | EncNone | EncAuto
 	TangURL           string   // required for tpm2+tang
 	TangThp           string   // Tang signing-key thumbprint (`tang-show-keys`), required for tpm2+tang
-	RecoveryPubPEM    []byte   // RSA-4096 PKIX PEM; required unless Encryption is none
+	RecoveryPubPEM    []byte   // RSA-4096 PKIX PEM; required unless Encryption is EncNone
 	MinisignPubKey    string   // release verification key
 	ReleaseURL        string   // https URL of the agentbox release tarball
 	ReleaseSHA256     string   // that tarball's SHA-256: minisign alone accepts any older signed release
@@ -128,11 +134,16 @@ func (c *Config) Validate() error {
 			bad("--ssh-from: %v", err)
 		}
 	}
-	if !reSerial.MatchString(c.DiskSerial) {
-		bad("disk serial %q: the disk's udev ID_SERIAL is required ([A-Za-z0-9._:#+=@-]); on the target run "+
-			"`udevadm info --query=property --property=ID_SERIAL --value /dev/DISK` (lsblk SERIAL is the short form and never matches)", c.DiskSerial)
+	ask := c.DiskSerial == ""
+	if !ask && !reSerial.MatchString(c.DiskSerial) {
+		bad("disk serial %q: need the disk's udev ID_SERIAL ([A-Za-z0-9._:#+=@-]); on the target run "+
+			"`udevadm info --query=property --property=ID_SERIAL --value /dev/DISK` (lsblk SERIAL is the short form and never matches), "+
+			"or leave --disk-serial out: the installer then asks on the PC's screen", c.DiskSerial)
 	}
-	if c.Boot != "uefi" && c.Boot != "bios" {
+	switch {
+	case ask && c.Boot != "":
+		bad("boot %q: --boot only applies with --disk-serial; without it the installer finds the PC's boot mode itself", c.Boot)
+	case !ask && c.Boot != "uefi" && c.Boot != "bios":
 		bad("boot %q: must be uefi or bios", c.Boot)
 	}
 	switch c.Encryption {
@@ -145,14 +156,17 @@ func (c *Config) Validate() error {
 		if !reThp.MatchString(c.TangThp) {
 			bad("tang thp %q: base64url thumbprint required for tpm2+tang (run `tang-show-keys` on the Tang host)", c.TangThp)
 		}
-	case EncTPM2, EncNone:
+	case EncTPM2, EncNone, EncAuto:
 		if c.TangURL != "" || c.TangThp != "" {
 			bad("tang url/thp only apply to --encryption=tpm2+tang")
 		}
+		if c.Encryption == EncAuto && !ask {
+			bad("encryption auto: only without --disk-serial, because the PC's screen says there whether the disk gets encrypted")
+		}
 	default:
-		bad("encryption %q: must be tpm2+tang, tpm2 or none", c.Encryption)
+		bad("encryption %q: must be tpm2+tang, tpm2, none or, without --disk-serial, auto", c.Encryption)
 	}
-	encrypted := c.Encryption == EncTPM2Tang || c.Encryption == EncTPM2
+	encrypted := c.Encryption == EncTPM2Tang || c.Encryption == EncTPM2 || c.Encryption == EncAuto
 	switch {
 	case c.Encryption == EncNone && len(c.RecoveryPubPEM) > 0:
 		bad("--recovery-pub only applies to encrypted modes")
@@ -260,19 +274,18 @@ func mpintBits(m []byte) int {
 
 type view struct {
 	Config
-	Encrypted      bool
-	BIOS           bool
-	Packages       string
-	KernelArgs     string
-	ClevisPin      string
-	ClevisConfig   string
-	RecoveryPubCmd string
-	DiskGuardCmd   string
-	InstallError   string // install-error.sh, which error-commands runs
-	SSHFromCmd     string // writes fw.SSHFromPath on the target when --ssh-from is given
-	ApproverCmd    string // writes ApproverPath on the target, root:root 0644
-	DracutModules  string // forced into every initrd, so a rebuild that sees no disks still unlocks and mounts root
-	InitrdFiles    string // checked in every kernel's initrd at install
+	Encrypted     bool
+	BIOS          bool
+	Packages      string
+	KernelArgs    string
+	ClevisPin     string
+	ClevisConfig  string
+	Early         []string // early-commands, in order
+	InstallError  string   // install-error.sh, which error-commands runs
+	SSHFromCmd    string   // writes fw.SSHFromPath on the target when --ssh-from is given
+	ApproverCmd   string   // writes ApproverPath on the target, root:root 0644
+	DracutModules string   // forced into every initrd, so a rebuild that sees no disks still unlocks and mounts root
+	InitrdFiles   string   // checked in every kernel's initrd at install
 }
 
 func (c *Config) view() (view, error) {
@@ -286,13 +299,15 @@ func (c *Config) view() (view, error) {
 	// subiquity binds `serial:` to the first probed disk with an equal udev ID_SERIAL and never reports duplicates;
 	// curtin's storage v1 then re-resolves the serial by /dev/disk/by-id substring. Stop before storage runs unless
 	// exactly one disk has this ID_SERIAL and no other device's by-id name contains it. Prints every disk's ID_SERIAL.
-	v.DiskGuardCmd = `udevadm settle; S='` + c.DiskSerial + `'; n=0; D=; for b in /sys/block/*; do ` +
+	v.Early = []string{`udevadm settle; S='` + c.DiskSerial + `'; n=0; D=; for b in /sys/block/*; do ` +
 		`s=$(udevadm info --query=property --property=ID_SERIAL --value "$b" 2>/dev/null); ` +
 		`echo "agentbox: disk ${b##*/} ID_SERIAL=$s" >&2; [ "$s" = "$S" ] && { n=$((n+1)); D=${b##*/}; }; done; ` +
 		`[ "$n" -eq 1 ] || { echo "agentbox: --disk-serial $S matched $n disks, need exactly 1" >&2; exit 1; }; ` +
 		`for l in /dev/disk/by-id/*"$S"*; do [ -e "$l" ] || continue; r=$(readlink -f "$l"); r=${r##*/}; ` +
 		`[ -e "/sys/class/block/$r/partition" ] && r=$(basename "$(dirname "$(readlink -f "/sys/class/block/$r")")"); ` +
-		`[ "$r" = "$D" ] || { echo "agentbox: $l also contains $S (curtin matches by-id substrings)" >&2; exit 1; }; done`
+		`[ "$r" = "$D" ] || { echo "agentbox: $l also contains $S (curtin matches by-id substrings)" >&2; exit 1; }; done`,
+		`M=http://archive.ubuntu.com/ubuntu; [ "$(dpkg --print-architecture)" = amd64 ] || M=http://ports.ubuntu.com/ubuntu-ports; ` +
+			`curl -fsS --connect-timeout 10 --retry 10 --retry-delay 3 --retry-all-errors -o /dev/null "$M/dists/resolute/InRelease"`}
 	if len(c.SSHFrom) > 0 {
 		ps, err := fw.ParseSSHFrom([]byte(strings.Join(c.SSHFrom, "\n")))
 		if err != nil {
@@ -326,7 +341,10 @@ func (c *Config) view() (view, error) {
 		for i, l := range lines {
 			lines[i] = "'" + l + "'"
 		}
-		v.RecoveryPubCmd = "printf '%s\\n' " + strings.Join(lines, " ") + " > /run/agentbox-recovery.pub"
+		v.Early = append(v.Early,
+			`test -c /dev/tpmrm0 || { echo "agentbox: no TPM2 (/dev/tpmrm0): enable it in firmware or use --encryption=none" >&2; exit 1; }`,
+			`umask 077 && tr -dc 0-9 </dev/urandom | head -c 48 > /run/agentbox-luks.key && [ "$(wc -c < /run/agentbox-luks.key)" -eq 48 ]`,
+			"printf '%s\\n' "+strings.Join(lines, " ")+" > /run/agentbox-recovery.pub")
 	}
 	switch c.Encryption {
 	case EncTPM2:
@@ -356,13 +374,26 @@ func (c *Config) view() (view, error) {
 	return v, nil
 }
 
+// installs are the installs that a seed without a DiskSerial holds, one for each kind of PC: ask.sh takes the one that fits.
+func (c *Config) installs() []Config {
+	encs := []string{c.Encryption}
+	if c.Encryption == EncAuto {
+		encs = []string{EncTPM2, EncNone}
+	}
+	var l []Config
+	for _, boot := range []string{"uefi", "bios"} {
+		for _, enc := range encs {
+			i := *c
+			i.DiskSerial, i.Boot, i.Encryption = diskMark, boot, enc
+			l = append(l, i)
+		}
+	}
+	return l
+}
+
 // Render validates c and returns the autoinstall user-data.
 func Render(c *Config) ([]byte, error) {
 	if err := c.Validate(); err != nil {
-		return nil, err
-	}
-	v, err := c.view()
-	if err != nil {
 		return nil, err
 	}
 	t, err := template.New("user-data").Option("missingkey=error").Funcs(template.FuncMap{
@@ -371,11 +402,37 @@ func Render(c *Config) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	var buf bytes.Buffer
-	if err := t.Execute(&buf, v); err != nil {
-		return nil, err
+	part := func(name string, v any) ([]byte, error) {
+		var buf bytes.Buffer
+		err := t.ExecuteTemplate(&buf, name, v)
+		return buf.Bytes(), err
 	}
-	return buf.Bytes(), nil
+	if c.DiskSerial != "" {
+		v, err := c.view()
+		if err != nil {
+			return nil, err
+		}
+		return part("user-data", v)
+	}
+	type install struct{ Name, YAML, Early string }
+	ask := struct {
+		Encryption, Ask, InstallError string
+		Installs                      []install
+	}{Encryption: c.Encryption, Ask: askDisk, InstallError: installError}
+	for _, i := range c.installs() {
+		v, err := i.view()
+		if err != nil {
+			return nil, err
+		}
+		y, err := part("autoinstall", v)
+		if err != nil {
+			return nil, err
+		}
+		// each early command in a shell of its own, as the installer runs them, and the first that fails ends the install
+		early := "(\n" + strings.Join(v.Early, "\n) || exit 1\n(\n") + "\n) || exit 1\n"
+		ask.Installs = append(ask.Installs, install{i.Boot + "-" + i.Encryption, string(y), early})
+	}
+	return part("ask", ask)
 }
 
 // WriteNoCloud writes user-data and meta-data into dir, private to the operator (user-data holds the password hash).
@@ -411,36 +468,4 @@ func WriteNoCloud(c *Config, dir string, now time.Time) error {
 		}
 	}
 	return nil
-}
-
-// BuildCidataISO packs dir (user-data, meta-data) into a NoCloud "cidata" ISO with xorriso.
-func BuildCidataISO(dir, out string) error {
-	// the ISO decides the admin password hash, SSH keys and release: no other local user may swap it before it is copied.
-	// Clean: the check, the temp file and the rename then all name one directory, also for a path with a link/.. in it
-	out = filepath.Clean(out)
-	if err := recovery.SafeDirs("--iso "+out, filepath.Dir(out)); err != nil {
-		return err
-	}
-	x, err := exec.LookPath("xorriso")
-	if err != nil {
-		return errors.New("xorriso not found (brew install xorriso / apt install xorriso)")
-	}
-	// a rename would replace a device node or symlink at out instead of writing through it
-	if fi, err := os.Lstat(out); err == nil && !fi.Mode().IsRegular() {
-		return fmt.Errorf("--iso %s: not a regular file; write the ISO to a file, then copy it to the stick", out)
-	}
-	// The ISO carries the password hash too. xorriso creates -o under the umask but keeps an existing file's mode, so it
-	// fills this 0600 file; the rename gives out a fresh inode that no reader of an earlier seed.iso holds open.
-	f, err := os.CreateTemp(filepath.Dir(out), "."+filepath.Base(out)+"-*")
-	if err != nil {
-		return err
-	}
-	f.Close()
-	defer os.Remove(f.Name()) // a failed build leaves no partial ISO; a no-op once renamed
-	cmd := exec.Command(x, "-no_rc", "-as", "mkisofs", "-quiet", "-o", f.Name(), "-V", "cidata", "-J", "-r",
-		filepath.Join(dir, "user-data"), filepath.Join(dir, "meta-data"))
-	if msg, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("xorriso: %v: %s", err, bytes.TrimSpace(msg))
-	}
-	return os.Rename(f.Name(), out)
 }

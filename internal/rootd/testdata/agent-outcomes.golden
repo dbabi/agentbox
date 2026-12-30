@@ -430,6 +430,7 @@ gh.pr.comment ASK_DENIED floor
 gh.pr.comment AUDIT_UNAVAILABLE floor
 gh.pr.comment BUSY floor
 gh.pr.comment DENIED_POLICY cedar
+gh.pr.comment EFFECT_FAILED floor
 gh.pr.comment EXFIL_CANARY floor
 gh.pr.comment INDETERMINATE floor
 gh.pr.comment INVALID_ARGS floor

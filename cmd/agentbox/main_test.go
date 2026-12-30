@@ -218,6 +218,75 @@ func TestSeedDefaultsRender(t *testing.T) {
 	}
 }
 
+// TestSeedAsks: without --disk-serial and --boot the seed is one that asks on the PC's screen, and the command says so.
+func TestSeedAsks(t *testing.T) {
+	_, pub, _, err := recovery.GenerateKey(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		enc  string
+		args []string // more flags
+		head string   // of the seed; "" if the command fails
+		says bool
+	}{
+		{"tpm2+tang", nil, "# encryption=tpm2+tang boot=auto\n", true},
+		{"tpm2+tang", []string{"--disk-serial", "S1"}, "# encryption=tpm2+tang boot=uefi\n", false},
+		{"tpm2+tang", []string{"--disk-serial", "S1", "--boot", "bios"}, "# encryption=tpm2+tang boot=bios\n", false},
+		{"tpm2+tang", []string{"--boot", "uefi"}, "", false},
+		{"auto", []string{"--tang-url", "", "--tang-thp", ""}, "# encryption=auto boot=auto\n", true},
+		{"auto", []string{"--tang-url", "", "--tang-thp", "", "--disk-serial", "S1"}, "", false},
+		{"tpm2+tang", []string{"--arch", "arm64"}, "", false}, // no image that they could go in
+		{"tpm2+tang", []string{"--console", "ttyS0"}, "", false},
+	} {
+		dir := filepath.Join(t.TempDir(), "seed")
+		args := slices.Concat([]string{"seed", "--encryption", tc.enc}, seedArgs(t, pub, dir)[3:], tc.args) // seedArgs without its --disk-serial
+		var out []byte
+		var err error
+		warned := stderr(t, func() { out, err = stdout(t, func() error { return run(args) }) })
+		ud, _ := os.ReadFile(filepath.Join(dir, "user-data"))
+		if (err == nil) != (tc.head != "") || !strings.Contains(string(ud), tc.head) || strings.Contains(string(out), "the installer lists the PC's disks on its screen") != tc.says {
+			t.Errorf("%s %q: %v, printed %q, wrote %.300q", tc.enc, tc.args, err, out, ud)
+		}
+		for _, w := range []string{"a PC without a TPM 2.0 gets a disk that is NOT encrypted", "tpm2 mode protects against disk removal only"} {
+			if strings.Contains(warned, w) != (tc.enc == "auto" && err == nil) {
+				t.Errorf("%s %q: warned %q", tc.enc, tc.args, warned)
+			}
+		}
+	}
+}
+
+// TestSeedUSB: --usb, --arch and --console reach the build of the stick's image. It fails here, since the file beside the
+// image isn't the installer for that CPU, or for a console's name.
+func TestSeedUSB(t *testing.T) {
+	if _, err := exec.LookPath("xorriso"); err != nil {
+		t.Skip("xorriso not installed")
+	}
+	_, pub, _, err := recovery.GenerateKey(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{nil, "live-server-amd64.iso is not Ubuntu's installer"},
+		{[]string{"--arch", "arm64"}, "live-server-arm64.iso is not Ubuntu's installer"},
+		{[]string{"--console", "ttyS0", "--console", "a b"}, `console "a b"`},
+	} {
+		dir := t.TempDir()
+		for _, arch := range []string{"amd64", "arm64"} {
+			if err := os.WriteFile(filepath.Join(dir, "ubuntu-26.04.1-live-server-"+arch+".iso"), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := run(slices.Concat(seedArgs(t, pub, filepath.Join(dir, "seed")), []string{"--usb", filepath.Join(dir, "agentbox.iso")}, tc.args))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: %v, want %q in the error", tc.args, err, tc.want)
+		}
+	}
+}
+
 // TestSeedPrintsApprover: seed prints approver #1's name, key type and fingerprint, the first --ssh-key's as
 // `ssh-keygen -l` prints it, so the operator can check the key the box will trust for approvals.
 func TestSeedPrintsApprover(t *testing.T) {

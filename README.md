@@ -108,19 +108,18 @@ These steps follow part 1 of [Getting started][gs]. You need:
 
 Next, `caffeinate -i hack/gate.sh tpm2` tests an encrypted install, and `caffeinate -i hack/apply-gate.sh tpm2 install setup cycles` builds and boots new OS generations, in about 30 minutes. Both need `brew install swtpm` from step 1. [Testing and gates][tests] lists each gate.
 
-### On real hardware (zero-touch USB)
+### On real hardware (one USB stick)
 
 > [!CAUTION]
-> No real machine has run agentbox yet. The install erases the disk you name by its serial, with no prompt.
+> No real machine has run agentbox yet. The install erases one whole disk: the one whose serial number you type on the machine's screen.
 
-You need an operator machine (macOS or Linux), two USB sticks, an HTTPS host with a CA-trusted certificate, and a target machine: amd64 (UEFI or legacy BIOS) or arm64 (UEFI). The target needs one disk to install on, and wired Ethernet with DHCP and internet access. The encrypted modes also need a TPM 2.0. [Installing on real hardware][hw] has every command:
+You need an operator machine (macOS or Linux), a USB stick of 4 GB or more, an HTTPS host with a CA-trusted certificate, and a target machine: amd64 (UEFI or legacy BIOS) or arm64 (UEFI). The target needs one disk to install on, and wired Ethernet with DHCP and internet access. The encrypted modes also need a TPM 2.0. [Installing on real hardware][hw] has every command:
 
 1. [Build agentbox][hw-1] and [make your keys][hw-2]. Keep `recovery.key` offline: it can unlock the box's disk.
 2. [Build, sign and host a release][hw-3] on an HTTPS server.
-3. [Make the installer stick][hw-4]. Its `dd` command erases the device you name.
-4. [Read the disk serial on the target][hw-5].
-5. [Make a password hash][hw-6], [choose an encryption mode][hw-7], then [render the seed][hw-8] and [write it to the second stick][hw-9]. That `dd` command also erases the device you name. The seed holds the password hash, so keep it private.
-6. [Install][hw-10], [find the box after first boot][hw-11], then [check the box][hw-12]. In an encrypted mode, step 12 also copies `recovery.bin` off the box and tests it.
+3. [Make a password hash][hw-5], [choose an encryption mode][hw-6], then [make the image for the stick][hw-7]. The image is Ubuntu's installer with your settings in it. It holds the password hash, so keep it private.
+4. [Write the image to the stick][hw-8]. The `dd` command erases the device you name.
+5. [Install][hw-9]: the installer lists the machine's disks, and you type the serial number of the one to erase. Then [find the box after first boot][hw-10] and [check it][hw-11]. In an encrypted mode, step 11 also copies `recovery.bin` off the box and tests it.
 
 The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang server, a small key server on your LAN. Only a test Tang container has run so far. `tpm2` needs no Tang server, but a thief with the whole machine can unlock the disk. [Encryption and recovery][enc] explains both. Then [report your result][hw-report].
 
@@ -130,7 +129,7 @@ The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang serv
 
 | Feature | What it does |
 |---|---|
-| Install and encryption | Installs stock Ubuntu Server 26.04.1 with no console input, onto the one disk whose serial you name. LUKS2 encryption and a recovery key. See [Encryption and recovery][enc]. |
+| Install and encryption | Installs stock Ubuntu Server 26.04.1 onto the one disk that you choose by its serial number, on the machine's screen or in the seed. With the serial in the seed, the install needs no console input. LUKS2 encryption and a recovery key. See [Encryption and recovery][enc]. |
 | OS generations and releases | Each OS version is a btrfs subvolume. A package change you sign builds offline and boots once, and the box keeps it only if healthy. The box can also update itself at night, within a policy you sign. First boot installs a release you built and signed. See [Generations and updates][gens] and [Release pipeline][rel]. |
 | Firewall, audit log and disk limits | Each agentbox service may reach only its allowed destinations. The audit log stores each record before it acknowledges it, in a hash chain you can verify. Agent data has a disk cap. |
 | Request checks | `agentboxd` checks each task request's caller and arguments before anything privileged runs. A refusal gets a stable denial code. |
@@ -250,15 +249,13 @@ agentbox stands on the work of many open-source projects. It builds on Ubuntu Se
 [hw-1]: docs/wiki/Installing-on-Real-Hardware.md#step-1-build-agentbox
 [hw-2]: docs/wiki/Installing-on-Real-Hardware.md#step-2-make-your-keys
 [hw-3]: docs/wiki/Installing-on-Real-Hardware.md#step-3-build-and-host-a-release
-[hw-4]: docs/wiki/Installing-on-Real-Hardware.md#step-4-make-the-installer-stick
-[hw-5]: docs/wiki/Installing-on-Real-Hardware.md#step-5-read-the-disk-serial-on-the-target
-[hw-6]: docs/wiki/Installing-on-Real-Hardware.md#step-6-make-a-password-hash
-[hw-7]: docs/wiki/Installing-on-Real-Hardware.md#step-7-choose-an-encryption-mode
-[hw-8]: docs/wiki/Installing-on-Real-Hardware.md#step-8-render-and-check-the-seed
-[hw-9]: docs/wiki/Installing-on-Real-Hardware.md#step-9-write-the-seed-stick
-[hw-10]: docs/wiki/Installing-on-Real-Hardware.md#step-10-install
-[hw-11]: docs/wiki/Installing-on-Real-Hardware.md#step-11-first-boot
-[hw-12]: docs/wiki/Installing-on-Real-Hardware.md#step-12-check-the-box
+[hw-5]: docs/wiki/Installing-on-Real-Hardware.md#step-5-make-a-password-hash
+[hw-6]: docs/wiki/Installing-on-Real-Hardware.md#step-6-choose-an-encryption-mode
+[hw-7]: docs/wiki/Installing-on-Real-Hardware.md#step-7-make-the-seed-and-the-image
+[hw-8]: docs/wiki/Installing-on-Real-Hardware.md#step-8-write-the-stick
+[hw-9]: docs/wiki/Installing-on-Real-Hardware.md#step-9-install
+[hw-10]: docs/wiki/Installing-on-Real-Hardware.md#step-10-first-boot
+[hw-11]: docs/wiki/Installing-on-Real-Hardware.md#step-11-check-the-box
 [hw-report]: docs/wiki/Installing-on-Real-Hardware.md#report-your-result
 [enc]: docs/wiki/Encryption-and-Recovery.md
 [gens]: docs/wiki/Generations-and-Updates.md

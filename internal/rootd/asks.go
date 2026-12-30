@@ -114,25 +114,10 @@ func askCaps(q rowQuerier, o ops.Op, row taskRow, b budgets.Budgets, n int64, ba
 	if rep := taskCaps(q, o, row.task, batch, now); rep != nil {
 		return rep
 	}
-	// the agent's asks in 24 h, every task's (a batch is one ask of its member count's ops); a human-started P has no task.
-	// By its tasks' uid too, 70000+N: a new agent of a removed agent's name starts with none (#763)
-	rows, err := q.Query(`SELECT p.created_at, CASE WHEN json_extract(p.op, '$.name') = 'ask.batch' THEN json_array_length(p.op, '$.members') ELSE 1 END
-		FROM pending p JOIN task_registry t ON t.task = p.task WHERE p.agent=? AND t.uid=? AND p.kind='ask' AND p.batch IS NULL AND
-		p.created_at > ? ORDER BY p.created_at`, row.agent, row.uid, now-capWindow.Milliseconds())
+	at, w, reviewed, err := agentAsks(q, row.agent, row.uid, now)
 	if err != nil {
 		return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
 	}
-	var at, w []int64
-	var asks, reviewed int64
-	for rows.Next() {
-		var t, k int64
-		if err := rows.Scan(&t, &k); err != nil {
-			rows.Close()
-			return deny(floor(ops.EffectFailed, "", o.Name), "floor.db")
-		}
-		at, w, asks, reviewed = append(at, t), append(w, k), asks+1, reviewed+k
-	}
-	rows.Close()
 	ones := make([]int64, len(at))
 	for i := range ones {
 		ones[i] = 1
@@ -142,7 +127,7 @@ func askCaps(q rowQuerier, o ops.Op, row taskRow, b budgets.Budgets, n int64, ba
 		have, of int64
 		w        []int64
 		need     int64
-	}{{"agent_24h", asks, b.Get("ask.agent_24h"), ones, 1}, {"agent_ops_24h", reviewed, b.Get("ask.agent_ops_24h"), w, n}} {
+	}{{"agent_24h", int64(len(at)), b.Get("ask.agent_24h"), ones, 1}, {"agent_ops_24h", reviewed, b.Get("ask.agent_ops_24h"), w, n}} {
 		if c.have+c.need > c.of {
 			return denyBecause(ops.Deny(ops.AskCap, c.what, ops.Slots{Op: o.Name, By: "floor", ResetsAt: resets(at, c.w, c.have+c.need-c.of)}),
 				"floor."+c.what, fmt.Sprintf("%s: agent %s has %d in 24 h, the cap is %d", c.what, row.agent, c.have, c.of))
@@ -160,6 +145,64 @@ func askCaps(q rowQuerier, o ops.Op, row taskRow, b budgets.Budgets, n int64, ba
 		}
 	}
 	return nil
+}
+
+// agentAsks is what an agent's two caps count: its asks of the last 24 h, every task's, oldest first. at is when each was made, w how
+// many ops it holds (a batch is one ask of its member count's ops), and reviewed all of w. A human-started P has no task, so it isn't one.
+// By its tasks' uid too, 70000+N: a new agent of a removed agent's name starts with none (#763).
+func agentAsks(q rowQuerier, agent string, uid int, now int64) (at, w []int64, reviewed int64, err error) {
+	rows, err := q.Query(`SELECT p.created_at, CASE WHEN json_extract(p.op, '$.name') = 'ask.batch' THEN json_array_length(p.op, '$.members') ELSE 1 END
+		FROM pending p JOIN task_registry t ON t.task = p.task WHERE p.agent=? AND t.uid=? AND p.kind='ask' AND p.batch IS NULL AND
+		p.created_at > ? ORDER BY p.created_at`, agent, uid, now-capWindow.Milliseconds())
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t, k int64
+		if err := rows.Scan(&t, &k); err != nil {
+			return nil, nil, 0, err
+		}
+		at, w, reviewed = append(at, t), append(w, k), reviewed+k
+	}
+	return at, w, reviewed, rows.Err()
+}
+
+// nearCap is how much an agent has left of a cap when agentbox status warns of it.
+const nearCap = 5
+
+// capStatus is agentbox status's section asks (#975): a line for each active agent that asked in the last 24 h and has at most nearCap
+// left of one of its two caps, so that a person learns of a cap before it stops a task. rows and err are activeRows'.
+func (s *server) capStatus(rows []agentRow, err error) map[string]string {
+	b, berr := budgets.Read(s.budgetsPath())
+	if err == nil && berr != nil {
+		err = fmt.Errorf("budgets.toml does not parse, so every ask is refused: %w", berr)
+	}
+	if err != nil {
+		return map[string]string{"error": err.Error()}
+	}
+	st := map[string]string{}
+	for _, r := range rows {
+		at, _, reviewed, err := agentAsks(s.reader(), r.Name, r.UID(), s.clock().UnixMilli())
+		if err != nil {
+			st[r.Name] = "unknown: " + err.Error()
+			continue
+		}
+		if len(at) == 0 { // else a cap of nearCap or less gives a line to an agent that never asks
+			continue
+		}
+		var says []string
+		if of := b.Get("ask.agent_24h"); of-int64(len(at)) <= nearCap {
+			says = append(says, fmt.Sprintf("%d of %d asks in 24 h", len(at), of))
+		}
+		if of := b.Get("ask.agent_ops_24h"); of-reviewed <= nearCap {
+			says = append(says, fmt.Sprintf("%d of %d asked operations in 24 h", reviewed, of))
+		}
+		if len(says) > 0 {
+			st[r.Name] = strings.Join(says, "; ")
+		}
+	}
+	return st
 }
 
 // taskCaps are askCaps' first three, the task's own (§5.4 steps 1 and 2): its budget, its 3 open asks (listing them)

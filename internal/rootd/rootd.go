@@ -1164,8 +1164,8 @@ func (s *server) admin(r request, p peer) reply {
 	case "status":
 		// agentbox status's sections (#736): the release this rootd runs and its registry digest, the laptop CLI's check,
 		// the triage agent (#755), the OS lock (#29), the kernel (#116), the task image (#757), the agent CLIs' floors (#122),
-		// the local LLM's model and instances (#287), decide's socket (#31), each agent's taint (#951) and facts (#963), and the
-		// removed agents that aren't cleaned up after yet (#1014)
+		// the local LLM's model and instances (#287), decide's socket (#31), each agent's taint (#951) and facts (#963), the
+		// agents near a cap on asks (#975), and the removed agents that aren't cleaned up after yet (#1014)
 		rep := reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}, "onfailure": s.onfailureStatus(),
 			"os": s.osStatus(), "kernel": s.kernelStatus(), "image": s.imageStatus(), "clis": s.cliStatus(), "model": s.modelStatus()}
 		rows, removed, err := s.activeRows("")
@@ -1176,6 +1176,9 @@ func (s *server) admin(r request, p peer) reply {
 		}
 		if m := s.memoryStatus(rows, removed, err, by); len(m) > 0 {
 			rep["memory"] = m
+		}
+		if a := s.capStatus(rows, err); len(a) > 0 {
+			rep["asks"] = a
 		}
 		if c := s.cleanupStatus(); c != nil {
 			rep["cleanup"] = c

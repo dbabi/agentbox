@@ -20,7 +20,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Unattended install, disk encryption, recovery key | Built | 1 |
 | btrfs A/B OS generations: offline builds, a one-time trial boot, a commit only once healthy, unattended fallback | Built | 1 |
 | Signed release pipeline and firstboot install | Built | 1 |
-| Zero-touch install ISO, QEMU test harness, power-cut tests | Built | 1 |
+| The image for the install stick, QEMU test harness, power-cut tests | Built | 1 |
 | Firewall, disk quotas, audit daemon, rootd skeleton and resolver, ntfy | Built | 2 |
 | Operation registry, the agentboxd request gate, denial codes, the socket layout as code | Built | 3 |
 | Agent accounts, task containers, interactive sessions | Built | 4 |
@@ -128,15 +128,18 @@ Real hardware has not run yet.
 
 - `agentbox seed` validates every input, then writes an autoinstall seed.
   The stock Ubuntu Server installer reads it and installs unattended once `autoinstall` is on its kernel command line.
-- The install picks the target disk by its exact udev `ID_SERIAL`.
-  It stops before any disk write unless exactly one disk matches.
+- The seed can name the target disk by its exact udev `ID_SERIAL`.
+  Then the install stops before any disk write unless exactly one disk matches.
+- Without one, the installer lists the machine's internal disks on its screen, and a person types the end of one serial number.
+  The seed then holds one install for each kind of machine: UEFI or BIOS, and with `--encryption auto` also with a TPM 2.0 or without.
+  The installer takes the one that fits, with the chosen disk in it.
 - It also stops before any disk write when the Ubuntu archive does not answer (not yet tested in a VM), or when an encrypted mode finds no TPM 2.0 (not yet tested in a VM).
 - Disk encryption has three modes: `tpm2+tang` (the default), `tpm2` and `none`.
   The encrypted modes use LUKS2, unlocked by clevis in the initramfs.
 - The LUKS key is 48 random digits.
   The installer encrypts it to your offline RSA-4096 recovery key and writes the result to `/bootpart/agentbox/recovery.bin`.
-- `hack/remaster-iso.sh` copies the pinned stock ISO and adds `autoinstall` to the installer's kernel command line.
-  With that zero-touch ISO, the install needs no keyboard input.
+- `agentbox seed --usb` makes one image for one USB stick. It copies Ubuntu's pinned installer, puts the seed in it, and adds `autoinstall` to the installer's kernel command line.
+  With a disk serial in the seed, the install needs no keyboard input.
   With the plain stock ISO, you add `autoinstall` at its GRUB menu.
 
 More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on Real Hardware](Installing-on-Real-Hardware.md).
@@ -1705,6 +1708,8 @@ By default Linux lets one program put hundreds of megabytes there, and a record 
 
 - On the box, at most 32 MiB of unwritten data can wait for the disk, for all programs together. On an SSD, a record then takes less than a second.
   systemd sets that limit at each boot, from `/usr/lib/tmpfiles.d/agentbox-disk.conf`.
+- What waits for the disk also counts in the memory of the agent that wrote it. The limit keeps that small.
+  So the kernel doesn't end a task because it writes a lot to a disk that is slow or stands still for some seconds.
 - One large file takes longer to write: a program that writes one alone on the box gets about three quarters of the disk's speed or more.
   Many small files, as a clone or an `npm install` writes, take as long as without the limit, or up to half as long again.
 - When a record takes 2 seconds or more, the box sends an alert called `agentbox: slow disk`, once after each boot, and the audit log gets an `ALERT` with the reason `slow_disk`.
@@ -1875,7 +1880,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/proxy/gocache`, `internal/taskrun/gomodfilter` | The Go module cache and its in-task filter | Built (milestone 5) |
 | `sysusers.d/`, `tmpfiles.d/` | The service users, the runtime directories and the limit on data that waits for the disk | Built (milestones 2, 3 and 7) |
 | `install/`, `systemd/` | The release's `install.sh` and its systemd units | Built |
-| `hack/` | The release builder, the ISO remaster script, the QEMU harness and the test gates | Built |
+| `hack/` | The release builder, the QEMU harness and the test gates | Built |
 | `internal/approvald` | The phone approval page, and the relay of its three calls to rootd | Built (milestone 6) |
 | `internal/approval`, `internal/jcs`, `internal/render`, `internal/escape`, `internal/sshsig`, `internal/webauthn`, `internal/mcp` | What an approval signs and its canonical JSON, the renderer and escaper that show it, the checks of SSH signatures and passkeys, and `agentbox mcp` | Built (milestone 6) |
 | `internal/{decide,dispatch,reconcile}`, the rest of `internal/rootd` | The rest of the agent runtime | Designed |

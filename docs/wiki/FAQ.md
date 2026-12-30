@@ -135,7 +135,7 @@ agentbox is not a new Linux distribution. It is stock Ubuntu Server 26.04 LTS. a
 - **Agents know it.** The bet is that agents work best on a common, well-documented Linux, with the tools and paths they have seen most.
 - **The base is not the product.** A new distribution means drivers, patching and hardware support. None of that is what agentbox adds.
 - **Packages come from Ubuntu.** Every package the installer adds comes from the signed Ubuntu archive, for amd64 and arm64.
-- **The boot chain stays stock.** The zero-touch USB changes only GRUB's config file and its checksum entry on Ubuntu's own ISO. The signed shim and GRUB stay as shipped. The stick boots the same path as the stock ISO, Secure Boot included. So far, Secure Boot has been tested only on arm64 VMs.
+- **The boot chain stays stock.** The install stick changes only GRUB's config file and its checksum entry on Ubuntu's own ISO, and adds your seed. The signed shim and GRUB stay as shipped. The stick boots the same path as the stock ISO, Secure Boot included. So far, Secure Boot has been tested only in VMs.
 - **It is headless, with long-term support.** Ubuntu Server has no desktop. 26.04 is a long-term support (LTS) release.
 
 ### Why not NixOS or an immutable distro?
