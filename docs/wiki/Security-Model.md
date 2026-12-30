@@ -153,7 +153,7 @@ The VM gates check these, with a software TPM (swtpm): unattended unlock in `tpm
 - It checks the SHA-256 pin first, then the signature. A valid signature alone would accept any older signed release. The pin stops a rollback to an old release.
 - If either check fails, firstboot installs nothing. It retries every 60 s.
 - Every install gate serves firstboot a tampered tarball, an older signed release, and a release signed by another key. Firstboot refuses all three.
-- `hack/remaster-iso.sh` and `hack/vm.sh install` refuse a stock Ubuntu ISO that does not match its pin in `hack/SHA256SUMS`.
+- `agentbox seed --usb` refuses an Ubuntu installer whose SHA-256 is not the one built into `agentbox`. `hack/vm.sh install` refuses one that does not match its pin in `hack/SHA256SUMS`.
 - Release builds are reproducible: a CI build on Linux and a rebuild on a Mac with the same Go version gave byte-identical tarballs. `hack/sign-release.sh` signs only when they match.
 
 [Release Pipeline](Release-Pipeline.md) has the details.
@@ -177,7 +177,7 @@ This protects the box from a broken update. It does not protect the box from a h
 ### Secrets in the seed and logs
 
 - The seed holds public keys and the admin password hash. It holds no plaintext secrets.
-- `agentbox seed` writes `user-data`, `meta-data` and `seed.iso` with mode 0600.
+- `agentbox seed` writes `user-data`, `meta-data` and the stick's image with mode 0600.
 - The password hash must be yescrypt, or sha512-crypt with at least 100000 rounds. The seed must resist offline guessing, so `agentbox seed` refuses `openssl passwd -6` hashes (5000 rounds).
 - The installer deletes its copy of the seed, and the install configs it generated, before it saves its logs.
 - The install gate checks that no password hash appears under `/var/log`, and that the installer's LUKS keyfile is shredded.
@@ -293,7 +293,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 **Accounts and the seed**
 
 - The admin account is root-equivalent: the installer adds it to the `sudo` group. Whoever controls the admin account can become root.
-- The seed is not signed. Whoever can change `user-data` or `seed.iso` before the install chooses the box's SSH keys, password hash and release.
+- The seed is not signed. Whoever can change `user-data`, the stick's image or the stick before the install chooses the box's SSH keys, password hash and release.
 - Whoever can read the seed has the password hash, and can try to guess the password offline.
 
 **Physical access**
@@ -351,7 +351,7 @@ After the install:
    scp boxadmin@<box-ip>:/bootpart/agentbox/recovery.bin ~/agentbox-keys/
    ```
 
-6. Remove the install stick and the seed stick. Keep any copies of `user-data` and `seed.iso` private.
+6. Remove the stick, and erase it. Keep any copies of `user-data` and the stick's image private.
 7. Keep the box on a network you trust. The host firewall accepts SSH from every private LAN range unless you narrow `--ssh-from`, and everything from your tailnet once Tailscale runs.
 8. Keep the packages up to date, and read every change before you sign it. Run the first command on the box, and the second on your laptop. The box builds the update and reboots into the trial generation. Or let it [update itself at night](Generations-and-Updates.md#at-night).
 
@@ -388,7 +388,7 @@ Include:
 Never send:
 
 - `recovery.key` or `luks.key`;
-- a real `user-data` or `seed.iso`, because they hold your password hash;
+- a real `user-data` or the image of an install stick, because they hold your password hash;
 - private SSH or minisign keys.
 
 Remove any disk serials, host names and addresses that you do not want to share.

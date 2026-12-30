@@ -283,7 +283,7 @@ The digits stay in your terminal's scrollback on the operator machine. Clear it:
 If you wrote a key file in step 4, delete it too.
 
 - The prompt waits 300 seconds. If it times out, the box reboots and asks again. See [When Tang is down](#when-tang-is-down).
-- You need a keyboard and a screen on the box. A serial console shows the prompt only if the install stick added `console=ttyS0` (or your port) as the third argument of `hack/remaster-iso.sh`. Only the VM gates have done this.
+- You need a keyboard and a screen on the box. A serial console shows the prompt only if the install stick was made with `agentbox seed --usb … --console ttyS0` (or your port). Only the VM gates have used a serial console.
 - The prompt comes before SSH starts, so there is no remote unlock.
 - The typed key unlocks this boot only. The next boot tries clevis again.
 - The `tpm2+tang` gate types the key on the VM's serial console. No real machine has done this yet.
@@ -532,5 +532,5 @@ At the time of writing, it takes about 20-30 minutes on an idle Mac, and up to a
 
 - [`docs/THREAT-MODEL.md`](../../docs/THREAT-MODEL.md): the one-page threat model.
 - [Security Model](Security-Model.md): the threat model in more depth.
-- [Installing on Real Hardware](Installing-on-Real-Hardware.md): the full seed command and the zero-touch install.
+- [Installing on Real Hardware](Installing-on-Real-Hardware.md): the full seed command and the install from a USB stick.
 - [FAQ](FAQ.md): the short answer to "Why no PCR 7?".

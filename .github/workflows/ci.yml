@@ -211,8 +211,8 @@ jobs:
       - run: hack/ci-apt.sh qemu-system-x86 qemu-utils swtpm xorriso minisign libslirp-dev libglib2.0-dev pkgconf podman netcat-openbsd
       # vm.sh falls back to TCG with only a warning; without KVM this job must fail, not run a 70-min TCG gate
       - run: sudo chmod 666 /dev/kvm && test -w /dev/kvm
-      # .vm grows to about 12 GB (stock ISO, zero-touch ISO, VM disk). It stays in the checkout: swtpm's AppArmor profile
-      # lets it write only under $HOME
+      # .vm grows to about 12 GB (Ubuntu's installer, the stick's image, VM disk). It stays in the checkout: swtpm's
+      # AppArmor profile lets it write only under $HOME
       - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc && df -h .
       # vm.sh checks it against hack/SHA256SUMS; releases.ubuntu.com drops a point release once the next one ships
       - run: |
