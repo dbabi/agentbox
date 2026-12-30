@@ -194,7 +194,10 @@ func TestRenderModes(t *testing.T) {
 		"mountpoint -q /dev/pts; mountpoint -q /sys/fs/cgroup",
 		// day 4: the committed file 09_agentbox falls back to, and the commit deadline
 		`printf '%s\n' "agentbox-gen-1-$KV" > /mnt/new/bootpart/agentbox/committed`, "systemctl enable agentbox-boot-deadline.service",
-		"'DefaultDependencies=no'", "'WantedBy=sysinit.target'"}
+		"'DefaultDependencies=no'", "'WantedBy=sysinit.target'",
+		// what the PC's screen says after each start (#997)
+		`'ConditionPathExists=/var/lib/agentbox/.firstboot-done' '[Service]' 'ExecStart=/usr/local/sbin/agentbox-screen'`,
+		"systemctl enable agentbox-screen.service"}
 	for _, enc := range []string{EncTPM2Tang, EncTPM2, EncNone} {
 		for _, boot := range []string{"uefi", "bios"} {
 			t.Run(enc+"/"+boot, func(t *testing.T) {
@@ -802,7 +805,8 @@ func TestFirstbootStartsEveryUnit(t *testing.T) {
 // firewall and the health timer need nothing reconcile writes, so they start right after install.sh: a failing
 // reconcile or mark-last-good ends the run under set -e, and firstboot then retries every 60 s with no reboot, so a
 // later start would leave the box with no input chain and no fwcheck all that time (#218). A pending os apply trial
-// is health's to commit, after its checks: mark-last-good would commit it with none (#215).
+// is health's to commit, after its checks: mark-last-good would commit it with none (#215). The PC's screen says that agentbox
+// is setting itself up until a run did all of it (#997).
 func TestFirstbootFirewallFirst(t *testing.T) {
 	dash, err := exec.LookPath("dash")
 	if err != nil {
@@ -821,7 +825,7 @@ func TestFirstbootFirewallFirst(t *testing.T) {
 		"usermod -a -G agentbox-admin boxadmin", "systemctl start agentbox-reconcile.service", "agentbox os mark-last-good",
 		"systemctl start agentbox-rootd.service",
 		"systemctl start agentbox-modprobe.service agentbox-auditd.service agentboxd.service agentbox-keys.service ntfy.service sockets.target timers.target",
-		"systemctl start --no-block agentbox-llm@decide.service"}
+		"systemctl start --no-block agentbox-llm@decide.service", "systemctl start --no-block agentbox-screen.service"}
 	for _, tc := range []struct {
 		fail    string
 		pending bool
@@ -834,32 +838,37 @@ func TestFirstbootFirewallFirst(t *testing.T) {
 			os.WriteFile(filepath.Join(root, gens.StateDir, "pending.json"), []byte("{}\n"), 0o600)
 		}
 		script := strings.NewReplacer("/etc/agentbox-firstboot.env", root+"/etc/agentbox-firstboot.env",
-			"D=/run/agentbox-firstboot", "D="+root+"/run/agentbox-firstboot", "/var/lib/agentbox/", root+"/var/lib/agentbox/").
+			"D=/run/agentbox-firstboot", "D="+root+"/run/agentbox-firstboot", "/var/lib/agentbox/", root+"/var/lib/agentbox/",
+			"/etc/issue.d/", root+"/etc/issue.d/").
 			Replace(string(regexp.MustCompile(`(?m)^      `).ReplaceAll(m[1], nil)))
 		for _, p := range []string{"/etc/", "/run/", "/var/"} { // the run below must write only under root
 			if strings.Contains(strings.ReplaceAll(script, root+"/", "@"), p) {
 				t.Fatalf("firstboot names %s outside the paths moved into the temp dir", p)
 			}
 		}
-		for _, d := range []string{"bin", "etc", "run/agentbox-firstboot", "var/lib/agentbox/current/bin"} {
+		for _, d := range []string{"bin", "etc/issue.d", "run/agentbox-firstboot", "var/lib/agentbox/current/bin"} {
 			os.MkdirAll(filepath.Join(root, d), 0o755)
 		}
 		os.WriteFile(filepath.Join(root, "etc/agentbox-firstboot.env"), []byte("AGENTBOX_RELEASE_URL=https://releases.example.com/ab.tgz\n"+
 			"AGENTBOX_RELEASE_SHA256="+testSHA+"\nAGENTBOX_MINISIGN_PUBKEY=RWQ"+strings.Repeat("A", 53)+"\n"), 0o644)
+		os.WriteFile(filepath.Join(root, "etc/issue.d/agentbox.issue"), []byte("agentbox is setting itself up.\n"), 0o644)
 		for name, body := range map[string]string{
 			"bin/findmnt": "echo /dev/vda3", "bin/mount": ":", "bin/umount": ":", "bin/minisign": ":",
 			"bin/curl":      `for a; do [ "$p" = -o ] && : > "$a"; p=$a; done`,
 			"bin/sha256sum": "echo '" + testSHA + "  '\"$1\"",
 			"bin/tar":       `for a; do [ "$p" = -C ] && d=$a; p=$a; done; printf '#!/bin/sh\necho "install.sh $*" >> "$TRACE"\n' > "$d/install.sh" && chmod 0755 "$d/install.sh"`,
-			"bin/systemctl": `echo "systemctl $*" >> "$TRACE"; [ "$*" != "start agentbox-reconcile.service" ] || [ "$FAIL" != reconcile ]`,
-			"bin/usermod":   `echo "usermod $*" >> "$TRACE"; [ "$FAIL" != usermod ]`,
+			// systemd skips agentbox-screen.service while .firstboot-done isn't there
+			"bin/systemctl": `echo "systemctl $*" >> "$TRACE"
+case "$*" in "start agentbox-reconcile.service") [ "$FAIL" != reconcile ] ;; *agentbox-screen.service) [ -e "$DONE" ] ;; esac`,
+			"bin/usermod": `echo "usermod $*" >> "$TRACE"; [ "$FAIL" != usermod ]`,
 			// the release's binary, at the path firstboot runs it from
 			"var/lib/agentbox/current/bin/agentbox": `echo "agentbox $*" >> "$TRACE"; [ "$FAIL" != mark-last-good ]`,
 		} {
 			os.WriteFile(filepath.Join(root, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755)
 		}
 		c := exec.Command(dash, "-c", script)
-		c.Env = append(os.Environ(), "PATH="+root+"/bin:"+os.Getenv("PATH"), "TRACE="+root+"/trace", "FAIL="+tc.fail)
+		done := filepath.Join(root, "var/lib/agentbox/.firstboot-done")
+		c.Env = append(os.Environ(), "PATH="+root+"/bin:"+os.Getenv("PATH"), "TRACE="+root+"/trace", "FAIL="+tc.fail, "DONE="+done)
 		got, err := c.CombinedOutput()
 		if (err == nil) != (tc.fail == "") {
 			t.Fatalf("%s failing: firstboot exit %v\n%s", tc.fail, err, got)
@@ -868,9 +877,53 @@ func TestFirstbootFirewallFirst(t *testing.T) {
 		if trace := strings.Split(strings.TrimSpace(string(b)), "\n"); !slices.Equal(trace, tc.want) {
 			t.Errorf("%s failing, trial pending %v: firstboot ran\n%s\nwant\n%s", tc.fail, tc.pending, b, strings.Join(tc.want, "\n"))
 		}
-		if _, err := os.Stat(filepath.Join(root, "var/lib/agentbox/.firstboot-done")); (err == nil) != (tc.fail == "") {
+		if _, err := os.Stat(done); (err == nil) != (tc.fail == "") {
 			t.Errorf("%s failing: .firstboot-done: %v", tc.fail, err)
 		}
+		if _, err := os.Stat(filepath.Join(root, "etc/issue.d/agentbox.issue")); (err == nil) != (tc.fail != "") {
+			t.Errorf("%s failing: the text that agentbox is setting itself up: %v", tc.fail, err)
+		}
+	}
+}
+
+// TestScreen runs the rendered agentbox-screen under dash: it waits for the end of the start, also of one where a unit failed, then
+// writes how to log in, and makes each login prompt show it (#997).
+func TestScreen(t *testing.T) {
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("dash not installed")
+	}
+	out, err := Render(validConfig(t, EncNone, "uefi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?s)<<'SC'\n(.*?)\n      SC\n`).FindSubmatch(out)
+	if m == nil {
+		t.Fatal("agentbox-screen heredoc not found")
+	}
+	root := t.TempDir()
+	issue := root + "/run/issue.d/agentbox.issue"
+	for name, body := range map[string]string{
+		"systemctl":  `echo "systemctl $*"; ls ` + issue + ` 2> /dev/null; echo degraded; exit 1`,
+		"ssh-keygen": `[ "$*" = "-lf ` + root + `/etc/ssh/ssh_host_ed25519_key.pub" ] && echo "256 SHA256:a+b/c root@agentbox (ED25519)"`,
+		"agetty":     `echo "agetty $*"; cat ` + issue,
+	} {
+		os.MkdirAll(filepath.Join(root, "bin"), 0o755)
+		os.WriteFile(filepath.Join(root, "bin", name), []byte("#!/bin/sh\n"+body+"\n"), 0o755)
+	}
+	os.Mkdir(filepath.Join(root, "run"), 0o755)
+	script := regexp.MustCompile(`(?m)^      `).ReplaceAllString(string(m[1]), "")
+	c := exec.Command(dash, "-c", strings.NewReplacer("/run/", root+"/run/", "/etc/", root+"/etc/").Replace(script))
+	c.Env = append(os.Environ(), "PATH="+root+"/bin:"+os.Getenv("PATH"))
+	const want = `systemctl is-system-running --wait
+degraded
+agetty --reload
+agentbox is ready. On your own computer, run:  ssh boxadmin@\4
+This PC's SSH key: SHA256:a+b/c
+
+`
+	if got, err := c.CombinedOutput(); err != nil || string(got) != want {
+		t.Errorf("%v\n%s\nwant\n%s", err, got, want)
 	}
 }
 

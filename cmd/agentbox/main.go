@@ -38,14 +38,14 @@ var version = "dev"
 var releaseURL, releaseSHA256, releaseKey string
 
 const usage = `usage:
-  agentbox seed [--disk-serial S] --ssh-key KEY --password-hash H --out DIR
+  agentbox seed [--disk-serial S] --ssh-key KEY --password-hash-file F | --password-hash H --out DIR
                 [--minisign-pubkey K --release-url URL --release-sha256 HEX]   (only the laptop CLI of a published release can go without: it takes that release)
                 --encryption tpm2+tang --tang-url U --tang-thp T --recovery-pub recovery.pub   (default mode)
                 --encryption tpm2 --recovery-pub recovery.pub | --encryption none
                 --encryption auto --recovery-pub recovery.pub   (tpm2 if the PC has a TPM, else none; only without --disk-serial, which has the installer ask on the PC's screen which disk to erase)
                 [--boot uefi|bios] [--hostname agentbox] [--admin boxadmin] [--ssh-from CIDR ...] [--dev]
                 [--usb agentbox.iso [--arch amd64|arm64] [--console ttyS0 ...]]
-  agentbox password-hash   (asks for the box's admin password and prints its hash, for seed --password-hash)
+  agentbox password-hash > F   (asks for the box's admin password and prints its hash, for seed --password-hash-file F)
   agentbox recovery keygen --out DIR [--no-passphrase]   (asks for a passphrase for recovery.key)
   agentbox recovery decrypt --key recovery.key --in recovery.bin --out -   (or --out FILE: a new 0600 file)
   agentbox export --to recovery.pub|-   (admin, on the box: once an approver signs it with agentbox approve, the agents' workspaces, repos, facts and messages and the audit log, encrypted to that key, on stdout)
@@ -370,10 +370,11 @@ func cmdSeed(args []string) error {
 	fs := flag.NewFlagSet("seed", flag.ContinueOnError)
 	var c seed.Config
 	var keys, sshFrom, consoles multi
-	var recPub, out, usb, arch string
+	var hashFile, recPub, out, usb, arch string
 	fs.StringVar(&c.Hostname, "hostname", "agentbox", "box hostname")
 	fs.StringVar(&c.AdminUser, "admin", "boxadmin", "admin user name (installer-reserved names such as admin are refused)")
 	fs.StringVar(&c.AdminPasswordHash, "password-hash", "", "hash of the admin password, as agentbox password-hash prints it (or yescrypt, or sha512-crypt with rounds=100000 or more); console and sudo only")
+	fs.StringVar(&hashFile, "password-hash-file", "", "a file that holds that hash, instead of --password-hash: every program on this computer can read a command line")
 	fs.Var(&keys, "ssh-key", "admin OpenSSH public key line (repeatable)")
 	fs.Var(&sshFrom, "ssh-from", "prefix the firewall accepts SSH from, e.g. 192.168.1.0/24 (repeatable; default: "+strings.Join(fw.DefaultSSHFrom, ", ")+")")
 	fs.StringVar(&c.DiskSerial, "disk-serial", "", "install disk udev ID_SERIAL; on the target run: udevadm info --query=property --property=ID_SERIAL --value /dev/DISK (lsblk SERIAL is the short form and never matches). Without it the installer asks on the PC's screen which disk to erase")
@@ -402,6 +403,16 @@ func cmdSeed(args []string) error {
 	own := c.ReleaseURL == "" && c.ReleaseSHA256 == "" && c.MinisignPubKey == ""
 	if own {
 		c.ReleaseURL, c.ReleaseSHA256, c.MinisignPubKey = releaseURL, releaseSHA256, releaseKey
+	}
+	if hashFile != "" {
+		if c.AdminPasswordHash != "" {
+			return errors.New("seed: --password-hash and --password-hash-file say the same thing: leave one out")
+		}
+		b, err := os.ReadFile(hashFile)
+		if err != nil {
+			return err
+		}
+		c.AdminPasswordHash = strings.TrimSpace(string(b))
 	}
 	c.SSHKeys, c.SSHFrom = keys, sshFrom
 	if c.Boot == "" && c.DiskSerial != "" {
@@ -509,7 +520,7 @@ func cmdReconcile(args []string) (err error) {
 	return setupNtfy()
 }
 
-// cmdPasswordHash is `agentbox password-hash`: the hash of the box's admin password, for seed --password-hash. bcrypt is the
+// cmdPasswordHash is `agentbox password-hash`: the hash of the box's admin password, for seed --password-hash-file. bcrypt is the
 // form that golang.org/x/crypto makes and Ubuntu's libxcrypt checks. At cost 12 a guess takes about 0.25 s, and so does a sudo.
 func cmdPasswordHash(args []string) error {
 	if err := parse(flag.NewFlagSet("password-hash", flag.ContinueOnError), args); err != nil {

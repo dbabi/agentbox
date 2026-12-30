@@ -2,9 +2,10 @@
 // 1–2). It writes agentbox-<ver>.tgz (install.sh, the systemd units, the sysusers.d and tmpfiles.d files, the op
 // registry's generated gen/ files, the task seccomp profile, the task image per architecture, LICENSE,
 // THIRD-PARTY-NOTICES, SHA256SUMS of all of these, agentbox for linux/arm64 and linux/amd64) and
-// agentbox-<ver>.tgz.minisig, and the laptop CLI (#352): agentbox-cli-<ver>-<os>-<arch>.tar.gz, agentbox with LICENSE
-// and its THIRD-PARTY-NOTICES, for each of cliTargets, each with its .minisig. With -repo, the laptop CLI also names the
-// tarball: where GitHub has it, its SHA-256 and the key that signs it (#997). Each file is
+// agentbox-<ver>.tgz.minisig, and the laptop CLI (#352): agentbox-cli-<ver>-<os>-<arch>.tar.gz, agentbox with LICENSE,
+// its THIRD-PARTY-NOTICES, and the playbook and the page of problems for a coding agent that sets up a PC (#997), for
+// each of cliTargets, each with its .minisig. With -repo, the laptop CLI also names the tarball: where GitHub has it, its
+// SHA-256 and the key that signs it (#997). Each file is
 // reproducible (sorted entries, fixed mtime, root:root), so anyone can rebuild a commit with the same Go version and
 // compare the hash a seed pins with --release-sha256. It takes the repo files it packs from git, so it ships only
 // committed regular files.
@@ -98,6 +99,10 @@ func build(version, key, repo, out string, sign bool) (string, []byte, error) {
 		}
 	}
 	files, err := inputs()
+	if err != nil {
+		return "", nil, err
+	}
+	pages, err := setupPages()
 	if err != nil {
 		return "", nil, err
 	}
@@ -216,7 +221,8 @@ func build(version, key, repo, out string, sign bool) (string, []byte, error) {
 		if err := writeNotices(bin+".notices", bin); err != nil {
 			return "", nil, err
 		}
-		cli := []file{{"agentbox", bin, 0o755}, {"LICENSE", "LICENSE", 0o644}, {"THIRD-PARTY-NOTICES", bin + ".notices", 0o644}}
+		cli := append([]file{{"agentbox", bin, 0o755}, {"LICENSE", "LICENSE", 0o644}}, pages...)
+		cli = append(cli, file{"THIRD-PARTY-NOTICES", bin + ".notices", 0o644})
 		if _, err := pack(a, cli, 0); err != nil {
 			return "", nil, err
 		}
@@ -301,11 +307,21 @@ type file struct {
 // (agentbox-git points core.hooksPath at its dir in the release, §6.3), the script that the kernel runs in modprobe's
 // place (#995), LICENSE, and every file in apt/ (the OS
 // planner's apt config and keyrings, #739), image/task/ (the build context of the task image each box builds, #757),
-// systemd/, sysusers.d/ and tmpfiles.d/. It takes them from git and refuses anything git status shows there, so a
-// release holds only committed files: no untracked, ignored or changed one. It also refuses a symlink or any other input
-// that is not a regular file.
+// systemd/, sysusers.d/ and tmpfiles.d/.
 func inputs() ([]file, error) {
-	paths := []string{"install/install.sh", "git-hooks/pre-receive", "kernel/modprobe", "LICENSE", "apt", "image/task", "systemd", "sysusers.d", "tmpfiles.d"}
+	return committed("install/install.sh", "git-hooks/pre-receive", "kernel/modprobe", "LICENSE", "apt", "image/task", "systemd", "sysusers.d", "tmpfiles.d")
+}
+
+// setupPages lists the playbook for a coding agent that sets up a PC, and the page of problems it looks things up in. The
+// laptop CLI's archives hold them, so an agent runs only what the release's signature covers (#997).
+func setupPages() ([]file, error) {
+	return committed("setup/PLAYBOOK.md", "docs/wiki/Install-Problems.md")
+}
+
+// committed takes the files at paths from git and refuses anything git status shows there, so a release holds only
+// committed files: no untracked, ignored or changed one. It also refuses a symlink or any other input that is not a
+// regular file.
+func committed(paths ...string) ([]file, error) {
 	// --error-unmatch: every path must hold a tracked file, so this also fails outside the repo root
 	ls, err := git(append([]string{"ls-files", "-z", "--error-unmatch", "--"}, paths...)...)
 	if err != nil {
@@ -336,6 +352,10 @@ func inputs() ([]file, error) {
 			f = file{"install.sh", p, 0o755}
 		case "git-hooks/pre-receive", "kernel/modprobe":
 			f.mode = 0o755
+		case "setup/PLAYBOOK.md":
+			f.name = "PLAYBOOK.md"
+		case "docs/wiki/Install-Problems.md":
+			f.name = "PROBLEMS.md"
 		}
 		files = append(files, f)
 	}
