@@ -363,6 +363,7 @@ var Registry = withCodes(withTemplates(withAskFields([]Op{
 		Args: fields(str("remote"), str("ref"), str("oid")), Out: fields(str("remote").is(KindRemote), str("oid").is(KindOID)),
 		Bound: []string{"OID", "remote_url", "gh_node_id"}, Sig: SigPolicy, Rollback: CovNone, Rootd: true},
 	admin("secret.set", SigNone, str("name"), str("value").drop()),
+	admin("snapshot.remove", SigNone, str("id").is(KindSnapshot)),
 	rd("system.info", "Show box and release information.", host, "").out(str("release").is(KindRelease), str("arch").is(KindArch),
 		list("appBases").is(KindBases)),
 	admin("taint.clear", SigAlways, str("subject").is(KindSubject), str("contentId").is(KindContentID)).signed(CovNone, "epoch", "base", "treeDigest",

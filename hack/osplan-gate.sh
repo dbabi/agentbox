@@ -468,14 +468,17 @@ n=$(( $(room) - (1 << 30) ))
 [ $n -le 0 ] || asgit fallocate -l $n $F
 echo "2/0: limit $L0, $(qg 2/0 max_referenced) with the repository beside it, filler $n bytes, $(room) bytes left"
 check "2/0 has about 1 GiB left" 'h=$(room); [ $h -gt $((768 << 20)) ] && [ $h -le $(((1 << 30) + (128 << 20))) ]'
-# its one pending ask, then 200 more, each refused, and more until the clear that the person approves after the 50th has ended
+# its one pending ask, then 200 more, each refused, and more until the clear that the person approves after the 50th has ended, or for as
+# long as person ends waits. No answer about its row is no end. It can end while the last of these asks runs: so one more after it
 P=$(person ask taint review ca)
 rpc of $T os.pkg.install "{\"packages\":[\"hello\"]}" > $G/f0.out
-i=0 refused=0 t50=0 last=0
-while [ $i -lt 200 ] || { [ $i -lt 1000 ] && [ "$(sq "select state from pending where id=?" $P | grep -c -x -e approved -e executing)" = 1 ]; }; do i=$((i + 1)) last=$(ms)
-  rpc of $T os.pkg.install "{\"packages\":[\"jq\"]}" > $G/f.out && grep -q "\"code\":\"ADMISSION_REJECTED\"" $G/f.out && refused=$((refused + 1))
-  [ $i != 50 ] || { t50=$(ms); person sign $P; }
+i=0 refused=0 t50=0 last=0 late=0
+another() { i=$((i + 1)) last=$(ms); rpc of $T os.pkg.install "{\"packages\":[\"jq\"]}" > $G/f.out && grep -q "\"code\":\"ADMISSION_REJECTED\"" $G/f.out && refused=$((refused + 1)); }
+settled() { [ "$(sq "select state not in ('pending', 'approved', 'executing') from pending where id=?" $P)" = 1 ]; }
+while [ $i -lt 200 ] || { [ $(ms) -lt $late ] && ! settled; }; do another
+  [ $i != 50 ] || { t50=$(ms); person sign $P; late=$(( $(ms) + 75000 )); }
 done
+another
 echo "asks: $i, the 50th answered at $t50, the last sent at $last"
 check "200 asks of the tainted agent, each refused" '[ $i -ge 200 ] && [ $refused = $i ]'
 check "  ... a person clears workspace ca, approved after the 50th ask: executed within 60 s, its INTENT and RESULT before the last ask, the workspace clean and one epoch up" '
@@ -512,7 +515,7 @@ check "#967: with nothing left under 2/0, where a write of 1 MiB fails right bef
 check "  ... a task cancels the one that it sent to another agent, which ends canceled" 'none && rpc oa $S bus.task.cancel "{\"taskId\":\"$C\"}"
   for i in $(seq 50); do [ "$(child | tr "\n" " ")" = "canceled canceled " ] && break; sleep 0.2; done; child; [ "$(child | tr "\n" " ")" = "canceled canceled " ]'
 check "  ... and the person purges a fact: executed within 60 s of the approval, and its text is in no file of memory/" 'none && grep -rqF $TEXT $M/memory &&
-  P=$(person ask memory purge --id $FACT) && person sign $P && person ends $P && ! grep -rlF $TEXT $M/memory'
+  P=$(person ask memory purge --id $FACT) && person sign $P && person ends $P && { grep -rlF $TEXT $M/memory; [ $? = 1 ]; }'
 # #878: with the limit of one filesystem (strict_limit) a small program in a full slice got no room, and a commit took minutes
 cat > $G/small.py <<'P'
 import os, sqlite3, time

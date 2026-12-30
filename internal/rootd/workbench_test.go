@@ -870,9 +870,10 @@ func TestWorkbenchSelect(t *testing.T) {
 		t.Errorf("the podman keeps the image, and the archive that says so is gone: %q", files)
 	}
 	r.box.refuse = nil
+	r.box.set(func() { r.box.left["claude"] = strings.TrimPrefix(cfg, "sha256:") }) // a task on it ended while the disk was full (#1001)
 	r.box.ensure(t)
-	if files, _ := r.left(t, "claude"); len(files) != 0 || slices.Contains(r.has("claude"), cfg) {
-		t.Errorf("after the reset: files %q, the podman has %q", files, r.has("claude"))
+	if files, _ := r.left(t, "claude"); len(files) != 0 || slices.Contains(r.has("claude"), cfg) || len(r.box.left) != 0 {
+		t.Errorf("after the reset: files %q, the podman has %q and containers of %q", files, r.has("claude"), r.box.left)
 	}
 	if got := r.runs(t, "claude"); got != im.Config {
 		t.Errorf("a task runs %s, want the new task image %s", got, im.Config)

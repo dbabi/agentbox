@@ -471,6 +471,7 @@ func TestCheck(t *testing.T) {
 		{"not JSON", "repo.create", `{}`, canary},
 		{"an op-less result", "no.such_op", `{}`, rpcResult(map[string]any{"opId": opID})},
 		{"task.fetch's prompt", "task.fetch", `{}`, rpcResult(map[string]any{"task": "task_x", "cli": "sh", "prompt": canary})},
+		{"an empty result of task.fetch", "task.fetch", `{}`, rpcResult(map[string]any{})},
 		{"a stop reason no gate gives", "task.result", `{}`, rpcResult(map[string]any{"stopped": canary})},
 		{"over 1 MiB", "repo.create", `{}`, rpcResult(map[string]any{"opId": opID, "x": strings.Repeat("a", MaxLine)})},
 		{"an op-less CAP_REACHED{connections}", "repo.push", push, rpcDenial("null", capped)}, // #355
@@ -561,6 +562,10 @@ func TestOplessDenials(t *testing.T) {
 		{"UNKNOWN_OP for a name the registry lacks", "no.such_op", `{}`, unknown, ops.Sent{}, "- UNKNOWN_OP gate"},
 		{"UNKNOWN_OP for an op that rootd runs", "repo.push", push, unknown, both, ""},
 		{"UNKNOWN_OP for an op that the gate runs", "memory.write", `{}`, unknown, both, ""},
+		{"UNKNOWN_OP that names an op that rootd runs", "repo.push", push, ops.Deny(ops.UnknownOp, "", ops.Slots{Op: "repo.push", By: "gate"}), both, ""},
+		{"UNKNOWN_OP for a call of taskrun's own", "task.result", `{"exit":0}`, unknown, both, ""},
+		{"UNKNOWN_OP for the one whose result isn't relayed", "task.fetch", `{}`, unknown, both, ""},
+		{"body_bytes for a call of taskrun's own", "task.result", `{"exit":0}`, body, over, "- CAP_REACHED gate"},
 		{"CAP_REACHED{connections}", "repo.push", push, conns, both, ""},
 		{"the floor's BUSY", "repo.push", push, ops.Deny(ops.Busy, "", ops.Slots{By: "floor"}), both, ""},
 		{"the forwarder's BROKER_UNAVAILABLE", "repo.push", push, ops.Deny(ops.BrokerUnavailable, "gate", ops.Slots{By: "forwarder"}), both, ""},
