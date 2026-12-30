@@ -1705,6 +1705,8 @@ By default Linux lets one program put hundreds of megabytes there, and a record 
 
 - On the box, at most 32 MiB of unwritten data can wait for the disk, for all programs together. On an SSD, a record then takes less than a second.
   systemd sets that limit at each boot, from `/usr/lib/tmpfiles.d/agentbox-disk.conf`.
+- What waits for the disk also counts in the memory of the agent that wrote it. The limit keeps that small.
+  So the kernel doesn't end a task because it writes a lot to a disk that is slow or stands still for some seconds.
 - One large file takes longer to write: a program that writes one alone on the box gets about three quarters of the disk's speed or more.
   Many small files, as a clone or an `npm install` writes, take as long as without the limit, or up to half as long again.
 - When a record takes 2 seconds or more, the box sends an alert called `agentbox: slow disk`, once after each boot, and the audit log gets an `ALERT` with the reason `slow_disk`.
