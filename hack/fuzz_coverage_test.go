@@ -160,6 +160,7 @@ var m8Fuzz = []string{
 // m9Fuzz are the fuzz tests of milestone 9's 24 h gate (#969): each one that is new since milestone 8, and each older one
 // whose fuzzed input runs through a function or a table that changed since then.
 var m9Fuzz = []string{
+	"agentbox/cmd/agentbox FuzzPendingReply",
 	"agentbox/internal/approval FuzzParseP",
 	"agentbox/internal/audit FuzzHandle",
 	"agentbox/internal/depcheck FuzzLockfile",
