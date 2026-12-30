@@ -64,9 +64,10 @@ case $B in
   *) die "DISKBUS must be nvme, sata or virtio" ;;
 esac
 SB=${SECUREBOOT:-1}
-# libxcrypt crypt("x"): yescrypt (Ubuntu's default) and sha512-crypt at the 100000-round floor, so both forms get installed
+# libxcrypt crypt("x"): yescrypt (Ubuntu's default) and sha512-crypt at the 100000-round floor, so both forms get installed, and with ask the bcrypt of agentbox password-hash
 PW='$y$j9T$agentboxgatesalt0000$nVjZH1ZaNBH.vEdKjhLQLZVUy6bJDJKQOxEO8qRil23'
 [ "$ENC" = tpm2 ] && PW='$6$rounds=100000$gatesalt$PJzNps4L0wTr6EuAOurqVB/VEVeGKeSEpNIR4BLw3eJyf2vEAyw2ETSqg5VBL1fNrlHAQO7p7ZzCYTHME6iRp1'
+RPASS="agentbox gate" # recovery.key's passphrase
 OUT="$VM/gate-$TAG.txt" QEMU=
 vmroot() { { echo x; cat; } | hack/vm.sh ssh 'sudo -S -p "" sh -s'; } # stdin runs as root in the VM
 ssh_up() { e=$(( $(date +%s) + $1 )); until hack/vm.sh ssh true 2>/dev/null; do [ "$(date +%s)" -lt "$e" ] || return 1; sleep 3; done; }
@@ -93,7 +94,8 @@ unwritten() {
 
 go build -o bin/agentbox ./cmd/agentbox
 [ -f "$VM/id_vm" ] || ssh-keygen -q -t ed25519 -N "" -C agentbox-vm -f "$VM/id_vm"
-[ -f "$VM/keys/recovery.pub" ] || ./bin/agentbox recovery keygen --out "$VM/keys" >/dev/null
+[ -f "$VM/keys/recovery.pub" ] || echo "$RPASS" | ./bin/agentbox recovery keygen --out "$VM/keys" >/dev/null
+[ "$MODE" != ask ] || PW=$(echo x | ./bin/agentbox password-hash)
 [ -f "$VM/keys/minisign.key" ] || minisign -G -W -p "$VM/keys/minisign.pub" -s "$VM/keys/minisign.key" >/dev/null
 
 sha() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
@@ -344,7 +346,7 @@ if [ "$ENC" != none ]; then # the offline recovery path: recovery.bin -> key -> 
   W=$(mktemp -d "$VM/recov.XXXX")
   hack/vm.sh ssh cat /bootpart/agentbox/recovery.bin > "$W/recovery.bin"
   # the documented path, --out -: into a pipe or a file it writes the bare digits (cryptsetup --key-file - keeps a newline)
-  (umask 077 && ./bin/agentbox recovery decrypt --key "$VM/keys/recovery.key" --in "$W/recovery.bin" --out - >"$W/luks.key")
+  (umask 077 && echo "$RPASS" | ./bin/agentbox recovery decrypt --key "$VM/keys/recovery.key" --in "$W/recovery.bin" --out - >"$W/luks.key")
   # tr -dc 0-9 | head -c 48 ran under the live installer's uutils: the key must be exactly 48 digits, typeable at the prompt
   if grep -qxE '[0-9]{48}' "$W/luks.key" && [ "$(wc -c <"$W/luks.key")" -eq 48 ]; then echo "PASS the LUKS key is 48 digits, with no newline"; else echo "FAIL the LUKS key is not 48 digits alone"; fi | tee -a "$OUT"
   # PASS/FAIL from the exit status, printed here: a failed ssh or sudo can't drop the line, and the key file goes either way

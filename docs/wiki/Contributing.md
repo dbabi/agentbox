@@ -120,7 +120,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 |---|---|
 | `cmd/agentbox/` | The `agentbox` CLI, one binary. Your laptop runs `seed`, `recovery`, `approve`, `audit verify --heads` and the laptop form of `passkey confirm`. `version` runs on both. The other commands run on the box, some of them inside a task. See the `cmd/agentbox/` table below. |
 | `internal/seed/` | The seed generator. `user-data.tmpl` is the autoinstall template. It holds the installer's shell steps and the firstboot script. `install-error.sh` says on the console why an install failed. `reserved.go` lists admin names the seed refuses. |
-| `internal/recovery/` | The offline recovery key pair: `recovery keygen` and `recovery decrypt`. |
+| `internal/recovery/` | The offline recovery key pair: `recovery keygen` and `recovery decrypt`. `passphrase.go` encrypts `recovery.key` with the owner's passphrase, in a form that OpenSSL reads too. |
 | `internal/rootd/osplan/` | The OS planner. apt runs only in its `osbuild-fetch@` units. It checks each signed package list against its origin's key. It gives each package its origin, and each `.deb` its hash. rootd plans every package change with it, and the build unit reads the plan rootd stored through it. |
 | `internal/rootd/osfloor/` | The protected floor of OS changes: which packages and units no change may take from the box, signed or not, and which entries of an update the signed update policy allows. `units/` reads a generation's unit files as systemd does, for the floor and for the build's checks. |
 | `internal/rootd/kernelfloor/` | How far a box's kernel is behind, and which boots may run agents. The release's oldest allowed kernel is here. |
