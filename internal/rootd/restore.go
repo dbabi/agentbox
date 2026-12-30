@@ -28,7 +28,7 @@ import (
 // listens. An agent's approved restore takes the task block before its claim, and waits unclaimed while it can't.
 
 // taskUndo is task.undo{task} on rootd-admin.sock from user: the workspace.restore P of the task's start snapshot,
-// {ok, pending, h}. It refuses what an undo refused before it was signed: a task with no start snapshot (pruned, or
+// {ok, pending, h, preRestore}, the last the snapshot that will keep the tree of now. It refuses what an undo refused before it was signed: a task with no start snapshot (pruned, or
 // never taken), an agent gone or replaced, another undo of the agent in this process, a task, attach or leftover of
 // the agent (the task block), and nested subvolumes, which taint the workspace (§4.1). It holds the task block only
 // while it walks the two trees.
@@ -60,7 +60,11 @@ func (s *server) taskUndo(task, user string) reply {
 		return reply{"ok": false, "error": "undo: " + err.Error()}
 	}
 	o, _ := ops.Lookup("workspace.restore")
-	return s.humanP(o, user, agent, map[string]any{"id": snap}, bound, epochs)
+	rep := s.humanP(o, user, agent, map[string]any{"id": snap}, bound, epochs)
+	if rep["ok"] == true {
+		rep["preRestore"] = pre
+	}
+	return rep
 }
 
 // bindRestore is a restore's bound inputs and taint epochs (§5.2), an undo's under the agent's task block and an
@@ -413,7 +417,7 @@ func (restoreExec) Bind(s *server, c *bindCtx, args map[string]any) (binding, re
 // binds, the snapshot's row is the bound one with the bound tree digest (NOT_FOUND_OR_NOT_OWNED), the workspace
 // holds no nested subvolume (BUSY), the two epochs are the bound ones (STALE{taint_moved}, never re-pended), and the
 // live tree has the bound digest (STALE{cas_changed}). Then a leftover copy from an earlier restore goes, and the
-// pre-restore snapshot, with the id P binds, keeps the live tree before the INTENT.
+// pre-restore snapshot, with the id P binds, keeps the live tree before the INTENT. The oldest of that kind past KeepPreRestore go.
 func (restoreExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) reply {
 	r, ok := restoreOf(p)
 	if !ok || s.tasks == nil || s.tasks.cfg.Btrfs == nil {
@@ -455,7 +459,7 @@ func (restoreExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) 
 	// a rootd that died mid-restore left it: before the swap a copy of the snapshot, after it the tree the pre-restore
 	// snapshot holds, so neither is lost
 	if next := undoCopy(acct, r.snap); exists(next) {
-		if err := t.cfg.Btrfs.Delete(next); err != nil {
+		if err := t.pastIfFull(func() error { return t.cfg.Btrfs.Delete(next) }); err != nil {
 			return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "a leftover "+next+" from an earlier restore: "+err.Error())
 		}
 		log.Printf("pending %s: deleted %s, left by an earlier restore", id, next)
@@ -467,6 +471,7 @@ func (restoreExec) Recheck(s *server, id string, p pendingP, _ json.RawMessage) 
 	if err := t.snapshotLocked(acct, "task:"+r.task, r.task, "pre-restore", r.pre, origin); err != nil {
 		return s.refusal(id, floor(ops.EffectFailed, "", p.Name), "the pre-restore snapshot: "+err.Error())
 	}
+	t.prune(acct, "pre-restore")
 	return nil
 }
 
@@ -476,7 +481,7 @@ func exists(p string) bool { _, err := os.Lstat(p); return err == nil }
 // snapshot's) (§5.3): a writable copy of the snapshot beside the workspace, the workspace marked unchecked, so its
 // next task scans the restored tree for credentials even if rootd stops after the swap, then the two swapped in one
 // rename, both under the scan lock, so a scan of the replaced tree can't check the workspace again (#222). The old
-// tree goes after: the pre-restore snapshot holds it.
+// tree goes after: the pre-restore snapshot holds it. A full quota stops no step (#1090): the undone task may be what filled it.
 func (restoreExec) Effect(s *server, id string, p pendingP, _ json.RawMessage) effectOut {
 	r, _ := restoreOf(p)
 	t := s.tasks
@@ -485,21 +490,24 @@ func (restoreExec) Effect(s *server, id string, p pendingP, _ json.RawMessage) e
 		return effectOf(p.Name, nil, err)
 	}
 	next := undoCopy(acct, r.snap)
-	if err := t.cfg.Btrfs.Snapshot(filepath.Join(acct.Snaps, r.snap), next, quota.AgentQgroup(int(acct.UID)-accounts.UIDBase), false); err != nil {
+	drop := func() error { return t.pastIfFull(func() error { return t.cfg.Btrfs.Delete(next) }) }
+	if err := t.pastIfFull(func() error {
+		return t.cfg.Btrfs.Snapshot(filepath.Join(acct.Snaps, r.snap), next, quota.AgentQgroup(int(acct.UID)-accounts.UIDBase), false)
+	}); err != nil {
 		return effectOf(p.Name, nil, err) // a partial copy is a leftover the next restore deletes
 	}
 	mu := t.scanLock(r.ws)
 	mu.Lock()
 	_, err = t.db.Exec(`UPDATE secret_scan SET checked=0 WHERE workspace=?`, r.ws)
 	if err == nil {
-		err = t.cfg.Btrfs.Exchange(next, acct.Workspace)
+		err = t.pastIfFull(func() error { return t.cfg.Btrfs.Exchange(next, acct.Workspace) })
 	}
 	mu.Unlock()
 	if err != nil {
-		t.cfg.Btrfs.Delete(next)
+		drop()
 		return effectOf(p.Name, nil, err)
 	}
-	if err := t.cfg.Btrfs.Delete(next); err != nil {
+	if err := drop(); err != nil {
 		log.Printf("pending %s: the replaced workspace %s: %v", id, next, err)
 	}
 	log.Printf("pending %s: workspace %s restored from %s (%s, made by task %s; pre-restore %s)", id, r.ws, r.snap, r.kind, r.task, r.pre)
@@ -525,7 +533,7 @@ func (restoreExec) Reconcile(s *server, row pendingRow, p pendingP) reply {
 		return reply{"ok": false, "id": row.ID, "state": "executing", "retry": true, "error": "the live tree: " + wayOut(err, r.agent, "wait: rootd tries again by itself")}
 	}
 	if next := undoCopy(acct, r.snap); exists(next) && s.tasks.cfg.Btrfs != nil {
-		if err := s.tasks.cfg.Btrfs.Delete(next); err != nil {
+		if err := s.tasks.pastIfFull(func() error { return s.tasks.cfg.Btrfs.Delete(next) }); err != nil {
 			log.Printf("pending %s: a leftover %s: %v", row.ID, next, err)
 		}
 	}
