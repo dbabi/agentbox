@@ -788,6 +788,7 @@ A snapshot that an open restore names can't be removed either. Deny the restore 
   Without a terminal, the drop ends only its input: the session runs on until its next output ends `agentbox attach`.
 - When the session ends, rootd stops its unit and checks that none of its processes is left.
   If one is, or rootd can't tell, tasks stay blocked, with an alert, until `agentbox attach rescan` finds none.
+  If you remove the agent during its session, that ends the session, and the end line says so. Nothing then blocks a new agent of that name.
 - Then rootd scans the workspace for the login tokens the session held.
   rootd re-reads the login files on every change and every 2 seconds, so most token versions the CLI rotates away count too; one it replaces before rootd reads it is missed.
   The scan reads all of a file's data, and finds git objects in it whatever its name.
