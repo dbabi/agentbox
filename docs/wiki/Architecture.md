@@ -620,7 +620,6 @@ sudo /var/lib/agentbox/current/bin/agentbox procedural show
   A snapshot whose audit records fail is deleted, so undo never restores it.
 - rootd keeps the last 5 of these per agent and deletes older ones, but not one that an open restore names.
   Tasks that another task started have 5 of their own, so the work that agents send each other never uses up your undo points.
-  It never deletes other snapshots, such as the one an undo takes.
 - `agentbox task undo --task <id>` asks to put the workspace back as it was when that task started.
   It changes nothing yet. It prints a pending id, and an approver signs it on the laptop with `agentbox approve <id>`.
   The phone never shows an undo, whether its snapshot is clean or tainted.
@@ -635,6 +634,9 @@ sudo /var/lib/agentbox/current/bin/agentbox procedural show
 - The restore runs only if the workspace and its taint are still as the approval shows them.
   A file written since the undo makes it `STALE` (`cas_changed`), and a new `agentbox task undo` shows the new list.
 - The restore first snapshots the current tree, under the id the approval shows, so the undo can be undone by hand.
+  rootd keeps the last 5 of these per agent.
+- An undo also runs when its agent's disk is full, or when the agents together have filled theirs.
+  The files that it takes out of the workspace still use the agent's disk, in that snapshot, until you [remove it](#removing-a-snapshot).
 - The restored workspace is tainted if the snapshot was, even if the workspace was clean before the undo.
 - If rootd stops mid-restore, its next start settles the restore from the workspace's state before it takes any request.
 
@@ -656,6 +658,25 @@ sudo /var/lib/agentbox/current/bin/agentbox procedural show
   So a task that asks for a restore should stop writing files.
 - The same request again, with the files unchanged, returns the open ask. Once a human denies it, that task can't ask for it again while the files stay the same.
 - Snapshots, restores and undos of one workspace run one at a time. One that waits too long gets `BUSY` and changes nothing.
+
+### Removing a snapshot
+
+- A snapshot counts against the agent's disk limit. It holds every file that the workspace had then, also after a task deletes the file.
+- So after the undo of a task that filled the disk, the disk is still full. The undo's own snapshot has the files, and the agent can't write until that snapshot is gone.
+- `agentbox snapshot list --agent <name>`, run as an admin on the box, lists the agent's snapshots, the oldest first.
+  Each line has the id, the kind, the time, how much the snapshot holds, and how much of that nothing else holds. The end says how much the agent can still write.
+- `agentbox snapshot remove --id <id>`, run as an admin on the box, deletes one for good.
+  It works while the disk is full, and it answers once the room is free. It needs no signature, because it gives the agent nothing but room. The audit log records it.
+
+| Kind | What takes it | Kept |
+|---|---|---|
+| `task-start` | The start of a task | The last 5, and 5 more of tasks that another task started. A task whose snapshot is gone has no undo. |
+| `agent` | A task's `workspace.snapshot` | The last 10 |
+| `pre-restore` | An undo or a restore, of the files that it replaces | The last 5 |
+| `clean-baseline` | A [review](Approvals.md#review-a-tainted-workspace) of the workspace | The one of your last clear, which the next review compares with. You can't remove it. |
+| `attach` | An [attach](#interactive-sessions) in which you accepted changes | Until your next clear, or the next attach in which you accept changes. You can't remove it. |
+
+A snapshot that an open restore names can't be removed either. Deny the restore first, with `agentbox pending deny --id <id>`.
 
 ### Credentials in the workspace
 
@@ -767,6 +788,7 @@ sudo /var/lib/agentbox/current/bin/agentbox procedural show
   Without a terminal, the drop ends only its input: the session runs on until its next output ends `agentbox attach`.
 - When the session ends, rootd stops its unit and checks that none of its processes is left.
   If one is, or rootd can't tell, tasks stay blocked, with an alert, until `agentbox attach rescan` finds none.
+  If you remove the agent during its session, that ends the session, and the end line says so. Nothing then blocks a new agent of that name.
 - Then rootd scans the workspace for the login tokens the session held.
   rootd re-reads the login files on every change and every 2 seconds, so most token versions the CLI rotates away count too; one it replaces before rootd reads it is missed.
   The scan reads all of a file's data, and finds git objects in it whatever its name.
@@ -1733,7 +1755,7 @@ Its actions and those of the other agents then wait or are refused.
 | The processor is too slow for decide's local model | decide is off, and the policies alone decide what asks. The box sends one alert each time rootd starts, and `agentbox status` shows why and how long a question takes. | Built (milestone 7) |
 | An agentbox unit fails or restarts | The health check, every 50 seconds, sends rootd agentbox's own record of it, with no log text. rootd writes an audit alert and sends at most one ntfy alert per unit an hour. With a triage agent named (`agentbox onfailure set`), one task of that agent starts, tainted, with only that record in its prompt: at most one per unit at a time and five a day by default. | Built (milestone 7) |
 | The disk turns read-only. Linux does this once a write to its file system fails. | The box restarts itself, most often within a minute. The disk then takes writes again, unless it is broken. What ran is lost, as after a power cut. The box sends one alert. If it happens again within an hour, nothing runs until the hour is over, and the box then restarts again ([what to do](#a-disk-that-turned-read-only)). | Built |
-| The disk is nearly full | The box sends one alert at 85% used. From 92% on, no new task starts: rootd refuses it with `disk_full`. Audit, control state and agentboxd's databases keep a reserve, so admin operations still run, and running tasks can still end. You can still review and clear a tainted workspace, also when its agent has used up its own disk limit. | Built (milestones 7 and 8) |
+| The disk is nearly full | The box sends one alert at 85% used. From 92% on, no new task starts: rootd refuses it with `disk_full`. Audit, control state and agentboxd's databases keep a reserve, so admin operations still run, and running tasks can still end. You can still review and clear a tainted workspace, undo a task and [remove snapshots](#removing-a-snapshot), also when the agent has used up its own disk limit. | Built (milestones 7 and 8) |
 | The kernel falls behind Ubuntu's newest signed one | The box sends one alert after 7 days. Past 14 days, `task new` and `attach` are refused. Tasks that run go on. | Built (milestone 7) |
 | The box boots a kernel older than the release allows, for example after a fallback | It comes up with its agents stopped, and sends one alert. Everything else runs, so an admin can change the OS. | Built (milestone 7) |
 | Ubuntu's package lists can't be fetched for over 7 days | The box sends one alert, since it can't tell how old its kernel is. Tasks still start. | Built (milestone 7) |
