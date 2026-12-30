@@ -419,7 +419,7 @@ func Run(cfg Config) error {
 			pid, err := quota.Run("systemctl", "show", "-p", "MainPID", "--value", ProxyUnit)
 			return strings.TrimSpace(string(pid)) != "0", err
 		},
-		limitCache: quota.LimitSubvol, limitCAS: quota.LimitCAS, past: quota.Past, lifted: quota.Lifted, freed: quota.Freed,
+		limitCache: quota.LimitSubvol, limitCAS: quota.LimitCAS, past: quota.Past, lifted: quota.Lifted, freed: quota.Freed, held: quota.Held,
 		bench: benchState{dir: filepath.Join(gens.StateDir, "workbench"), build: build.RunUnit, room: quota.AgentRoom,
 			parse: devcontainerUnit(task.ControlDir)}}
 	s.audit = func(r map[string]any) error { return auditSend(cfg.AuditSocket, r, s.slowDisk) }
@@ -686,8 +686,9 @@ type server struct {
 	past   func(step func() error) error
 	// lifted runs ask if 2/0 is full, with room in it for the service that ask asks (quota.Lifted); nil: it runs nothing (tests)
 	lifted func(ask func()) error
-	// freed waits until the space of deleted snapshots counts no more (quota.Freed)
+	// freed waits until the space of deleted snapshots counts no more (quota.Freed), and held is what each snapshot holds (quota.Held)
 	freed func() error
+	held  func(paths ...string) ([]quota.Qgroup, error)
 
 	// the OS planner (osplan.go, #739): nil in tests that plan nothing
 	osp *osPlanner
@@ -937,7 +938,7 @@ type request struct {
 	Path string `json:"path,omitempty"`
 	// phone.setup --rotate-token (#344)
 	RotateToken bool `json:"rotateToken,omitempty"`
-	// pending.get, pending.approve, pending.deny, audit.who: the pending id; remote.list: agent
+	// pending.get, pending.approve, pending.deny, audit.who: the pending id; snapshot.remove: the snapshot's; remote.list: agent
 	ID string `json:"id,omitempty"`
 	// audit.who (#143): a full commit id, in place of id
 	OID string `json:"oid,omitempty"`
@@ -1109,6 +1110,17 @@ func (s *server) admin(r request, p peer) reply {
 			return rep
 		}
 		return s.cachePurge(r)
+	case "snapshot.list", "snapshot.remove":
+		if !s.snapshots() {
+			return fail("bad_request")
+		}
+		if rep := s.fenceDeny(r.Op); rep != nil { // what a snapshot holds is no true number then, and a delete disturbs the rescan
+			return rep
+		}
+		if r.Op == "snapshot.list" {
+			return s.snapshotList(r.Agent)
+		}
+		return s.snapshotRemove(r.ID)
 	case "secret.set":
 		return s.secretSet(r)
 	case "attach.login":
@@ -1152,8 +1164,8 @@ func (s *server) admin(r request, p peer) reply {
 	case "status":
 		// agentbox status's sections (#736): the release this rootd runs and its registry digest, the laptop CLI's check,
 		// the triage agent (#755), the OS lock (#29), the kernel (#116), the task image (#757), the agent CLIs' floors (#122),
-		// the local LLM's model and instances (#287), decide's socket (#31), each agent's taint (#951) and facts (#963), and the
-		// removed agents that aren't cleaned up after yet (#1014)
+		// the local LLM's model and instances (#287), decide's socket (#31), each agent's taint (#951) and facts (#963), the
+		// agents near a cap on asks (#975), and the removed agents that aren't cleaned up after yet (#1014)
 		rep := reply{"ok": true, "release": map[string]any{"version": s.cfg.Version, "registryDigest": ops.Digest()}, "onfailure": s.onfailureStatus(),
 			"os": s.osStatus(), "kernel": s.kernelStatus(), "image": s.imageStatus(), "clis": s.cliStatus(), "model": s.modelStatus()}
 		rows, removed, err := s.activeRows("")
@@ -1164,6 +1176,9 @@ func (s *server) admin(r request, p peer) reply {
 		}
 		if m := s.memoryStatus(rows, removed, err, by); len(m) > 0 {
 			rep["memory"] = m
+		}
+		if a := s.capStatus(rows, err); len(a) > 0 {
+			rep["asks"] = a
 		}
 		if c := s.cleanupStatus(); c != nil {
 			rep["cleanup"] = c

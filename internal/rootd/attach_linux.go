@@ -166,12 +166,12 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 			return
 		}
 	}
-	// the check can take minutes: the nightly stops only a session that runs, and a removal leaves this attach's task block
+	// the check can take minutes: the nightly and a removal stop only a session that runs
 	if rep := s.notNow(r); rep != nil {
 		deny(rep)
 		return
 	}
-	if now, err := s.tasks.cfg.Accounts.Lookup(r.Name); err != nil || now.UID != acct.UID {
+	if err := s.tasks.stillThere(acct); err != nil {
 		refuse("agent %s was removed during the check", r.Name)
 		return
 	}
@@ -343,6 +343,12 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		status = "the session's processes did not end, tasks stay blocked: " + gone.Error()
 		log.Printf("agent.attach %s %s: %s", r.Name, id, status)
 		s.alert(r.Name, "an attach session's processes did not end; tasks stay blocked")
+	case errors.Is(s.tasks.stillThere(acct), accounts.ErrNotFound): // after the scan, which a removal during it fails
+		status = "the agent was removed" // so no task of it starts again, and its removal waits for this block to go (#1084)
+		log.Printf("agent.attach %s %s: %s", r.Name, id, status)
+		if err := attach.End(s.db, r.Name, id, nil); err != nil {
+			log.Printf("agent.attach %s %s: task block: %v", r.Name, id, err)
+		}
 	case serr != nil:
 		// the block stays attach_live: an unfinished scan must not let a task start. The error can name a workspace path
 		status = "token scan failed, tasks stay blocked: " + wayOut(serr, r.Name, "agentbox attach rescan --agent "+r.Name)

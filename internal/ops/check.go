@@ -162,13 +162,13 @@ func checkResult(op string, b []byte) ([]byte, error) {
 }
 
 // matchRequest: the denial names the op it was for, or names none only as oplessOK lets it, and its subject only
-// fields of that request.
+// fields of that request. UNKNOWN_OP must pass oplessOK with a name too, or a forged one would hide an op that runs.
 func matchRequest(d Denial, op string, args []byte, sent Sent) error {
 	if d.Op != "" && d.Op != op {
 		return fmt.Errorf("denial for %s answers %s", d.Op, op)
 	}
-	if d.Op == "" && !oplessOK(d, op, sent) {
-		return fmt.Errorf("an op-less %s by %s answers %s", d.Code, d.By, op)
+	if (d.Op == "" || d.Code == UnknownOp.name) && !oplessOK(d, op, sent) {
+		return fmt.Errorf("%s by %s that names %q answers %s", d.Code, d.By, d.Op, op)
 	}
 	if d.Code == "ASK_DENIED" && d.Pending == "" {
 		return fmt.Errorf("ASK_DENIED without the denied row's id")

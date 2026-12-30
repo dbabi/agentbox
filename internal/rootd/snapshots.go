@@ -33,14 +33,15 @@ CREATE TABLE IF NOT EXISTS workspace_snapshots(id TEXT PRIMARY KEY, workspace TE
 CREATE INDEX IF NOT EXISTS workspace_snapshots_ws ON workspace_snapshots(workspace, kind, id);
 `
 
-// KeepTaskStart and KeepAgent are how many task-start and agent snapshots each workspace keeps (#103, #30). The
-// task-start snapshots of tasks that another task started have a KeepTaskStart of their own, so the work that tasks send
-// takes no one's undo point (#953). Only those two kinds are pruned: pre-restore snapshots stay until a human removes them.
-// A clean-baseline one is a review's: it goes with the review unless a clear binds it (#165), and then once it is over
-// (cleanSnapshots, #910).
+// KeepTaskStart, KeepAgent and KeepPreRestore are how many task-start, agent and pre-restore snapshots each workspace keeps (#103, #30,
+// #1090). The task-start snapshots of tasks that another task started have a KeepTaskStart of their own, so the work that tasks send
+// takes no one's undo point (#953). There are as many pre-restore ones as undo points, so whoever undoes one task after the other can
+// still go back to where they began. A human can remove any of the three kinds sooner (snapshotRemove). A clean-baseline one is a
+// review's: it goes with the review unless a clear binds it (#165), and then once it is over (cleanSnapshots, #910).
 const (
-	KeepTaskStart = 5
-	KeepAgent     = 10
+	KeepTaskStart  = 5
+	KeepAgent      = 10
+	KeepPreRestore = KeepTaskStart
 )
 
 // The workspace lock (§5.3 Snapshots carry taint, #30): workspace.snapshot, workspace.restore and taint.clear run one at a
@@ -208,9 +209,12 @@ func (t *tasks) take(acct Account, holder, task, kind, id string) (snapped bool,
 	ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
 	HoldWhile(t.cfg.SnapshotHold, "snapshot "+id+" of "+ws+": held between its INTENT's ACK and the btrfs call (AGENTBOX_TEST_SNAPSHOT_HOLD)")
 	snap := func() error { return t.make(acct, id) }
-	if kind == reviewKind { // a human must be able to review a workspace that fills its agent's quota (#910)
+	switch kind {
+	case reviewKind: // a human must be able to review a workspace that fills its agent's quota (#910)
 		err = t.overQuota(snap)
-	} else {
+	case "pre-restore": // and to undo the task that filled it (#1090)
+		err = t.pastIfFull(snap)
+	default:
 		err = snap()
 	}
 	snapped = err == nil
@@ -320,16 +324,35 @@ func (t *tasks) dropSnapshot(acct Account, id string) {
 	}
 }
 
-// prune deletes the workspace's snapshots of kind past its newest KeepTaskStart or KeepAgent, in the order their rows
-// went in: ids and created_at come from the wall clock, which can step back (#222). A task-start snapshot counts among
+// pastIfFull runs step, and past the limits (overQuota) only if one of them stops it: meanwhile agents can write past theirs too.
+func (t *tasks) pastIfFull(step func() error) error {
+	err := step()
+	if quota.Full(err) {
+		err = t.overQuota(step)
+	}
+	return err
+}
+
+// deleteSnapshot deletes snapshot id of acct and then its row, once the delete is durable (#222). A subvolume that is gone already is no
+// error.
+func (t *tasks) deleteSnapshot(acct Account, id string) error {
+	err := t.pastIfFull(func() error { return t.cfg.Btrfs.Delete(filepath.Join(acct.Snaps, id)) })
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if _, err := t.db.Exec(`DELETE FROM workspace_snapshots WHERE id=?`, id); err != nil {
+		return fmt.Errorf("the subvolume is deleted, but not its row: %v", err)
+	}
+	return nil
+}
+
+// prune deletes the workspace's snapshots of kind past its newest KeepTaskStart, KeepAgent or KeepPreRestore, in the order
+// their rows went in: ids and created_at come from the wall clock, which can step back (#222). A task-start snapshot counts among
 // those of tasks with a parent, or among the others, as task_registry has its task. It spares each that an open
 // workspace.restore row names, which its restore must still find (#30); the caller holds the workspace's lock. A row
 // goes only once its subvolume's delete is durable, and one whose subvolume is gone goes at the next prune.
 func (t *tasks) prune(acct Account, kind string) {
-	keep := KeepTaskStart
-	if kind == "agent" {
-		keep = KeepAgent
-	}
+	keep := map[string]int{"task-start": KeepTaskStart, "agent": KeepAgent, "pre-restore": KeepPreRestore}[kind]
 	ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
 	rows, err := t.db.Query(`SELECT s.id FROM (SELECT id, row_number() OVER (PARTITION BY kind='task-start' AND EXISTS(SELECT 1 FROM task_registry t
 		WHERE t.task=workspace_snapshots.task AND t.parent IS NOT NULL) ORDER BY rowid DESC) n FROM workspace_snapshots WHERE workspace=? AND kind=?) s
@@ -348,13 +371,8 @@ func (t *tasks) prune(acct Account, kind string) {
 	}
 	rows.Close()
 	for _, id := range old {
-		p := filepath.Join(acct.Snaps, id)
-		if err := t.cfg.Btrfs.Delete(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := t.deleteSnapshot(acct, id); err != nil {
 			log.Printf("snapshot prune %s: %s: %v", ws, id, err)
-			continue
-		}
-		if _, err := t.db.Exec(`DELETE FROM workspace_snapshots WHERE id=?`, id); err != nil {
-			log.Printf("snapshot prune %s: %s: the subvolume is deleted, but not its row: %v", ws, id, err)
 			continue
 		}
 		log.Printf("snapshot prune %s: %s deleted", ws, id)

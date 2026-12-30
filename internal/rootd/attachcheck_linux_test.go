@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha512"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -1122,22 +1124,26 @@ func TestAttachAgentRemoved(t *testing.T) {
 			return fmt.Sprintf("%d rows, %d snapshots", rows, len(dirs))
 		}
 		archived := "no archive"
-		r.s.applyOS = func() error { archived = left(); return nil }
-		remove := func() error {
+		killed, removed := make(chan struct{}), make(chan struct{})
+		kill := sync.OnceFunc(func() { close(killed) }) // as on a box: the removal ends the agent's processes, before the archive
+		r.s.applyOS = func() error { kill(); archived = left(); return nil }
+		remove := func() {
 			if rep := agentCall(r.s, "agent.remove", "claude"); rep["ok"] != true {
 				t.Errorf("during %s: agent.remove: %v", during, rep)
 			}
-			return nil
+			close(removed)
 		}
 		unlock := func() {}
 		if during == "a step that has the workspace's lock" {
 			unlock = r.s.tasks.wsLock(undoWS, time.Second)
 		}
 		began := time.Now()
-		if r.session = remove; live {
+		if live {
+			r.session = func() error { go remove(); <-killed; return nil }
 			if a := r.askOnly(t, "", ""); !a.OK {
 				t.Fatalf("the attach that is live: %+v", a)
 			}
+			<-removed
 		} else {
 			remove()
 		}
@@ -1156,6 +1162,355 @@ func TestAttachAgentRemoved(t *testing.T) {
 		if a := r.askOnly(t, "", ""); a.OK || !strings.HasPrefix(a.Error, asksControl+`".mcp.json"; `) {
 			t.Errorf("during %s: the first attach of the next claude: %+v", during, a)
 		}
+	}
+}
+
+// rowAccounts is a rig's Accounts behind rootd's ids table: a removed agent isn't there, and the next one of its name has another uid.
+// While broken is set, no look succeeds. then, if set, happens once, after a look and before its answer.
+type rowAccounts struct {
+	Accounts
+	db     *sql.DB
+	broken atomic.Bool
+	then   atomic.Pointer[func()]
+}
+
+func (a *rowAccounts) Lookup(name string) (Account, error) {
+	if a.broken.Load() {
+		return Account{}, errors.New("disk I/O error")
+	}
+	row, err := accounts.Lookup(a.db, name)
+	if err != nil {
+		return Account{}, err
+	}
+	acct, err := a.Accounts.Lookup(name)
+	acct.UID = uint32(row.UID())
+	if then := a.then.Swap(nil); then != nil {
+		(*then)()
+	}
+	return acct, err
+}
+
+// replaceRunner is a ctxRunner whose Stop calls stop.
+type replaceRunner struct {
+	ctxRunner
+	stop func()
+}
+
+func (s replaceRunner) Stop(string, string) error { s.stop(); return nil }
+
+// replaceRig is an attachRig whose claude can be removed and added again as on a box: its user goes, and its workspace and session-home go
+// into the archive. The first one's session-home has a login, so the end of a session of it has a token to look for.
+type replaceRig struct {
+	*attachRig
+	accts *rowAccounts
+	stop  func() // what rootd's stop of a session does
+}
+
+func newReplaceRig(t *testing.T) *replaceRig {
+	t.Helper()
+	r := &replaceRig{attachRig: newAttachRig(t), stop: func() {}}
+	r.s.cfg.Attach = replaceRunner{r.s.cfg.Attach.(ctxRunner), func() { r.stop() }}
+	here := func() error { _, err := accounts.Lookup(r.s.db, "claude"); return err }
+	lower(t, &lookupAgent, func(name string) (int, int, error) {
+		if here() != nil {
+			return 0, 0, user.UnknownUserError("ag-" + name)
+		}
+		return os.Getuid(), os.Getgid(), nil
+	})
+	r.s.nested = func(string) ([]string, error) { return nil, nil }
+	r.accts = &rowAccounts{Accounts: r.s.tasks.cfg.Accounts, db: r.s.db}
+	r.s.tasks.cfg.Accounts = r.accts
+	r.s.tasks.cfg.SecretScan = func(Account, []byte, []string) ([]secrets.Hit, int, error) { return nil, 0, nil }
+	login := filepath.Join(r.home(), ".claude", ".credentials.json")
+	must(t, os.MkdirAll(filepath.Dir(login), 0o700), os.WriteFile(login, []byte(`{"claudeAiOauth":{"accessToken":"`+leaked+`"}}`), 0o600))
+	archive := t.TempDir()
+	r.s.applyOS = func() error {
+		if here() == nil {
+			return errors.Join(os.MkdirAll(r.ws, 0o700), os.MkdirAll(r.home(), 0o700))
+		}
+		return errors.Join(os.Rename(r.ws, filepath.Join(archive, "workspace")), os.Rename(r.home(), filepath.Join(archive, "session-home")))
+	}
+	return r
+}
+
+// does runs agent.remove or agent.add of claude.
+func (r *replaceRig) does(t *testing.T, op string) {
+	t.Helper()
+	if rep := agentCall(r.s, op, "claude"); rep["ok"] != true {
+		t.Errorf("%s: %v", op, rep)
+	}
+}
+
+// opens is an attach of claude's whose session is open, and goes on until rootd stops it. The answer comes once the attach is over.
+func (r *replaceRig) opens(t *testing.T) <-chan attached {
+	t.Helper()
+	open, over, end := make(chan struct{}), make(chan struct{}), make(chan attached, 1)
+	r.stop = sync.OnceFunc(func() { close(over) })
+	r.session = func() error {
+		close(open)
+		select {
+		case <-over:
+		case <-time.After(20 * time.Second):
+			t.Error("nothing stops the session")
+		}
+		return nil
+	}
+	go func() { end <- r.askOnly(t, "", "") }()
+	select {
+	case <-open:
+	case a := <-end:
+		t.Fatalf("no session: %+v", a)
+	}
+	return end
+}
+
+// refused is agent.remove or agent.add of claude that says why the old session isn't over. No agent has the name then.
+func (r *replaceRig) refused(t *testing.T, op, why string) {
+	t.Helper()
+	rep := agentCall(r.s, op, "claude")
+	if _, err := accounts.Lookup(r.s.db, "claude"); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), why) || !errors.Is(err, accounts.ErrNotFound) {
+		t.Errorf("%s: %v, want %q; the agent: %v", op, rep, why, err)
+	}
+}
+
+// next adds a new claude, which has nothing of the one before it: a task of it starts.
+func (r *replaceRig) next(t *testing.T) {
+	t.Helper()
+	r.does(t, "agent.add")
+	if why := r.starts(t); why != "" {
+		t.Errorf("a task of the next claude: %s", why)
+	}
+	if ts, err := r.s.agentSeen("claude").All(); err != nil || len(ts) > 0 {
+		t.Errorf("the next claude has %d token versions of the old one: %v", len(ts), err)
+	}
+}
+
+// starts is why a task of claude's doesn't start, "" if it does. It ends at once.
+func (r *replaceRig) starts(t *testing.T) string {
+	t.Helper()
+	id, rep := r.startTaskOf(t)
+	if rep["ok"] != true {
+		return fmt.Sprint(rep["reason"])
+	}
+	_, err := r.s.db.Exec(`UPDATE task_registry SET ended_at=1 WHERE task=?`, id)
+	must(t, err)
+	return ""
+}
+
+// alerted is the alerts of attaches.
+func (r *replaceRig) alerted() (out []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, a := range r.alerts {
+		if strings.HasPrefix(a, "agentbox: attach ") {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// writers is how many sessions auditd has as writers of a workspace.
+func (r *replaceRig) writers() (n int) {
+	for l := range strings.Lines(r.chain()) {
+		switch {
+		case !strings.Contains(l, `"holder":"session:`):
+		case strings.Contains(l, `"WRITER_ADD"`):
+			n++
+		case strings.Contains(l, `"WRITER_DEL"`):
+			n--
+		}
+	}
+	return n
+}
+
+// #1084: an agent is removed while a session of it is open, or about to start. That session ends, and only then does a new agent get the
+// name. It has no task block then, and no alert says that tasks stay blocked. An agent that is still there keeps its block when its
+// workspace can't be scanned.
+func TestAttachAgentReplaced(t *testing.T) {
+	const removed, failed = "session ended; the agent was removed", "token scan failed, tasks stay blocked"
+	ends := func(t *testing.T, r *replaceRig, a attached) {
+		t.Helper()
+		if al, n := r.alerted(), r.writers(); !a.OK || !strings.Contains(a.says, removed) || strings.Contains(a.says, "blocked") || len(al) > 0 || n != 0 {
+			t.Errorf("the end of the removed agent's session: %+v, alerts %q, writers %d", a, al, n)
+		}
+	}
+
+	t.Run("a session that is open", func(t *testing.T) {
+		r := newReplaceRig(t)
+		end := r.opens(t)
+		r.does(t, "agent.remove")
+		if b := r.block(); b != "" {
+			t.Errorf("the agent is removed, and its session still has the block %q", b)
+		}
+		r.next(t)
+		ends(t, r, <-end)
+	})
+
+	t.Run("a session that doesn't end in time", func(t *testing.T) {
+		lower(t, &attachEnd, 20*time.Millisecond)
+		r := newReplaceRig(t)
+		end := r.opens(t)
+		id, over := r.block(), r.stop
+		r.stop = func() {}
+		for _, op := range []string{"agent.remove", "agent.add"} {
+			r.refused(t, op, "attach session "+id+" has not ended")
+		}
+		if b := r.block(); b != id {
+			t.Errorf("the session that is open has the block %q, want %q", b, id)
+		}
+		over()
+		ends(t, r, <-end)
+		r.next(t)
+	})
+
+	t.Run("a session whose processes stay", func(t *testing.T) {
+		r := newReplaceRig(t)
+		old, err := accounts.Lookup(r.s.db, "claude")
+		must(t, err)
+		end := r.opens(t)
+		id := r.block()
+		for _, uid := range []int{os.Getuid(), old.UID()} { // the rig's attach has the first
+			populate(t, sessionCgroup(r.s.cfg.Tasks.Cgroup, uid, id), "populated 1")
+		}
+		r.refused(t, "agent.remove", "still has processes")
+		if a, al := <-end, r.alerted(); !strings.Contains(a.says, "the session's processes did not end") || len(al) != 1 || r.block() != id || r.writers() != 1 {
+			t.Errorf("the end of a session whose processes stay: %+v, alerts %q, block %q, writers %d", a, al, r.block(), r.writers())
+		}
+		r.refused(t, "agent.add", "still has processes")
+		populate(t, sessionCgroup(r.s.cfg.Tasks.Cgroup, old.UID(), id), "populated 0")
+		if r.s.cleanupAgain(); r.block() != "" { // a round of cleanupLoop, if nobody adds the agent again
+			t.Errorf("after a round of the retries the removed agent has the block %q", r.block())
+		}
+		r.next(t)
+		if !eventually(func() bool { return r.writers() == 0 }) {
+			t.Error("the session is still a writer")
+		}
+	})
+
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("an attach without a session yet, after rootd's last look: %v", late), func(t *testing.T) {
+			r := newReplaceRig(t)
+			replace := func() { r.does(t, "agent.remove"); r.next(t) }
+			check, want := r.s.depcheck, "agent claude was removed during the check"
+			r.s.depcheck = func(ctx context.Context, a accounts.Agent, id, base, snap string) ([]byte, string) {
+				defer func() {
+					if late {
+						r.accts.then.Store(&replace)
+					} else {
+						replace()
+					}
+				}()
+				return check(ctx, a, id, base, snap)
+			}
+			if late {
+				want = "the task block of claude is gone"
+			}
+			if a := r.askOnly(t, "", ""); a.OK || a.Error != want || r.ran.Load() != 0 || r.block() != "" || r.writers() != 0 {
+				t.Errorf("the old claude's attach: %+v, sessions %d, block %q, writers %d; want %q", a, r.ran.Load(), r.block(), r.writers(), want)
+			}
+		})
+	}
+
+	for _, when := range []string{"its brokers answer", "its unit waits for the image"} {
+		t.Run("a session that is about to start, while "+when, func(t *testing.T) {
+			r := newReplaceRig(t)
+			gone := make(chan reply, 1)
+			remove := sync.OnceFunc(func() {
+				go func() { gone <- agentCall(r.s, "agent.remove", "claude") }()
+				if !eventually(func() bool { _, err := os.Stat(r.home()); return errors.Is(err, fs.ErrNotExist) }) {
+					t.Error("claude is not removed")
+				}
+				if time.Sleep(200 * time.Millisecond); len(gone) > 0 {
+					t.Error("the removal didn't wait for the attach")
+				}
+			})
+			brokers := when == "its brokers answer"
+			if brokers {
+				r.s.tasks.cfg.MakeDir = func(string, string, uint32) error { remove(); return nil }
+			}
+			r.session = func() error {
+				remove()
+				r.s.agentMu.Lock() // podmanReset takes it on the way
+				defer r.s.agentMu.Unlock()
+				return accounts.ErrNotFound // as on a box, whose agent has no user any more
+			}
+			a := r.askOnly(t, "", "")
+			if rep := <-gone; rep["ok"] != true {
+				t.Errorf("agent.remove: %v", rep)
+			}
+			r.next(t)
+			if !brokers {
+				ends(t, r, a)
+			} else if al, n := r.alerted(), r.writers(); a.OK || !strings.Contains(a.Error, "no session-home") || r.ran.Load() != 0 || len(al) > 0 || n != 0 {
+				t.Errorf("the removed agent's attach: %+v, sessions %d, alerts %q, writers %d", a, r.ran.Load(), al, n)
+			}
+			r.s.tasks.sessions.Range(func(id, _ any) bool { t.Errorf("the sockets of %v are still open", id); return true })
+		})
+	}
+
+	for _, by := range []string{"rootd's start", "attach rescan", "agent.add"} {
+		t.Run("a session that an earlier rootd left, which ends at "+by, func(t *testing.T) {
+			r := newReplaceRig(t)
+			r.does(t, "agent.remove")
+			id, stopped := ids.New(ids.Session), atomic.Bool{}
+			r.stop = func() { stopped.Store(true) }
+			must(t, attach.Begin(r.s.db, "claude", id, time.Now()), r.s.audit(map[string]any{"type": "WRITER_ADD", "holder": "session:" + id, "workspace": undoWS}))
+			r.s.agentSeen("claude").Add([]string{leaked})
+			switch by {
+			case "rootd's start":
+				if r.s.sweepSessions(); !eventually(func() bool { return r.block() == "" }) {
+					t.Errorf("the removed agent has the block %q", r.block())
+				}
+			case "attach rescan":
+				if rep := r.s.rescan("claude", false); rep["ok"] != true || rep["blocked"] != false || r.block() != "" {
+					t.Errorf("attach rescan: %v; the removed agent has the block %q", rep, r.block())
+				}
+			default:
+				must(t, attach.BlockTask(r.s.db, "claude", ids.New(ids.Task), time.Now())) // a task that the removal couldn't end
+			}
+			r.next(t)
+			if !stopped.Load() || !eventually(func() bool { return r.writers() == 0 }) {
+				t.Errorf("the session was stopped: %v; writers %d", stopped.Load(), r.writers())
+			}
+		})
+	}
+
+	for _, what := range []string{"an agent that is still there", "an agent that rootd can't look up"} {
+		t.Run(what, func(t *testing.T) {
+			r := newReplaceRig(t)
+			r.session = func() error {
+				r.accts.broken.Store(what != "an agent that is still there")
+				return os.Rename(r.ws, r.ws+".away")
+			}
+			a := r.askOnly(t, "", "")
+			r.accts.broken.Store(false)
+			if al := r.alerted(); !strings.Contains(a.says, failed) || len(al) != 1 || !strings.HasSuffix(al[0], "tasks stay blocked") {
+				t.Errorf("the end of a session whose workspace can't be scanned: %+v, alerts %q", a, al)
+			}
+			must(t, os.Rename(r.ws+".away", r.ws))
+			if why := r.starts(t); why != "attach_blocked" {
+				t.Errorf("a task after it: %q", why)
+			}
+		})
+	}
+}
+
+// An attach that starts right after an attach.rescan keeps its block: the rescan looks for a live attach once it has read the block, so that
+// one is no session that an earlier rootd left.
+func TestRescanLive(t *testing.T) {
+	r := newAttachRig(t)
+	conn, err := r.s.db.Conn(t.Context()) // rootd.db's only one: the rescan waits for it to read the block
+	must(t, err)
+	waits, got, id := r.s.db.Stats().WaitCount, make(chan reply, 1), ids.New(ids.Session)
+	go func() { got <- r.s.rescan("claude", true) }()
+	if !eventually(func() bool { return r.s.db.Stats().WaitCount > waits }) {
+		t.Fatal("the rescan doesn't read the block")
+	}
+	r.s.live.Store("claude", id)
+	_, err = conn.ExecContext(t.Context(), `INSERT INTO task_block(agent, session, reason, started_ms) VALUES('claude', ?, ?, 1)`, id, attach.Live)
+	must(t, err, conn.Close())
+	if rep := <-got; rep["ok"] != false || r.block() != id {
+		t.Errorf("attach rescan --ack-restart: %v; the attach has the block %q, want %q", rep, r.block(), id)
 	}
 }
 

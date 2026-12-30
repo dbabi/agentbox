@@ -102,7 +102,6 @@ func (s *server) agentOp(r request) reply {
 		}
 	} else if a, apps, err = s.retire(name); err == nil {
 		s.forgetAccepted(name, acct)
-		s.forget(name)
 		// before the archive takes their snapshots with it (#165)
 		s.reviews.end(&reviewRefusal{word: "no_agent"}, func(v *openReview) bool { return v.ws == accounts.WorkspaceSubject(a.Name, a.UID()) })
 		s.stopBenches(name) // a build holds files in the store that the OS half deletes (#758)
@@ -336,20 +335,18 @@ func (s *server) leftovers(name string) error {
 
 // stopRemoved ends what still runs of removed agent a: its own tasks, whose units the OS half has ended, each with its
 // children, then the rest of the work that they sent to other agents. That would go on under the name, with the day share
-// and the allowlist of the next agent that takes it (#1013). The caller holds agentOpMu, so no agent takes the name
-// meanwhile, and agentMu, which is free during each stop: the start that a stop waits for may wait for it (podmanReset).
+// and the allowlist of the next agent that takes it (#1013). Its attach session comes last (endAttach). The caller holds agentOpMu, so no
+// agent takes the name meanwhile, and agentMu, which is free during each stop: the start that a stop waits for may wait for it (podmanReset).
 func (s *server) stopRemoved(a accounts.Agent) error {
-	if s.tasks == nil {
-		return nil
-	}
 	for {
 		var task, reason string
 		err := s.db.QueryRow(`SELECT task, iif(agent=?1, 'failed', 'parent_stopped') FROM task_registry WHERE ended_at IS NULL
 			AND (agent=?1 OR EXISTS(SELECT 1 FROM json_each(chain) WHERE value='agent:'||?1)) ORDER BY agent<>?1 LIMIT 1`, a.Name).Scan(&task, &reason)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err == nil {
+			if err = s.endAttach(a.Name); err == nil {
+				return nil
+			}
+		} else if err == nil {
 			rep := func() reply {
 				s.agentMu.Unlock()
 				defer s.agentMu.Lock()
@@ -361,6 +358,38 @@ func (s *server) stopRemoved(a accounts.Agent) error {
 			err = fmt.Errorf("task %s: %v", task, rep["reason"])
 		}
 		return fmt.Errorf("work of %s#%d still runs: %v; rootd keeps trying to stop it, and so does the next agent add %s, which is refused while it can't", a.Name, a.N, err, a.Name)
+	}
+}
+
+// attachEnd bounds endAttach's wait: the end of an attach can take sessionWait, drainWait and codexWait. Tests shorten it.
+var attachEnd = time.Minute
+
+// endAttach ends the attach of a removed agent, then drops what else rootd keeps under its name: a task block and the token versions. The
+// next agent of the name would get those, and a session that is left or about to start would run in its workspace (#1084). An attach whose
+// session hasn't begun gets none, since its block goes first. The attach that has the session ends it and drops its block. Of an earlier
+// rootd's session, and of one whose end failed, endSession does both. stopRemoved's locks are held.
+func (s *server) endAttach(name string) error {
+	s.agentMu.Unlock()
+	defer s.agentMu.Lock()
+	s.seen.Delete(name)
+	s.watched.Delete(name)
+	if err := attach.Clear(s.db, name); err != nil {
+		return err
+	}
+	if id, live := s.live.Load(name); live {
+		s.cfg.Attach.Stop(name, id.(string)) // as the OS half did, unless it failed
+	}
+	for end := time.Now().Add(attachEnd); ; time.Sleep(50 * time.Millisecond) {
+		b, open, err := attach.Blocked(s.db, name)
+		if err != nil || !open {
+			return err
+		}
+		if id, _ := s.live.Load(name); id != b.Session {
+			return s.endSession(name, b.Session)
+		}
+		if time.Now().After(end) {
+			return fmt.Errorf("attach session %s has not ended, %v after its stop", b.Session, attachEnd)
+		}
 	}
 }
 
@@ -401,19 +430,6 @@ func (s *server) keysRetire(a accounts.Agent) {
 
 // syncDir is gens.SyncDir; a var, so a test can fail it.
 var syncDir = gens.SyncDir
-
-// forget drops rootd's name-keyed state of a retired agent, so a new agent of the same name (a new N, a fresh
-// workspace) doesn't inherit its task block or token versions. A live attach keeps its block until its scan.
-func (s *server) forget(name string) {
-	if _, live := s.live.Load(name); live {
-		return
-	}
-	if err := attach.Clear(s.db, name); err != nil {
-		log.Printf("agent.remove %s: task block: %v", name, err)
-	}
-	s.seen.Delete(name)
-	s.watched.Delete(name)
-}
 
 // looseWait bounds agent.remove's wait for the workspace's lock: a clear can hold that while it waits for the lock of the account steps,
 // which agent.remove has (holdAgent). Tests shorten it.

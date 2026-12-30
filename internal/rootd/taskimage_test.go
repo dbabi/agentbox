@@ -20,6 +20,7 @@ import (
 	"agentbox/internal/image"
 	"agentbox/internal/image/build"
 	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/rootd/attach"
 	"agentbox/internal/task"
 )
 
@@ -48,6 +49,7 @@ type imageRig struct {
 	fail    error  // and its error
 	builds  int
 	stores  map[string]map[string][]string       // by agent: its podman's images by id, each with its names
+	left    map[string]string                    // by agent: the image of a container that its podman still has
 	calls   []string                             // podman's, as "<agent>: <args>", and "sync"
 	busy    int                                  // podman calls that run
 	loading func(a Account)                      // runs in each podman load; nil: nothing
@@ -57,7 +59,7 @@ type imageRig struct {
 func newImageRig(t *testing.T, names ...string) *imageRig { return imageRigOn(t, newRig(t), names...) }
 
 func imageRigOn(t *testing.T, on *rig, names ...string) *imageRig {
-	r := &imageRig{rig: on, dir: t.TempDir(), rel: t.TempDir(), agents: imageAgents{}, text: "one", stores: map[string]map[string][]string{}}
+	r := &imageRig{rig: on, dir: t.TempDir(), rel: t.TempDir(), agents: imageAgents{}, text: "one", stores: map[string]map[string][]string{}, left: map[string]string{}}
 	for i, n := range names {
 		r.agents[n] = uint32(70001 + i)
 	}
@@ -198,6 +200,12 @@ func (r *imageRig) runPodman(_ time.Duration, a Account, args ...string) error {
 		for _, id := range args[1:] {
 			if len(ims[id]) > 1 && !slices.Contains(args, "-f") {
 				return errors.New("unable to delete image by ID with more than one tag: please force removal")
+			}
+			if r.left[a.Name] == id {
+				if !slices.Contains(args, "-f") {
+					return errors.New("image is in use by a container")
+				}
+				delete(r.left, a.Name)
 			}
 			delete(ims, id)
 		}
@@ -415,6 +423,62 @@ func TestTaskImageCutLoad(t *testing.T) {
 		if n := loads(); n != want || !reflect.DeepEqual(r.stores["claude"], map[string][]string{id: {nameOf("one")}}) {
 			t.Errorf("start %d: %d loads, want %d; claude's podman has %q", i+1, n, want, r.stores["claude"])
 		}
+	}
+}
+
+// #1001: a task or a session that ends while its agent's disk is full leaves its container, and podman keeps an image that a container
+// uses. The next pass removes the older image with that container, but only while nothing of the agent's runs, and no session is about to:
+// rmi -f would end that one's container. Whatever becomes of the older image, the agent keeps the new one, and a task starts on it.
+func TestTaskImageLeftContainer(t *testing.T) {
+	r := newImageRig(t, "claude")
+	r.ensure(t)
+	for _, text := range []string{"two", "three"} { // both older images are there, as no pass came between the two loads
+		r.touch(t)
+		r.sums(t)
+		r.set(func() { r.text = text })
+		r.ensure(t)
+	}
+	one, three := strings.TrimPrefix(cfgOf("one"), "sha256:"), strings.TrimPrefix(cfgOf("three"), "sha256:")
+	pass := func(when string, keeps bool) {
+		t.Helper()
+		r.set(func() { r.left = map[string]string{"claude": one} })
+		r.podman()
+		r.ensure(t)
+		_, left := r.left["claude"]
+		if _, older := r.stores["claude"][one]; left != keeps || older != keeps || r.stores["claude"][three] == nil {
+			t.Errorf("%s: claude's podman keeps the container %v and the older image %v, want %v; images %q; calls %q", when, left, older, keeps, r.stores["claude"], r.podman())
+		}
+	}
+	app := filepath.Dir(filepath.Join(r.t.cfg.Cgroup, task.CgroupDir(r.agents["claude"], ids.New(ids.Task))))
+	populate(t, app, "populated 1")
+	pass("while a task runs", true)
+	populate(t, app, "populated 0")
+	must(t, attach.Begin(r.db, "claude", "ses_new", time.Now()))
+	pass("while a session is about to start", true)
+	must(t, attach.End(r.db, "claude", "ses_new", nil))
+	rename := func(from, to string) {
+		_, err := r.db.Exec(`ALTER TABLE ` + from + ` RENAME TO ` + to)
+		must(t, err)
+	}
+	rename("task_leftover", "away")
+	pass("while rootd can't read whether one is", true)
+	rename("away", "task_leftover")
+	r.set(func() {
+		r.refuse = func(a Account, args []string) error {
+			if a.Name == "claude" && args[0] == "rmi" {
+				return errors.New("disk quota exceeded")
+			}
+			return nil
+		}
+	})
+	pass("while the disk is still full", true)
+	if rep := r.begin("claude"); rep["ok"] != true {
+		t.Errorf("a start then: %v", rep)
+	}
+	r.set(func() { r.refuse = nil })
+	pass("with room again", false)
+	if len(r.stores["claude"]) != 1 {
+		t.Errorf("claude's podman keeps an older image: %q", r.stores["claude"])
 	}
 }
 

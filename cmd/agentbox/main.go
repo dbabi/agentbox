@@ -84,6 +84,7 @@ const usage = `usage:
   agentbox task show --task T [--json]   (admin, on the box: the task from rootd.db, its asks, denials and witness check, and the tasks it sent)
   agentbox task result --task T   (admin, on the box: what the task answered: what it sent back to its sender, and the end of what its CLI printed; exits 1 when it has no result)
   agentbox task undo --task T   (admin: the signed restore of the workspace to that task's start; an approver runs agentbox approve ID)
+  agentbox snapshot list --agent A | remove --id SNAP   (admin, on the box: the snapshots of an agent's workspace, with the room that each one holds on its disk; remove frees it at once)
   agentbox taskrun   (the task container's PID 1)
   agentbox attachrun --session S [--login] -- CLI [ARGS...]   (an attach session container's PID 1)
   agentbox app-exec [--egress-listen ADDR] COMMAND   (an app container's entrypoint: the boundary check, then the image's command)
@@ -266,6 +267,8 @@ func run(args []string) error {
 		return cmdAccounts(args[1:])
 	case "task":
 		return cmdTask(args[1:])
+	case "snapshot":
+		return cmdSnapshot(args[1:])
 	case "secretscan":
 		return cmdSecretscan(args[1:])
 	case "depcheck":
