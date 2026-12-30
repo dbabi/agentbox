@@ -1151,6 +1151,8 @@ slow)
   # #985: 20 MiB a second, as an SD card writes
   up
   hack/vm.sh slow 20971520 >>"$LOG" 2>&1 || die "hack/vm.sh slow; see $LOG"
+  ( while sleep 12; do hack/vm.sh slow 1; sleep 6; hack/vm.sh slow 20971520; done ) >>"$LOG" 2>&1 &
+  STALLS=$!
   guest <<'EOF'
 fails=0
 cd /
@@ -1236,6 +1238,7 @@ journalctl -b -u agentbox-rootd -o short-precise --no-pager | grep -E "task|ALER
 cat /tmp/tg-check.log
 echo "fails=$fails"
 EOF
+  kill $STALLS; sleep 10
   hack/vm.sh slow 0 >>"$LOG" 2>&1 || die "hack/vm.sh slow 0; see $LOG" ;;
 *) die "unknown stage $s (install, checks or slow)" ;;
 esac; done
