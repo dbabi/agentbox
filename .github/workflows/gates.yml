@@ -73,6 +73,7 @@ jobs:
             .vm/*-gate*.log
             .vm/gate-*.txt
             .vm/gate-*.log
+            .vm/gate-*.png
             .vm/apply.out
             .vm/plan.out
             .vm/powercut-*.txt
