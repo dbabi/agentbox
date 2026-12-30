@@ -128,15 +128,18 @@ Real hardware has not run yet.
 
 - `agentbox seed` validates every input, then writes an autoinstall seed.
   The stock Ubuntu Server installer reads it and installs unattended once `autoinstall` is on its kernel command line.
-- The install picks the target disk by its exact udev `ID_SERIAL`.
-  It stops before any disk write unless exactly one disk matches.
+- The seed can name the target disk by its exact udev `ID_SERIAL`.
+  Then the install stops before any disk write unless exactly one disk matches.
+- Without one, the installer lists the machine's internal disks on its screen, and a person types the end of one serial number.
+  The seed then holds one install for each kind of machine: UEFI or BIOS, and with `--encryption auto` also with a TPM 2.0 or without.
+  The installer takes the one that fits, with the chosen disk in it.
 - It also stops before any disk write when the Ubuntu archive does not answer (not yet tested in a VM), or when an encrypted mode finds no TPM 2.0 (not yet tested in a VM).
 - Disk encryption has three modes: `tpm2+tang` (the default), `tpm2` and `none`.
   The encrypted modes use LUKS2, unlocked by clevis in the initramfs.
 - The LUKS key is 48 random digits.
   The installer encrypts it to your offline RSA-4096 recovery key and writes the result to `/bootpart/agentbox/recovery.bin`.
 - `hack/remaster-iso.sh` copies the pinned stock ISO and adds `autoinstall` to the installer's kernel command line.
-  With that zero-touch ISO, the install needs no keyboard input.
+  With that zero-touch ISO and a disk serial in the seed, the install needs no keyboard input.
   With the plain stock ISO, you add `autoinstall` at its GRUB menu.
 
 More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on Real Hardware](Installing-on-Real-Hardware.md).

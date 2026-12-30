@@ -31,9 +31,10 @@ import (
 var version = "dev"
 
 const usage = `usage:
-  agentbox seed --disk-serial S --ssh-key KEY --password-hash H --minisign-pubkey K --release-url URL --release-sha256 HEX --out DIR
+  agentbox seed [--disk-serial S] --ssh-key KEY --password-hash H --minisign-pubkey K --release-url URL --release-sha256 HEX --out DIR
                 --encryption tpm2+tang --tang-url U --tang-thp T --recovery-pub recovery.pub   (default mode)
                 --encryption tpm2 --recovery-pub recovery.pub | --encryption none
+                --encryption auto --recovery-pub recovery.pub   (tpm2 if the PC has a TPM, else none; only without --disk-serial, which has the installer ask on the PC's screen which disk to erase)
                 [--boot uefi|bios] [--hostname agentbox] [--admin boxadmin] [--ssh-from CIDR ...] [--iso seed.iso] [--dev]
   agentbox recovery keygen --out DIR
   agentbox recovery decrypt --key recovery.key --in recovery.bin --out -   (or --out FILE: a new 0600 file)
@@ -363,9 +364,9 @@ func cmdSeed(args []string) error {
 	fs.StringVar(&c.AdminPasswordHash, "password-hash", "", "yescrypt hash (mkpasswd -m yescrypt), or sha512-crypt with rounds=100000 or more; console and sudo only")
 	fs.Var(&keys, "ssh-key", "admin OpenSSH public key line (repeatable)")
 	fs.Var(&sshFrom, "ssh-from", "prefix the firewall accepts SSH from, e.g. 192.168.1.0/24 (repeatable; default: "+strings.Join(fw.DefaultSSHFrom, ", ")+")")
-	fs.StringVar(&c.DiskSerial, "disk-serial", "", "install disk udev ID_SERIAL; on the target run: udevadm info --query=property --property=ID_SERIAL --value /dev/DISK (lsblk SERIAL is the short form and never matches)")
-	fs.StringVar(&c.Boot, "boot", "uefi", "uefi or bios")
-	fs.StringVar(&c.Encryption, "encryption", seed.EncTPM2Tang, "tpm2+tang (recommended), tpm2 (disk-removal only), none")
+	fs.StringVar(&c.DiskSerial, "disk-serial", "", "install disk udev ID_SERIAL; on the target run: udevadm info --query=property --property=ID_SERIAL --value /dev/DISK (lsblk SERIAL is the short form and never matches). Without it the installer asks on the PC's screen which disk to erase")
+	fs.StringVar(&c.Boot, "boot", "", "uefi or bios (default uefi), only with --disk-serial: without it the installer finds the boot mode itself")
+	fs.StringVar(&c.Encryption, "encryption", seed.EncTPM2Tang, "tpm2+tang (recommended), tpm2 (disk-removal only), none, or only without --disk-serial auto: tpm2 if the PC has a TPM 2.0, else none")
 	fs.StringVar(&c.TangURL, "tang-url", "", "Tang server URL, http://<LAN IPv4>[:port] (tpm2+tang)")
 	fs.StringVar(&c.TangThp, "tang-thp", "", "Tang signing-key thumbprint (tpm2+tang)")
 	fs.StringVar(&recPub, "recovery-pub", "", "recovery.pub from `agentbox recovery keygen` (required unless --encryption=none)")
@@ -382,6 +383,9 @@ func cmdSeed(args []string) error {
 		return errors.New("seed: --out is required")
 	}
 	c.SSHKeys, c.SSHFrom = keys, sshFrom
+	if c.Boot == "" && c.DiskSerial != "" {
+		c.Boot = "uefi"
+	}
 	if recPub != "" {
 		b, err := os.ReadFile(recPub)
 		if err != nil {
@@ -405,7 +409,13 @@ func cmdSeed(args []string) error {
 		}
 		fmt.Printf("wrote %s (volume label cidata)\n", iso)
 	}
-	if c.Encryption == seed.EncTPM2 {
+	if c.DiskSerial == "" {
+		fmt.Println("no --disk-serial: the installer lists the PC's disks on its screen and erases the one whose serial number you type there")
+	}
+	if c.Encryption == seed.EncAuto {
+		fmt.Fprintln(os.Stderr, "warning: --encryption=auto: a PC without a TPM 2.0 gets a disk that is NOT encrypted; its screen says so before you choose the disk")
+	}
+	if c.Encryption == seed.EncTPM2 || c.Encryption == seed.EncAuto {
 		fmt.Fprintln(os.Stderr, "warning: tpm2 mode protects against disk removal only, not whole-machine theft (ARCHITECTURE.md §3.1)")
 	}
 	if c.Encryption == seed.EncNone {
