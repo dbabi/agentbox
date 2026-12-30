@@ -4,7 +4,27 @@ This page installs agentbox on a physical machine from one USB stick. The stick 
 
 > **Warning: the install erases one disk completely.** It deletes every partition and all data on that disk. You choose the disk on the PC's screen, by typing the end of its serial number. If you put the disk's serial into the seed instead (`--disk-serial`), the install does not ask first. Back up anything you want to keep from that disk.
 
-**The steps at a glance**
+## With a coding agent
+
+Your own coding agent can take you through the install. No published release has the files for that yet: the first release after v0.2.0 will have them. Then paste this into an agent, such as Claude Code or Codex, on a Mac or a Linux computer:
+
+```text
+Set up another PC as an agentbox with me.
+
+1. From https://github.com/dbabi/agentbox/releases/latest download agentbox-cli-<version>-<os>-<arch>.tar.gz
+   for this computer, and the .minisig file beside it, into a new folder. Use curl.
+2. Check it: minisign -Vm <the archive> -P RWRAEdEyO7QWbdF1dnHQ3YdfMIDTWPP1KF4ZoQB22/ICPAqWLI6Z5e1f
+   The trusted comment must start with "agentbox-cli". If the check fails, stop and tell me.
+   If minisign is missing, ask me before you install it.
+3. Unpack the archive there, read PLAYBOOK.md, and follow it.
+```
+
+- The agent looks first. Then it shows you one plan, which names what gets erased, and waits for your "go".
+- You type each password in a terminal of your own, and you pick the disk to erase on the PC's screen. The playbook tells the agent never to read a password or a key.
+- The [playbook](../../setup/PLAYBOOK.md) comes out of the signed release, so the agent follows the steps of that release.
+- A coding agent has followed it once, with an emulated PC. Nobody has set up a real PC with it yet.
+
+## The steps by hand
 
 1. [Build agentbox](#step-1-build-agentbox) (operator machine)
 2. [Make your keys](#step-2-make-your-keys)
@@ -96,6 +116,7 @@ git and make come with the Xcode Command Line Tools: `xcode-select --install`.
 |---|---|---|
 | `~/agentbox-keys/recovery.key` | Decrypts `recovery.bin`, so you can unlock the disk by hand when the TPM (or Tang) cannot. It needs the passphrase that you give it in step 2. | Offline, and its passphrase apart from it. If one of them is lost and the box can no longer unlock by itself (TPM cleared or replaced, or in `tpm2+tang` the Tang keys lost), the data is gone. |
 | `~/agentbox-keys/recovery.pub` | Goes into the seed | Public, but keep it where only you can write it, at least until you render the seed. |
+| `~/agentbox-keys/admin.hash` | The hash of the admin password. Goes into the seed. | Private. Delete it after the install. |
 | `~/agentbox-keys/minisign.key` | Signs your releases | Private, with a password |
 | `~/agentbox-keys/minisign.pub` | Its second line goes into the seed | Anywhere |
 | `seed/user-data`, `agentbox.iso` | The seed, and the image for the stick with the seed in it. Both hold your admin password hash. | Private |
@@ -211,11 +232,10 @@ journalctl -b | grep 'agentbox: disk'
 The admin password works on the console and for `sudo`. SSH accepts keys only.
 
 ```sh
-HASH=$(./bin/agentbox password-hash)
+./bin/agentbox password-hash > ~/agentbox-keys/admin.hash
 ```
 
 - It asks for the password twice, and doesn't show it. The password can have 72 bytes at most.
-- Run step 7 in the same terminal, so `$HASH` is still set.
 - The hash is bcrypt with cost 12. The seed also accepts the yescrypt hash of `mkpasswd -m yescrypt`, and sha512-crypt with `rounds=100000` or more. It refuses `openssl passwd -6`, which uses 5000 rounds.
 - Pick a strong password. Anyone who gets the seed can try to guess it offline.
 
@@ -245,7 +265,7 @@ Replace each `<...>` with your value. Keep the single quotes.
 ```sh
 ./bin/agentbox seed \
   --ssh-key "$(cat ~/.ssh/id_ed25519.pub)" \
-  --password-hash "$HASH" \
+  --password-hash-file ~/agentbox-keys/admin.hash \
   --minisign-pubkey "$(sed -n 2p ~/agentbox-keys/minisign.pub)" \
   --release-url 'https://<host>/<path>/agentbox-0.0.1.tgz' \
   --release-sha256 '<64 hex digits from make release>' \
@@ -282,7 +302,8 @@ The flags:
 | `--disk-serial` | none: the installer asks | The exact udev `ID_SERIAL` of the disk to erase. Letters, digits and `._:#+=@-`, 1 to 128 characters. |
 | `--boot` | `uefi` | Only with `--disk-serial`: `uefi` or `bios`. It must match how the firmware booted the installer. Without `--disk-serial`, the installer finds the boot mode itself. |
 | `--ssh-key` | at least one | One OpenSSH public key line. Repeat the flag for more keys. Types: `ssh-ed25519`, `sk-ssh-ed25519@openssh.com`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, or `ssh-rsa` of 3072 bits or more. The key data must be whole and valid for its type, as sshd reads it: a key cut short or with bytes added is refused. The key comment may use only letters, digits and `@._+-`. At least one key must be `ssh-ed25519` or `sk-ssh-ed25519@openssh.com`. The first one becomes approver #1, the key that signs approvals. Keys of those two types may hold at most 512 bytes of key data. ECDSA and RSA keys still log in. |
-| `--password-hash` | required | What `agentbox password-hash` prints. Or yescrypt, bcrypt (`$2b$` or `$2y$`) with a cost of 12 to 19, or sha512-crypt with `rounds=100000` or more. |
+| `--password-hash-file` | required | A file that holds what `agentbox password-hash` prints. It can also hold yescrypt, bcrypt (`$2b$` or `$2y$`) with a cost of 12 to 19, or sha512-crypt with `rounds=100000` or more. |
+| `--password-hash` | none | The hash itself, instead of `--password-hash-file`. Other programs on the operator machine can read it while the seed runs. |
 | `--minisign-pubkey` | required | Line 2 of `minisign.pub`: 56 characters that start with `RW` |
 | `--release-url` | required | `https://host[:port]/path`, port 1 to 65535, no query string. The laptop CLI of a published release takes that release if you give none of the three release flags. |
 | `--release-sha256` | required | 64 lowercase hex digits, as `make release` printed them |
@@ -315,7 +336,7 @@ no --disk-serial: the installer lists the PC's disks on its screen and erases th
 - `none` prints no `recovery.pub` line. With `--disk-serial`, the last line does not appear.
 - `tpm2`, `none` and `auto` also print a warning about what they do not protect. That is expected.
 - If a flag value is invalid, the seed lists every problem at once, writes nothing and exits 1. A misspelled flag exits 2. The seed checks the `--usb` path last, after it writes `seed/`.
-- A password hash in double quotes fails. The shell expands its `$` parts, and the seed refuses the result. Use `"$HASH"` from step 5, or put the hash in single quotes.
+- With `--password-hash`, put the hash in single quotes. In double quotes the shell expands its `$` parts, and the seed refuses the result.
 
 About the image:
 
@@ -345,6 +366,7 @@ macOS (replace `N` with the stick's number from `diskutil list external`):
 diskutil list external
 diskutil unmountDisk /dev/diskN
 sudo dd if=agentbox.iso of=/dev/rdiskN bs=4m
+sudo cmp -n $(wc -c < agentbox.iso) agentbox.iso /dev/rdiskN
 diskutil eject /dev/diskN
 ```
 
@@ -355,10 +377,12 @@ Linux (replace `sdX` with the stick from `lsblk`; its `TRAN` column shows `usb`)
 ```sh
 lsblk -o NAME,SIZE,TRAN,MODEL,MOUNTPOINT
 sudo dd if=agentbox.iso of=/dev/sdX bs=4M conv=fsync status=progress
+sudo cmp -n $(wc -c < agentbox.iso) agentbox.iso /dev/sdX
 ```
 
 If a partition of the stick is mounted, unmount it first with `sudo umount`.
 
+- `cmp` compares the stick with the image. It prints nothing if they are the same.
 - A stick with `agentbox.iso` copied onto it as a file does not work. The image must fill the stick from its start, as `dd` writes it.
 - The stick now holds your password hash. Keep it private, and erase it after the install.
 
@@ -421,7 +445,7 @@ agentbox: a package download failed; start the install again
 
 - The first line names the step as Ubuntu's installer does.
 - There are at most eight `apt:` lines.
-- The last line shows only when a package download failed. Then the same seed can install the next time. [Troubleshooting](#troubleshooting) says what to do.
+- The last line shows only when a package download failed. Then the same seed can install the next time. [Install Problems](Install-Problems.md#during-the-install) says what to do.
 - These lines hold only the step's name and messages in a form that apt writes. They never show the disk key, the admin's password hash or a key from your seed. In place of any other message, the screen shows `(not shown here: see journalctl -b)`.
 
 After these lines, the installer offers a shell. Its whole log is in `journalctl -b`. That log can hold your seed, with the password hash in it, so do not post it.
@@ -437,17 +461,17 @@ This happens with no input:
 3. `agentbox-firstboot.service` downloads the release and its `.minisig`. It checks the SHA-256 pin first, then the minisign signature. Only then does it install the release. Then it starts the firewall and the agentbox services, with no reboot.
 4. If firstboot fails, it retries every 60 seconds, and again at every boot.
 
-Find the box's address in your router's DHCP list. Or log in on the console as the admin user, with your password, and run:
+Until firstboot is done, the machine's screen says `agentbox is setting itself up`. At the end of the start it says how to log in, above the login prompt:
 
-```sh
-ip -4 -br addr
+```text
+agentbox is ready. On your own computer, run:  ssh boxadmin@192.168.1.23
+This PC's SSH key: SHA256:mVPwvezndPv/ARoIadVY98vAC0g+P/5633yTC4d/wXE
 ```
 
-On the console you can also print the SSH host key fingerprint. Compare it with the one `ssh` shows when you first connect:
-
-```sh
-ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
-```
+- The screen shows this after each start, with the box's present address. A router can give it another one later.
+- If other text covers it, press Ctrl+Alt+F2. A second login screen shows it too.
+- Compare the key with the one that `ssh` shows when you first connect. They must be the same.
+- No screen? Find the address in your router's DHCP list.
 
 ## Step 11: check the box
 
@@ -463,7 +487,7 @@ ssh boxadmin@<box-ip>
 test -e /var/lib/agentbox/.firstboot-done && echo firstboot done || echo firstboot not done
 ```
 
-If it is not done, `sudo journalctl -u agentbox-firstboot` shows why. See [Troubleshooting](#troubleshooting).
+If it is not done, `sudo journalctl -u agentbox-firstboot` shows why. See [Install Problems](Install-Problems.md#the-first-start).
 
 3. From the operator machine, run the post-install checks in one go. `sudo` asks for your admin password.
 
@@ -544,7 +568,7 @@ A trial is healthy only when all of these hold:
 
 One failed unit blocks every commit. Fix anything that `systemctl --failed` lists before you try. More: [Generations and Updates](Generations-and-Updates.md).
 
-7. Clean up. Keep `seed/`, `agentbox.iso` and the stick private, or delete them. Do not leave the stick in the box: booting the box from it installs again.
+7. Clean up. Delete `~/agentbox-keys/admin.hash`, `seed/` and `agentbox.iso`. The stick holds the password hash too: keep it private, or overwrite it. Do not leave the stick in the box: booting the box from it installs again.
 
 ## Report your result
 
@@ -587,37 +611,11 @@ Each OS generation is a btrfs subvolume (`@gen-1`, `@gen-2`, ...). `/home`, `/va
 
 ## Troubleshooting
 
-The messages below come from agentbox's code and its VM tests. Real screens may look different. In the installer shell, `journalctl -b | grep agentbox:` shows agentbox's own messages.
-
-During the install:
-
-| What you see | What it means | What to do |
-|---|---|---|
-| `agentbox: --disk-serial <S> matched 0 disks, need exactly 1` | No disk has that serial. Nothing was written. | Run `journalctl -b \| grep 'agentbox: disk'` in the installer shell. Render the seed again with the right serial. |
-| `agentbox: --disk-serial <S> matched 2 disks, need exactly 1` | Two disks report the same serial. Nothing was written. | Disconnect one of them. |
-| `agentbox: <by-id path> also contains <S> (curtin matches by-id substrings)` | Another device's `/dev/disk/by-id` name contains your serial. Nothing was written. | Disconnect that device. |
-| `agentbox: no TPM2 (/dev/tpmrm0): enable it in firmware or use --encryption=none` | No TPM 2.0 was found. Nothing was written. | Turn the TPM on in the firmware, or render a `none` seed. |
-| The list of disks lacks your disk | The installer does not see it, or it is a USB disk. Nothing was written. | Connect the disk inside the PC. Some PCs hide disks behind a RAID or RST setting in the firmware: choose AHCI there. |
-| `no serial number: cannot be used` beside a disk, or `agentbox: no internal disk has a serial number that the installer can use` | The disk reports no serial number, or one with characters that a seed can't hold. Nothing was written. | Use another disk. agentbox finds its disk by that number. |
-| `agentbox: the screen's keyboard gave no answer` | Someone pressed Ctrl-D at the question. Nothing was written. | Start again from step 9. |
-| `agentbox: the install failed at <step>`, then `An error occurred. Press enter to start a shell` | A step failed. The `agentbox: apt:` lines, if there are any, are apt's errors. | Press Enter. Read `journalctl -b` and the logs in `/var/log/installer/`. |
-| `agentbox: a package download failed; start the install again` | The box could not reach the Ubuntu archive, or the archive was in the middle of an update. | Check the box's network, then start again from step 9. If the same line comes back, wait two hours: an update of the archive can take more than one. |
-| The normal interactive installer appears | The stick holds Ubuntu's own installer, as in step 4, and not your image. | Turn the machine off. Write `agentbox.iso` to the stick (step 8). Do not install from the screens. |
-| After the reboot, the machine asks again which disk to erase, or installs again | USB comes first in the boot order, and the stick is still attached. | Turn the machine off, and remove the stick. Fix the boot order. |
-| The stick does not boot with Secure Boot on | The firmware may not trust Ubuntu's shim. | See [Secure Boot](#secure-boot). |
-
-After the install:
-
-| What you see | What it means | What to do |
-|---|---|---|
-| `tpm2+tang`: a disk passphrase prompt that stays, and a reboot about every 8 minutes | Unlock needs both the TPM and Tang. Either the initramfs cannot reach Tang, or the TPM did not unseal. | If Tang is down, bring it back: the box then unlocks with no input. Otherwise type the disk key: decrypt `recovery.bin` with `recovery.key` as in step 11, and type its 48 digits. See [Encryption and Recovery](Encryption-and-Recovery.md). |
-| `tpm2`: a disk passphrase prompt that stays, and a reboot about every 8 minutes | The TPM did not unlock the disk. | Type the disk key: decrypt `recovery.bin` with `recovery.key` as in step 11, and type its 48 digits. See [Encryption and Recovery](Encryption-and-Recovery.md). Not copied `recovery.bin` yet? It is on partition 2, which is not encrypted, at `agentbox/recovery.bin`. |
-| `agentbox-firstboot: release sha256 <h> does not match the seed's <pin>; nothing installed` | The hosted tarball is not the one the seed pins. | Host the exact tarball that `make release` built for this seed. A different release needs a new seed and a reinstall. |
-| `agentbox-firstboot: release signature does not verify with the seed's minisign key; nothing installed` | The `.minisig` does not match the seed's minisign key. | Host the `.minisig` from the same `make release` run. |
-| `/var/lib/agentbox/current` does not exist | Firstboot has not succeeded yet. | Run `sudo journalctl -u agentbox-firstboot`. Firstboot retries every 60 seconds. |
+[Install Problems](Install-Problems.md) lists what can go wrong, from the download to the box's later starts, and what to do.
 
 ## See also
 
+- [Install Problems](Install-Problems.md): what you see, what to check, and what to do.
 - [Getting Started](Getting-Started.md): a test install in a QEMU VM, and a shorter version of this page.
 - [Encryption and Recovery](Encryption-and-Recovery.md): the three modes, Tang, and unlocking the disk by hand.
 - [Generations and Updates](Generations-and-Updates.md): package changes, trial boots and automatic fallback.

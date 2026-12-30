@@ -256,6 +256,51 @@ func TestSeedAsks(t *testing.T) {
 	}
 }
 
+// TestSeedPasswordHashFile: --password-hash-file takes the hash from a file, as `agentbox password-hash > FILE` leaves it, and
+// neither what the command prints nor its errors hold what the file holds.
+func TestSeedPasswordHashFile(t *testing.T) {
+	_, pub, _, err := recovery.GenerateKey(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const hash = "$2b$12$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+	for _, tc := range []struct{ name, file, more, fails string }{
+		{"a hash", hash + "\n", "", ""},
+		{"an empty file, as a failed password-hash leaves it", "", "", "admin password hash: need what"},
+		{"a password", "correct horse\n", "", "admin password hash: need what"},
+		{"both flags", hash + "\n", hash, "leave one out"},
+	} {
+		dir := t.TempDir()
+		f, seed := filepath.Join(dir, "admin.hash"), filepath.Join(dir, "seed")
+		if err := os.WriteFile(f, []byte(tc.file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args := seedArgs(t, pub, seed)
+		args[7], args[8] = "--password-hash-file", f
+		if tc.more != "" {
+			args = append(args, "--password-hash", tc.more)
+		}
+		var out []byte
+		warned := stderr(t, func() { out, err = stdout(t, func() error { return run(args) }) })
+		said := string(out) + warned
+		if err != nil {
+			said += err.Error()
+		}
+		ud, _ := os.ReadFile(filepath.Join(seed, "user-data"))
+		if (err == nil) != (tc.fails == "") || !strings.Contains(said, tc.fails) || strings.Contains(string(ud), hash) != (tc.fails == "") {
+			t.Errorf("%s: %v, wrote %.300q", tc.name, err, ud)
+		}
+		if s := strings.TrimSpace(tc.file); s != "" && strings.Contains(said, s) {
+			t.Errorf("%s: the command says what the file holds: %q", tc.name, said)
+		}
+	}
+	args := seedArgs(t, pub, filepath.Join(t.TempDir(), "seed"))
+	args[7], args[8] = "--password-hash-file", filepath.Join(t.TempDir(), "none")
+	if err := run(args); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("no such file: %v", err)
+	}
+}
+
 // TestSeedOwnRelease: the laptop CLI of a published release takes that release for a seed that names none, and says so. A
 // seed that names only a part of a release is refused, so none mixes two.
 func TestSeedOwnRelease(t *testing.T) {
