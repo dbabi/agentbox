@@ -149,7 +149,7 @@ func (m *taskImages) pruneBench(a Account) {
 			if cfg == w.Config || open {
 				continue
 			}
-			if err := m.podman(5*time.Minute, a, "rmi", "-i", hex); err != nil {
+			if err := m.rmi(a, hex); err != nil {
 				log.Printf("workbench: agent %s keeps image %s until its next load: %v", a.Name, cfg, err)
 				continue
 			}
