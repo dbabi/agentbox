@@ -148,7 +148,7 @@ boot)
   [ $# -gt 0 ] || die "usage: powercut.sh boot <entry>..."
   num "$@"
   X=${AGENTBOX_POWERCUT_CHECKS:-}
-  [ -z "$X" ] || [ -r "$X" ] || die "AGENTBOX_POWERCUT_CHECKS: can't read $X"
+  [ -z "$X" ] || { [ -f "$X" ] && [ -r "$X" ]; } || die "AGENTBOX_POWERCUT_CHECKS: can't read $X"
   running && die "a VM is running"
   aside
   [ -f "$VM/disk.qcow2" ] && [ ! -L "$VM/disk.qcow2" ] || die "no VM disk to set aside"
@@ -211,31 +211,40 @@ done
 check "no failed units" '[ -z "$(systemctl --failed --no-legend --plain)" ]'
 check "writes files consistent" writes
 # rootd.db came through whole. Once rootd's start has swept the snapshot subvolumes no row names (#224), every
-# snapshots/<id> has a row, and every row names a subvolume, but for one prune was deleting: a task-start snapshot past
-# its workspace's newest 5 (KeepTaskStart). Prune deletes the subvolume before the row, so a cut between leaves it (#222).
-# Those of a removed agent are in its archive. The one that an admin accepted in an attach has no row: attach_baseline names it, and it is
-# among the live agent's (#453)
+# snapshots/<id> has a row, and every row names a subvolume, but for one prune was deleting, by the rule of its own query
+# (internal/rootd/snapshots.go). Prune deletes the subvolume before the row, so a cut between leaves it (#222).
+# Those of a removed agent are in its archive, and its name can come back with another number. The one that an admin accepted in an
+# attach has no row: attach_baseline names it, and it is the live agent's (#453)
 named() {
   python3 - <<'P'
-import glob, os, sqlite3, sys
+import os, sqlite3, sys
+data = "/var/lib/agentbox/data/"
 db = sqlite3.connect("file:/var/lib/agentbox/rootd.db?mode=ro", uri=True)
 ok = db.execute("PRAGMA integrity_check").fetchone()[0]
-rows = db.execute("SELECT agent, id, workspace, kind FROM workspace_snapshots ORDER BY rowid DESC").fetchall()
-live = {(p.split("/")[-3], p.split("/")[-1]): p for p in glob.glob("/var/lib/agentbox/data/agents/*/snapshots/snap_*")}
-subs = dict(live)
-names = dict(db.execute("SELECT n, name FROM ids WHERE kind='agent'"))  # an agent's removal moves its snapshots and keeps their rows
-for p in glob.glob("/var/lib/agentbox/data/archive/agent-*/agent/snapshots/snap_*"):
-    subs[names.get(int(p.split("/")[-4][len("agent-"):])), p.split("/")[-1]] = p
-kept = set(db.execute("SELECT agent, snapshot FROM attach_baseline WHERE snapshot != ''"))
-n, lost, pruning = {}, [i for a, i in kept if (a, i) not in live], []
-for a, i, ws, kind in rows:
-    n[ws] = n.get(ws, 0) + (kind == "task-start")
-    if (a, i) not in subs:
-        (pruning if kind == "task-start" and n[ws] > 5 else lost).append(i)
-named = {(a, i) for a, i, _, _ in rows} | kept
+rows = set(db.execute("SELECT agent, workspace, id FROM workspace_snapshots"))
+past = {i for i, in db.execute("""SELECT id FROM (SELECT id, kind, row_number() OVER (PARTITION BY workspace, kind, kind='task-start' AND
+    EXISTS(SELECT 1 FROM task_registry t WHERE t.task=s.task AND t.parent IS NOT NULL) ORDER BY rowid DESC) n FROM workspace_snapshots s) s
+    WHERE n > CASE kind WHEN 'task-start' THEN 5 WHEN 'agent' THEN 10 END AND NOT EXISTS(SELECT 1 FROM pending p WHERE p.state IN
+    ('pending','approved','executing') AND json_extract(p.op, '$.name')='workspace.restore' AND json_extract(p.op, '$.args.id')=s.id)""")}
+def ls(d):  # the names in data/d. One that can't be read isn't an empty one
+    try:
+        return os.listdir(data + d)
+    except FileNotFoundError:
+        return []
+names = dict(db.execute("SELECT n, name FROM ids WHERE kind='agent' ORDER BY state='active', n"))
+last = {a: n for n, a in names.items()}  # agents/<name> is the active agent of that name, or the newest one until its removal is done
+def key(n, i):  # snapshot i of agent n, as its row names it
+    return names.get(n), "workspace:%s#%s" % (names.get(n), n), i
+dirs = {int(d[6:]): "archive/" + d + "/agent" for d in ls("archive") if d.startswith("agent-")}
+dirs.update((last.get(a, a), "agents/" + a) for a in ls("agents"))
+subs = {key(n, i): data + d + "/snapshots/" + i for n, d in dirs.items() for i in ls(d + "/snapshots") if i.startswith("snap_")}
+kept = {key(last.get(a), i) for a, i in db.execute("SELECT agent, snapshot FROM attach_baseline WHERE snapshot != ''")}
+named = rows | kept
+pruning = [r for r in rows - subs.keys() - kept if r[2] in past]
+lost = named - subs.keys() - set(pruning)
 bad = [subs[r] for r in named & subs.keys() if os.stat(subs[r]).st_ino != 256]
 print("integrity_check %s; %d rows, %d subvolumes; rows with none: %s, of them for prune: %s; subvolumes with none: %s; not subvolumes: %s"
-      % (ok, len(rows), len(subs), lost, pruning, [subs[r] for r in subs.keys() - named], bad))
+      % (ok, len(rows), len(subs), list(lost), pruning, [subs[r] for r in subs.keys() - named], bad))
 sys.exit(ok != "ok" or bool(lost) or bool(subs.keys() - named) or bool(bad))
 P
 }
@@ -252,11 +261,11 @@ check "rootd.db intact; its snapshot rows and the snapshot subvolumes name each 
 echo "fails=$fails"
 EOF
     if [ -n "$X" ] && grep -q '^fails=' "$PC/boot.txt"; then
-      { echo "entry=$e"; cat "$X"; printf '\necho checks=done\n'; } | root_sh >> "$PC/boot.txt" 2>&1 || :
+      { echo "entry=$e"; cat "$X" && printf '\necho checks=done\n'; } | root_sh >> "$PC/boot.txt" 2>&1 || :
       grep -qx checks=done "$PC/boot.txt" || echo "FAIL the caller's checks stopped before their end" >> "$PC/boot.txt"
     fi
     sed "s/^/entry $e: /" "$PC/boot.txt"
-    grep -q '^fails=0$' "$PC/boot.txt" && ! grep -q '^FAIL' "$PC/boot.txt" || { failed=$((failed + 1)); grep -q '^fails=' "$PC/boot.txt" || echo "entry $e: FAIL no SSH"; }
+    v=$(grep -E '^(fails=|FAIL)' "$PC/boot.txt") && [ "$v" = fails=0 ] || { failed=$((failed + 1)); grep -q '^fails=' "$PC/boot.txt" || echo "entry $e: FAIL no SSH"; }
     echo 'systemctl poweroff' | root_sh >/dev/null 2>&1 || :
     end=$(( $(date +%s) + 120 ))
     while kill -0 $q 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do sleep 2; done

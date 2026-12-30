@@ -3,7 +3,7 @@
 
 Every op, from `internal/ops/registry.go` (ARCHITECTURE.md §5.1, §5.3). Args and outputs show their audit class when it is not `keep` (§9), and their kind (below) after a colon: an arg must pass its kind, and an output with a kind is one a task sees. A hidden op is on no agent's tool list, since nothing runs it yet.
 
-Registry digest: `d3fe6dc713b074bc1b5656b1585f2ad0cd72e859acc4b2a71c72e3d799fbc54c`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
+Registry digest: `3510bfe54ed95b02dc1d64632fcf2450b29a06881411db5618f6f94eb5428aa5`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
 
 | Op | Class | Cedar group | Resource | Args | Outputs | Signature | Bound inputs | Rollback coverage | Reversible | Taints output | Workspace-bindable | Reaches rootd | Batch and quote | Free text | Resolution |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -85,6 +85,7 @@ Registry digest: `d3fe6dc713b074bc1b5656b1585f2ad0cd72e859acc4b2a71c72e3d799fbc5
 | `repo.merge` | live | SideEffect | Repo from `p` | p, srcOid, dstOid | oid: oid, tainted | always | source and target OIDs; taintsMain | revert commit |  |  |  | yes | quotable |  | owned |
 | `repo.push` | live | SideEffect | Repo from `remote` | remote, ref, oid | remote: remote, oid: oid | unless a standing push policy covers a private remote and the task is clean | OID; remote_url; gh_node_id | none |  |  |  | yes | batch push+pr, push+reply; quotable |  | owned |
 | `secret.set` | admin | n/a |  | name, value (drop) |  | none | n/a | n/a |  |  |  | yes |  |  |  |
+| `snapshot.remove` | admin | n/a |  | id: snapshot |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `system.info` | read | Read | Host |  | release: release, arch: arch, appBases: bases | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `taint.clear` | admin | n/a |  | subject: subject, contentId: contentid |  | always | epoch; base; treeDigest; controlPaths; controlDigest; added; changed; deleted; notShown; gitMoves; commits; report; highRisk; mismatch; diff | none |  |  |  | yes |  |  |  |
 | `update.policy.set` | admin | n/a |  | policy |  | to set delta; off is unsigned | policy; reboot; rules | n/a |  |  |  | yes |  |  |  |
