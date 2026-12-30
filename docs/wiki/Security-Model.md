@@ -401,7 +401,7 @@ Out of scope:
 - bugs in Ubuntu packages (report those to Ubuntu);
 - the residual risks on this page, unless you find a way past a stated limit.
 
-What to expect: agentbox is an early alpha with no releases. A fix to agentbox needs a reinstall.
+What to expect: agentbox is an early alpha, and no published release is ready to install yet. A fix to agentbox needs a reinstall.
 
 There is no bug bounty. Replies are best effort, with no fixed response time. Please give the maintainers time to fix a problem before you publish it.
 
