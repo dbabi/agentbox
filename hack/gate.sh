@@ -207,12 +207,12 @@ if [ "$MODE" = ask ]; then
 for l in sys.stdin:
   r = json.loads(l).get("return")
   if isinstance(r, list): print(*sorted("%s=%d" % (d["device"], d["stats"]["wr_operations"] + d["stats"]["unmap_operations"]) for d in r if d["device"] in ("d0", "d1")))'; }
+  shot() { echo '{"execute":"screendump","arguments":{"filename":"'"$VM/gate-$TAG-$1.png"'","format":"png"}}' | qmp >/dev/null; }
   # types: what a person types at the question, one key a word, and Enter. asked N: the question is there for the Nth time;
   # on the VM's screen nothing but a picture of it says so
   if [ "$BOOT" = bios ]; then
     types() { for k in $1 ret; do echo '{"execute":"send-key","arguments":{"keys":[{"type":"qcode","data":"'"$k"'"}]}}'; done | qmp >/dev/null; }
-    asked() { seen '^agentbox: asking on /dev/tty1 which disk to erase' 1 $((360 * SLOW)) && sleep 10 &&
-      echo '{"execute":"screendump","arguments":{"filename":"'"$VM/gate-$TAG-$1.png"'","format":"png"}}' | qmp >/dev/null; }
+    asked() { seen '^agentbox: asking on /dev/tty1 which disk to erase' 1 $((360 * SLOW)) && sleep 10 && shot "$1"; }
   else
     types() { console "$(echo "$1" | tr -d ' ')"; }
     asked() { seen '^> ' "$1" $((360 * SLOW)); }
@@ -292,11 +292,13 @@ check "dracut: hostonly, forced modules, driver chain [$DRV ], watchdog driver" 
 check "every kernel's initrd has btrfs$DRV $WD" 'for k in \$(ls /boot | sed -n "s/^vmlinuz-//p"); do l=\$(lsinitrd /boot/initrd.img-\$k) || exit 1; for m in btrfs $DRV $WD; do echo "\$l" | grep -q "/\$m\.ko" || exit 1; done; done'
 check "installer logs persist in @var_log" '[ "\$(findmnt -n -o FSROOT -T /var/log/installer)" = /@var_log ] && [ -s /var/log/installer/installer-journal.txt ] && [ -s /var/log/installer/subiquity-server-debug.log ] && [ -s /var/log/installer/cloud-init.log ]'
 # grep exits 2 on a missing path or a read error even after a match: PASS only on 1 (read everything, matched nothing)
-check "no password hash under /var/log (installer, subiquity, cloud-init, journal)" 'grep -rqF gatesalt /var/log; [ \$? = 1 ] && { grep -rqF -e "\\\$6\\\$" -e "\\\$y\\\$" /var/log/installer /var/log/cloud-init.log /var/log/cloud-init-output.log; [ \$? = 1 ]; }'
+check "no password hash under /var/log (installer, subiquity, cloud-init, journal)" 'grep -rqF -e gatesalt -e "\\\$2b\\\$12\\\$" /var/log; [ \$? = 1 ] && { grep -rqF -e "\\\$6\\\$" -e "\\\$y\\\$" /var/log/installer /var/log/cloud-init.log /var/log/cloud-init-output.log; [ \$? = 1 ]; }'
 check "seed copy scrubbed"               '[ ! -e /var/log/installer/autoinstall-user-data ]'
 check "disk guard saw exactly one $SER"  '[ "\$(grep -c "agentbox: disk [^ ]* ID_SERIAL=$SER\\\$" /var/log/installer/installer-journal.txt)" = 1 ]'
 check "umount -R left the live installer's /dev/pts and /sys/fs/cgroup" 'grep -q "+ mountpoint -q /sys/fs/cgroup" /var/log/installer/installer-journal.txt'
 check "firstboot script installed from stdin, 0755" '[ "\$(stat -c %a /usr/local/sbin/agentbox-firstboot)" = 755 ] && grep -q "touch /var/lib/agentbox/.firstboot-done" /usr/local/sbin/agentbox-firstboot'
+screen() { script -qec "agetty --show-issue" /dev/null </dev/null | tr -d "\r"; } # what stands above the login prompt
+check "#997 the PC's screen says that agentbox is still setting itself up" 'screen | grep -qxF "agentbox is setting itself up. This text changes when it is ready."'
 bad=\$(systemctl --failed --no-legend --plain | awk '{print \$1}' | paste -sd' ' -) # the FAIL line names them (#919)
 check "no failed units\${bad:+: \$bad}"  '[ -z "\$bad" ]'
 check "dracut builds the initramfs"      'dpkg -s dracut | grep -q "Status: install ok installed"'
@@ -435,6 +437,21 @@ check "no failed units\${bad:+: \$bad}"  '[ -z "\$bad" ]'
 check "nothing rewrote grubenv during this boot" '[ "\$(stat -c %Y /boot/grub/grubenv)" -lt "\$(awk "/^btime/{print \\\$2}" /proc/stat)" ]'
 echo "fails=\$fails"
 EOF
+# #997: a person reads the box's address from the PC's screen, so it has to stand below all lines that systemd and cloud-init write
+# there. /dev/vcs1 is the screen's text with no line ends, and the second byte of /dev/vcsa1 is the length of a line
+login_text() {
+vm_check "$1: the PC's screen ends with how to log in: the box's address, its SSH key and the login prompt" <<'EOF'
+s() { tr -d '\n' < /dev/vcs1 | fold -w $(od -An -tu1 -j1 -N1 /dev/vcsa1) | sed 's/ *$//' | grep . | tail -n 3; }
+w="agentbox is ready. On your own computer, run:  ssh boxadmin@$(ip -o route get 10.0.2.2 | sed 's/.* src //; s/ .*//')
+This PC's SSH key: $(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | cut -d ' ' -f 2)
+$(hostname) login:"
+for i in $(seq 100); do [ "$(s)" = "$w" ] && break; sleep 0.2; done
+s; [ "$(s)" = "$w" ] &&
+  [ "$(systemctl show -P ExecMainExitTimestampMonotonic agentbox-screen.service)" -gt "$(systemctl show -P FinishTimestampMonotonic)" ]
+EOF
+}
+login_text "firstboot"
+[ "$MODE/$BOOT" != ask/bios ] || shot 3 # the PC's screen, now with the login prompt
 # #287: a gate's box fetches no model by itself. The pinned model is 675 MB, and once it is in place decide's instance
 # holds about 0.8 GB from boot, which would change every other gate's box. The fetch's timer first fires 15 min after
 # boot, well after this drop-in; the model gates (hack/llm-gate.sh, hack/keys-gate.sh) remove it, or install the model
@@ -564,6 +581,7 @@ limits "next boot"
 vm_check "next boot finishes, reconcile started by multi-user.target, no failed units" <<EOF
 [ "\$(timeout $((600 * SLOW)) systemctl is-system-running --wait)" = running ] && [ "\$(systemctl is-active agentbox-reconcile.service)" = active ]
 EOF
+login_text "next boot"
 # #936: a process at its memory limit whose fsync needs a new page for the super block can leave the disk read-only
 vm_check "next boot: rootd keeps the page of the disk's super block in memory, however often root drops it" <<'EOF'
 python3 - "$(findmnt -n -v -o SOURCE /)" <<'PY'
