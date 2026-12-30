@@ -291,7 +291,11 @@ func TestValidateRejects(t *testing.T) {
 		{"ssh-from overlapping", "--ssh-from", EncNone, func(c *Config) { c.SSHFrom = []string{"10.0.0.0/8", "10.1.0.0/16"} }},
 		{"serial with quote", "disk serial", EncNone, func(c *Config) { c.DiskSerial = "S4EV'x" }},
 		{"serial with newline", "disk serial", EncNone, func(c *Config) { c.DiskSerial = "S4EV\n" }},
-		{"empty serial", "disk serial", EncNone, func(c *Config) { c.DiskSerial = "" }},
+		{"--boot without a serial", "--boot only applies with --disk-serial", EncNone, func(c *Config) { c.DiskSerial = "" }},
+		{"no boot mode for a serial", "must be uefi or bios", EncNone, func(c *Config) { c.Boot = "" }},
+		{"auto with a serial", "encryption auto", EncTPM2, func(c *Config) { c.Encryption = EncAuto }},
+		{"auto without a recovery key", "--recovery-pub is required", EncTPM2, func(c *Config) { c.DiskSerial, c.Boot, c.Encryption, c.RecoveryPubPEM = "", "", EncAuto, nil }},
+		{"auto with Tang", "tang url/thp", EncTPM2Tang, func(c *Config) { c.DiskSerial, c.Boot, c.Encryption = "", "", EncAuto }},
 		{"quote in ssh comment", "ssh key", EncNone, func(c *Config) { c.SSHKeys = []string{"ssh-ed25519 AAAA you'@laptop"} }},
 		{"truncated ed25519 blob", "ssh key", EncNone, func(c *Config) { c.SSHKeys = []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGb9c8 you@laptop"} }},
 		{"no ssh keys", "--ssh-key", EncNone, func(c *Config) { c.SSHKeys = nil }},
@@ -459,7 +463,7 @@ func TestDiskGuard(t *testing.T) {
 			os.WriteFile(filepath.Join(root, target), nil, 0o644)
 			os.Symlink(filepath.Join(root, target), filepath.Join(root, "byid", name))
 		}
-		cmd := strings.NewReplacer("/sys/block/", root+"/block/", "/dev/disk/by-id/", root+"/byid/", "/sys/class/block/", root+"/class/").Replace(v.DiskGuardCmd)
+		cmd := strings.NewReplacer("/sys/block/", root+"/block/", "/dev/disk/by-id/", root+"/byid/", "/sys/class/block/", root+"/class/").Replace(v.Early[0])
 		c := exec.Command(dash, "-c", cmd)
 		c.Env = append(os.Environ(), "PATH="+root+"/bin:"+os.Getenv("PATH"))
 		return c.Run()
@@ -1191,7 +1195,8 @@ func TestSSHKeyBlobs(t *testing.T) {
 	}
 }
 
-// TestRenderedSeedsVerify runs hack/verify-seed.py (real YAML parse, structure asserts, dash -n on every script) on all six seeds.
+// TestRenderedSeedsVerify runs hack/verify-seed.py (real YAML parse, structure asserts, dash -n on every script) on all six
+// seeds with a disk serial and the four without one.
 func TestRenderedSeedsVerify(t *testing.T) {
 	var cmd []string
 	if uv, err := exec.LookPath("uv"); err == nil {
@@ -1205,10 +1210,18 @@ func TestRenderedSeedsVerify(t *testing.T) {
 		}
 		t.Skip("needs dash plus uv, or python3 with pyyaml")
 	}
-	for _, enc := range []string{EncTPM2Tang, EncTPM2, EncNone} {
-		for _, boot := range []string{"uefi", "bios"} {
+	for _, enc := range []string{EncTPM2Tang, EncTPM2, EncNone, EncAuto} {
+		for _, boot := range []string{"uefi", "bios", ""} {
+			if boot != "" && enc == EncAuto {
+				continue
+			}
 			dir := t.TempDir()
-			c := validConfig(t, enc, boot)
+			var c *Config
+			if boot == "" {
+				c = askConfig(t, enc)
+			} else {
+				c = validConfig(t, enc, boot)
+			}
 			if enc == EncNone {
 				c.SSHFrom = []string{"192.168.1.0/24", "fd00::/8"}
 			}

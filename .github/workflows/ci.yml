@@ -200,13 +200,14 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      matrix: {mode: [none, tpm2, tpm2+tang]}
+      matrix: {mode: [none, tpm2, tpm2+tang, ask]}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version-file: go.mod}
-      # hack/vmnet: libslirp-dev, libglib2.0-dev, pkgconf. tpm2+tang: podman (Tang) and netcat-openbsd (nc -U to the console)
+      # hack/vmnet: libslirp-dev, libglib2.0-dev, pkgconf. tpm2+tang: podman (Tang) and netcat-openbsd (nc -U to the
+      # console, and in ask to the VM's keyboard)
       - run: hack/ci-apt.sh qemu-system-x86 qemu-utils swtpm xorriso minisign libslirp-dev libglib2.0-dev pkgconf podman netcat-openbsd
       # vm.sh falls back to TCG with only a warning; without KVM this job must fail, not run a 70-min TCG gate
       - run: sudo chmod 666 /dev/kvm && test -w /dev/kvm
@@ -230,5 +231,6 @@ jobs:
           path: |
             .vm/gate-*.txt
             .vm/gate-*.log
+            .vm/gate-*.png
             .vm/install.log
             .vm/boot-*.log

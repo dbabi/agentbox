@@ -5,7 +5,10 @@
 #   bios: amd64 q35 + SeaBIOS under TCG (KVM where the host has it), SATA disk; slow on the Mac
 #   hack/vm.sh install <seed-dir>   unattended install; fails on installer errors or after INSTALL_TIMEOUT s
 #                                   with the host awake (host sleep does not count)
-#                                   (DUP_DISK=1: also attach a second disk with the same serial; nvme or virtio)
+#                                   (DISK2=<serial>: also attach a second disk with that serial number)
+#                                   a seed without --disk-serial fits both machines: VM_BOOT=bios picks the second one and
+#                                   VM_TPM=0 leaves the TPM out. It asks which disk to erase on .vm/console.sock, and with
+#                                   VM_SCREEN=1 on the VM's screen, as on a PC: a gate types with QMP's send-key
 #                                   an install that a failed package download stopped (#891) is run once more, from a
 #                                   fresh disk; the first one's console stays in .vm/gate-first-install.log
 #   hack/vm.sh boot                 boot the installed disk (SSH on 127.0.0.1:2222+ID; console also on .vm/console.sock)
@@ -47,7 +50,7 @@ mkdir -p "$VM"
 
 running() { [ -f "$VM/qemu.pid" ] && kill -0 "$(cat "$VM/qemu.pid")" 2>/dev/null; }
 # QEMU splits key=value options (-drive file=, path=, unix:) on single commas and reads ",," as one.
-# -serial file:, -pidfile, -kernel and -initrd take the path as is.
+# -pidfile, -kernel and -initrd take the path as is.
 qopt() { printf '%s' "$1" | sed 's/,/,,/g'; }
 tang_thp() { podman exec "$TANG" tang-show-keys 7500 | head -1; }
 pinned() { [ -f "$1" ] && [ "$(sha256sum < "$1" | cut -d' ' -f1)" = "$(awk -v f="${1##*/}" '$2 == f {print $1}' "$ROOT/hack/SHA256SUMS")" ]; }
@@ -96,9 +99,12 @@ tpm_start() {
   (cd "$VM/tpm" && swtpm socket --tpm2 --tpmstate dir=. --ctrl type=unixio,path=sock,terminate --pid file=pid --daemon)
 }
 
-# run_qemu <phase args>: QEMU for $ARCH with this instance's firmware, disk, network and TPM. It execs vmnet, which
-# execs QEMU, so after `run_qemu ... &`, $! is QEMU.
+# run_qemu <console log> <phase args>: QEMU for $ARCH with this instance's firmware, disks, network and TPM. It execs
+# vmnet, which execs QEMU, so after `run_qemu ... &`, $! is QEMU. The console is also a socket, so a gate can type at a
+# prompt: the installer's question which disk to erase, the recovery key at the LUKS prompt.
 run_qemu() {
+  log=$1; shift
+  set -- "$@" -chardev "socket,id=con,path=$(qopt "$VM/console.sock"),server=on,wait=off,logfile=$(qopt "$log")" -serial chardev:con
   case "$DISKBUS" in nvme) dev=nvme ;; sata) dev=ide-hd,bus=ide.0 ;; virtio) dev=virtio-blk-pci ;; *) die "DISKBUS must be nvme, sata or virtio" ;; esac
   if [ -f "$VM/tpm.on" ]; then
     case $ARCH in
@@ -109,11 +115,14 @@ run_qemu() {
     set -- -chardev "socket,id=chrtpm,path=$(qopt "$VM/tpm/sock")" -tpmdev emulator,id=tpm0,chardev=chrtpm "$@"
   fi
   if [ -f "$VM/disk2.qcow2" ]; then
+    s2=$(cat "$VM/disk2.serial")
     case "$DISKBUS" in
-      # its own NVMe subsystem: with the default NQN (made from the serial) Linux would reject the second controller
-      nvme) set -- -device nvme-subsys,id=dupsys,nqn=nqn.2019-08.org.qemu:agentbox-dup -device "nvme,id=dupctl,serial=$SERIAL,subsys=dupsys" \
+      # its own NVMe subsystem: with the default NQN (made from the serial) Linux would reject a second controller of the
+      # same serial. It also gives this disk a hidden second device in /sys/block, as a disk with several paths has
+      nvme) set -- -device nvme-subsys,id=dupsys,nqn=nqn.2019-08.org.qemu:agentbox-dup -device "nvme,id=dupctl,serial=$s2,subsys=dupsys" \
               -drive "if=none,id=d1,format=qcow2,file=$(qopt "$VM/disk2.qcow2")" -device nvme-ns,drive=d1,bus=dupctl,nsid=1 "$@" ;;
-      virtio) set -- -drive "if=none,id=d1,format=qcow2,file=$(qopt "$VM/disk2.qcow2")" -device "virtio-blk-pci,drive=d1,serial=$SERIAL" "$@" ;;
+      sata) set -- -drive "if=none,id=d1,format=qcow2,file=$(qopt "$VM/disk2.qcow2")" -device "ide-hd,bus=ide.1,drive=d1,serial=$s2" "$@" ;;
+      virtio) set -- -drive "if=none,id=d1,format=qcow2,file=$(qopt "$VM/disk2.qcow2")" -device "virtio-blk-pci,drive=d1,serial=$s2" "$@" ;;
     esac
   fi
   disk="format=qcow2,file=$(qopt "$DISK")${AGENTBOX_VM_CACHE:+,cache=$AGENTBOX_VM_CACHE}"
@@ -154,20 +163,24 @@ install)
   case $DK in 0|1) ;; *) die "DIRECT_KERNEL must be 0 or 1" ;; esac
   # nvme shows the model-prefixed udev ID_SERIAL that real NVMe disks have, sata the one of the old PC's SATA disk;
   # virtio hides it. SeaBIOS cannot read NVMe once q35 maps RAM above 4 GiB, which it does from 2.75 GiB of RAM.
-  case $MODE in
-  *boot=bios*) ARCH=amd64 FW=bios DISKBUS=${DISKBUS:-sata} T=14400 ;;
-  *) ARCH=$UEFI FW=uefi DISKBUS=${DISKBUS:-nvme} T=5400 ;;
+  case $MODE in *boot=auto*) FW=${VM_BOOT:-uefi} ;; *boot=bios*) FW=bios ;; *) FW=uefi ;; esac
+  case $FW in
+  bios) ARCH=amd64 DISKBUS=${DISKBUS:-sata} T=14400 ;;
+  uefi) ARCH=$UEFI DISKBUS=${DISKBUS:-nvme} T=5400 ;;
+  *) die "VM_BOOT must be uefi or bios" ;;
   esac
   case $ARCH in arm64) CONSOLE=ttyAMA0 ;; *) CONSOLE=ttyS0 ;; esac
+  [ -z "${VM_SCREEN:-}" ] || CONSOLE="$CONSOLE console=tty0" # the installer asks on the last one
   case $FW/$ARCH/$DISKBUS in bios/*/nvme) die "the BIOS VM needs DISKBUS=sata or virtio: SeaBIOS cannot read NVMe here" ;;
     */arm64/sata) die "DISKBUS=sata needs an amd64 VM (q35's AHCI)" ;; esac
   case $DISKBUS in nvme) WANT="QEMU_NVMe_Ctrl_${SERIAL}_1" ;; sata) WANT="QEMU_HARDDISK_$SERIAL" ;; virtio) WANT=$SERIAL ;;
     *) die "DISKBUS must be nvme, sata or virtio" ;; esac
-  /usr/bin/grep -q "serial: \"$WANT\"" "$SEED/user-data" || die "seed --disk-serial must be $WANT for DISKBUS=$DISKBUS"
+  case $MODE in *boot=auto*) ;; *)
+    /usr/bin/grep -q "serial: \"$WANT\"" "$SEED/user-data" || die "seed --disk-serial must be $WANT for DISKBUS=$DISKBUS" ;; esac
   ISO="${AGENTBOX_ISO_DIR:-$VM}/ubuntu-26.04.1-live-server-$ARCH.iso"
   [ -f "$ISO" ] || die "missing $ISO"
   pinned "$ISO" || die "$ISO does not match hack/SHA256SUMS"
-  case $MODE in *encryption=none*) rm -f "$VM/tpm.on" ;; *) : > "$VM/tpm.on" ;; esac
+  case $MODE/${VM_TPM:-1} in *encryption=none*|*/0) rm -f "$VM/tpm.on" ;; *) : > "$VM/tpm.on" ;; esac
   command -v xorriso >/dev/null || die "xorriso not installed (brew install xorriso)"
   rm -f "$VM/vars.fd"
   if [ "$FW" = uefi ]; then
@@ -185,7 +198,7 @@ install)
     set -- -drive "if=virtio,format=raw,readonly=on,file=$(qopt "$ISO")" \
       -kernel "$VM/vmlinuz" -initrd "$VM/initrd" -append "autoinstall ds=nocloud console=$CONSOLE"
   else
-    ZT="$VM/autoinstall-$ARCH.iso" # rebuilt when the stock ISO or the remaster script is newer
+    ZT="$VM/autoinstall-$ARCH${VM_SCREEN:+-screen}.iso" # rebuilt when the stock ISO or the remaster script is newer
     { [ "$ZT" -nt "$ISO" ] && [ "$ZT" -nt "$ROOT/hack/remaster-iso.sh" ]; } ||
       "$ROOT/hack/remaster-iso.sh" "$ISO" "$ZT" "console=$CONSOLE" >/dev/null
     set -- -drive "if=none,id=iso,format=raw,readonly=on,file=$(qopt "$ZT")" -device virtio-blk-pci,drive=iso,bootindex=0
@@ -195,10 +208,10 @@ install)
   vmnet
   tpm_start
   qemu-img create -q -f qcow2 "$DISK" 40G
-  [ "${DUP_DISK:-0}" = 1 ] && qemu-img create -q -f qcow2 "$VM/disk2.qcow2" 40G
+  [ -z "${DISK2:-}" ] || { echo "$DISK2" > "$VM/disk2.serial"; qemu-img create -q -f qcow2 "$VM/disk2.qcow2" 40G; }
   : > "$VM/install.log"
   [ -n "${VM_SECOND_INSTALL:-}" ] || rm -f "$VM/gate-first-install.log"
-  run_qemu -no-reboot "$@" -drive "if=virtio,format=raw,readonly=on,file=$(qopt "$VM/seed.iso")" -serial "file:$VM/install.log" &
+  run_qemu "$VM/install.log" -no-reboot "$@" -drive "if=virtio,format=raw,readonly=on,file=$(qopt "$VM/seed.iso")" &
   # A host that sleeps (a laptop lid) freezes QEMU and the guest clock with it, so a poll gap over a minute is host sleep:
   # it does not count against the timeout, and a failure after it says so (apt then fails on the stale guest clock).
   q=$! left=${INSTALL_TIMEOUT:-$T} last=$(date +%s) slept=0
@@ -240,9 +253,7 @@ boot)
   ARCH=$(cat "$VM/arch") DISKBUS=$(cat "$VM/diskbus")
   vmnet
   tpm_start
-  # the console log is also a socket, so a gate can type at the boot prompts (the recovery key at the LUKS prompt)
-  run_qemu -chardev "socket,id=con,path=$(qopt "$VM/console.sock"),server=on,wait=off,logfile=$(qopt "$VM/boot-$(date +%Y%m%dT%H%M%S).log")" \
-    -serial chardev:con
+  run_qemu "$VM/boot-$(date +%Y%m%dT%H%M%S).log"
   ;;
 tang)
   command -v podman >/dev/null || die "podman not installed (brew install podman && podman machine init && podman machine start)"
@@ -283,7 +294,7 @@ ssh)
 reset)
   running && die "a VM is running"
   pkill -F "$VM/tpm/pid" -x swtpm 2>/dev/null || :
-  rm -rf "$DISK" "$VM/disk2.qcow2" "$VM/vars.fd" "$VM/tpm" "$VM/tpm.on" "$VM/diskbus" "$VM/arch" "$VM/seed.iso" "$VM/vmlinuz" "$VM/initrd"
+  rm -rf "$DISK" "$VM/disk2.qcow2" "$VM/disk2.serial" "$VM/vars.fd" "$VM/tpm" "$VM/tpm.on" "$VM/diskbus" "$VM/arch" "$VM/seed.iso" "$VM/vmlinuz" "$VM/initrd"
   echo "reset: removed VM disk, UEFI vars and TPM state (ISOs and firmware kept)"
   ;;
 *) die "usage: vm.sh install <seed-dir> | boot | ssh [cmd] | tang up|down|thp | cut | slow <bytes> | arch | reset" ;;
