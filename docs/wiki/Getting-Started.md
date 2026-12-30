@@ -286,7 +286,6 @@ Know this before you install on real hardware:
 - A TPM 2.0 for disk encryption. Without one, the disk is not encrypted.
 - A USB stick of 4 GB or more. It gets erased.
 - An HTTPS server you control, with a CA-trusted certificate. Firstboot downloads the agentbox release from it.
-- `podman` on the Mac, to make a password hash (`brew install podman`).
 
 ### Step 1: make your keys (once)
 
@@ -295,7 +294,8 @@ Know this before you install on real hardware:
 minisign -G -p ~/agentbox-keys/minisign.pub -s ~/agentbox-keys/minisign.key
 ```
 
-- `recovery keygen` writes `recovery.key` and `recovery.pub`. The seed needs only `recovery.pub`. `recovery.key` can unlock the box's disk, so keep it offline.
+- `recovery keygen` asks twice for a passphrase of 8 characters or more, and doesn't show it. Write the passphrase down. Nobody can reset it.
+- It writes `recovery.key` and `recovery.pub`. The seed needs only `recovery.pub`. `recovery.key` with its passphrase can unlock the box's disk, so keep it offline.
 - `minisign -G` asks for a password for the release signing key.
 
 ### Step 2: build and host a release
@@ -318,23 +318,14 @@ No server yet? Any well-formed `https://` URL and SHA-256 still let the OS insta
 
 ### Step 3: make the seed and the stick's image
 
-The admin user needs a password hash for console login and sudo. SSH accepts keys only. On a Mac, run `mkpasswd` in a container. If `podman machine list` already shows a machine, skip `podman machine init`. If that machine is `Currently running`, also skip `podman machine start`.
+The first command below asks twice for the password of the box's admin user, and doesn't show it. It is for console login and sudo. SSH accepts keys only. The second one makes the seed, and the image that goes on the stick. Replace each `<...>` with your value from step 2. Keep the single quotes.
 
 ```sh
-podman machine init
-podman machine start
-podman run --rm -it docker.io/library/ubuntu:26.04 sh -c 'apt-get update -qq && apt-get install -qq -y whois >/dev/null && mkpasswd -m yescrypt'
-```
-
-It asks for the password and prints a hash that starts with `$y$`. On Debian or Ubuntu, run `mkpasswd -m yescrypt` directly (package `whois`). The seed refuses weak hashes, such as `openssl passwd -6` output.
-
-Then make the seed, and the image that goes on the stick. Replace `<the $y$ hash>` with the hash from above. Replace each other `<...>` with your value from step 2. Keep the single quotes.
-
-```sh
+HASH=$(./bin/agentbox password-hash)
 ./bin/agentbox seed \
   --encryption auto --recovery-pub ~/agentbox-keys/recovery.pub \
   --ssh-key "$(cat ~/.ssh/id_ed25519.pub)" \
-  --password-hash '<the $y$ hash>' \
+  --password-hash "$HASH" \
   --minisign-pubkey "$(sed -n 2p ~/agentbox-keys/minisign.pub)" \
   --release-url '<https URL of agentbox-0.0.1.tgz>' \
   --release-sha256 '<64 hex digits from make release>' \

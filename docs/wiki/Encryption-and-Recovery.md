@@ -184,12 +184,12 @@ What the installer does:
 - Then it shreds the tmpfs copy. The install gates check the shred step. They also check that the key is in no file under `/var/log`, `/etc`, `/bootpart` or `/boot`.
 - LUKS now has two ways in: the clevis binding, and the 48 digits.
 
-Keep your private key, `recovery.key`, off the box.
+Keep your private key, `recovery.key`, off the box. It opens only with the passphrase that you give it.
 Non-negotiable 7 of the threat model says the LUKS key exists only in installer tmpfs and in `recovery.bin`, encrypted to your offline RSA key.
 
 Good to know:
 
-- `/bootpart` is not encrypted. Anyone with the disk can read `recovery.bin`. Only `recovery.key` decrypts it.
+- `/bootpart` is not encrypted. Anyone with the disk can read `recovery.bin`. Only `recovery.key` with its passphrase decrypts it.
 - Each install makes a new LUKS key. After a reinstall, copy the new `recovery.bin`.
 - One key pair can serve several boxes. Each box still gets its own LUKS key.
 - `none` mode has no recovery key.
@@ -203,11 +203,23 @@ Run this on your operator machine, from the repo root.
 ./bin/agentbox recovery keygen --out ~/agentbox-keys
 ```
 
+It asks twice for a passphrase of 8 characters or more. The terminal doesn't show what you type.
+
 | File | What it is | What to do with it |
 |---|---|---|
-| `recovery.key` | RSA-4096 private key, PKCS#8 PEM, mode 0600 | Move it offline. It unlocks the disk. |
+| `recovery.key` | RSA-4096 private key, PKCS#8 PEM, encrypted with your passphrase, mode 0600 | Move it offline. With its passphrase it unlocks the disk. |
 | `recovery.pub` | The public key, PKIX PEM | Pass it to the seed. |
 
+- Nobody can reset the passphrase. Without it, `recovery.key` opens nothing. Write it down, and keep it apart from the key.
+- Take a passphrase that nobody can guess, for example five random words. Someone with a copy of the key can try about five a second with one processor core, and many more with a graphics card.
+- `--no-passphrase` makes a key without one. Whoever gets a copy of that file can open the disk.
+- A key from an older agentbox has no passphrase. It works as before. On your operator machine, OpenSSL 3 can give it one. macOS's own `openssl` can't:
+
+  ```sh
+  openssl pkcs8 -topk8 -iter 2000000 -in recovery.key -out recovery-new.key
+  ```
+
+  Test the new file with [step 4](#4-decrypt-recoverybin-when-you-need-the-key) before you delete the old one.
 - keygen refuses to overwrite either file.
 - It refuses a directory that is not yours, or that others can write. It also refuses one inside a directory that another user owns, or that everyone can write to and is not sticky, as `/tmp` is. The same goes for a symlink on the path, and each directory it leads through. Another user who could change the directory could swap `recovery.pub` before the seed reads it.
 - It prints `recovery.pub`'s SHA-256, the value `shasum -a 256` gives. Keep it for step 2.
@@ -246,6 +258,7 @@ From the repo root, run:
 ```
 
 - Replace `/path/to/recovery.key` with the path to your offline copy.
+- It asks for the passphrase of `recovery.key`.
 - On a terminal, `--out -` prints the 48 digits in groups of 8. It writes no file.
 - Into a pipe, it writes the 48 digits alone, with no newline. [Unlock from rescue media](#unlock-from-rescue-media) uses this.
 - `--out <file>` writes them to a new file instead, mode 0600. It refuses to overwrite one.
@@ -255,7 +268,7 @@ Avoid the file if you can.
 
 No agentbox binary at hand?
 `recovery.bin` is plain RSA-OAEP with SHA-256, so OpenSSL can decrypt it too.
-This prints the digits in groups of 8, and writes no file:
+This asks for the passphrase, prints the digits in groups of 8, and writes no file:
 
 ```sh
 openssl pkeyutl -decrypt -inkey /path/to/recovery.key -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in ~/agentbox-keys/recovery.bin | fold -w 8; echo
@@ -306,8 +319,9 @@ Never copied `recovery.bin`? [Read it from the disk](#never-copied-recoverybin) 
    sudo cryptsetup open /dev/<root partition> croot
    ```
    At its passphrase prompt, type the 48 digits from [step 4](#4-decrypt-recoverybin-when-you-need-the-key), with no spaces.
-   If the disk is attached to your Linux operator machine, you can pipe the key in instead. Run this from the repo root:
+   If the disk is attached to your Linux operator machine, you can pipe the key in instead. Run this from the repo root. `sudo -v` asks for your own password first, because the two programs in the pipe would ask at the same time:
    ```sh
+   sudo -v
    ./bin/agentbox recovery decrypt --key /path/to/recovery.key --in ~/agentbox-keys/recovery.bin --out - | sudo cryptsetup open --key-file - /dev/<root partition> croot
    ```
 3. Mount a subvolume read-only. This example mounts `@home`:
@@ -393,7 +407,7 @@ A dummy value set with `secret set` also clears it, but then the broker sends th
 ## If you lose recovery.key
 
 - The box keeps working while clevis can unlock it.
-- If clevis can no longer unlock and `recovery.key` is gone, the data is gone too.
+- If clevis can no longer unlock and `recovery.key` is gone, the data is gone too. The same goes for its passphrase.
 - agentbox has no command to give an installed box a new recovery key. A new key pair takes effect only at the next install, and an install wipes the disk.
 
 To get a recovery key again:
@@ -443,7 +457,7 @@ You need SSH to the box as its admin, and an [approver key](Approvals.md#approve
    ./bin/agentbox export verify --key /path/to/recovery.key --in box.export
    ```
 
-   It reads the whole file and prints what is in it. It writes nothing to the disk.
+   It asks for the key's passphrase. Then it reads the whole file and prints what is in it. It writes nothing to the disk.
 
 Good to know:
 
@@ -466,6 +480,8 @@ The new box needs the same agentbox release as the old one, or a newer one.
    ```sh
    ./bin/agentbox export decrypt --key /path/to/recovery.key --in box.export | ssh <box> agentbox import
    ```
+
+   It asks for the key's passphrase. If your SSH key has a passphrase too, run `ssh-add` before this. Otherwise both programs ask at the same time, and only one of them gets what you type.
 
    The key is the private half of the `recovery.pub` that you gave the export. That needn't be the new box's. It stays on your machine, and the decrypted file is on no disk there.
 3. Wait for the line that starts with `restored:`. It looks like this:

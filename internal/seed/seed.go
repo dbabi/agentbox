@@ -61,7 +61,7 @@ const (
 type Config struct {
 	Hostname          string
 	AdminUser         string
-	AdminPasswordHash string   // yescrypt ($y$...) or sha512-crypt with rounds >= 100000, e.g. from `mkpasswd -m yescrypt`
+	AdminPasswordHash string   // bcrypt from `agentbox password-hash`, yescrypt, or sha512-crypt with rounds >= 100000
 	SSHKeys           []string // OpenSSH public keys
 	SSHFrom           []string // prefixes the firewall takes SSH from; none means fw.DefaultSSHFrom
 	DiskSerial        string   // udev ID_SERIAL: `udevadm info --query=property --property=ID_SERIAL --value /dev/DISK`; empty: ask.sh asks on the PC's screen
@@ -89,6 +89,7 @@ var (
 	// The seed holds the hash, so it must survive an offline guessing attack: sha512-crypt's default 5000 rounds don't.
 	reSHA512   = regexp.MustCompile(`^\$6\$rounds=[1-9][0-9]{5,8}\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{85}[./01]$`) // 100000+ rounds
 	reYescrypt = regexp.MustCompile(`^\$y\$[./A-Za-z0-9]{3,}\$[./A-Za-z0-9]{1,86}\$[./A-Za-z0-9]{43}$`)
+	reBcrypt   = regexp.MustCompile(`^\$2[by]\$1[2-9]\$[./A-Za-z0-9]{53}$`) // cost 12 to 19; each step doubles the time of a login too
 	reSSHKey   = regexp.MustCompile(`^(ssh-ed25519|sk-ssh-ed25519@openssh\.com|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9@._+-]{1,128})?$`)
 	reSerial   = regexp.MustCompile(`^[A-Za-z0-9._:#+=@-]{1,128}$`) // udev ID_SERIAL charset minus nothing a shell or YAML cares about
 	reMinisign = regexp.MustCompile(`^RW[A-Za-z0-9+/]{54}$`)
@@ -111,9 +112,9 @@ func (c *Config) Validate() error {
 	} else if reservedUser(c.AdminUser) {
 		bad("admin user %q: reserved by the Ubuntu 26.04 installer or by agentbox accounts; use e.g. boxadmin", c.AdminUser)
 	}
-	if !reYescrypt.MatchString(c.AdminPasswordHash) && !reSHA512.MatchString(c.AdminPasswordHash) {
-		bad("admin password hash: need yescrypt ($y$...) or sha512-crypt with rounds=100000 or more; create one with " +
-			"`mkpasswd -m yescrypt` (Debian/Ubuntu package whois). `openssl passwd -6` uses 5000 rounds and is refused")
+	if !reBcrypt.MatchString(c.AdminPasswordHash) && !reYescrypt.MatchString(c.AdminPasswordHash) && !reSHA512.MatchString(c.AdminPasswordHash) {
+		bad("admin password hash: need what `agentbox password-hash` prints, or yescrypt ($y$...), bcrypt ($2b$ or $2y$) with cost 12 to 19, " +
+			"or sha512-crypt with rounds=100000 or more. `openssl passwd -6` uses 5000 rounds and is refused")
 	}
 	if len(c.SSHKeys) == 0 {
 		bad("at least one --ssh-key is required (SSH password login is disabled)")

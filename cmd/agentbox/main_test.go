@@ -62,7 +62,7 @@ const testLUKSKey = "012345678901234567890123456789012345678901234567" // instal
 func recoveryBin(t *testing.T) (priv, bin string) {
 	t.Helper()
 	dir := t.TempDir()
-	priv, pub, _, err := recovery.GenerateKey(dir)
+	priv, pub, _, err := recovery.GenerateKey(dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func (w *keptWrites) Write(p []byte) (int, error) {
 // again when it embeds the key, so an operator sees a recovery.pub that another user swapped in between (#215).
 func TestRecoveryPubSHA256(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "keys")
-	got, err := stdout(t, func() error { return run([]string{"recovery", "keygen", "--out", dir}) })
+	got, err := stdout(t, func() error { return run([]string{"recovery", "keygen", "--no-passphrase", "--out", dir}) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func seedArgs(t *testing.T, pub, out string) []string {
 
 // The default flags must render an installable seed: this is the case that would have caught the reserved `admin`.
 func TestSeedDefaultsRender(t *testing.T) {
-	_, pub, _, err := recovery.GenerateKey(t.TempDir())
+	_, pub, _, err := recovery.GenerateKey(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestSeedDefaultsRender(t *testing.T) {
 
 // TestSeedAsks: without --disk-serial and --boot the seed is one that asks on the PC's screen, and the command says so.
 func TestSeedAsks(t *testing.T) {
-	_, pub, _, err := recovery.GenerateKey(t.TempDir())
+	_, pub, _, err := recovery.GenerateKey(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +259,7 @@ func TestSeedAsks(t *testing.T) {
 // TestSeedOwnRelease: the laptop CLI of a published release takes that release for a seed that names none, and says so. A
 // seed that names only a part of a release is refused, so none mixes two.
 func TestSeedOwnRelease(t *testing.T) {
-	_, pub, _, err := recovery.GenerateKey(t.TempDir())
+	_, pub, _, err := recovery.GenerateKey(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestSeedUSB(t *testing.T) {
 	if _, err := exec.LookPath("xorriso"); err != nil {
 		t.Skip("xorriso not installed")
 	}
-	_, pub, _, err := recovery.GenerateKey(t.TempDir())
+	_, pub, _, err := recovery.GenerateKey(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +343,7 @@ func TestSeedUSB(t *testing.T) {
 // TestSeedPrintsApprover: seed prints approver #1's name, key type and fingerprint, the first --ssh-key's as
 // `ssh-keygen -l` prints it, so the operator can check the key the box will trust for approvals.
 func TestSeedPrintsApprover(t *testing.T) {
-	_, pub, _, err := recovery.GenerateKey(t.TempDir())
+	_, pub, _, err := recovery.GenerateKey(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
