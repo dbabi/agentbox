@@ -29,8 +29,8 @@ func fakeVMNet(root string) {
 // TestVMArgv runs vm.sh boot under dash from a checkout whose path has a space, a comma and glob characters, with fake
 // QEMU and swtpm that record their argv: commas are doubled only inside QEMU key=value options, swtpm gets relative
 // paths, and each arch gets its machine, firmware, disk bus and TPM device. QEMU runs under vmnet, with its network on fd 3.
-// The checkout also has a DUP_DISK second disk, so the same-serial NVMe controller args are checked too, and
-// AGENTBOX_BLKLOG logs the disk through blklogwrites.
+// The checkout also has a second disk (DISK2), with its own serial number, and AGENTBOX_BLKLOG logs the first one through
+// blklogwrites.
 func TestVMArgv(t *testing.T) {
 	dash, err := exec.LookPath("dash")
 	if err != nil {
@@ -47,7 +47,8 @@ func TestVMArgv(t *testing.T) {
 	os.WriteFile(filepath.Join(root, "hack", "vm.sh"), src, 0o755)
 	fakeVMNet(root)
 	os.WriteFile(filepath.Join(vm, "disk.qcow2"), nil, 0o644)
-	os.WriteFile(filepath.Join(vm, "disk2.qcow2"), nil, 0o644) // DUP_DISK=1: a second disk with the same serial
+	os.WriteFile(filepath.Join(vm, "disk2.qcow2"), nil, 0o644)
+	os.WriteFile(filepath.Join(vm, "disk2.serial"), []byte("QM00002\n"), 0o644)
 	os.WriteFile(filepath.Join(vm, "tpm.on"), nil, 0o644)
 	// Each fake writes its working directory, then one argument per line.
 	for _, b := range []string{"qemu-system-aarch64", "qemu-system-x86_64", "swtpm"} {
@@ -83,11 +84,12 @@ func TestVMArgv(t *testing.T) {
 	}{
 		{"arm64", "nvme", "qemu-system-aarch64", true, []string{"virt-11.0", "hvf", "if=pflash,format=raw,readonly=on,file=" + q + "/fw/AAVMF_CODE.ms.fd",
 			"if=pflash,format=raw,file=" + q + "/vars.fd", "nvme,drive=d0,serial=QM00001", "tpm-tis-device,tpmdev=tpm0,ppi=off",
-			"nvme,id=dupctl,serial=QM00001,subsys=dupsys", "if=none,id=d1,format=qcow2,file=" + q + "/disk2.qcow2"}},
+			"nvme,id=dupctl,serial=QM00002,subsys=dupsys", "if=none,id=d1,format=qcow2,file=" + q + "/disk2.qcow2"}},
 		{"amd64", "nvme", "qemu-system-x86_64", true, []string{"q35", "kvm", "tcg", "smm=on", "driver=cfi.pflash01,property=secure,value=on",
 			"if=pflash,format=raw,readonly=on,file=" + q + "/fw/OVMF_CODE_4M.ms.fd", "if=pflash,format=raw,file=" + q + "/vars.fd",
 			"nvme,drive=d0,serial=QM00001", "tpm-tis,tpmdev=tpm0"}},
-		{"amd64", "sata", "qemu-system-x86_64", false, []string{"q35", "tcg", "ide-hd,bus=ide.0,drive=d0,serial=QM00001", "tpm-tis,tpmdev=tpm0"}},
+		{"amd64", "sata", "qemu-system-x86_64", false, []string{"q35", "tcg", "ide-hd,bus=ide.0,drive=d0,serial=QM00001",
+			"ide-hd,bus=ide.1,drive=d1,serial=QM00002", "tpm-tis,tpmdev=tpm0"}},
 	} {
 		os.WriteFile(filepath.Join(vm, "arch"), []byte(m.arch+"\n"), 0o644)
 		os.WriteFile(filepath.Join(vm, "diskbus"), []byte(m.bus+"\n"), 0o644)

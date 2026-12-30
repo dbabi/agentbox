@@ -2284,10 +2284,14 @@ autoinstall:
       # dracut hostonly would bake the installer's top-level root flags (subvolid=5) into the initramfs cmdline; GRUB owns them.
       # os.apply's nspawn rebuild sees no disks, so force the unlock modules and the root disk's driver chain (the loadable
       # modules behind udevadm info -a's DRIVERS==, recorded here from the real hardware; built-in drivers have no initstate).
+      # An NVMe disk that can have several controllers is a virtual device below its subsystem, which links to each of them
       # Ubuntu blacklists every watchdog module and systemd-modules-load honors that, so dracut loads the box's watchdog
       # driver (else softdog) with modprobe
-      DRV=; p=$(readlink -f "/sys/class/block/$(basename "$(readlink -f "$LUKSDEV")")")
-      while [ "${p#/sys/devices/}" != "$p" ]; do [ -e "$p/driver/module/initstate" ] && DRV="$DRV $(basename "$(readlink -f "$p/driver/module")")"; p=${p%/*}; done
+      DRV=; P=$(readlink -f "/sys/class/block/$(basename "$(readlink -f "$LUKSDEV")")")
+      case $P in /sys/devices/virtual/nvme-subsystem/*) P=$(readlink -f "${P%/*/*}"/nvme*[0-9]) ;; esac
+      for p in $P; do
+        while [ "${p#/sys/devices/}" != "$p" ]; do [ -e "$p/driver/module/initstate" ] && DRV="$DRV $(basename "$(readlink -f "$p/driver/module")")"; p=${p%/*}; done
+      done
       WD=$(sort -u /sys/bus/*/devices/*/modalias | xargs -n 1 modprobe -R 2>/dev/null | xargs -r modinfo -F filename 2>/dev/null |
         sed -n 's|.*/drivers/watchdog/\([^/.]*\)\.ko.*|\1|p' | head -n 1)
       printf '%s\n' 'hostonly="yes"' 'hostonly_cmdline="no"' 'add_dracutmodules+=" btrfs systemd-cryptsetup clevis clevis-pin-sss clevis-pin-tpm2 clevis-pin-tang "' \
