@@ -4,15 +4,16 @@
 #                                                  boot, check every gate item (bad releases refused, firstboot), reboot,
 #                                                  check, power off
 #   hack/gate.sh ask [uefi|bios]                   the same with a seed that has no --disk-serial (#997), on a VM with two
-#                                                  disks: the installer lists both. A wrong serial number erases nothing,
-#                                                  and the right one installs on that disk alone. UEFI: asked on the serial
-#                                                  console, second disk, and the TPM found there encrypts it. BIOS: asked on
-#                                                  the PC's screen, first disk, no TPM, so no encryption
+#                                                  disks and the installer on a USB stick: it lists the two disks and not
+#                                                  the stick. A wrong serial number erases nothing, and the right one
+#                                                  installs on that disk alone. UEFI: asked on the serial console, second
+#                                                  disk, and the TPM found there encrypts it. BIOS: asked on the PC's
+#                                                  screen, first disk, no TPM, so no encryption
 #   hack/gate.sh dup-serial                        two disks with the same ID_SERIAL: the install must stop before any
 #                                                  disk write
 # uefi (default) is a VM of the host's own architecture with Secure Boot on (SECUREBOOT=0 turns it off); bios is the amd64
-# VM, on the Mac under TCG, about five times slower. The installer boots the zero-touch ISO through the firmware unless
-# DIRECT_KERNEL=1 (see vm.sh).
+# VM, on the Mac under TCG, about five times slower. The installer is the image that `agentbox seed --usb` writes for a
+# stick, and boots through the firmware unless DIRECT_KERNEL=1 (see vm.sh).
 # tpm2+tang runs a throwaway Tang container (vm.sh tang) on 127.0.0.1:7500+ID; the VM reaches it as 10.0.2.2:7500+ID. It then
 # boots with Tang down: no unlock and a reboot after the LUKS prompt times out, a typed recovery key unlocks, and the box
 # unlocks by itself once Tang is back.
@@ -232,7 +233,7 @@ for l in sys.stdin:
       while grep -aq '^agentbox: installing on ' "$LOG"; do sleep 5; done
     done
   }
-  export DISK2=QM00002 VM_BOOT="$BOOT"
+  export DISK2=QM00002 VM_BOOT="$BOOT" VM_USB=1
   [ "$BOOT" = uefi ] || export VM_TPM=0 VM_SCREEN=1
   : > "$VM/install.log"
   typist &

@@ -9,6 +9,7 @@
 #                                   a seed without --disk-serial fits both machines: VM_BOOT=bios picks the second one and
 #                                   VM_TPM=0 leaves the TPM out. It asks which disk to erase on .vm/console.sock, and with
 #                                   VM_SCREEN=1 on the VM's screen, as on a PC: a gate types with QMP's send-key
+#                                   VM_USB=1: the installer is a USB stick, as on a PC; else a virtio disk, which is faster
 #                                   an install that a failed package download stopped (#891) is run once more, from a
 #                                   fresh disk; the first one's console stays in .vm/gate-first-install.log
 #   hack/vm.sh boot                 boot the installed disk (SSH on 127.0.0.1:2222+ID; console also on .vm/console.sock)
@@ -18,9 +19,9 @@
 #   hack/vm.sh slow <bytes>         the running VM's disk writes at most so many bytes a second and reads twice as many, 0: no limit
 #   hack/vm.sh arch                 the architecture of the VM that a uefi seed gets on this host: arm64 or amd64
 #   hack/vm.sh reset                delete the VM disk, UEFI vars and TPM state
-# install boots the zero-touch ISO (hack/remaster-iso.sh, built once into .vm) through the firmware, as real hardware
-# does: shim and GRUB on UEFI, GRUB on BIOS. DIRECT_KERNEL=1 boots the stock ISO's kernel with -kernel instead; on UEFI
-# it needs SECUREBOOT=0, because Secure Boot refuses a kernel that shim did not load.
+# install makes the image for one USB stick from the seed, as `agentbox seed --usb` does for a PC (hack/usb), and boots it
+# through the firmware, as real hardware does: shim and GRUB on UEFI, GRUB on BIOS. DIRECT_KERNEL=1 boots its kernel with
+# -kernel instead; on UEFI it needs SECUREBOOT=0, because Secure Boot refuses a kernel that shim did not load.
 # The UEFI firmware comes from resolute's .deb (qemu-efi-aarch64 or ovmf-generic), fetched into .vm/fw once and checked
 # against hack/SHA256SUMS on every install. SeaBIOS is QEMU's own.
 # AGENTBOX_VM_ID (0-9, default 0) picks the host ports and the Tang container agentbox-tang-ID. Everything else lives in
@@ -169,8 +170,8 @@ install)
   uefi) ARCH=$UEFI DISKBUS=${DISKBUS:-nvme} T=5400 ;;
   *) die "VM_BOOT must be uefi or bios" ;;
   esac
-  case $ARCH in arm64) CONSOLE=ttyAMA0 ;; *) CONSOLE=ttyS0 ;; esac
-  [ -z "${VM_SCREEN:-}" ] || CONSOLE="$CONSOLE console=tty0" # the installer asks on the last one
+  case $ARCH in arm64) CONSOLES=ttyAMA0 ;; *) CONSOLES=ttyS0 ;; esac
+  [ -z "${VM_SCREEN:-}" ] || CONSOLES="$CONSOLES tty0" # the installer asks on the last one
   case $FW/$ARCH/$DISKBUS in bios/*/nvme) die "the BIOS VM needs DISKBUS=sata or virtio: SeaBIOS cannot read NVMe here" ;;
     */arm64/sata) die "DISKBUS=sata needs an amd64 VM (q35's AHCI)" ;; esac
   case $DISKBUS in nvme) WANT="QEMU_NVMe_Ctrl_${SERIAL}_1" ;; sata) WANT="QEMU_HARDDISK_$SERIAL" ;; virtio) WANT=$SERIAL ;;
@@ -191,18 +192,16 @@ install)
     fw
     cp "$VM/fw/$VARS" "$VM/vars.fd"
   fi
-  xorriso -as mkisofs -quiet -o "$VM/seed.iso" -V cidata -J -r "$SEED/user-data" "$SEED/meta-data"
+  go build -C "$ROOT" -o "$VM/usb" ./hack/usb || die "could not build hack/usb"
+  # shellcheck disable=SC2086 # one word for each console
+  "$VM/usb" "$SEED" "$ISO" "$VM/usb.iso" $CONSOLES || die "could not make the installer's image"
+  set -- -drive "if=none,id=usb,format=raw,readonly=on,file=$(qopt "$VM/usb.iso")"
   if [ "$DK" = 1 ]; then
-    # The stock ISO boots without `autoinstall` on the kernel command line, and subiquity then waits for a typed "yes".
-    xorriso -osirrox on -indev "$ISO" -extract /casper/vmlinuz "$VM/vmlinuz" -extract /casper/initrd "$VM/initrd" >/dev/null
-    set -- -drive "if=virtio,format=raw,readonly=on,file=$(qopt "$ISO")" \
-      -kernel "$VM/vmlinuz" -initrd "$VM/initrd" -append "autoinstall ds=nocloud console=$CONSOLE"
-  else
-    ZT="$VM/autoinstall-$ARCH${VM_SCREEN:+-screen}.iso" # rebuilt when the stock ISO or the remaster script is newer
-    { [ "$ZT" -nt "$ISO" ] && [ "$ZT" -nt "$ROOT/hack/remaster-iso.sh" ]; } ||
-      "$ROOT/hack/remaster-iso.sh" "$ISO" "$ZT" "console=$CONSOLE" >/dev/null
-    set -- -drive "if=none,id=iso,format=raw,readonly=on,file=$(qopt "$ZT")" -device virtio-blk-pci,drive=iso,bootindex=0
-  fi
+    xorriso -osirrox on -indev "$VM/usb.iso" -extract /casper/vmlinuz "$VM/vmlinuz" -extract /casper/initrd "$VM/initrd" >/dev/null
+    set -- "$@" -device virtio-blk-pci,drive=usb -kernel "$VM/vmlinuz" -initrd "$VM/initrd" \
+      -append "autoinstall ds=nocloud;s=/cdrom/agentbox/ console=$(echo "$CONSOLES" | sed 's/ / console=/g')"
+  elif [ -n "${VM_USB:-}" ]; then set -- "$@" -device qemu-xhci -device usb-storage,drive=usb,bootindex=0,removable=on
+  else set -- "$@" -device virtio-blk-pci,drive=usb,bootindex=0; fi
   echo "$ARCH" > "$VM/arch"
   echo "$DISKBUS" > "$VM/diskbus"
   vmnet
@@ -211,7 +210,7 @@ install)
   [ -z "${DISK2:-}" ] || { echo "$DISK2" > "$VM/disk2.serial"; qemu-img create -q -f qcow2 "$VM/disk2.qcow2" 40G; }
   : > "$VM/install.log"
   [ -n "${VM_SECOND_INSTALL:-}" ] || rm -f "$VM/gate-first-install.log"
-  run_qemu "$VM/install.log" -no-reboot "$@" -drive "if=virtio,format=raw,readonly=on,file=$(qopt "$VM/seed.iso")" &
+  run_qemu "$VM/install.log" -no-reboot "$@" &
   # A host that sleeps (a laptop lid) freezes QEMU and the guest clock with it, so a poll gap over a minute is host sleep:
   # it does not count against the timeout, and a failure after it says so (apt then fails on the stale guest clock).
   q=$! left=${INSTALL_TIMEOUT:-$T} last=$(date +%s) slept=0
@@ -243,7 +242,7 @@ install)
   /usr/bin/grep -aq 'reboot: Restarting system' "$VM/install.log" || die "QEMU exited without the installer reboot; see $VM/install.log"
   # BOOT_IMAGE= is set by GRUB, never by -kernel
   [ "$DK" = 1 ] || /usr/bin/grep -aq 'Kernel command line: BOOT_IMAGE=/casper/vmlinuz .*autoinstall ds=nocloud' "$VM/install.log" ||
-    die "the installer kernel did not come from the zero-touch ISO's GRUB; see $VM/install.log"
+    die "the installer's kernel did not come from the image's GRUB; see $VM/install.log"
   echo "install ok"
   ;;
 boot)
@@ -294,7 +293,7 @@ ssh)
 reset)
   running && die "a VM is running"
   pkill -F "$VM/tpm/pid" -x swtpm 2>/dev/null || :
-  rm -rf "$DISK" "$VM/disk2.qcow2" "$VM/disk2.serial" "$VM/vars.fd" "$VM/tpm" "$VM/tpm.on" "$VM/diskbus" "$VM/arch" "$VM/seed.iso" "$VM/vmlinuz" "$VM/initrd"
+  rm -rf "$DISK" "$VM/disk2.qcow2" "$VM/disk2.serial" "$VM/vars.fd" "$VM/tpm" "$VM/tpm.on" "$VM/diskbus" "$VM/arch" "$VM/usb.iso" "$VM/vmlinuz" "$VM/initrd"
   echo "reset: removed VM disk, UEFI vars and TPM state (ISOs and firmware kept)"
   ;;
 *) die "usage: vm.sh install <seed-dir> | boot | ssh [cmd] | tang up|down|thp | cut | slow <bytes> | arch | reset" ;;

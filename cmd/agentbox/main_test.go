@@ -236,6 +236,8 @@ func TestSeedAsks(t *testing.T) {
 		{"tpm2+tang", []string{"--boot", "uefi"}, "", false},
 		{"auto", []string{"--tang-url", "", "--tang-thp", ""}, "# encryption=auto boot=auto\n", true},
 		{"auto", []string{"--tang-url", "", "--tang-thp", "", "--disk-serial", "S1"}, "", false},
+		{"tpm2+tang", []string{"--arch", "arm64"}, "", false}, // no image that they could go in
+		{"tpm2+tang", []string{"--console", "ttyS0"}, "", false},
 	} {
 		dir := filepath.Join(t.TempDir(), "seed")
 		args := slices.Concat([]string{"seed", "--encryption", tc.enc}, seedArgs(t, pub, dir)[3:], tc.args) // seedArgs without its --disk-serial

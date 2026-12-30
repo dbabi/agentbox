@@ -145,7 +145,7 @@ func PrivateDir(dir string) error {
 // root's or the caller's and not writable by everyone unless it is sticky, and every symlink on it is root's or the
 // caller's: whoever can write to such a directory can rename what is below it away and put another in its place, and
 // whoever owns such a symlink can point it elsewhere, in a sticky dir too. PrivateDir checks the directories above
-// --out with it, and seed the directory of --iso, whose ISO another user could swap before it is copied to a stick
+// --out with it, and seed the directory of --usb, whose image another user could swap before it is copied to a stick
 // (#387). The path is resolved one name at a time, as the kernel does, so a symlink's target is checked where it
 // leads. what names the flag and path in the error.
 // shortcut: as above --out (PrivateDir), group write is let through, and so are ACLs. Ubuntu gives each user a group
