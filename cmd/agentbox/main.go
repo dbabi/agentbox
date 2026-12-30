@@ -31,8 +31,12 @@ import (
 
 var version = "dev"
 
+// hack/release sets these too, in the laptop CLI of a published release: that release, for a seed without release flags.
+var releaseURL, releaseSHA256, releaseKey string
+
 const usage = `usage:
-  agentbox seed [--disk-serial S] --ssh-key KEY --password-hash H --minisign-pubkey K --release-url URL --release-sha256 HEX --out DIR
+  agentbox seed [--disk-serial S] --ssh-key KEY --password-hash H --out DIR
+                [--minisign-pubkey K --release-url URL --release-sha256 HEX]   (only the laptop CLI of a published release can go without: it takes that release)
                 --encryption tpm2+tang --tang-url U --tang-thp T --recovery-pub recovery.pub   (default mode)
                 --encryption tpm2 --recovery-pub recovery.pub | --encryption none
                 --encryption auto --recovery-pub recovery.pub   (tpm2 if the PC has a TPM, else none; only without --disk-serial, which has the installer ask on the PC's screen which disk to erase)
@@ -372,7 +376,7 @@ func cmdSeed(args []string) error {
 	fs.StringVar(&c.TangURL, "tang-url", "", "Tang server URL, http://<LAN IPv4>[:port] (tpm2+tang)")
 	fs.StringVar(&c.TangThp, "tang-thp", "", "Tang signing-key thumbprint (tpm2+tang)")
 	fs.StringVar(&recPub, "recovery-pub", "", "recovery.pub from `agentbox recovery keygen` (required unless --encryption=none)")
-	fs.StringVar(&c.MinisignPubKey, "minisign-pubkey", "", "release signing public key")
+	fs.StringVar(&c.MinisignPubKey, "minisign-pubkey", "", "release signing public key. The laptop CLI of a published release takes that release if you give none of the three release flags")
 	fs.StringVar(&c.ReleaseURL, "release-url", "", "https URL of the agentbox release tarball")
 	fs.StringVar(&c.ReleaseSHA256, "release-sha256", "", "SHA-256 of that tarball (make release prints it): firstboot installs only this release")
 	fs.BoolVar(&c.Dev, "dev", false, "QEMU VM only: also accept http://10.0.2.2:PORT release URLs (sha256 and minisign are still checked)")
@@ -389,6 +393,10 @@ func cmdSeed(args []string) error {
 	if usb == "" && (arch != "" || consoles != nil) {
 		return errors.New("seed: --arch and --console only apply with --usb")
 	}
+	own := c.ReleaseURL == "" && c.ReleaseSHA256 == "" && c.MinisignPubKey == ""
+	if own {
+		c.ReleaseURL, c.ReleaseSHA256, c.MinisignPubKey = releaseURL, releaseSHA256, releaseKey
+	}
 	c.SSHKeys, c.SSHFrom = keys, sshFrom
 	if c.Boot == "" && c.DiskSerial != "" {
 		c.Boot = "uefi"
@@ -404,6 +412,9 @@ func cmdSeed(args []string) error {
 		return err
 	}
 	fmt.Printf("wrote %s/user-data and %s/meta-data (0600: user-data holds the admin password hash, keep it private)\n", out, out)
+	if own {
+		fmt.Printf("release: agentbox %s, as this laptop CLI, from %s\n", version, releaseURL)
+	}
 	line, fp := c.Approver()
 	typ, _, _ := strings.Cut(line, " ")
 	fmt.Printf("approver #1: %s, %s %s (check that ssh-keygen -lf on that key's .pub file prints the same SHA256:)\n", c.AdminUser, typ, fp)

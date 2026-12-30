@@ -256,6 +256,59 @@ func TestSeedAsks(t *testing.T) {
 	}
 }
 
+// TestSeedOwnRelease: the laptop CLI of a published release takes that release for a seed that names none, and says so. A
+// seed that names only a part of a release is refused, so none mixes two.
+func TestSeedOwnRelease(t *testing.T) {
+	_, pub, _, err := recovery.GenerateKey(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { releaseURL, releaseSHA256, releaseKey = "", "", "" })
+	inSeed := func(url, sum, key string) string {
+		return "'AGENTBOX_RELEASE_URL=" + url + "' 'AGENTBOX_RELEASE_SHA256=" + sum + "' 'AGENTBOX_MINISIGN_PUBKEY=" + key + "'"
+	}
+	url, sum, key := "https://github.com/acme/box/releases/download/v1/agentbox-1.tgz", strings.Repeat("ab", 32), "RWQ"+strings.Repeat("B", 53)
+	var other []string // seedArgs' release flags
+	rest := []string{"seed"}
+	for args := seedArgs(t, pub, "")[1:]; len(args) > 0; args = args[2:] {
+		switch args[0] {
+		case "--minisign-pubkey", "--release-url", "--release-sha256":
+			other = append(other, args[:2]...)
+		case "--out":
+		default:
+			rest = append(rest, args[:2]...)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		stamp bool
+		flags []string
+		want  string // in the seed; "": refused
+	}{
+		{"its own", true, nil, inSeed(url, sum, key)},
+		{"another one", true, other, inSeed(other[3], other[5], other[1])},
+		{"another key alone", true, other[:2], ""},
+		{"an agentbox of no published release", false, nil, ""},
+	} {
+		releaseURL, releaseSHA256, releaseKey = "", "", ""
+		if tc.stamp {
+			releaseURL, releaseSHA256, releaseKey = url, sum, key
+		}
+		dir := filepath.Join(t.TempDir(), "seed")
+		out, err := stdout(t, func() error { return run(slices.Concat(rest, []string{"--out", dir}, tc.flags)) })
+		ud, _ := os.ReadFile(filepath.Join(dir, "user-data"))
+		if (err == nil) != (tc.want != "") || (ud != nil) != (tc.want != "") || !strings.Contains(string(ud), tc.want) {
+			t.Errorf("%s: %v, and the seed lacks %q: %.300q", tc.name, err, tc.want, ud)
+		}
+		if err != nil && !strings.Contains(err.Error(), "release url \"\"") {
+			t.Errorf("%s: %v doesn't name the missing URL", tc.name, err)
+		}
+		if says := strings.Contains(string(out), "\nrelease: agentbox dev, as this laptop CLI, from "+url+"\n"); says != (tc.stamp && tc.flags == nil) {
+			t.Errorf("%s: printed\n%s", tc.name, out)
+		}
+	}
+}
+
 // TestSeedUSB: --usb, --arch and --console reach the build of the stick's image. It fails here, since the file beside the
 // image isn't the installer for that CPU, or for a console's name.
 func TestSeedUSB(t *testing.T) {
