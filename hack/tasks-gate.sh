@@ -1,7 +1,7 @@
 #!/bin/sh
 # Weeks 5-6 task gate (PLAN.md row 5-6; ARCHITECTURE.md §4.2, §10, Appendix C; issues #13, #14, #103, #104, #106, #155,
 # #950 and #995) on the local QEMU VM, UEFI, none mode, through the real rootd, agentboxd and auditd and rootless podman.
-#   hack/tasks-gate.sh [install|checks ...]   default: both, in order
+#   hack/tasks-gate.sh [install|checks|slow ...]   default: install checks, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so podman, the units, the seccomp
 #          profile and the PAM line arrive the real way.
 # checks   An agent (`agentbox agent add`, rootd's agent.add) runs tasks started with `agentbox task new` on
@@ -107,6 +107,12 @@
 #            stopped sends its alert once, after a rootd restart. The 6th alert of the hour says it is the last for now, a
 #            7th end sends none, and the next alert, once alerts.task_ends_hour is raised, counts it; at 0 none goes out.
 #            Then the VM reboots with a task running, and its one alert says it was lost when the box restarted.
+# slow     A disk that writes 20 MiB a second and stops for about 8 seconds three times a minute, as an SD card does while it
+#          tidies up inside, and ten agents, so each one's part of the RAM is as small as that of eight agents beside an app
+#          (#985). A task writes twice that part, far faster than the disk takes it: to one file, to four at once, through a
+#          mapping, to many small files and as a git clone. Each time it completes, and the kernel ends no process of its
+#          agent's: what waits for the disk counts in the part, but #878's limit on it is far smaller, and it holds while the
+#          disk stands still. A task that needs more memory than the part is still ended within a minute.
 # The prune at each task start can raise rootd's quota fence for a while: the checks wait it out, and run a task new,
 # task undo or attach that it refused again (#230).
 # PASS/FAIL lines go to .vm/tasks-gate.txt, command output to .vm/tasks-gate.log; exit 1 on any FAIL.
@@ -1142,7 +1148,105 @@ cat /tmp/tg-check.log
 echo "fails=$fails"
 EOF
   ;;
-*) die "unknown stage $s (install or checks)" ;;
+slow)
+  # #985: 20 MiB a second, and for about 8 s of every 22 nothing at all. The loop ends with this gate too
+  up
+  hack/vm.sh slow 20971520 >>"$LOG" 2>&1 || die "hack/vm.sh slow; see $LOG"
+  : > "$VM/stops"
+  while sleep 12 && kill -0 $$; do hack/vm.sh slow 1 && echo stopped >> "$VM/stops"; sleep 6; hack/vm.sh slow 20971520 || :; done >>"$LOG" 2>&1 &
+  STOPS=$!
+  guest <<'EOF'
+fails=0
+cd /
+check() { if (eval "$2") >>/tmp/tg-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
+B=/var/lib/agentbox/current/bin/agentbox W=/var/lib/agentbox/data/workspaces/w1 A=w1 RUNS='1 2' RS=/run/systemd/system
+: > /tmp/tg-check.log
+ended() { $B task list | python3 -c 'import json,sys; print(*[t.get("end_reason","") for t in json.load(sys.stdin)["tasks"] if t["task"]==sys.argv[1]])' "$1"; }
+kills() { sed -n "s/^oom_kill //p" $SL/memory.events; }
+# ran SECONDS < script: a task of w1's runs it and ends within SECONDS; how it ended goes to E, how long it took to S. rootd refuses a task
+# while its quota fence is up (#230): then once more, a second later
+ran() { cat > /tmp/tg-p; _n=0; until $B task new --agent $A --cli sh --deadline 20m < /tmp/tg-p > /tmp/tg-new 2>&1; do
+    grep -q quota_fence /tmp/tg-new && [ $_n -lt 180 ] || { cat /tmp/tg-new; return 1; }; _n=$((_n+1)); sleep 1; done
+  T=$(sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' /tmp/tg-new) _t=$(date +%s)
+  until E=$(ended $T) && [ -n "$E" ]; do [ $(( $(date +%s) - _t )) -lt $1 ] || { echo "$T still runs after $1 s"; return 1; }; sleep 0.5; done; S=$(( $(date +%s) - _t )); }
+# writes NAME < script: two tasks of w1's run it, each in a new dir, with n the MiB to write. Both complete with that much in the dir, the
+# kernel ends no process of w1's, and at no time do more than 48 MiB of the whole box wait for the disk
+writes() { cat > /tmp/tg-s; _r=0; for _i in $RUNS; do _k=$(kills) _l=$(wc -l < /tmp/tg-wait)
+  { echo "n=$N; mkdir /workspace/$1$_i && cd /workspace/$1$_i || exit 1"; cat /tmp/tg-s; } > /tmp/tg-q; ran 1200 < /tmp/tg-q || return 1
+  _m=$(du -sm --apparent-size $W/$1$_i | cut -f1) _w=$(( $(tail -n +$((_l + 1)) /tmp/tg-wait | sort -n | tail -n 1) / 1024 ))
+  echo "$1: $E after $S s, $_m of $N MiB written, at most $_w MiB waited for the disk, $(( $(kills) - _k )) processes ended for memory"
+  [ "$E" = completed ] && [ "$_m" -ge $N ] && [ "$(kills)" = "$_k" ] && [ $_w -le 48 ] || _r=1; done; return $_r; }
+
+mkdir -p $RS/agentboxd.service.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-tg.conf; systemctl daemon-reload
+check "slow: ten agents are there, on a disk that writes 20 MiB a second at most. Each one's part is 7.5% of RAM, as with eight agents beside an app" 'systemctl restart agentboxd &&
+  for i in $(seq 10); do $B agent add --name w$i || exit 1; done
+  s=$(date +%s); dd if=/dev/urandom of=/var/lib/agentbox/data/tg-speed bs=1M count=200 conv=fsync; s=$(( $(date +%s) - s )); rm /var/lib/agentbox/data/tg-speed
+  m=$(cat /sys/fs/cgroup/user.slice/user-$(id -u ag-w1).slice/memory.max) && r=$(( $(sed -n "s/^MemTotal: *\([0-9]*\) kB/\1/p" /proc/meminfo) * 1024 )) && echo "200 MiB in $s s; $m of $r bytes" &&
+  [ $s -ge 8 ] && [ $(( m * 1000 / r )) -ge 74 ] && [ $(( m * 1000 / r )) -le 75 ]'
+SL=/sys/fs/cgroup/user.slice/user-$(id -u ag-w1).slice
+N=$(( $(cat $SL/memory.max) / 1048576 * 2 )) # MiB
+# what waits for the disk, in KiB, about five times a second
+while sleep 0.2; do awk '/^(Dirty|Writeback):/ {n += $2} END {print n}' /proc/meminfo; done > /tmp/tg-wait 2>&1 &
+WAIT=$!
+cat > /tmp/tg-one <<'P'
+python3 -c 'import os, sys
+b = os.urandom(1 << 20); f = open("one", "wb", 0)
+for i in range(int(sys.argv[1])): f.write(b)' $n
+P
+cat > /tmp/tg-four <<'P'
+for i in 1 2 3 4; do python3 -c 'import os, sys
+b = os.urandom(1 << 20); f = open(sys.argv[1], "wb", 0)
+for i in range(int(sys.argv[2])): f.write(b)' $i $((n / 4 + 1)) & done; wait
+P
+cat > /tmp/tg-map <<'P'
+python3 -c 'import mmap, os, sys
+n = int(sys.argv[1]) << 20; b = os.urandom(1 << 20); f = open("map", "w+b"); f.truncate(n); m = mmap.mmap(f.fileno(), n)
+for i in range(0, n, 1 << 20): m[i:i + (1 << 20)] = b' $n
+P
+cat > /tmp/tg-many <<'P'
+python3 -c 'import os, sys
+b = os.urandom(16384)
+for i in range(int(sys.argv[1]) * 64):
+    if i < 200: os.mkdir(str(i))
+    with open("%d/%d" % (i % 200, i), "wb") as f: f.write(b)' $n
+P
+echo 'git clone -q --no-local /workspace/src clone' > /tmp/tg-clone
+cat > /tmp/tg-src <<'P'
+mkdir /workspace/src && cd /workspace/src && git init -q . && python3 -c 'import os, sys
+for i in range(int(sys.argv[1]) * 16):
+    with open(str(i), "wb") as f: f.write(os.urandom(65536))' $((n / 2)) && git add -A && git -c user.name=t -c user.email=t@example.com commit -qm one && echo made > /workspace/src.made
+P
+check "slow: a task writes twice its agent's part to one file, twice: it completes, the kernel ends no process of the agent's, and 48 MiB at most wait for the disk" 'writes one < /tmp/tg-one'
+check "  ... to four files at once" 'writes four < /tmp/tg-four'
+check "  ... through a mapping of the file, as Go's linker does" 'writes map < /tmp/tg-map'
+check "  ... in files of 16 KiB, as an npm install does" 'writes many < /tmp/tg-many'
+check "  ... as a git clone, its pack and its files" '{ echo n=$N; cat /tmp/tg-src; } > /tmp/tg-q && ran 1200 < /tmp/tg-q && echo "the source: $E after $S s" && [ -e $W/src.made ] && writes clone < /tmp/tg-clone'
+echo 'head -c 4000M /dev/zero > $HOME/fill; touch /workspace/survived' > /tmp/tg-oom
+check "slow: a task that needs more memory than that part is ended within a minute, in its own slice" '
+  k=$(kills) t0=$(date +%s); ran 60 < /tmp/tg-oom; r=$?; echo "$E after $S s"
+  journalctl -k -b --since @$t0 -o cat > /tmp/tg-oomk; grep -E "oom|Killed" /tmp/tg-oomk | head -5
+  [ $r = 0 ] && [ "$E" = failed ] && [ ! -e $W/survived ] && [ "$(kills)" -gt "$k" ] && ! grep -q global_oom /tmp/tg-oomk'
+RUNS=1
+on() { A=$1 W=/var/lib/agentbox/data/workspaces/$1 SL=/sys/fs/cgroup/user.slice/user-$(id -u ag-$1).slice; }
+DK=$(lsblk -snlo NAME,TYPE "$(findmnt -n -v -o SOURCE /)" | awk '$2 == "disk" {print $1}') Q=/sys/block/$DK/queue/max_sectors_kb
+old=$(cat /proc/sys/vm/dirty_bytes /proc/sys/vm/dirty_background_bytes /proc/sys/vm/dirty_writeback_centisecs $Q | xargs); echo "limits of the box: $old"
+echo 20 > /proc/sys/vm/dirty_ratio; echo 10 > /proc/sys/vm/dirty_background_ratio; echo 500 > /proc/sys/vm/dirty_writeback_centisecs; echo 0 > $Q
+echo "limits of the control: $(cat /proc/sys/vm/dirty_bytes /proc/sys/vm/dirty_ratio /proc/sys/vm/dirty_background_ratio /proc/sys/vm/dirty_writeback_centisecs $Q | xargs)"
+for a in w2 w3 w4 w5 w6 w7 w8 w9 w10; do on $a; check "control, the kernel's own limits: one file, agent $a" 'writes one < /tmp/tg-one'; done
+set -- $old; echo $1 > /proc/sys/vm/dirty_bytes; echo $2 > /proc/sys/vm/dirty_background_bytes; echo $3 > /proc/sys/vm/dirty_writeback_centisecs; echo $4 > $Q
+kill $WAIT
+rm -f $RS/agentboxd.service.d/50-tg.conf; systemctl daemon-reload; systemctl restart agentboxd
+check "slow: the audit chain verifies, and no unit failed" '$B audit verify && [ -z "$(systemctl --failed --no-legend --plain)" ]'
+journalctl -b -u agentbox-rootd -o short-precise --no-pager | grep -E "task|ALERT|quota: " | tail -40
+cat /tmp/tg-check.log
+echo "fails=$fails"
+EOF
+  kill $STOPS 2>/dev/null || :
+  sleep 10 # its last call may still run
+  hack/vm.sh slow 0 >>"$LOG" 2>&1 || die "hack/vm.sh slow 0; see $LOG"
+  n=$(wc -l < "$VM/stops" | tr -d ' ')
+  if [ "$n" -ge 20 ]; then log "PASS slow: the disk stopped for about 8 s $n times meanwhile"; else log "FAIL slow: the disk stopped only $n times"; fi ;;
+*) die "unknown stage $s (install, checks or slow)" ;;
 esac; done
 [ -n "${KEEP_VM:-}" ] || echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
 grep -q '^[0-9:]* FAIL' "$OUT" && { echo "tasks gate: FAIL; see $OUT"; exit 1; }
