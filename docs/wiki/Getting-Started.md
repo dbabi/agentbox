@@ -321,11 +321,11 @@ No server yet? Any well-formed `https://` URL and SHA-256 still let the OS insta
 The first command below asks twice for the password of the box's admin user, and doesn't show it. It is for console login and sudo. SSH accepts keys only. The second one makes the seed, and the image that goes on the stick. Replace each `<...>` with your value from step 2. Keep the single quotes.
 
 ```sh
-HASH=$(./bin/agentbox password-hash)
+./bin/agentbox password-hash > ~/agentbox-keys/admin.hash
 ./bin/agentbox seed \
   --encryption auto --recovery-pub ~/agentbox-keys/recovery.pub \
   --ssh-key "$(cat ~/.ssh/id_ed25519.pub)" \
-  --password-hash "$HASH" \
+  --password-hash-file ~/agentbox-keys/admin.hash \
   --minisign-pubkey "$(sed -n 2p ~/agentbox-keys/minisign.pub)" \
   --release-url '<https URL of agentbox-0.0.1.tgz>' \
   --release-sha256 '<64 hex digits from make release>' \
@@ -344,7 +344,7 @@ Good to know:
 - The default mode, `tpm2+tang`, also needs a Tang server on your LAN. See [Encryption and Recovery](Encryption-and-Recovery.md).
 - No `~/.ssh/id_ed25519.pub`? Make one with `ssh-keygen -t ed25519`. The seed needs at least one `ssh-ed25519` or `sk-ssh-ed25519@openssh.com` key. It refuses a seed with only ECDSA or RSA keys.
 - `seed` prints `approver #1:` with your key's fingerprint. `ssh-keygen -lf ~/.ssh/id_ed25519.pub` prints the same `SHA256:` value.
-- `seed/user-data` and `agentbox.iso` hold your password hash. Keep them private. git ignores both paths.
+- `admin.hash`, `seed/user-data` and `agentbox.iso` hold your password hash. Keep them private, and delete them after the install. git ignores the last two.
 
 ### Step 4: write the stick
 
@@ -374,7 +374,7 @@ The install stops before any disk write if no internal disk has a serial number,
 
 At first boot, `agentbox-firstboot.service` downloads the release. It checks the SHA-256 pin first, then the minisign signature, and only then installs it. On failure, it retries every 60 seconds.
 
-Find the box's IP address in your router's DHCP list, or log in on the console and run `ip -4 -br addr`. On the console, `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` prints the host key fingerprint. Compare it with the one `ssh` shows when you first connect.
+When that is done, the PC's screen says `agentbox is ready.` It shows the command to log in, with the box's address, and the fingerprint of its SSH key. Compare that with the one `ssh` shows when you first connect.
 
 In the commands below, replace `<box-ip>` with the box's address. From the Mac, log in. The other two commands run on the box:
 
@@ -384,7 +384,7 @@ test -e /var/lib/agentbox/.firstboot-done && echo firstboot done || echo firstbo
 /var/lib/agentbox/current/bin/agentbox os status
 ```
 
-If it prints `firstboot not done`, firstboot has not succeeded yet. See why with `sudo journalctl -u agentbox-firstboot`.
+If it prints `firstboot not done`, firstboot has not succeeded yet. See why with `sudo journalctl -u agentbox-firstboot`. [Install Problems](Install-Problems.md) says what to do about it.
 
 In an encrypted mode, copy the encrypted recovery blob off the box. Keep it with `recovery.key`:
 

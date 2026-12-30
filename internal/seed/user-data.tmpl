@@ -248,7 +248,9 @@ write_files: # in the live installer only, before subiquity starts: what error-c
       # decide's local LLM: systemd skips it until its model is there, and health takes an enabled unit that nothing ever
       # started for one that is down (#741). A retry may find the model: its load must not hold up or fail this run
       systemctl start --no-block agentbox-llm@decide.service
+      rm -f /etc/issue.d/agentbox.issue # it says that this script isn't done
       touch /var/lib/agentbox/.firstboot-done
+      systemctl start --no-block agentbox-screen.service
       FB
 {{- if .SSHFromCmd}}
       # agentbox-firewall.service's input chain takes SSH only from these prefixes (ARCHITECTURE.md §6.1)
@@ -264,6 +266,24 @@ write_files: # in the live installer only, before subiquity starts: what error-c
         'RuntimeDirectory=agentbox-firstboot' 'RuntimeDirectoryMode=0700' \
         'Restart=on-failure' 'RestartSec=60' '[Install]' 'WantedBy=multi-user.target' > /mnt/new/etc/systemd/system/agentbox-firstboot.service
       chroot /mnt/new systemctl enable agentbox-firstboot.service
+      mkdir -p /mnt/new/etc/issue.d # what the PC's screen says above its login prompt until firstboot is done
+      printf '%s\n' 'agentbox is setting itself up. This text changes when it is ready.' \
+        'If that takes more than 15 minutes, log in here and run:' '  sudo journalctl -u agentbox-firstboot' '' > /mnt/new/etc/issue.d/agentbox.issue
+      # after each start, above the login prompt: how to reach this box, and what ssh asks about it. \4 is its address. systemd's and
+      # cloud-init's lines push away what is on the screen before the start has ended, and agetty shows a text again only when it has
+      # changed: so it comes at the end, and lies in /run (#997)
+      install -m 0755 /dev/stdin /mnt/new/usr/local/sbin/agentbox-screen <<'SC'
+      #!/bin/sh
+      systemctl is-system-running --wait
+      mkdir -p /run/issue.d
+      printf '%s\n' 'agentbox is ready. On your own computer, run:  ssh {{.AdminUser}}@\4' \
+        "This PC's SSH key: $(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f2)" '' > /run/issue.d/agentbox.issue
+      agetty --reload
+      SC
+      printf '%s\n' '[Unit]' "Description=agentbox shows on the PC's screen how to log in" \
+        'ConditionPathExists=/var/lib/agentbox/.firstboot-done' '[Service]' 'ExecStart=/usr/local/sbin/agentbox-screen' \
+        '[Install]' 'WantedBy=multi-user.target' > /mnt/new/etc/systemd/system/agentbox-screen.service
+      chroot /mnt/new systemctl enable agentbox-screen.service
       # commit deadline (§3.3): reboot an uncommitted generation after 900 s. Plain shell, so it works before the agentbox
       # binary exists; it starts early in sysinit, so a unit that blocks boot can't stop it.
       install -m 0755 /dev/stdin /mnt/new/usr/local/sbin/agentbox-boot-deadline <<'BD'
