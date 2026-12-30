@@ -67,10 +67,11 @@ func (s *server) rescan(agent string, ack bool) reply {
 	if !agentRe.MatchString(agent) {
 		return reply{"ok": false, "error": "bad agent name"}
 	}
-	if _, ok := s.live.Load(agent); ok {
+	b, ok, err := attach.Blocked(s.db, agent)
+	// after the block: an attach is live before that has its session's name, so none that starts now looks like one that is left
+	if _, live := s.live.Load(agent); live {
 		return reply{"ok": false, "error": "the attach is live: rescan after it ends"}
 	}
-	b, ok, err := attach.Blocked(s.db, agent)
 	if err != nil || !ok {
 		return reply{"ok": err == nil, "blocked": false}
 	}
@@ -96,6 +97,9 @@ func (s *server) rescan(agent string, ack bool) reply {
 		// task.stop, this only removes capability (the end of that agent.attach), so it doesn't wait for an ACK.
 		if err := s.endSession(agent, b.Session); err != nil {
 			return reply{"ok": false, "blocked": true, "error": err.Error()}
+		}
+		if _, ok, err := attach.Blocked(s.db, agent); err == nil && !ok { // the agent was removed
+			return reply{"ok": true, "blocked": false}
 		}
 	}
 	p := attach.AgentPaths(s.attachRoot(), agent, b.Session)
@@ -399,15 +403,22 @@ func (s *server) stopSession(agent, id string, uid int) error {
 // endSession ends attach session id of agent, which no attach of this rootd holds: an earlier rootd's, or one whose end
 // left its block (#90, #210). Its sockets, its unit, then, once its unit cgroup is empty, its CODEX_HOME and its writer
 // registration. Each step only removes capability, so none waits for auditd: the WRITER_DEL waits in the audit outbox,
-// and one that comes twice changes nothing. The block stays: only a clean attach.rescan lifts it.
+// and one that comes twice changes nothing. The block stays: only a clean attach.rescan lifts it. That of a removed agent goes, as no task
+// of it starts again (#1084).
 func (s *server) endSession(agent, id string) error {
 	if s.tasks == nil {
 		return errors.New("no task registry")
 	}
 	s.tasks.closeSession(id)
-	uid, _, err := lookupAgent(agent)
+	old, err := s.removedOf(agent)
 	if err != nil {
-		return fmt.Errorf("attach session %s: no user ag-%s: %v", id, agent, err)
+		return err
+	}
+	uid := old.UID()
+	if old.N == 0 { // the agent is still there
+		if uid, _, err = lookupAgent(agent); err != nil {
+			return fmt.Errorf("attach session %s: no user ag-%s: %v", id, agent, err)
+		}
 	}
 	if err := s.stopSession(agent, id, uid); err != nil {
 		return err
@@ -423,6 +434,9 @@ func (s *server) endSession(agent, id string) error {
 		}
 	}
 	s.tasks.auditLater(map[string]any{"type": "WRITER_DEL", "holder": "session:" + id})
+	if old.N != 0 {
+		return attach.End(s.db, agent, id, nil)
+	}
 	return nil
 }
 

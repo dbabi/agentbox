@@ -57,6 +57,8 @@ code() { den "$1" code; }
 what() { den "$1" what; }
 ptr() { den "$1" pointer; }
 pnd() { [ "$(code "$1")" = NEEDS_SIGNATURE ] && den "$1" id; }
+# crowded FILE: the refusal in FILE is for want of room in the store: its DENY record says so, which comes after the reply
+crowded() { i=0; until cat $AU/seg-*.jsonl | grep '"type":"DENY"' | grep -F "\"id\":\"$(den "$1" id)\"" | grep -q ' leave no room for '; do i=$((i+1)); [ $i -lt 60 ] || return 1; sleep 1; done; }
 # deny ID: a human denies the ask, which frees its agent's one CAS-binding slot (§5.2)
 deny() { $B pending deny --id "$1" >/dev/null; }
 # ctx AGENT NAME [FILE=TEXT...]: AGENT's context NAME in its workspace, its own files: the manifest, a Containerfile

@@ -528,9 +528,11 @@ func TestMilestone8Codes(t *testing.T) {
 		if got := slices.Sorted(slices.Values(o.Codes)); !slices.Equal(got, slices.Sorted(maps.Keys(want))) {
 			t.Errorf("%s declares %v, want %v", op, got, slices.Sorted(maps.Keys(want)))
 		}
-		forged := Deny(UnknownOp, "", Slots{By: "gate"})
-		if got, line, ok := CheckDenial(op, []byte(`{}`), Sent{}, forged.JSON()); ok || got.Code != "BROKER_UNAVAILABLE" || got.What != "gate" || line != WitnessMalformed(got) {
-			t.Errorf("%s: UNKNOWN_OP passes as %s, witness %q", op, got.JSON(), line)
+		for _, named := range []string{"", op} {
+			forged := Deny(UnknownOp, "", Slots{Op: named, By: "gate"})
+			if got, line, ok := CheckDenial(op, []byte(`{}`), Sent{}, forged.JSON()); ok || got.Code != "BROKER_UNAVAILABLE" || got.What != "gate" || line != WitnessMalformed(got) {
+				t.Errorf("%s: UNKNOWN_OP that names %q passes as %s, witness %q", op, named, got.JSON(), line)
+			}
 		}
 		for code, r := range want {
 			c, ok := LookupCode(code)

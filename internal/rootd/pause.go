@@ -118,10 +118,8 @@ func (s *server) podmanReset(uid int, start func() error) error {
 // for agentMu gets no user manager: its user is gone, and its user@ would stay failed.
 func (s *server) agentReset(a Account) error {
 	return s.podmanReset(int(a.UID), func() error {
-		if now, err := s.tasks.cfg.Accounts.Lookup(a.Name); err != nil {
+		if err := s.tasks.stillThere(a); err != nil {
 			return err
-		} else if now.UID != a.UID { // a new agent has its name
-			return accounts.ErrNotFound
 		}
 		_, err := s.systemctl("start", "user@"+strconv.Itoa(int(a.UID))+".service")
 		return err

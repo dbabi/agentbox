@@ -553,8 +553,8 @@ func fakeAdminTalk(t *testing.T, talk func(line string, next func() string, w io
 // #967: each command that milestone 8 adds has its line in the usage text, and sends its call to rootd-admin.sock, which
 // answers no agent.
 func TestMilestone8Commands(t *testing.T) {
-	if filepath.Base(AdminSocket) != "rootd-admin.sock" {
-		t.Errorf("the commands ask %s", AdminSocket)
+	if unit, err := os.ReadFile("../../systemd/agentbox-rootd-admin.socket"); err != nil || !strings.Contains(string(unit), "\nListenStream="+AdminSocket+"\n") {
+		t.Errorf("the commands ask %s, which isn't where rootd-admin.sock listens: %v", AdminSocket, err)
 	}
 	got := fakeAdmin(t, `{"ok":false,"error":"the test"}`)
 	text := filepath.Join(t.TempDir(), "text")
@@ -1344,12 +1344,13 @@ func TestEgressCLI(t *testing.T) {
 }
 
 // #360: task undo sends task.undo{task} and prints rootd's reply, then for the workspace.restore P it made the laptop
-// step that signs it; a refusal prints the reply alone, and fails.
+// step that signs it, and how to free what the undo keeps (#1090); a refusal prints the reply alone, and fails.
 func TestUndoCLI(t *testing.T) {
-	const id = "pnd_01M90Q8680Y1Y2C05BDH67YDBZ"
-	got := fakeAdmin(t, `{"h":"`+strings.Repeat("a", 64)+`","ok":true,"pending":"`+id+`"}`)
+	const id, pre = "pnd_01M90Q8680Y1Y2C05BDH67YDBZ", "snap_01M90Q8680Y1Y2C05BDH67YDC1"
+	got := fakeAdmin(t, `{"h":"`+strings.Repeat("a", 64)+`","ok":true,"pending":"`+id+`","preRestore":"`+pre+`"}`)
 	out, err := stdout(t, func() error { return run([]string{"task", "undo", "--task", "task_01M90Q8680Y1Y2C05BDH67YDC0"}) })
-	if err != nil || !strings.HasSuffix(string(out), "\n"+id+" waits for an approver's signature: on the laptop, run agentbox approve "+id+"\n") ||
+	if err != nil || !strings.HasSuffix(string(out), "\n"+id+" waits for an approver's signature: on the laptop, run agentbox approve "+id+"\n"+
+		"The undo keeps the files that it replaces in snapshot "+pre+", on the agent's disk. To free that room afterwards: agentbox snapshot remove --id "+pre+"\n") ||
 		!slices.Equal(got(), []string{`{"op":"task.undo","task":"task_01M90Q8680Y1Y2C05BDH67YDC0"}`}) {
 		t.Errorf("task undo: %v\n%s\nrootd got %q", err, out, got())
 	}
