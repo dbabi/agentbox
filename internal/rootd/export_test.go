@@ -41,7 +41,7 @@ var exportKey = sync.OnceValue(func() (k struct{ pub, priv, sum string }) {
 		panic(err)
 	}
 	defer os.RemoveAll(dir)
-	priv, pub, sum, err := recovery.GenerateKey(dir)
+	priv, pub, sum, err := recovery.GenerateKey(dir, "")
 	if err != nil {
 		panic(err)
 	}
