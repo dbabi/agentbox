@@ -222,7 +222,6 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `gate-dns/` | A test DNS server for the gates' stand-in host names. It runs in the VM. |
 | `preflight.sh` | Checks that a gate's public host answers over HTTP. If it does not, the gate exits 3, not 1: the network failed, not the code. |
 | `powercut.sh`, `powercut/` | Logs every VM disk write, then replays the disk at any point. |
-| `remaster-iso.sh` | Builds the zero-touch install ISO. |
 | `release/` | The release builder behind `make release`. |
 | `release-serve/` | Serves test releases to the VM during a gate. |
 | `sign-release.sh` | Signs and publishes a release that CI drafted. [Release Pipeline](Release-Pipeline.md) says how. |
@@ -438,7 +437,7 @@ Then run the gate that covers what you changed:
 | `hack/release/`, `install/install.sh` | `hack/gate.sh none`. Every install gate builds test releases, and firstboot installs one. |
 | `systemd/` | `hack/apply-gate.sh tpm2 install setup cycles`. Each trial commits only once the health timer's check passes. |
 | `cmd/agentbox/health.go`, `internal/rootd/osnet.go` | `hack/apply-gate.sh none install setup health` |
-| `hack/vm.sh`, `hack/remaster-iso.sh`, `hack/SHA256SUMS` | `hack/gate.sh none`. Add `hack/gate.sh none bios` if the change touches the amd64 VM. |
+| `hack/vm.sh`, `hack/usb/`, `internal/seed/usb.go`, `hack/SHA256SUMS` | `hack/gate.sh none`. Add `hack/gate.sh none bios` if the change touches the amd64 VM. |
 | `hack/powercut.sh`, `hack/powercut/` | `hack/apply-gate.sh tpm2 install setup cuts`. A pull request that changes them also runs the `powercut` workflow. |
 | `hack/gate.sh`, `hack/apply-gate.sh` | `go test ./hack/`, then the gate you changed. |
 
@@ -597,7 +596,7 @@ Test: <the test, and what it checks>
 - Open pull requests against `main`.
 - CI runs on every pull request and every push to `main` or a `release/` branch, on Ubuntu 26.04: the `lint` job (gofmt, `go vet`, staticcheck, shellcheck, govulncheck) and the `test` job (`go test`). On every such push, weekly, and on manual dispatch, the `bios` job also runs `hack/gate.sh none bios`, `hack/gate.sh tpm2 bios`, `hack/gate.sh tpm2+tang bios` and `hack/gate.sh ask bios` under KVM.
 - CI runs no VM gate on a pull request, but for one that changes the VM scripts. If your change needs a gate, run it on a Mac or on an amd64 Linux machine with KVM. The weekly `gates` workflow runs all but one suite on `main`. Put the command, the commit and the PASS and FAIL counts in the pull request.
-- Never commit or attach `.vm/keys`, `.vm/id_vm`, a seed (`user-data`, `seed.iso` or a `.vm/gate-seed-*` directory), a `recovery.key` or a `luks.key`. The gate logs (`.vm/gate-*.txt`, `.vm/gate-*.log`, `.vm/install.log`, `.vm/boot-*.log`) are safe to attach. CI uploads the same files. A seed holds the admin password hash. `.gitignore` covers `recovery.key`, `luks.key`, `.vm/` and a `seed/` folder at the repo root, but check `git status` before you commit.
+- Never commit or attach `.vm/keys`, `.vm/id_vm`, a seed (`user-data`, the image of an install stick or a `.vm/gate-seed-*` directory), a `recovery.key` or a `luks.key`. The gate logs (`.vm/gate-*.txt`, `.vm/gate-*.log`, `.vm/install.log`, `.vm/boot-*.log`) are safe to attach. CI uploads the same files. A seed holds the admin password hash. `.gitignore` covers `recovery.key`, `luks.key`, `.vm/` and a `seed/` folder at the repo root, but check `git status` before you commit.
 - Do not put the details of a security problem in a public issue. [Security Model](Security-Model.md) says how to report it privately.
 
 ## License
