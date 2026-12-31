@@ -3,8 +3,9 @@
 #   python3 -I pnpm-scripts.py OUT NPM
 #
 # NPM is the command that runs npm. The script gets each release of pnpm from 9.0.0 on, and lets it install a project with a few made-up packages. They
-# come from a registry that it runs itself, on 127.0.0.1. OUT gets the first part of the scripts (heads), the second part of six of them (ends), and for
-# each of these releases which ones it has. The project is at /workspace there. The script also prints the table heads for ../scripts.go.
+# come from a registry that it runs itself, on 127.0.0.1, but for w, which is in the project. OUT gets the first part of the scripts (heads), the second
+# part of eight of them (ends), and for each of these releases which ones it has. The project is at /workspace there. The script also prints the table
+# heads for ../scripts.go.
 #
 # It needs the network, and it runs 14 installs at once.
 import base64, concurrent.futures, gzip, hashlib, http.server, io, json, os, re, shlex, subprocess, sys, tarfile, tempfile, threading, urllib.request
@@ -19,8 +20,8 @@ PACKAGES = {  # the command of each, its file, what that begins with, and what t
     "kid": ("kid", "lib/kid.js", NODE, []),
     "par": (None, "i.js", "", ["kid", "@s/c"]),
 }
-KEEP = ["node_modules/.bin/" + name for name in ("cnode", "carg", "csh", "cnat")]
-KEEP += ["node_modules/.pnpm/node_modules/.bin/kid", "node_modules/.pnpm/par@1.0.0/node_modules/par/node_modules/.bin/c"]
+KEEP = ["node_modules/.bin/" + name for name in ("cnode", "carg", "csh", "cnat", "w")]
+KEEP += ["node_modules/.pnpm/node_modules/.bin/kid", "node_modules/.pnpm/par@1.0.0/node_modules/par/node_modules/.bin/c", "packages/w/node_modules/.bin/csh"]
 START = 'if [ -z "$NODE_PATH" ]; then'  # of the second part
 
 
@@ -57,24 +58,37 @@ def order(version):
     return [int(n) for n in re.findall(r"\d+", version)]
 
 
+def moved(text, project):  # as it is if the project is at /workspace
+    above = os.path.dirname(project)
+    while above != "/":  # before pnpm 10.10.0, a command of the project's own code names these too
+        text, above = text.replace(above + "/node_modules:", ""), os.path.dirname(above)
+    return text.replace(project, "/workspace")
+
+
 def scripts(version, npm, port):
     with tempfile.TemporaryDirectory() as root:
         tool, project = root + "/tool", root + "/project"
-        os.mkdir(tool), os.mkdir(project)
+        os.mkdir(tool), os.makedirs(project + "/packages/w")
         env = os.environ | {"HOME": root, "CI": "1"} | {f"XDG_{x}_HOME": root + "/" + x for x in ("CACHE", "DATA", "STATE", "CONFIG")}
         run = lambda command, cwd: subprocess.run(command, cwd=cwd, env=env, check=True, stdout=subprocess.DEVNULL, timeout=300)
         with open(tool + "/package.json", "w") as f:
             f.write('{"private": true}')
         run([*npm, "install", "--no-audit", "--no-fund", "--ignore-scripts", "pnpm@" + version], tool)
         with open(project + "/package.json", "w") as f:
-            json.dump({"name": "app", "private": True, "dependencies": dict.fromkeys(("cnode", "carg", "csh", "cnat", "par"), "1.0.0")}, f)
+            json.dump({"name": "app", "private": True, "dependencies": dict.fromkeys(("cnode", "carg", "csh", "cnat", "par"), "1.0.0") | {"w": "workspace:*"}}, f)
+        with open(project + "/pnpm-workspace.yaml", "w") as f:
+            f.write("packages:\n  - packages/*\n")
+        with open(project + "/packages/w/package.json", "w") as f:
+            json.dump({"name": "w", "version": "1.0.0", "bin": "cli.js", "dependencies": {"csh": "1.0.0"}}, f)
+        with open(project + "/packages/w/cli.js", "w") as f:
+            f.write(NODE)
         with open(project + "/.npmrc", "w") as f:
             f.write(f"registry=http://127.0.0.1:{port}/\nstore-dir={root}/store\n")
         # from 12 on pnpm is a program for each system, and before that a script for node
         found = [tool + "/node_modules/" + p for p in ("@pnpm/exe.linux-x64/pnpm", "pnpm/bin/pnpm.cjs", "pnpm/bin/pnpm.mjs")]
         pnpm = next(p for p in found if os.path.exists(p))
         run(([] if pnpm.endswith("/pnpm") else ["node"]) + [pnpm, "install", "--ignore-scripts"], project)
-        return {at: open(f"{project}/{at}").read().replace(project, "/workspace") for at in KEEP}
+        return {at: moved(open(f"{project}/{at}").read(), project) for at in KEEP}
 
 
 out, npm = sys.argv[1], shlex.split(sys.argv[2])

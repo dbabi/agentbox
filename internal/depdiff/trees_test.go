@@ -20,6 +20,10 @@ func realTrees(t *testing.T, layout string) (list []files) {
 	if err := json.Unmarshal(b, &steps); err != nil {
 		t.Fatal(err)
 	}
+	var heads []string // of pnpm's scripts: the data has only their sums
+	for _, head := range readScripts(t).Heads {
+		heads = append(heads, "#!/bin/sh\n# "+sumOf(head)[:12]+"\n", head)
+	}
 	now := files{}
 	for _, step := range steps {
 		changed := files{}
@@ -30,7 +34,7 @@ func realTrees(t *testing.T, layout string) (list []files) {
 			case string:
 				changed[rel] = v
 			case []any:
-				changed[rel] = map[any]string{"link": link, "run": run}[v[0]] + v[1].(string)
+				changed[rel] = map[any]string{"link": link, "run": run}[v[0]] + strings.NewReplacer(heads...).Replace(v[1].(string))
 			}
 		}
 		now = now.with(changed)
@@ -42,7 +46,9 @@ func realTrees(t *testing.T, layout string) (list []files) {
 // The report has to tell what each install brought as new and changed packages, with no drift and no anomaly. The same install with one more change by hand
 // has one drift: an edit in a package that stayed as it was, a new file in one, a new package, or a new command.
 func TestRealTrees(t *testing.T) {
-	installs := [][]string{ // what each one after the first brings, in every layout
+	installs := [][]string{ // what each one brings, in every layout
+		{"new npm @types/ms 0.7.34", "new npm is-odd 1.0.0", "new npm kind-of 3.2.2", "new npm loose-envify 1.3.1", "new npm react 18.2.0", "new npm use-sync-external-store 1.2.0",
+			"new npm is-buffer 1.1.6", "new npm is-number 3.0.0", "new npm js-tokens 3.0.2"},
 		{"changed npm is-odd 1.0.0 to 2.0.0", "changed npm is-number 3.0.0 to 4.0.0"},
 		{"new npm isobject 3.0.1", "changed npm loose-envify 1.3.1 to 1.4.0"},
 		{"changed npm react 18.2.0 to 18.3.1"},
@@ -50,9 +56,12 @@ func TestRealTrees(t *testing.T) {
 	}
 	for _, layout := range []string{"bun", "bun-isolated", "pnpm", "pnpm-hoisted", "yarn"} {
 		t.Run(layout, func(t *testing.T) {
-			list := realTrees(t, layout)
-			for i, want := range installs {
-				was, now := list[i], list[i+1]
+			was := files{}
+			for i, now := range realTrees(t, layout) {
+				want := installs[i]
+				if i == 0 && layout == "yarn" { // react gets a newer one of its own
+					want = slices.Concat(want, []string{"new npm loose-envify 1.4.0", "new npm js-tokens 4.0.0"})
+				}
 				base, snap := t.TempDir(), t.TempDir()
 				was.put(t, base)
 				now.put(t, snap)
@@ -69,13 +78,13 @@ func TestRealTrees(t *testing.T) {
 				lines, brief := tell(now)
 				for _, w := range want {
 					if !slices.Contains(brief, w) {
-						t.Errorf("install %d: no %q in\n%s", i+2, w, strings.Join(lines, "\n"))
+						t.Errorf("install %d: no %q in\n%s", i+1, w, strings.Join(lines, "\n"))
 					}
 				}
 				for n, b := range brief {
 					isTools := strings.HasPrefix(b, "new npm .") // a list that the tool keeps for itself
 					if strings.HasPrefix(b, "drift") || strings.HasPrefix(b, "anomaly") || strings.HasPrefix(b, "new") && !isTools && !slices.Contains(want, b) {
-						t.Errorf("install %d: %s", i+2, lines[n])
+						t.Errorf("install %d: %s", i+1, lines[n])
 					}
 				}
 
@@ -93,7 +102,7 @@ func TestRealTrees(t *testing.T) {
 						}
 					}
 					if drifts != 1 {
-						t.Errorf("install %d, with %s by hand:\n%s\nwithout:\n%s", i+2, rel, strings.Join(withIt, "\n"), strings.Join(lines, "\n"))
+						t.Errorf("install %d, with %s by hand:\n%s\nwithout:\n%s", i+1, rel, strings.Join(withIt, "\n"), strings.Join(lines, "\n"))
 					}
 					if err := os.Remove(filepath.Join(snap, rel)); err != nil {
 						t.Fatal(err)
@@ -119,9 +128,10 @@ func TestRealTrees(t *testing.T) {
 						edits++
 					}
 				}
-				if edits < 3 {
-					t.Errorf("install %d left only %d packages as they were", i+2, edits)
+				if edits < 3 && i > 0 {
+					t.Errorf("install %d left only %d packages as they were", i+1, edits)
 				}
+				was = now
 			}
 		})
 	}

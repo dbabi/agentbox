@@ -8,7 +8,7 @@
 #
 # So that they stay small, a tree has only a part of each package: the package.json with the fields that count and a hash of the whole, the files of
 # the commands, and the first other file. The text of a file is the start of its hash. The lockfiles are as the tool wrote them. A command script of
-# pnpm's has a hash in the place of its head, which is the same in each, and /workspace as the directory of the project.
+# pnpm's has the start of a hash in the place of its first part, which pnpm-scripts.json has, and /workspace as the directory of the project.
 import hashlib, json, os, subprocess, sys, tempfile
 
 STEPS = [  # what each install changes in the package.json
