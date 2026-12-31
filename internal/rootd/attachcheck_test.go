@@ -52,6 +52,7 @@ func TestIsLockfile(t *testing.T) {
 	for rel, want := range map[string]bool{
 		"go.mod": true, "a/go.sum": true, "go.work": true, "go.work.sum": true, "a/b/package-lock.json": true, "npm-shrinkwrap.json": true,
 		"Cargo.lock": true, "a/uv.lock": true, "yarn.lock": true, "requirements.txt": true, "a/requirements-dev.txt": true, ".git/go.sum": true,
+		"a/pnpm-lock.yaml": true, "bun.lock": true, "bun.lockb": false,
 		"package.json": false, "go.sum/a": false, "dev-requirements.txt": false, "requirements.md": false, "yarn.lock.orig": false,
 		".git/refs/heads/go.sum": false, "a/.git/refs/tags/yarn.lock": false, ".git/logs/refs/heads/requirements.txt": false,
 	} {

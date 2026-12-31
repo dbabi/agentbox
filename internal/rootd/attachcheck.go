@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"iter"
 	"log"
-	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -237,12 +236,11 @@ func changedPackages(l *wsfs.Limit, roots [2]string, trees [2]attach.Tree) (file
 	return list.files, hex.EncodeToString(h.Sum(nil)), err
 }
 
-// isLockfile is whether the file at rel is a lockfile by its name, also a yarn.lock, which depcheck can't read. roots are the git dirs of
-// its tree: a branch can have such a name.
+// isLockfile is whether the file at rel is a lockfile by its name, one that depcheck reads. roots are the git dirs of its tree: a branch can
+// have such a name.
 func isLockfile(roots controlpaths.Roots, rel string) bool {
 	_, rest := roots.InGit(rel)
-	name := path.Base(rel)
-	return !gitdir.IsGits(rest) && (depcheck.Reader(name) != nil || name == "yarn.lock")
+	return !gitdir.IsGits(rest) && depcheck.Reader(rel) != nil
 }
 
 // withIncluded is sum with the content of the files below root that the high-risk items of high are about and that are no lockfiles by their

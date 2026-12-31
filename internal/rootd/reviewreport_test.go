@@ -738,10 +738,12 @@ func TestReviewLargeInstall(t *testing.T) {
 	}
 }
 
-// #35: the seven kinds of lockfile that nothing here reads show as any other file of the project's. A requirements.txt with no hashes has an
-// item for each changed line, which is no sign of an attack, and its text is in the same place (#969).
+// #35: the five kinds of lockfile that nothing here reads show as any other file of the project's. A requirements.txt with no hashes has an
+// item for each changed line (#969), and a yarn.lock or a pnpm-lock.yaml of a version that nothing here reads has one (#1068). None of them is
+// a sign of an attack, and their text is in the same place.
 func TestReviewUnreadLockfiles(t *testing.T) {
-	files, want := map[string]string{}, "== dependency packages: 1 high-risk; 1 routine ==\nreport REPORT\nchanged, direct (the file has no hashes): two => *, requirements.txt\nroutine: 1 more, listed at the end\n== files ==\n"
+	files, want := map[string]string{}, "== dependency packages: 3 high-risk; 1 routine ==\nreport REPORT\nchanged, direct (the file has no hashes): two => *, requirements.txt\n"+
+		"changed (no reader for it yet): pnpm-lock.yaml, pnpm-lock.yaml\nchanged (no reader for it yet): yarn.lock, yarn.lock\nroutine: 1 more, listed at the end\n== files ==\n"
 	names := []string{"Gemfile.lock", "Pipfile.lock", "bun.lockb", "composer.lock", "pnpm-lock.yaml", "poetry.lock", "requirements.txt", "yarn.lock"}
 	for _, name := range names {
 		files[name] = "one\n"
@@ -753,7 +755,7 @@ func TestReviewUnreadLockfiles(t *testing.T) {
 	}
 	p, page, err := reportOf(t, reviewLimit(t), base, treeOf(t, files))
 	want += "== the rest of the dependency trees ==\nroutine (removed): one => *, requirements.txt\n"
-	if must(t, err); page != want || p.highRisk != 1 || p.mismatch != 0 {
+	if must(t, err); page != want || p.highRisk != 3 || p.mismatch != 0 {
 		t.Errorf("%d high-risk items, %d of them don't match\n%s\nwant\n%s", p.highRisk, p.mismatch, page, want)
 	}
 }
