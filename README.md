@@ -113,15 +113,17 @@ Next, `caffeinate -i hack/gate.sh tpm2` tests an encrypted install, and `caffein
 > [!CAUTION]
 > No real machine has run agentbox yet. The install erases one whole disk: the one whose serial number you type on the machine's screen.
 
-You need an operator machine (macOS or Linux), a USB stick of 4 GB or more, an HTTPS host with a CA-trusted certificate, and a target machine: amd64 (UEFI or legacy BIOS) or arm64 (UEFI). The target needs one disk to install on, and wired Ethernet with DHCP and internet access. The encrypted modes also need a TPM 2.0. [Installing on real hardware][hw] has every command:
+**With your own coding agent:** from the first release after v0.2.0 on, your coding agent can take you through the whole install. It shows you one plan, waits for your "go", and never sees a password. [This text][hw-agent] is what you give it.
+
+**By hand:** you need an operator machine (macOS or Linux), a USB stick of 4 GB or more, an HTTPS host with a CA-trusted certificate, and a target machine: amd64 (UEFI or legacy BIOS) or arm64 (UEFI). The target needs one disk to install on, and wired Ethernet with DHCP and internet access. The encrypted modes also need a TPM 2.0. [Installing on real hardware][hw] has every command:
 
 1. [Build agentbox][hw-1] and [make your keys][hw-2]. Keep `recovery.key` offline, and its passphrase apart from it: together they can unlock the box's disk.
 2. [Build, sign and host a release][hw-3] on an HTTPS server.
 3. [Make a password hash][hw-5], [choose an encryption mode][hw-6], then [make the image for the stick][hw-7]. The image is Ubuntu's installer with your settings in it. It holds the password hash, so keep it private.
 4. [Write the image to the stick][hw-8]. The `dd` command erases the device you name.
-5. [Install][hw-9]: the installer lists the machine's disks, and you type the serial number of the one to erase. Then [find the box after first boot][hw-10] and [check it][hw-11]. In an encrypted mode, step 11 also copies `recovery.bin` off the box and tests it.
+5. [Install][hw-9]: the installer lists the machine's disks, and you type the serial number of the one to erase. After the first boot its screen says [how to log in][hw-10]. Then [check the box][hw-11]. In an encrypted mode, step 11 also copies `recovery.bin` off the box and tests it.
 
-The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang server, a small key server on your LAN. Only a test Tang container has run so far. `tpm2` needs no Tang server, but a thief with the whole machine can unlock the disk. [Encryption and recovery][enc] explains both. Then [report your result][hw-report].
+The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang server, a small key server on your LAN. Only a test Tang container has run so far. `tpm2` needs no Tang server, but a thief with the whole machine can unlock the disk. [Encryption and recovery][enc] explains both. If something goes wrong, see [install problems][hw-problems]. Then [report your result][hw-report].
 
 ## Features
 
@@ -246,6 +248,7 @@ agentbox stands on the work of many open-source projects. It builds on Ubuntu Se
 [gs]: docs/wiki/Getting-Started.md
 [gs-dry]: docs/wiki/Getting-Started.md#step-5-render-a-test-seed-dry-run-no-vm
 [hw]: docs/wiki/Installing-on-Real-Hardware.md
+[hw-agent]: docs/wiki/Installing-on-Real-Hardware.md#with-a-coding-agent
 [hw-1]: docs/wiki/Installing-on-Real-Hardware.md#step-1-build-agentbox
 [hw-2]: docs/wiki/Installing-on-Real-Hardware.md#step-2-make-your-keys
 [hw-3]: docs/wiki/Installing-on-Real-Hardware.md#step-3-build-and-host-a-release
@@ -256,6 +259,7 @@ agentbox stands on the work of many open-source projects. It builds on Ubuntu Se
 [hw-9]: docs/wiki/Installing-on-Real-Hardware.md#step-9-install
 [hw-10]: docs/wiki/Installing-on-Real-Hardware.md#step-10-first-boot
 [hw-11]: docs/wiki/Installing-on-Real-Hardware.md#step-11-check-the-box
+[hw-problems]: docs/wiki/Install-Problems.md
 [hw-report]: docs/wiki/Installing-on-Real-Hardware.md#report-your-result
 [enc]: docs/wiki/Encryption-and-Recovery.md
 [gens]: docs/wiki/Generations-and-Updates.md

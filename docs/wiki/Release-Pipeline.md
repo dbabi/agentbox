@@ -87,7 +87,7 @@ What `make release` does:
 3. It takes `install/install.sh`, `git-hooks/pre-receive`, `kernel/modprobe`, `LICENSE` and the files in `apt/`, `image/task/`, `systemd/`, `sysusers.d/` and `tmpfiles.d/` from git, so only committed files ship. It stops if `git status` shows anything in those paths, even an ignored file. It also stops at a symlink there, or at anything else that is not a regular file.
 4. It packs one tarball. Every entry is a regular file owned by root. The entries are sorted and share one fixed timestamp.
 5. It refuses a tarball over 64 MiB, because firstboot downloads no more than that. At the time of writing, the tarball is about 14 MB.
-6. It packs the laptop CLI: `agentbox-cli-<ver>-<os>-<arch>.tar.gz` for darwin and linux, arm64 and amd64. Each archive holds `agentbox`, `LICENSE` and a `THIRD-PARTY-NOTICES` for that binary's modules. The linux ones hold the same binary as the tarball. Each `THIRD-PARTY-NOTICES` comes from the module cache that the build used, and the build stops if a linked module ships no license file.
+6. It packs the laptop CLI: `agentbox-cli-<ver>-<os>-<arch>.tar.gz` for darwin and linux, arm64 and amd64. Each archive holds `agentbox`, `LICENSE`, a `THIRD-PARTY-NOTICES` for that binary's modules, and two pages for a new install: `PLAYBOOK.md` (`setup/PLAYBOOK.md`) and `PROBLEMS.md` (`docs/wiki/Install-Problems.md`). The linux ones hold the same binary as the tarball. Each `THIRD-PARTY-NOTICES` comes from the module cache that the build used, and the build stops if a linked module ships no license file.
 7. It signs the tarball and each archive with minisign. Each signature also covers a trusted comment: `agentbox <ver>` for the tarball, and `agentbox-cli <ver> <os>/<arch>`, which names the archive's platform, for each archive.
 8. It prints the seed flags.
 
@@ -475,6 +475,7 @@ Make the seed with the release's [laptop CLI](#the-laptop-cli), or with an `agen
 Releases after v0.1.0 also ship the `agentbox` CLI for your laptop. You need it twice:
 
 - `agentbox seed` makes the seed and the stick's image for a new box ([Installing on Real Hardware](Installing-on-Real-Hardware.md#step-7-make-the-seed-and-the-image)). The CLI holds its release's URL and SHA-256 and the release key, so leave out `--release-url`, `--release-sha256` and `--minisign-pubkey`. The archives that your own `make release` writes don't have these: it can't know where you will host the tarball.
+- The same archive holds a playbook, with which [your own coding agent](Installing-on-Real-Hardware.md#with-a-coding-agent) takes you through that install, and a page of problems and what to do about them. Your check of the archive's signature covers both.
 - `agentbox approve` signs approvals ([Git and GitHub](Git-and-GitHub.md#approve-or-deny)). Use the CLI of your box's release: it signs only operations from the same list of operations as the box.
 
 On a Mac with Apple Silicon, for release `v<ver>`, download it with curl into an empty directory, check it, and unpack it:

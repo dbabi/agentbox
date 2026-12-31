@@ -163,6 +163,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `git-hooks/` | The pre-receive hook of the box's local git repos. It runs `agentbox git-hook pre-receive`. |
 | `kernel/` | The script that the kernel runs in place of `modprobe`. It moves into the cgroup of `agentbox-modprobe.service` first. |
 | `keys/` | `release-minisign.pub`, the public half of the release signing key. |
+| `setup/` | `PLAYBOOK.md`: how a coding agent sets up a PC together with its owner. Each archive of the laptop CLI holds it, and `docs/wiki/Install-Problems.md` with it. |
 | `hack/` | Build and test tools. See the `hack/` table below. |
 | `docs/wiki/` | These wiki pages. The `wiki` workflow copies them to the GitHub wiki. |
 | `docs/design/` | The full design notes, with the architecture and the build plan. |

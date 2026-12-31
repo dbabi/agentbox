@@ -88,7 +88,8 @@ No real machine has run agentbox yet.
 | [Getting Started](Getting-Started.md) | From zero to a passing install test in a QEMU VM on an Apple Silicon Mac. Then a first install on a real PC. | Built; the real-PC part has not run |
 | [FAQ](FAQ.md) | Short answers: why Ubuntu and btrfs, which agents it will run, whether it is ready for production. | n/a |
 | [Comparison](Comparison.md) | agentbox next to OpenShell, nono, bot-bottle, stereOS, t3os and three credential gateways: network, keys, approvals, and what they do better. | n/a |
-| [Installing on Real Hardware](Installing-on-Real-Hardware.md) | The install on a PC from a USB stick: a real seed, the question which disk to erase, BIOS or UEFI, Secure Boot. | Built, not yet run on real hardware |
+| [Installing on Real Hardware](Installing-on-Real-Hardware.md) | The install on a PC from a USB stick, with your own coding agent or by hand: a real seed, the question which disk to erase, BIOS or UEFI, Secure Boot. | Built, not yet run on real hardware |
+| [Install Problems](Install-Problems.md) | What can go wrong during an install, what to check, and what to do. | n/a |
 | [Encryption and Recovery](Encryption-and-Recovery.md) | The three encryption modes, what each protects against, the recovery key, and what happens when Tang is down. | Built |
 | [Generations and Updates](Generations-and-Updates.md) | btrfs A/B generations, package and unit changes that you sign, rollbacks, trial boots, health checks, fallback and retention. | Built |
 | [Release Pipeline](Release-Pipeline.md) | `make release`, the signed tarball, the SHA-256 pin in the seed, and firstboot. | Built |
@@ -131,7 +132,7 @@ Try it in a VM first.
 1. Read [Status](#status) above. No task has run with a real LLM API key yet, and nightly updates are off until you sign a policy for them.
 2. [Getting Started](Getting-Started.md): install agentbox in a QEMU VM on an Apple Silicon Mac.
 3. [Encryption and Recovery](Encryption-and-Recovery.md): choose `tpm2+tang`, `tpm2` or `none`. For an encrypted mode, make the recovery key pair before you install.
-4. [Installing on Real Hardware](Installing-on-Real-Hardware.md): the install from a USB stick. It has not run on real hardware yet.
+4. [Installing on Real Hardware](Installing-on-Real-Hardware.md): the install from a USB stick. It has not run on real hardware yet. If something goes wrong, see [Install Problems](Install-Problems.md).
 5. [Generations and Updates](Generations-and-Updates.md): change packages with `os plan`, not `apt`.
 
 Before you install on a real machine:
