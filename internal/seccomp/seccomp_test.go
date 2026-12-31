@@ -117,9 +117,9 @@ func TestTaskSocketsAndNamespaces(t *testing.T) {
 		{"socket", []uint64{2, 2, 6}, "default"},
 		{"socket", []uint64{2, 1, 17}, "default"},
 		{"keyctl", []uint64{0, 0}, "default"},
-		{"socket", []uint64{16, 3, 0}, "allow"},   // NETLINK_ROUTE
-		{"socket", []uint64{16, 3, 9}, "default"}, // NETLINK_AUDIT
-		{"socket", []uint64{16, 3, hi | 9}, "default"},
+		{"socket", []uint64{16, 3, 0}, "allow"},  // NETLINK_ROUTE
+		{"socket", []uint64{16, 3, 9}, "EINVAL"}, // NETLINK_AUDIT: groupadd stops after another one (#1121)
+		{"socket", []uint64{hi | 16, 3, hi | 9}, "EINVAL"},
 		{"socket", []uint64{16, 3, 15}, "default"},     // NETLINK_KOBJECT_UEVENT
 		{"socket", []uint64{38, 5, 0}, "default"},      // AF_ALG
 		{"socket", []uint64{40, 1, 0}, "default"},      // AF_VSOCK
@@ -236,9 +236,9 @@ func TestTaskIoctl(t *testing.T) {
 	// every other syscall rule stays as upstream ships it
 	var src Profile
 	json.Unmarshal(common, &src)
-	// the ioctl rules, 9 + 8 + 1 setsockopt, 14 socket, 1 socketpair, 2 clone/unshare allows, 7 + 8 EPERMs, clone3 and
+	// the ioctl rules, 9 + 8 + 1 setsockopt, 14 + 1 socket, 1 socketpair, 2 clone/unshare allows, 7 + 8 EPERMs, clone3 and
 	// copy_file_range, for upstream's 7 socket rules
-	if len(p.Syscalls) != len(src.Syscalls)+9+18+14+1+2+15+1+1-7 || p.DefaultAction != src.DefaultAction {
+	if len(p.Syscalls) != len(src.Syscalls)+9+18+15+1+2+15+1+1-7 || p.DefaultAction != src.DefaultAction {
 		t.Fatalf("%d rules from %d, default %s", len(p.Syscalls), len(src.Syscalls), p.DefaultAction)
 	}
 }

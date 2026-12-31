@@ -33,6 +33,7 @@ const (
 
 const (
 	eperm       = 1
+	einval      = 22
 	enosys      = 38
 	enoprotoopt = 92
 	// int arguments are compared on their low 32 bits: the kernel ignores the rest, so a rule on all 64 bits can be
@@ -69,6 +70,8 @@ const (
 	sockStream = 1
 	sockDgram  = 2
 	sockType   = 0xf
+
+	netlinkAudit = 9
 )
 
 // TCP_AO_ADD_KEY, an option of a TCP socket, can make the kernel look for a module by a name of the caller's, as keyctl can
@@ -179,6 +182,10 @@ func Task() ([]byte, error) {
 				append(slices.Clone(args), Arg{Index: 2, Value: low32, ValueTwo: proto, Op: "SCMP_CMP_MASKED_EQ"})...))
 		}
 	}
+	// upstream's own rule: without an audit log, groupadd and useradd go on after EINVAL, but stop after ENOSYS, and with them the setup of a
+	// package that adds its user, in a workbench's build (#1121)
+	p.Syscalls = append(p.Syscalls, deny("socket", einval, "EINVAL", "socket: NETLINK_AUDIT, as on a kernel without audit",
+		Arg{Index: 0, Value: low32, ValueTwo: afNetlink, Op: "SCMP_CMP_MASKED_EQ"}, Arg{Index: 2, Value: low32, ValueTwo: netlinkAudit, Op: "SCMP_CMP_MASKED_EQ"}))
 	p.Syscalls = append(p.Syscalls,
 		allow("socketpair", "socketpair: AF_UNIX only", Arg{Index: 0, Value: low32, ValueTwo: afUnix, Op: "SCMP_CMP_MASKED_EQ"}),
 		// flags are arg 0 of clone and unshare on arm64 and amd64, the two architectures agentbox ships
