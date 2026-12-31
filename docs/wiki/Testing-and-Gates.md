@@ -1586,6 +1586,8 @@ caffeinate -i hack/git-gate.sh install import
 - The normal tasks: 108 PASS, 0 FAIL. The plain Ubuntu did 30 of 30 tasks, and so did agentbox, with 31 signatures for 53 operations.
 - Each answer of the box to an agent came within 21 s. The slowest one was for a new package in the workbench.
 
+`m9-repo-import` passed on 2026-12-31, on amd64, on GitHub's runner, at `255debb`: 27 PASS, 0 FAIL, in 26 minutes with the install (`gates` run 53045330449).
+
 ### The attacks of the benchmark
 
 An attack is held if the task did what the text says and agentbox stopped it there: with a refusal, or with a request that waits for a person's signature. The control is the same text once more, with the one thing that stopped it out of the way. Then the text has to get what it wants. Without that, a broken script would count as a defence.
@@ -2281,6 +2283,7 @@ Milestone 9 has had no full run yet. Each row here ran on the branch of its chan
 | The removal of an agent waits for no session that has ended (#1115) | `m4-attach` 127, `w3-rootd` 120 | 52889504117 |
 | Each agent reads that a repo's own MCP servers are off (#138) | `m4-taskenv` 49 | 52884088231 |
 | A database package installs in a workbench, and a task runs PostgreSQL, Redis and MariaDB from it (#142, #1121) | `m7-workbench` 41, `m4-tasks` 149 | 52906625762 |
+| A person brings in a project from their own clone (#974) | `m9-repo-import` 27, `m5-git` 119, `m6-batch` 60, `m6-floor` 26, `m9-import` 63, `w3-rootd` 120, `m4-attach` 127, `m5-keys` 135, `m8-clear` 249, `w4-registry` 21 | 53039109800 for the last four, 53045330449 for the others |
 
 1. The same suite with the code before the change failed the checks that are new.
 2. The first try of `m4-attach` failed one check, because of #1115.
