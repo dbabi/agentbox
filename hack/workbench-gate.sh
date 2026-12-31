@@ -79,9 +79,12 @@ row() { sq "select state || ' ' || coalesce(reason, '') || ' ' || coalesce(resul
 over() { case $(row $1) in pending*|approved*|executing*) return 1 ;; esac; }
 # ends NAME SECONDS ROW: NAME's row ends as ROW within SECONDS
 ends() { within $2 over $1; echo "$1: $(row $1)"; [ "$(row $1)" = "$3" ]; }
-# built NAME SECONDS: NAME's row ends executed within SECONDS, by one build; its image's digest goes to $N/NAME.img
+# built NAME SECONDS: NAME's row ends executed within SECONDS, by one build; its image's digest goes to $N/NAME.img. If it
+# has none, the end of the build's own journal is printed, which alone says why
 built() { within $2 over $1; echo "$1: $(row $1)"; rlog $1
-  row $1 | sed -n 's/^executed  {"image":"\([0-9a-f]\{64\}\)"}$/\1/p' > $N/$1.img; [ -s $N/$1.img ] && [ "$(builds $1)" = 1 ]; }
+  row $1 | sed -n 's/^executed  {"image":"\([0-9a-f]\{64\}\)"}$/\1/p' > $N/$1.img
+  [ -s $N/$1.img ] || { journalctl -b -o cat --no-pager -u "osbuild-image@$(cat $N/$1).service" | tail -n 40; return 1; }
+  [ "$(builds $1)" = 1 ]; }
 rlog() { journalctl -b -o cat --no-pager -u agentbox-rootd.service | grep "$(cat $N/$1)"; }
 # builds NAME: how many builds rootd started for NAME's row
 builds() { rlog $1 | grep -c "workbench: osbuild-image@$(cat $N/$1).service builds closure" || :; }
