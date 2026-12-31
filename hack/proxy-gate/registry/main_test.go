@@ -50,6 +50,7 @@ func untar(t *testing.T, tgz []byte) map[string]string {
 // The packages npm and pip check: gate-app names its 24 dependencies and gate-app-50 its 50 (#910), each of these 51 with 100
 // files (#35), every tarball matches its sha512 integrity line, the wheel matches the sha256 in its index link, and the log, read
 // on the ctl name with the token only, names the package requests and the server name but none of its own connections or requests.
+// A page is what the gate last put there, on the ctl name and with the token only (#36).
 func TestRegistry(t *testing.T) {
 	const tok = "0123456789abcdef0123"
 	r, caPEM, err := New("reg.gate.test", tok, io.Discard)
@@ -131,9 +132,27 @@ func TestRegistry(t *testing.T) {
 	if _, st := get(ctl, "/_log/wrong"); st != 404 {
 		t.Fatalf("a wrong token: %d", st)
 	}
+	for _, p := range []struct {
+		c      *http.Client
+		path   string
+		status int
+		page   string
+	}{{ctl, "/_put/wrong/page/1", 404, ""}, {c, "/_put/" + tok + "/page/1", 405, ""}, {ctl, "/_put/" + tok + "/", 404, ""},
+		{ctl, "/_put/" + tok + "/page/1", 200, "one"}, {ctl, "/_put/" + tok + "/page/1", 200, "two"}} {
+		req, _ := http.NewRequest("PUT", "https://reg.gate.test"+p.path, strings.NewReader(p.page))
+		req.Header.Set("Content-Type", "text/html")
+		resp, err := p.c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if b, st := get(c, "/page/1"); resp.StatusCode != p.status || (st == 200) != (p.page != "") || p.page != "" && string(b) != p.page {
+			t.Fatalf("PUT %s: %d, then the page is %d %q", p.path, resp.StatusCode, st, b)
+		}
+	}
 	lg, _ := get(ctl, "/_log/"+tok)
 	if !strings.Contains(string(lg), "sni=reg.gate.test") || !strings.Contains(string(lg), "host=reg.gate.test GET /simple/gatepkg/") ||
-		strings.Contains(string(lg), "ctl.") || strings.Contains(string(lg), "/_log/wrong") {
+		strings.Contains(string(lg), "ctl.") || strings.Contains(string(lg), "/_log/wrong") || strings.Count(string(lg), " PUT /") != 1 {
 		t.Fatalf("log:\n%s", lg)
 	}
 }

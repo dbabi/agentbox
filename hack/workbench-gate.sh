@@ -11,10 +11,12 @@
 # checks   While the box builds its first task image, workbench plan is BUSY. Then a task's ask for hello gets
 #          NEEDS_SIGNATURE with nothing downloaded and nothing built. Signed, the build's RUN step runs on host uids from
 #          0x7E000000 up with no network device but lo, and wb's disk limit counts no more for it than rootd made sure
-#          was free. wb's next task and its attach session have hello; another agent's task doesn't. sudo and ssh are
-#          FLOOR_NEVER{protected_package}. Two signed asks on one base, the first one's build held: the second ends
-#          refused STALE{stale_base} with no INTENT and no build. rootd killed while a build runs: its next start fails
-#          the row, nothing builds again, and wb keeps its image. workbench rollback brings back the image before.
+#          was free. wb's next task and its attach session have hello; another agent's task doesn't. sudo, ssh and
+#          mariadb-server are FLOOR_NEVER{protected_package}. Two signed asks on one base, the first one's build held: the
+#          second ends refused STALE{stale_base} with no INTENT and no build. The first one brought PostgreSQL, MariaDB and
+#          Redis: a task starts each and reaches it on 127.0.0.1, and they end with the task. rootd killed while a build
+#          runs: its next start fails the row, nothing builds again, and wb keeps its image. workbench rollback brings back
+#          the image before.
 # rebase   Needs checks' wb. The release's image/task becomes a smaller one, of the same Ubuntu snapshot, so the box builds
 #          a new task image, as after an upgrade: it takes wb's workbench away, rows, archives and images, and an ask
 #          signed for the old image is STALE{stale_base}. On the new image hello is added again. Back to the task image by
@@ -77,9 +79,12 @@ row() { sq "select state || ' ' || coalesce(reason, '') || ' ' || coalesce(resul
 over() { case $(row $1) in pending*|approved*|executing*) return 1 ;; esac; }
 # ends NAME SECONDS ROW: NAME's row ends as ROW within SECONDS
 ends() { within $2 over $1; echo "$1: $(row $1)"; [ "$(row $1)" = "$3" ]; }
-# built NAME SECONDS: NAME's row ends executed within SECONDS, by one build; its image's digest goes to $N/NAME.img
+# built NAME SECONDS: NAME's row ends executed within SECONDS, by one build; its image's digest goes to $N/NAME.img. If it
+# has none, the end of the build's own journal is printed, which alone says why
 built() { within $2 over $1; echo "$1: $(row $1)"; rlog $1
-  row $1 | sed -n 's/^executed  {"image":"\([0-9a-f]\{64\}\)"}$/\1/p' > $N/$1.img; [ -s $N/$1.img ] && [ "$(builds $1)" = 1 ]; }
+  row $1 | sed -n 's/^executed  {"image":"\([0-9a-f]\{64\}\)"}$/\1/p' > $N/$1.img
+  [ -s $N/$1.img ] || { journalctl -b -o cat --no-pager -u "osbuild-image@$(cat $N/$1).service" | tail -n 40; return 1; }
+  [ "$(builds $1)" = 1 ]; }
 rlog() { journalctl -b -o cat --no-pager -u agentbox-rootd.service | grep "$(cat $N/$1)"; }
 # builds NAME: how many builds rootd started for NAME's row
 builds() { rlog $1 | grep -c "workbench: osbuild-image@$(cat $N/$1).service builds closure" || :; }
@@ -216,11 +221,14 @@ EOF
   vcheck "ssh, whose closure has openssh-server: FLOOR_NEVER{protected_package}, with no pending row" <<'EOF'
 was=$(npend); ask never ssh && exit 1; never && [ "$(npend)" = $was ]
 EOF
+  vcheck "mariadb-server, whose closure has systemd: the same" <<'EOF'
+was=$(npend); ask never mariadb-server && exit 1; never && [ "$(npend)" = $was ]
+EOF
   vcheck "libjack0, which would remove ffmpeg's libjack-jackd2-0, and a package the snapshot lacks: INVALID_ARGS at /packages" <<'EOF'
 for p in libjack0 no-such-package; do ask never $p && exit 1; cat $N/ask.out; grep -q '"code":"INVALID_ARGS"' $N/ask.out && grep -q '"pointer":"/packages"' $N/ask.out || exit 1; done
 EOF
-  vcheck "two asks on one base: a task's for tree, whose build is held" <<'EOF'
-touch $N/hold/workbench; ask tree tree
+  vcheck "two asks on one base: a task's for tree and three databases, whose build is held" <<'EOF'
+touch $N/hold/workbench; ask tree mariadb-client-core mariadb-server-core postgresql redis-server tree
 EOF
   approve tree
   vcheck "  ... and, while it is, a human's for sl, by workbench plan" <<'EOF'
@@ -236,6 +244,19 @@ rm $N/hold/workbench; built tree 1800 && ends sl 60 "refused STALE:stale_base " 
 EOF
   vcheck "  ... wb's next task has hello and tree, and wb's podman no image but the current one and the task image" <<'EOF'
 has wb "hello tree" && images wb && [ "$(images wb)" = "$(name task "$(cat $N/task.img)") $(name workbench "$(cat $N/tree.img)")" ]
+EOF
+  vcheck "  ... a task of wb's starts a PostgreSQL, a MariaDB and a Redis of its own and reaches each on 127.0.0.1, and once the task has ended none of them runs" <<'EOF'
+rm -f $W/wb/db; runs wb '# as on the wiki page Architecture
+  pg=$(echo /usr/lib/postgresql/*/bin)
+  $pg/initdb -D /tmp/pg -U postgres -A trust
+  $pg/pg_ctl -D /tmp/pg -l /tmp/pg.log -o "-c listen_addresses=127.0.0.1 -c unix_socket_directories=/tmp" -w start
+  mariadb-install-db --no-defaults --datadir=/tmp/my --auth-root-authentication-method=normal
+  mariadbd --no-defaults --datadir=/tmp/my --socket=/tmp/my.sock --bind-address=127.0.0.1 > /tmp/my.log 2>&1 &
+  redis-server --bind 127.0.0.1 --save "" --dir /tmp --daemonize yes
+  i=0; until mariadb -h 127.0.0.1 -u root -e "select 1" && redis-cli -h 127.0.0.1 ping || [ $i -ge 60 ]; do i=$((i+1)); sleep 1; done > /dev/null 2>&1
+  { $pg/psql -h 127.0.0.1 -U postgres -Atc "select 6*7"; mariadb -h 127.0.0.1 -u root -Ne "select 6*7"; redis-cli -h 127.0.0.1 incrby n 42; } > /workspace/db 2>&1
+  tail -n 5 /tmp/pg.log /tmp/my.log >> /workspace/db'
+head -n 3 $W/wb/db | xargs > $N/db; cat $W/wb/db; [ "$(cat $N/db)" = "42 42 42" ] && ! pgrep -a 'postgres|mariadbd|redis-server'
 EOF
   vcheck "rootd dies while a build runs: a task of wb's asks for figlet" <<'EOF'
 ask crash figlet

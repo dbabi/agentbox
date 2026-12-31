@@ -1194,13 +1194,19 @@ func (a *rowAccounts) Lookup(name string) (Account, error) {
 	return acct, err
 }
 
-// replaceRunner is a ctxRunner whose Stop calls stop.
+// replaceRunner is a ctxRunner that calls stop once rootd ends its session, or stops one that an earlier rootd left.
 type replaceRunner struct {
 	ctxRunner
-	stop func()
+	stop  func()
+	asked *atomic.Int32 // how often rootd stopped a session once its run was over
 }
 
-func (s replaceRunner) Stop(string, string) error { s.stop(); return nil }
+func (s replaceRunner) Run(ctx context.Context, x attach.Session) error {
+	defer context.AfterFunc(ctx, s.stop)()
+	return s.ctxRunner.Run(ctx, x)
+}
+
+func (s replaceRunner) Stop(string, string) error { s.asked.Add(1); s.stop(); return nil }
 
 // replaceRig is an attachRig whose claude can be removed and added again as on a box: its user goes, and its workspace and session-home go
 // into the archive. The first one's session-home has a login, so the end of a session of it has a token to look for.
@@ -1208,12 +1214,13 @@ type replaceRig struct {
 	*attachRig
 	accts *rowAccounts
 	stop  func() // what rootd's stop of a session does
+	asked atomic.Int32
 }
 
 func newReplaceRig(t *testing.T) *replaceRig {
 	t.Helper()
 	r := &replaceRig{attachRig: newAttachRig(t), stop: func() {}}
-	r.s.cfg.Attach = replaceRunner{r.s.cfg.Attach.(ctxRunner), func() { r.stop() }}
+	r.s.cfg.Attach = replaceRunner{r.s.cfg.Attach.(ctxRunner), func() { r.stop() }, &r.asked}
 	here := func() error { _, err := accounts.Lookup(r.s.db, "claude"); return err }
 	lower(t, &lookupAgent, func(name string) (int, int, error) {
 		if here() != nil {
@@ -1346,7 +1353,37 @@ func TestAttachAgentReplaced(t *testing.T) {
 		if b := r.block(); b != "" {
 			t.Errorf("the agent is removed, and its session still has the block %q", b)
 		}
+		if n := r.asked.Load(); n != 0 { // the removal ends the user, and with it the systemd that would stop it (#1115)
+			t.Errorf("the removed agent's session was over, and rootd stopped it %d times", n)
+		}
 		r.next(t)
+		ends(t, r, <-end)
+		r.s.ends.Range(func(id, _ any) bool { t.Errorf("%v is over, and rootd could still end it", id); return true })
+	})
+
+	t.Run("a session that begins after the removal's first look", func(t *testing.T) {
+		lower(t, &attachEnd, 5*time.Second)
+		r, id := newReplaceRig(t), ids.New(ids.Session)
+		_, err := r.s.db.Exec(`INSERT INTO task_block(agent, session, reason, started_ms) VALUES('claude', ?, ?, 1)`, id, attach.Live)
+		must(t, err)
+		r.s.live.Store("claude", id)
+		r.s.applyOS = func() error { // right after it, the removal looks for the session
+			time.AfterFunc(300*time.Millisecond, func() {
+				r.s.ends.Store(id, context.CancelFunc(func() { attach.End(r.s.db, "claude", id, nil) }))
+			})
+			return nil
+		}
+		r.does(t, "agent.remove")
+	})
+
+	t.Run("a session whose processes need longer", func(t *testing.T) {
+		r := newReplaceRig(t)
+		lower(t, &removedWait, 30*time.Second) // sessionWait is 0
+		end := r.opens(t)
+		cg, over := sessionCgroup(r.s.cfg.Tasks.Cgroup, os.Getuid(), r.block()), r.stop
+		populate(t, cg, "populated 1")
+		r.stop = func() { over(); time.AfterFunc(200*time.Millisecond, func() { populate(t, cg, "populated 0") }) }
+		r.does(t, "agent.remove")
 		ends(t, r, <-end)
 	})
 

@@ -147,15 +147,6 @@ ready() {
   put "$D/reg-ca.pem" /run/cg/reg-ca.pem 0644
   ! failed || die "the box setup failed; see $OUT and $LOG"
 }
-# modules: the Go cache gate's fake proxy.golang.org and sum.golang.org, with their files in $D/go
-modules() {
-  GOP=$((7800 + ${AGENTBOX_VM_ID:-0})) GOS=$((7850 + ${AGENTBOX_VM_ID:-0})) GOT=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-  go build -o "$D/upstream" ./hack/gocache-gate/upstream || die "build the stand-in of the Go hosts"
-  "$D/upstream" -listen "127.0.0.1:$GOP" -sum "127.0.0.1:$GOS" -token "$GOT" -out "$D/go" >"$D/upstream.log" 2>&1 &
-  # shellcheck disable=SC2034
-  UPID=$!
-  for f in ca.pem vkey gosum; do begun "$D/go/$f"; done
-}
 
 for S; do case $S in
 install)

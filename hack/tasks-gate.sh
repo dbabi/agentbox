@@ -569,8 +569,8 @@ TR=/sys/kernel/tracing; echo > $TR/trace; echo 1 > $TR/events/module/module_requ
 check "a task can open AF_UNIX, AF_INET, AF_INET6 and NETLINK_ROUTE sockets and an AF_UNIX socketpair, fork, and unshare CLONE_FS" 'T14=$(new 2m < /tmp/tg-p) &&
   echo $T14 > /tmp/tg-t14 && wait_end $T14 60 && cat $W/t14.sys $W/t14.unshare &&
   for l in unix inet inet6 route pair-unix clone-fork unshare-fs; do grep -qx "$l 0 0" $W/t14.sys || exit 1; done'
-check "  ... AF_ALG, AF_VSOCK (also with high bits set) and NETLINK_AUDIT sockets and an AF_INET socketpair get ENOSYS (38)" '
-  for l in alg vsock vsock-hi audit pair-inet; do grep -qx "$l -1 38" $W/t14.sys || exit 1; done'
+check "  ... AF_ALG and AF_VSOCK sockets (also with high bits set) and an AF_INET socketpair get ENOSYS (38), and a NETLINK_AUDIT one EINVAL (22), as groupadd wants it (#1121)" '
+  for l in alg vsock vsock-hi pair-inet; do grep -qx "$l -1 38" $W/t14.sys || exit 1; done && grep -qx "audit -1 22" $W/t14.sys'
 check "  ... clone with CLONE_NEWUSER, unshare with CLONE_NEWNS or CLONE_NEWTIME, and setns get EPERM; clone3 gets ENOSYS" '
   for l in clone-newuser unshare-newns unshare-newtime setns; do grep -qx "$l -1 1" $W/t14.sys || exit 1; done && grep -qx "clone3 -1 38" $W/t14.sys'
 check "  ... unshare -Ur true fails" '[ "$(tail -1 $W/t14.unshare)" != 0 ] && grep -qi "operation not permitted" $W/t14.unshare'

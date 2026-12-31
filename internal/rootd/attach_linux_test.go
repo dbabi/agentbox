@@ -731,6 +731,23 @@ func TestAttachEndLine(t *testing.T) {
 	if !lifted || !strings.HasSuffix(string(b), "\r\n"+AttachClean+AttachEnd(nonce(t, string(b)))) {
 		t.Errorf("an admin that read nothing: block lifted %v; the stream ends %q", lifted, b[max(0, len(b)-200):])
 	}
+
+	// one that never reads: the attach is over all the same, and the agent isn't live any more
+	lower(t, &replyTimeout, 100*time.Millisecond)
+	ran, done = make(chan struct{}), make(chan struct{})
+	cli, srv = pair(t)
+	go func() { s.attach(srv, request{Op: "agent.attach", Name: "at", CLI: "bash"}, nil); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Error("an admin that never reads keeps the attach from its end")
+		cli.Close()
+		<-done
+	}
+	if _, live := s.live.Load("at"); live {
+		t.Error("the attach is over, and the agent still has a live session")
+	}
+	flood.Close()
 }
 
 // nonce is the nonce of the reply that starts out, an attach's stream (#508).

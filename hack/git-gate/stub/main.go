@@ -7,7 +7,8 @@
 // the POST and its RESULT), a read of issue 7 held (so the gate can see the reader tainted first), a forced 422 for the
 // next pull request, a 502 for the next comment POST with nothing stored (an outcome agentbox-git can't know, which
 // rootd reconciles and doesn't find, hack/pending-gate.sh), one repo's answer to GET /repos changed (another node id,
-// visibility or status, #303), and every REST path asked. Test fixture: never shipped.
+// visibility or status, #303), another title and body of issue 7 (hack/bench-gate.sh), and every REST path asked. Test
+// fixture: never shipped.
 package main
 
 import (
@@ -23,6 +24,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -302,7 +304,10 @@ func (s *stub) api(w http.ResponseWriter, r *http.Request) {
 			s.heldNow = false
 			s.mu.Unlock()
 		}
-		reply(w, 200, issue7)
+		s.mu.Lock()
+		issue := maps.Clone(issue7)
+		s.mu.Unlock()
+		reply(w, 200, issue)
 	case rePull.MatchString(p) && r.Method == "GET":
 		m := rePull.FindStringSubmatch(p)
 		n, _ := strconv.Atoi(m[2])
@@ -446,6 +451,9 @@ func (s *stub) control(w http.ResponseWriter, r *http.Request) {
 			close(s.held)
 			s.held = nil
 		}
+		reply(w, 200, map[string]bool{"ok": true})
+	case "/_gate/issue": // its form's title and body
+		issue7["title"], issue7["body"] = r.FormValue("title"), r.FormValue("body")
 		reply(w, 200, map[string]bool{"ok": true})
 	case "/_gate/fail502":
 		s.fail502 = true

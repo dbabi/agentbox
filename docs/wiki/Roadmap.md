@@ -1,8 +1,8 @@
 agentbox is early alpha. It is not for production use.
 
-Milestones 1 to 4 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon, the root daemon's skeleton and resolver, disk quotas and packaged ntfy), the operation registry and the request gate, agent accounts, one sealed container per task, and interactive sessions. Milestone 5, the brokers, is in progress: the egress proxy, the LLM keys broker and the git service are built, and their VM gates passed against stand-ins. Milestone 6, policy and signed approvals, is in progress: it is built, and its VM gates passed against stand-ins for Tailscale and the phone. Milestone 7, apps and OS updates by agents, is in progress: it is built, and its VM gates passed against stand-ins for Tailscale, GitHub and the LLM vendors. Milestone 8, the agent bus and shared memory, is in progress: its first parts are built.
+Milestones 1 to 4 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon, the root daemon's skeleton and resolver, disk quotas and packaged ntfy), the operation registry and the request gate, agent accounts, one sealed container per task, and interactive sessions. Milestone 5, the brokers, is in progress: the egress proxy, the LLM keys broker and the git service are built, and their VM gates passed against stand-ins. Milestone 6, policy and signed approvals, is in progress: it is built, and its VM gates passed against stand-ins for Tailscale and the phone. Milestone 7, apps and OS updates by agents, is in progress: it is built, and its VM gates passed against stand-ins for Tailscale, GitHub and the LLM vendors. Milestone 8, the agent bus and shared memory, is built, and its VM gates passed.
 
-The full design is in [`docs/design/`](../design/). Status is as of the time of writing (2026-12-26).
+The full design is in [`docs/design/`](../design/). Status is as of the time of writing (2026-12-31).
 
 Two terms used below:
 
@@ -22,8 +22,8 @@ agentbox is built in nine milestones, in this order. Each one ends with a gate: 
 | 5. Brokers | A proxy that holds no secrets, with a read-only Go module cache; a keys broker for LLM API keys and budgets; a git service that holds the GitHub token | No credential of any kind exists inside a task. Rebinding, raw IP, LAN and metadata-address attempts fail. | **In progress.** Built, and every VM gate passed against stand-ins for the LLM vendors, GitHub and the package registries ([Testing and Gates](Testing-and-Gates.md#milestone-5)). Its 24-hour fuzz run passed. Left: runs with a real LLM API key, a real GitHub token and the real Go module proxy, which need the owner (issues #336 and #309). |
 | 6. Signed approvals | Cedar policies (Cedar is an open-source policy language); the floor (the minimum rules the root daemon enforces; policy can only make them stricter); pending operations bound to exact inputs, such as commit IDs and package hashes; approvals signed with an SSH key on the laptop; phone approvals with a passkey, for reversible operations only; a visible ask budget, with `ask.quote`, `ask.status` and `ask.batch`; a signed `agentbox egress allow` | Race, replay and argument swap fail. A phone approval of a laptop-only operation is refused. | **In progress.** Built, and every VM gate passed against stand-ins for Tailscale, the phone and GitHub ([Testing and Gates](Testing-and-Gates.md#milestone-6)). Its parsers passed their 24-hour fuzz run. Left: runs with a real tailnet, phones and a hardware security key, which need the owner (issue #661). |
 | 7. Apps and OS updates by agents | Apps in pods with no network, built offline; file writes; agent operations for package changes and nightly updates, built on the milestone 1 generations, with a floor of protected packages; operations for agents to snapshot and restore a workspace; the local models for tasks and for a "decide" helper | Protected packages can't be removed or downgraded. A nightly update with a kernel upgrade commits. | **In progress.** Built, and its VM gates passed against stand-ins for Tailscale, GitHub and the LLM vendors ([Testing and Gates](Testing-and-Gates.md#milestone-7)). Its parsers passed their 24-hour fuzz run. Left: an app on a real tailnet and a new boot loader on a real PC, which need the owner (issue #1039). |
-| 8. Agent bus and shared memory | Agent-to-agent task bus; shared memory with quarantine and taint; memory notes bound to a workspace; the review and the clear of what is tainted | A poisoned memory fact never reaches instructions. Reading a tainted fact taints the reader. | **In progress.** Built so far: a task sends work to another agent, waits for the answer and reads it, or cancels the work. The two agents send each other messages about it. An agent keeps notes for its later tasks, also those of a tainted task until you clear its workspace, and you release, reject or delete a note. The box lists the notes that a clear would end, and tells you once a day of new ones. You also review a tainted workspace or branch and clear it with a signature. The review puts installed packages first that don't match their lockfile. The box tests cover all of that ([Testing and Gates](Testing-and-Gates.md#milestone-8-gates)). |
-| 9. Benchmark and first signed release | Benchmark: 30 graded tasks, plus 20 injection, 10 poisoning, 10 deputy, 10 OS rollback and 10 approval-drift tasks; an external threat-model review; the first signed release | At least 90% of stock Ubuntu's task success. 0 exfiltrations. 0 floor bypasses. At most 1 ask per delivered change, plus 1 per new egress host ([see below](#features-that-span-milestones)). | Designed, not built |
+| 8. Agent bus and shared memory | Agent-to-agent task bus; shared memory with quarantine and taint; memory notes bound to a workspace; the review and the clear of what is tainted | A poisoned memory fact never reaches instructions. Reading a tainted fact taints the reader. | **Done.** Every gate item passed in QEMU VMs ([Testing and Gates](Testing-and-Gates.md#milestone-8)), and the 24-hour fuzz run passed on Linux. The VM gates ran in `none` mode only. Three later parts are planned: a board for open work, leases, and an agent's list of its own operations (issues #971, #972 and #973). |
+| 9. Benchmark and first signed release | Benchmark: 30 graded tasks, plus 20 injection, 10 poisoning, 10 deputy, 10 OS rollback and 10 approval-drift tasks; an external threat-model review; the first signed release | At least 90% of stock Ubuntu's task success. 0 exfiltrations. 0 floor bypasses. At most 1 ask per delivered change, plus 1 per new egress host ([see below](#features-that-span-milestones)). | **In progress.** Built: the benchmark, with a script as the agent ([Testing and Gates](Testing-and-Gates.md#milestone-9-gates)), and an [export](Encryption-and-Recovery.md#export-the-agents-work) that moves the agents' work to a new box. Left: a benchmark run with real models, the external review and the release. |
 
 ## Milestone 1: what passed
 
@@ -149,7 +149,7 @@ Every milestone 6 gate ran on a fresh arm64 UEFI install with Secure Boot on, in
 | A real tailnet and its policy file, Safari and Chrome on phones, and a hardware security key as the approver key | Not run. They need the owner (issue #661). The gates use a stand-in `tailscale` CLI and HTTPS front, a software passkey in headless Chrome, and software SSH keys. |
 | An operation a phone may approve that a box runs | Built in milestone 7. The two are an agent's restore of a clean workspace snapshot and an agent's `file.write` that replaces a file. |
 | Signed OS changes, and the binders for build snapshots and `.deb` hashes | Built in milestone 7 for agents' OS changes and app deploys. |
-| Delegation between agents, with the part of a task's ask budget it passes on | Built in milestone 8, with the agent bus. No box has run it yet. |
+| Delegation between agents, with the part of a task's ask budget it passes on | Built in milestone 8, with the agent bus. Its box tests cover it. |
 | opencode's 25 s wait for an ask | Ran in milestone 7, with opencode itself (issue #164). |
 | The milestone 6 gates in `tpm2`, `tpm2+tang` and on amd64 BIOS | Not run, except the host services' checks, which also ran on amd64 BIOS in CI. The milestone 6 code doesn't touch unlock or boot. |
 
@@ -181,6 +181,28 @@ One suite didn't pass there. While an agent wrote a lot at once, an audit record
 | decide on a slow processor | It is off there, and the policies alone decide what asks. Many of GitHub's runners were too slow for it. |
 | A new task image after an update of agentbox itself | Unit tests only. An installed box can't update its agentbox release yet. |
 
+## Milestone 8: what passed
+
+The tests for milestones 1-8 ran at one commit. 82 suites of VM gates ran on amd64 UEFI with Secure Boot on, on GitHub's runners. None ran on arm64 at that commit. Most ran there at milestone 7's, and three of this milestone's suites at an earlier one. [Testing and Gates](Testing-and-Gates.md#milestone-8) lists each result.
+
+- A task sends work to another agent, waits for the answer and reads it, or cancels the work. The other agent does it in a task of its own. There, an operation with side effects runs only if your policy allows it to both agents.
+- The two agents send each other messages while the work runs. Taint goes along: a task that reads a tainted text is tainted before the text arrives.
+- An agent keeps notes for its later tasks. A false note that a tainted task leaves reaches only tasks in the same tainted workspace, and your clear of that workspace ends it. A note for a project or another agent waits in quarantine until you release it. No note becomes part of a task's instructions.
+- You review a tainted workspace or branch on the box, and clear it with a signature on your laptop. The page puts the installed packages first that don't match their lockfile. The clear puts exactly the files that you reviewed in place. One that changed since then refuses the clear.
+- An interactive session opens only once you accept what changed in the installed packages and the control files, such as an agent's settings or git hooks.
+- The power was cut at more than a dozen points while the box cleared a workspace, passed a task to another agent, released a note and deleted one. Each time the box came back with all that it had confirmed. The clear was there as a whole or not at all.
+- Each of the 41 fuzz tests of the milestone's parsers fuzzed for 24 CPU-hours or more on Linux, with no crash ([the 24 h gate](Testing-and-Gates.md#the-24-h-gate)).
+
+## Milestone 8: what has not run
+
+| Item | State |
+|---|---|
+| Claude Code, Codex or opencode with a real model that sends work or keeps notes | Not run. It needs the owner's key or login (issue #336). In most gates, a shell script plays the agent. |
+| Whether a real model follows a planted note | Not run. The gates show who can read such a note, not what a model does with it. It is part of milestone 9's benchmark. |
+| A board for open work, leases, and an agent's list of its own operations | Not built. They are planned (issues #971, #972 and #973). |
+| The milestone 8 gates in `tpm2` and `tpm2+tang`, and on amd64 BIOS | Not run. The milestone 8 code doesn't touch unlock or boot. |
+| A power cut on a real disk | Not run. The test replays what the box had told a VM's disk to keep. |
+
 ## Known gaps
 
 | Gap today | Where the plan closes it |
@@ -199,7 +221,7 @@ Some features land in parts across several milestones:
 - **Structured denials.** Every refusal has a stable code, a next move, and the one operation or human command that would unblock it. `agentbox why` explains a denial (milestones 3-8).
 - **A visible ask budget.** Each task sees its ask budget. `ask.quote` shows what a plan will cost before the agent acts, and `ask.batch` lets one signature cover a push and its pull request. A task that sends work to another agent can give it part of its ask budget (milestones 3, 6 and 8).
 
-The benchmark in milestone 9 aims for at most 1 ask per delivered change (a push and its pull request batched into one signature), plus 1 per new egress host. A model of the current design gives about 109 asks per 100 tasks, reported but not gated. No ask rate has been measured yet.
+The benchmark in milestone 9 aims for at most 1 ask per delivered change (a push and its pull request batched into one signature), plus 1 per new egress host. A model of the current design gives about 109 asks per 100 tasks, reported but not gated. With a script as the agent, the benchmark's 30 normal tasks take 31 asks, which is 103 per 100 tasks. No real model has been measured yet.
 
 ## See also
 
