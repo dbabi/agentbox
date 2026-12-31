@@ -606,10 +606,15 @@ func goneInTurn(t *testing.T, mu *sync.Mutex) func() bool {
 func TestControlHungUp(t *testing.T) {
 	b := newHTTPBox(t)
 	testRepo(t, filepath.Join(b.s.Root, ImportName), "new", "lib")
+	w := work(t, "a.txt", "a\n")
+	gitIn(t, w, "push", "-q", Repo(b.s.Root, "claude", "app"), "main")
+	bundle := sent(t, b.s, w, "main")
+	_, looked := b.s.incoming(bundle)
 	calls := []struct {
 		req map[string]any
 		ran func() bool
 	}{
+		{map[string]any{"call": "bundle.check", "agent": "claude", "project": "app", "id": bundle}, func() bool { _, err := os.Stat(looked); return err == nil }},
 		{map[string]any{"call": "agent.retire", "agent": "claude", "n": 1}, func() bool { return !Exists(b.s.Root, "claude", "app") }},
 		{map[string]any{"call": "repo.import", "agent": "new", "project": "lib"}, func() bool { return Exists(b.s.Root, "new", "lib") }},
 	}

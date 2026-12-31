@@ -1618,6 +1618,32 @@
       ],
       "additionalProperties": false
     },
+    "repo.import": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "agent": {
+          "pattern": "^[a-z][a-z0-9-]{0,31}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "oid": {
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "repo": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "agent",
+        "repo",
+        "oid"
+      ],
+      "additionalProperties": false
+    },
     "repo.merge": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -3410,6 +3436,60 @@
       ],
       "additionalProperties": false
     },
+    "repo.import": {
+      "type": "object",
+      "properties": {
+        "branch": {
+          "description": "no '..' or '//', and no trailing '/', '.' or '.lock'",
+          "pattern": "^refs/heads/[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "commits": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "dstOid": {
+          "anyOf": [
+            {
+              "const": ""
+            },
+            {
+              "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+              "type": "string"
+            }
+          ],
+          "x-agentbox-audit": "keep"
+        },
+        "files": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "oid": {
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "project": {
+          "pattern": "^[A-Za-z0-9_./][A-Za-z0-9_./:@+=-]{0,254}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "project",
+        "branch",
+        "oid",
+        "dstOid",
+        "commits",
+        "files"
+      ],
+      "additionalProperties": false
+    },
     "repo.merge": {
       "type": "object",
       "properties": {
@@ -4938,6 +5018,21 @@
       "required": [
         "nodeId",
         "visibility"
+      ],
+      "additionalProperties": false
+    },
+    "repo.import": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "oid": {
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "oid"
       ],
       "additionalProperties": false
     },
@@ -7605,6 +7700,76 @@
         "INDETERMINATE",
         "AUDIT_UNAVAILABLE",
         "BROKER_UNAVAILABLE"
+      ]
+    },
+    "repo.import": {
+      "class": "admin",
+      "bound": [
+        "project",
+        "branch",
+        "oid",
+        "dstOid",
+        "commits",
+        "files"
+      ],
+      "sig": "always",
+      "rollback": "revert commit",
+      "rootd": true,
+      "fields": [
+        {
+          "name": "agent",
+          "from": "arg",
+          "kind": "agent"
+        },
+        {
+          "name": "repo",
+          "from": "arg",
+          "kind": "ident"
+        },
+        {
+          "name": "oid",
+          "from": "arg",
+          "kind": "oid"
+        },
+        {
+          "name": "project",
+          "from": "bound",
+          "kind": "ident"
+        },
+        {
+          "name": "branch",
+          "from": "bound",
+          "kind": "ref"
+        },
+        {
+          "name": "oid",
+          "from": "bound",
+          "kind": "oid"
+        },
+        {
+          "name": "dstOid",
+          "from": "bound",
+          "kind": "oid",
+          "opt": true
+        },
+        {
+          "name": "commits",
+          "from": "bound",
+          "kind": "count"
+        },
+        {
+          "name": "files",
+          "from": "bound",
+          "kind": "count"
+        }
+      ],
+      "critical": [
+        "project",
+        "branch",
+        "oid",
+        "dstOid",
+        "commits",
+        "files"
       ]
     },
     "repo.merge": {

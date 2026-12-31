@@ -17,10 +17,14 @@ import (
 )
 
 // TestMain doubles as the pre-receive hook: the test repos' hooks dir holds a script that runs this binary with
-// AGENTBOX_TEST_HOOK=1, so a real git push runs Hook as git runs it on the box.
+// AGENTBOX_TEST_HOOK=1, so a real git push runs Hook as git runs it on the box. With AGENTBOX_TEST_ROOT it is agentbox-git, for
+// one call.
 func TestMain(m *testing.M) {
 	if os.Getenv("AGENTBOX_TEST_HOOK") == "1" {
 		os.Exit(Hook(os.Stdin, os.Stdout, os.Stderr, os.Getenv, time.Now()))
+	}
+	if root := os.Getenv("AGENTBOX_TEST_ROOT"); root != "" {
+		os.Exit(oneCall(root))
 	}
 	os.Exit(m.Run())
 }

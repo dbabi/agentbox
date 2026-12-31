@@ -46,6 +46,62 @@ agentbox gate call --socket /run/agentbox/gate/gate.sock '{"jsonrpc":"2.0","id":
 
 A task can call it once a second, and a new wait ends the one before it.
 
+## Bring in a project you have
+
+**Status:** Built (milestone 9). A gate has run it on an installed box in a VM ([Testing and Gates](Testing-and-Gates.md#milestone-9-gates)).
+
+A new agent has none of your projects. You can send it a branch from your own clone, also of a private project.
+The branch becomes `main` of a repo that the agent has on the box.
+A task clones the repo from there and stays clean, because you sign for what comes in.
+
+You need: SSH to the box as its admin, and on your laptop a full clone of the project, your approver key and the `agentbox` CLI ([below](#approve-or-deny)).
+Use your box's SSH name in place of `box`, your agent's name in place of `claude`, and a name for the repo in place of `website`.
+If the agent has no repo of that name, the box makes it once you have signed.
+
+1. On your laptop, in the clone, send the branch. `git bundle` packs a branch and its commits into one file:
+   ```sh
+   git bundle create - refs/heads/main | ssh box agentbox repo import --agent claude --repo website
+   ```
+   The box checks each object in it. That can take minutes for a large project, and it changes nothing yet.
+   Then the box says what came:
+   ```text
+   refs/heads/main of your clone is at 6b1f...
+   new commits for main of claude/website: 214. Files in it afterwards: 96. Nothing has changed yet
+   pnd_01... waits for an approver's signature: on the laptop, run agentbox approve pnd_01...
+   ```
+2. On your laptop, in the same clone, print the id of the branch's newest commit:
+   ```sh
+   git rev-parse refs/heads/main
+   ```
+3. On your laptop, in the checkout with your `bin/agentbox`, sign. Use the pending id from step 1 in place of `pnd_01...`:
+   ```sh
+   ./bin/agentbox approve --box box --key ~/.ssh/id_ed25519 pnd_01...
+   ```
+   It asks for the commit's id. Paste the whole id that step 2 printed.
+   You have 15 minutes for this. After that, begin again with step 1.
+   That id stands for every file and for all commits before it, so there is nothing else to compare.
+   Its first digits aren't enough: someone else can make a commit whose id begins with the same ones.
+
+Then a task of that agent can clone `http://127.0.0.1:8082/website`.
+
+- **Another branch.** Name it in place of `main` in steps 1 and 2. On the box it still becomes `main`.
+- **Later commits,** such as a pull request that you merged on GitHub. In your clone, run `git switch main` and `git pull`. A `git fetch` alone doesn't move your `main`. Then do the same steps again.
+  Only the new commits are added. If `main` on the box has your branch's newest commit already, the box says so, and you sign nothing.
+- **What comes along.** The branch with its whole history. Other branches, tags and the content of submodules stay behind. A file that is in Git LFS comes as its pointer only.
+
+The box refuses a branch when one of these holds. The command then says why, and nothing has changed:
+
+- **It lacks a part of its history.** Git calls such a clone shallow. Run `git fetch --unshallow` in it, then send the branch again.
+- **`main` on the box has a commit that your branch lacks,** such as a merge that you approved. Have a task push that commit to GitHub. Then fetch it, merge it in your clone and send the branch again.
+  There is no way yet to get it into your clone without GitHub.
+- **`main` on the box is tainted.** [Review it](#review-a-tainted-branch) first.
+- **Its name has a character** other than letters, digits, dots, slashes, `-` and `_`. `git branch NEW OLD` gives it a second name. Send it under that one.
+- **It has more than 512 MiB.** That is the limit for a push too.
+- **It holds a running task's canary,** a made-up key that only this task has. So text of the task has left the box. Find it in your clone before you go on.
+- **Git's own check refuses one of its objects,** or its commit ids are SHA-256 ones. The box has no way to take such a project.
+
+After your signature, `agentbox pending get` with the pending id shows how the import ended. If it failed, the line `error` says why, and `main` is as it was.
+
 ## Set up GitHub access
 
 You need: the box set up, an agent (`agentbox agent add`), and root on the box.
@@ -112,7 +168,7 @@ The operation must hash to its H, be in its one canonical form, and carry exactl
 The box must run the same release's list of operations, or the CLI refuses with `registry_mismatch`.
 Then it shows the operation: the bound facts first, then the agent's own text under `untrusted text`, with every control and invisible character escaped.
 A long operation stops after each screen: Enter shows the next one, and `q` skips the rest of the agent's text, never the facts after it.
-For some operations you type a value the operation holds: the first 8 hex digits of the commit for `repo.merge`; the host and port for `net.allow_domain`, then the number of workspace credentials that work against that host when it is not 0; the last 8 characters of the new key's fingerprint for `approver add`; or the remote id for a standing push policy.
+For some operations you type a value the operation holds: the first 8 hex digits of the commit for `repo.merge`; the commit's whole id for `repo.import`, which [brings in a project](#bring-in-a-project-you-have); the host and port for `net.allow_domain`, then the number of workspace credentials that work against that host when it is not 0; the last 8 characters of the new key's fingerprint for `approver add`; or the remote id for a standing push policy.
 For the others you type `yes`.
 A batch is a push and its pull request, or, on a private remote, a push and up to three replies to one pull request, as one ask.
 It shows a header that names its remote and says its operations run in order, then one page for each operation.
@@ -206,7 +262,7 @@ A push runs with no ask only when all of these hold:
 - The remote is private on the box, and GitHub says it is private when the task pushes.
 - The approver who signed the policy is still an approver.
 - No commit the push sends was brought in by a tainted task's push. Two kinds of commit are fine all the same: one in a branch that you have [cleared](Clearing-Taint.md), and one that `main` of the local repo already holds.
-  A commit reaches `main` only through a merge you approved.
+  A commit reaches `main` only through a merge or an [import](#bring-in-a-project-you-have) that you signed.
 
 Otherwise the push asks, as it would with no policy.
 The task sees only `tainted` or `signed` as the reason. The box keeps the finer one for you: `tainted`, `tainted_commits`, `remote_not_private` or `no_push_policy`. `agentbox task show --task <id>` shows it.
@@ -244,7 +300,7 @@ Run this on your laptop, with a full commit id or a pending id in place of `COMM
 ssh box /var/lib/agentbox/current/bin/agentbox audit who COMMIT
 ```
 
-For a commit, it prints one line for each operation that pushed it, opened a pull request at it or merged it, oldest first.
+For a commit, it prints one line for each operation that pushed it, opened a pull request at it, merged it or brought it in, oldest first.
 For a pending id, it prints that operation, each later ask for the same write, and a batch's members.
 It prints at most 100 lines of operations, and says so when there are more.
 Each line names the operation, its state, the agent, the task, the task's chain from the human who started it, and the signer.
@@ -333,6 +389,9 @@ Root may do this because root can change the box anyway.
 - `repo.merge` carries taint into `main`: merging a tainted branch, or a commit a tainted task pushed, taints `main` before `main` moves.
   Approving the merge doesn't clear that taint. If you clear the branch first, its merge leaves `main` clean. The approval of a merge says whether it taints `main`.
   Merges into one repo run one at a time. A merge whose `main` moved since it was asked fails with `STALE` and taints nothing.
+- An [import](#bring-in-a-project-you-have) taints nothing. All commits that it brings count as reviewed from then on, because you signed for them.
+  That includes a commit that a tainted task pushed before, if your branch has it.
+  A tainted branch stays tainted all the same. While the repo has one, a task that clones the repo gets tainted.
 
 ### Review a tainted branch
 

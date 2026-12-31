@@ -113,10 +113,16 @@ func (f fromClient) Read(b []byte) (int, error) {
 		return 0, err
 	}
 	n, err := f.c.Read(b)
-	if err != nil && err != io.EOF {
-		err = cmp.Or(context.Cause(f.ctx), errHungUp)
+	if err == nil || err == io.EOF {
+		return n, err
 	}
-	return n, err
+	switch cause := context.Cause(f.ctx); {
+	case cause != nil:
+		return n, cause
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		return n, &reviewRefusal{"silent", fmt.Sprintf("nothing came for %v, so the box has ended the call. If the command that sends it needs longer, write its output to a file first, and send that file", reviewSend)}
+	}
+	return n, errHungUp
 }
 
 // runImport runs v up to its last message, or the reason for one. The next export or import can begin by then.

@@ -82,6 +82,8 @@ func TestTemplatesGolden(t *testing.T) {
 		"passkey.confirm: a regId:ident b regId:ident b credIdHash:digest b coseKeyHash:digest b createdAt:number b aaguid:ident | footer regId credIdHash aaguid | target ",
 		"push.policy.set: a remote:remote a policy:ident b remoteId:remote b owner:agent b remoteUrl:ident b ghNodeId:ident b visibility:ident b policy:ident | footer remoteId remoteUrl visibility policy | target ",
 		"repo.create: a name:ident b agent:agent b project:ident | footer agent project | target name",
+		"repo.import: a agent:agent a repo:ident a oid:oid b project:ident b branch:ref b oid:oid b dstOid:oid? b commits:count b files:count " +
+			"| footer project branch oid dstOid commits files | target ",
 		"repo.merge: a p:ident a srcOid:oid a dstOid:oid b project:ident b srcOid:oid b dstOid:oid? b taintsMain:bool? " +
 			"| footer project srcOid dstOid taintsMain | target p",
 		"repo.push: a remote:remote a ref:ref a oid:oid " + remote + " b ref:ref b oid:oid | footer remoteUrl visibility ref oid | target remote ref",

@@ -776,7 +776,8 @@ var executors = map[string]executor{
 	clearOp:         clearExec{},                                // a review's row, never an agent's ask (#910)
 	"file.write":    fileWrite{},                                // an agent's own app's file, and agentbox file revert's human-started P (#28)
 	"memory.review": releaseExec{}, "memory.purge": purgeExec{}, // human-started P of a fact (#958)
-	export.Op: exportExec{}, // an open agentbox export's (#117)
+	export.Op:    exportExec{},        // an open agentbox export's (#117)
+	opRepoImport: gitOp{opRepoImport}, // agentbox repo import's (#974)
 }
 
 func (s *server) executor(name string) executor {
@@ -889,12 +890,15 @@ func (s *server) canaryScan(task string, o ops.Op, args map[string]any) reply {
 }
 
 // gitOp is the executor of a git op that waits for a human (§5.3): repo.push, gh.pr.create, gh.pr.comment,
-// gh.issue.comment and repo.merge. agentbox-git runs each effect.
+// gh.issue.comment, repo.merge and repo.import. agentbox-git runs each effect.
 type gitOp struct{ name string }
 
 // Bind is the git binder (§5.2, §5.3): the namespace and OID checks against the agent's local repos, and the op marker
-// appended to a gh.* body. The resolver found the remote (repo.merge: the project).
+// appended to a gh.* body. The resolver found the remote (repo.merge: the project). No agent asks for repo.import.
 func (g gitOp) Bind(s *server, c *bindCtx, args map[string]any) (binding, reply) {
+	if g.name == opRepoImport {
+		return binding{}, denyOp(g.name, floor(ops.FloorNever, "never_available", g.name), "floor.admin")
+	}
 	name, agent, task := g.name, c.row.agent, c.row.task
 	b := binding{args: maps.Clone(args)}
 	var gb git.Bound
@@ -1015,7 +1019,7 @@ func boundOf(op string, gb git.Bound, taintsMain any) map[string]any {
 }
 
 // Recheck is execute's re-check of a git op (§5.2): the remotes row and GitHub's view of the repo, then the bound
-// commit (repo.push), head ref (gh.pr.create) or main (repo.merge).
+// commit (repo.push), head ref (gh.pr.create) or main (repo.merge, repo.import).
 func (g gitOp) Recheck(s *server, id string, p pendingP, bound json.RawMessage) reply {
 	var b git.Bound
 	if json.Unmarshal(bound, &b) != nil {
@@ -1024,7 +1028,7 @@ func (g gitOp) Recheck(s *server, id string, p pendingP, bound json.RawMessage) 
 	stale := func(what, why string) reply {
 		return s.refusal(id, ops.Deny(ops.Stale, what, ops.Slots{Op: p.Name, By: "floor"}), why)
 	}
-	if p.Name != "repo.merge" {
+	if p.Name != "repo.merge" && p.Name != opRepoImport {
 		rem, ok := s.remote(b.Remote, p.Agent)
 		if !ok || rem.URL != b.URL || rem.NodeID != b.NodeID || rem.Project != b.Project || rem.Visibility != b.Visibility {
 			return stale("remote_changed", "the remotes row changed since the op was bound")
@@ -1038,17 +1042,17 @@ func (g gitOp) Recheck(s *server, id string, p pendingP, bound json.RawMessage) 
 		}
 	}
 	switch p.Name {
-	case "repo.merge":
+	case "repo.merge", opRepoImport:
 		// main's tip now: a merge onto a moved main is refused before its INTENT, and the effect's compare-and-swap
-		// stays the backstop
+		// stays the backstop. An import can be what makes the repo
 		rep, err := s.gitOK(map[string]any{"call": "repo.check", "agent": p.Agent, "project": b.Project, "ref": "refs/heads/main"}, time.Minute)
 		switch {
 		case err != nil:
 			return s.refusal(id, ops.Deny(ops.BrokerUnavailable, "git", ops.Slots{Op: p.Name, By: "forwarder"}), "main check: "+err.Error())
-		case rep["exists"] != true:
+		case rep["exists"] != true && p.Name == "repo.merge":
 			return s.refusal(id, floor(ops.NotFoundOrNotOwned, "", p.Name), "the repo is not there")
 		case str(rep, "tip") != b.DstOID:
-			return stale("ref_moved", "main moved since the merge was bound")
+			return stale("ref_moved", "main moved since the op was bound")
 		}
 	case "repo.push":
 		rep, err := s.gitOK(map[string]any{"call": "repo.check", "agent": p.Agent, "project": b.Project, "oid": b.OID}, time.Minute)
@@ -1231,15 +1235,23 @@ func gitEnd(p pendingP, rep map[string]any) effectOut {
 		d = ops.Deny(ops.Stale, str(rep, "stale"), ops.Slots{Op: p.Name, By: "floor"})
 	case rep["what"] != nil:
 		d = ops.Deny(ops.RemoteRejected, str(rep, "what"), ops.Slots{Op: p.Name, By: "floor"})
+	case p.Name == opRepoImport:
+		return importFailed(p, trunc(str(rep, "detail")+str(rep, "error"), 1024))
 	}
 	return effectOut{d: d, detail: trunc(str(rep, "detail")+str(rep, "error"), 1024)} // a refusal sets one of them (#546)
+}
+
+// importFailed is the end of a repo.import that didn't take place, and why, for the person who sent it: only git on the box had a part in it.
+func importFailed(p pendingP, why string) effectOut {
+	return effectOut{d: floor(ops.EffectFailed, "", p.Name), detail: escaped(masked(why)), word: ops.EffectFailed.String()}
 }
 
 // Reconcile looks for the effect through agentbox-git, twice, reconcileGap apart. Found: RESULT executed. Not found:
 // indeterminate, which re-offers a gh.* write: a new pending P with a fresh nonce and the same marker (toIndeterminate). A look GitHub refuses for good
 // (the repo or the item is gone, the token is refused) found nothing; one that can't reach GitHub, or is rate limited,
 // is tried again later (F3.16). A run push whose reply is due looks only until then (#605): with no time left for a
-// look, the row stays executing, as after a look that fails, so the sweep's reconcile decides it.
+// look, the row stays executing, as after a look that fails, so the sweep's reconcile decides it. An import that isn't found has failed for
+// good: agentbox-git refuses its exec from then on.
 func (g gitOp) Reconcile(s *server, row pendingRow, p pendingP) reply {
 	id := row.ID
 	var b json.RawMessage = row.Bound
@@ -1284,6 +1296,9 @@ func (g gitOp) Reconcile(s *server, row pendingRow, p pendingP) reply {
 			out, _ := rep["outputs"].(map[string]any)
 			log.Printf("pending %s: reconcile found the effect: RESULT executed", id)
 			return s.result(id, p, "executed", ops.Denial{}, out, "")
+		}
+		if p.Name == opRepoImport {
+			return s.ended(id, p, importFailed(p, "the import was cut off, and main is as it was: run it again"))
 		}
 	}
 	return s.result(id, p, "indeterminate", floor(ops.Indeterminate, "", p.Name), nil, "the effect was not found on the remote")

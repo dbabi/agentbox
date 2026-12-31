@@ -356,6 +356,10 @@ var Registry = withCodes(withTemplates(withAskFields([]Op{
 	}(),
 	{Name: "repo.create", Desc: "Create a local git repo.", Class: Safe, Group: GSafe, Resource: []string{"Host", "Repo"},
 		Args: fields(str("name")), Sig: SigNone, Rollback: CovNone, Rootd: true},
+	// agentbox repo import (#974): oid is the commit of the branch that a person sent as a git bundle, and becomes main's. dstOid is main's
+	// before it, commits is how many main gets, and files how many oid has. Only rootd's own stream call of that name asks for it
+	admin("repo.import", SigAlways, str("agent").is(KindAgent), str("repo"), str("oid").is(KindOID)).
+		signed(CovRevert, "project", "branch", "oid", "dstOid", "commits", "files").out(str("oid").is(KindOID)),
 	{Name: "repo.merge", Desc: "Merge a branch into a local repo's main.", Class: Live, Group: GSideEffect, Resource: repo, ResourceFrom: "p",
 		Args: fields(str("p"), str("srcOid"), str("dstOid")), Out: fields(str("oid").is(KindOID), flag("tainted")), // tainted: RESULT's (X-G1)
 		Bound: []string{"source and target OIDs", "taintsMain"}, Sig: SigAlways, Rollback: CovRevert, Rootd: true},
