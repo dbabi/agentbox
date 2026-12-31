@@ -312,6 +312,9 @@ func (d *diff) goVersions(p string) (odd bool, err error) {
 }
 
 func (d *diff) pack(g *pkg) error {
+	if d.isJS(g.id) {
+		return d.packJS(g)
+	}
 	base, now := d.pins[0][g.id], d.pins[1][g.id]
 	isModule := g.eco == "go" && !g.file
 	had, less, lost := d.goCode[0][g.id], true, 0 // the base has code of it, nothing of it is new, and how many files are gone
@@ -427,7 +430,7 @@ func (i id) isTools() bool {
 // base has code in its place that a list gives to another one, or it is a file right in a node_modules/ that the base has, where npm puts none.
 func (d *diff) stray(g *pkg) bool {
 	in := path.Dir(g.dir)
-	if !d.inBase(g.at()) && !d.listsAt(g.at()) && !(g.file && path.Base(in) == "node_modules" && d.inBase(in)) {
+	if !d.inBase(g.at()) && !d.listsAt(g.at()) && !(g.eco == "npm" && d.byName(g.dir)) && !(g.file && path.Base(in) == "node_modules" && d.inBase(in)) {
 		return false
 	}
 	return slices.ContainsFunc(g.files, func(c change) bool { return !d.shared(c.path) })
@@ -545,6 +548,10 @@ func (d *diff) isDirect(i id) bool {
 		return d.names[i.dir][i.name]
 	case i.eco == "npm":
 		dir, name := folder(i.dir)
+		if top, in := folder(dir); strings.HasPrefix(in, ".") { // an entry of a store: which one the project uses is what its link says
+			link := path.Join(top, "node_modules", name)
+			return d.names[top][name] && path.Join(path.Dir(link), d.js.links[1][link]) == i.dir
+		}
 		return d.names[dir][name]
 	}
 	return d.direct[i]
@@ -702,7 +709,7 @@ func (d *diff) replaces() {
 }
 
 // lockfiles adds what a changed lockfile says beside the pins that have an entry: that it can't be read, that it has no reader, another
-// hash of go's, another text of npm's, or that its pins are the same. A Cargo.lock, a uv.lock and a requirements file have no entry yet.
+// hash of go's, another text of npm's, or that its pins are the same. Those of locks.go and js.go have no entry yet.
 func (d *diff) lockfiles() {
 	told := [2]map[pin]bool{{}, {}} // of Python's packages: the pins that the item of one is for, and those of one that is gone
 	for i, y := range d.told {
@@ -718,24 +725,27 @@ func (d *diff) lockfiles() {
 	var goFiles []string
 	for _, p := range slices.Sorted(maps.Keys(d.locks)) { // else which go.sum has the item of a hash could change from run to run
 		f, i, dir := d.files[1][p], id{eco: "go", dir: p, file: true}, path.Dir(p)
-		isNPM := slices.Contains(npmLocks, path.Base(p))
-		if isNPM {
+		isNPM, isJS := slices.Contains(npmLocks, path.Base(p)), slices.Contains(jsLocks, path.Base(p))
+		if isNPM || isJS {
 			i.eco = "npm"
+		}
+		if isNPM {
 			if next := d.npmLock(1, dir); f == nil && next != nil && !d.locks[next.path] && d.npmLock(0, dir) == d.files[0][p] {
 				f, i.dir = next, next.path // npm goes by this one now, and nobody has compared it yet
 			}
 		}
 		switch {
-		case d.unread(p):
-			i.eco = "npm"
-			d.item(depreport.NewPin, depreport.NoReader, i, nil, nil, nil)
 		case d.pip(p) || path.Base(p) == "uv.lock":
 			d.compareLock(p, "python", told)
 		case path.Base(p) == "Cargo.lock":
 			d.compareLock(p, "cargo", told)
 		case f == nil: // it is gone, and the packages keep their pins
+		case isJS && f.why == depreport.NoVersion && (d.files[0][p] == nil || d.files[0][p].why == f.why): // yarn 2, say, and it was that before
+			d.item(depreport.NewPin, depreport.NoReader, i, nil, nil, nil)
 		case f.why != "":
 			d.item(depreport.Anomaly, f.why, i, nil, nil, nil)
+		case isJS:
+			d.compareLock(p, "npm", d.js.told)
 		case isNPM && f != d.npmLock(1, dir): // npm goes by the one beside it
 			d.item("", depreport.SamePins, i, nil, nil, nil)
 		case isNPM:

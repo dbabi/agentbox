@@ -1,6 +1,7 @@
 package depdiff
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"io/fs"
@@ -19,7 +20,7 @@ import (
 
 // Cargo.lock, uv.lock and the requirements files (#969). npm's and go's lockfiles are compared package by package (pinsAlone). These are
 // compared file by file, because no package in the workspace goes with most of their pins: a task has no Rust, and a requirements file can
-// be for another environment. Only the packages of a venv look for their pins here (pyLocks).
+// be for another environment. Only the packages of a venv look for their pins here (pyLocks), and those of yarn, pnpm and bun (js.go).
 
 // pip is whether the file at rel is a requirements file in one of the trees.
 func (d *diff) pip(rel string) bool {
@@ -94,7 +95,7 @@ func (d *diff) follow() error {
 // link is above it, it is no file of the project's own, or a page would show another path. rootd finds the file by the path in the report.
 func (d *diff) included(t int, rel string) (*file, error) {
 	p, _, in := d.venvs.Of(d.roots[t], rel, false, false)
-	if !d.isOwn(t, rel, in && !p.Loose) || d.unread(rel) || depreport.Shown(rel) != rel {
+	if !d.isOwn(t, rel, in && !p.Loose) || depreport.Shown(rel) != rel {
 		return nil, nil
 	}
 	f := &file{path: rel, meta: strconv.Itoa(t), read: depcheck.Requirements, pip: true} // meta: it is no walk's, so nobody knows whether both trees have the same
@@ -131,8 +132,8 @@ func (d *diff) follows(t int, p string, l depcheck.Pin) bool {
 	return f != nil && f.pip && f.why == ""
 }
 
-// pinned are the pins of the Cargo.lock, the uv.lock or the requirements file at p in tree t: one for each version of a package from one
-// source, with the hashes of all its lines, or with none if a line has none. There are none if the file is missing or can't be read.
+// pinned are the pins of the file at p in tree t, one of those above: one for each version of a package from one source, with the hashes of
+// all its lines, or with none if a line has none. There are none if the file is missing or can't be read.
 func (d *diff) pinned(t int, p string) []pin {
 	f := d.files[t][p]
 	if f == nil || f.why != "" {
@@ -252,16 +253,53 @@ func (l pyLocks) of(i id, own pin, base []pin) []pin {
 
 // compareLock adds an entry for each pin of the file at p that is new, changed or gone, unless the item of an installed package is for this
 // pin: told has these of S, and those of the base whose packages are gone.
-//
-// A file can have a package in more than one version. A pin that both trees have drops out. A new one is compared with the old one of the
-// same version. The others are paired by version, the highest first, and what is left over is new, or gone.
 func (d *diff) compareLock(p, eco string, told [2]map[pin]bool) {
-	whole := id{eco: eco, dir: p, file: true}
-	f := d.files[1][p]
+	was, f, whole := d.files[0][p], d.files[1][p], id{eco: eco, dir: p, file: true}
 	if f != nil && f.why != "" {
 		d.item(depreport.Anomaly, f.why, whole, nil, nil, nil)
 		return
 	}
+	pairs := d.pairs(p, eco)
+	switch {
+	case len(pairs) > 0 || f == nil:
+	case eco == "npm" && was != nil && !bytes.Equal(was.text, f.text):
+		d.item(depreport.NewPin, depreport.OtherText, whole, nil, nil, nil)
+	default:
+		d.item("", depreport.SamePins, whole, nil, nil, nil)
+	}
+	for _, q := range pairs {
+		x, y := q.was, q.now
+		if y == nil {
+			if !told[0][*x] {
+				d.item("", depreport.Removed, id{eco: eco, dir: path.Dir(p), name: x.name}, x, nil, nil)
+			}
+			continue
+		}
+		_, source := depcheck.Split(y.version)
+		class, why := depreport.Anomaly, fault(x, *y, false)
+		switch {
+		case told[1][*y]:
+			continue
+		case why != "":
+		case y.pip && !y.hashes && !y.followed:
+			class, why = depreport.NewPin, depreport.Unhashed
+		case eco == "npm" && source == "bundled":
+			class, why = depreport.NewPin, depreport.Bundled
+		default:
+			class, why = "", depreport.NoCode
+		}
+		d.item(class, why, id{eco: eco, dir: path.Dir(p), name: y.name}, x, y, nil)
+	}
+}
+
+// pair is a pin of S with what it was in the base, or nil. If S has none for the one of the base, now is nil.
+type pair struct{ was, now *pin }
+
+// pairs are the pins of the file at p that only one of the trees has.
+//
+// A file can have a package in more than one version. A pin that both trees have drops out. A new one is compared with the old one of the
+// same version. The others are paired by version, the highest first, and what is left over is new, or gone.
+func (d *diff) pairs(p, eco string) (pairs []pair) {
 	was, now := d.pinned(0, p), d.pinned(1, p)
 	old, version, hashed := map[key]*pin{}, map[key]*pin{}, map[key]*pin{} // the pins of the base, by all of a key, without the source, and by the hash in place of the version
 	for i := range was {
@@ -288,26 +326,6 @@ func (d *diff) compareLock(p, eco string, told [2]map[pin]bool) {
 		}
 		used[x] = true
 	}
-	changed := len(fresh) > 0
-	tell := func(x, y *pin) {
-		if y == nil {
-			if !told[0][*x] {
-				d.item("", depreport.Removed, id{eco: eco, dir: p, name: x.name}, x, nil, nil)
-			}
-			return
-		}
-		class, why := depreport.Anomaly, fault(x, *y, false)
-		switch {
-		case told[1][*y]:
-			return
-		case why != "":
-		case y.pip && !y.hashes && !y.followed:
-			class, why = depreport.NewPin, depreport.Unhashed
-		default:
-			class, why = "", depreport.NoCode
-		}
-		d.item(class, why, id{eco: eco, dir: p, name: y.name}, x, y, nil)
-	}
 	for _, y := range fresh {
 		k := keyOf(*y)
 		x := cmp.Or(old[k], version[key{k.name, k.version, ""}])
@@ -316,15 +334,12 @@ func (d *diff) compareLock(p, eco string, told [2]map[pin]bool) {
 			continue
 		}
 		used[x] = true
-		tell(x, y)
+		pairs = append(pairs, pair{x, y})
 	}
 	for i := range was {
 		if x := &was[i]; !used[x] {
-			gone, changed = append(gone, x), true
+			gone = append(gone, x)
 		}
-	}
-	if !changed && f != nil {
-		d.item("", depreport.SamePins, whole, nil, nil, nil)
 	}
 	order := func(a, b *pin) int {
 		v, _ := depcheck.Split(a.version)
@@ -351,8 +366,9 @@ func (d *diff) compareLock(p, eco string, told [2]map[pin]bool) {
 		if next >= 0 {
 			x, gone = gone[0], gone[1:]
 		}
-		tell(x, y)
+		pairs = append(pairs, pair{x, y})
 	}
+	return pairs
 }
 
 // within is whether a has hashes, and b has all of them.

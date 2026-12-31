@@ -63,6 +63,8 @@ const (
 	Unhashed  = "the file has no hashes"
 	OtherText = "same pins, other text"
 	Bundled   = "bundled, no code changed"
+	Copied    = "same files as another copy of it" // that the base has
+	Linked    = "only links to it changed"         // or scripts in place of a link
 
 	NoCode   = "no code changed"
 	SameZip  = "same as the cached zip"
@@ -80,6 +82,7 @@ func anyFiles(Item) bool    { return true }
 func someFiles(i Item) bool { return i.Files > 0 }
 func noFiles(i Item) bool   { return i.Files == 0 }
 func goFiles(i Item) bool   { return i.Files > 0 && i.Eco == "go" }
+func onlyGone(i Item) bool  { return i.Added+i.Changed == 0 }
 
 var (
 	kinds = []kind{
@@ -89,9 +92,10 @@ var (
 		{Anomaly, NotRegular, noFiles},
 		{NewCode, Installed, someFiles}, {NewCode, InstalledZip, goFiles}, {NewCode, NoCode, noFiles},
 		{NewPin, Upgraded, someFiles}, {NewPin, NoReader, noFiles}, {NewPin, Unhashed, noFiles}, {NewPin, OtherText, noFiles}, {NewPin, Bundled, noFiles}, {NewPin, NoCode, noFiles},
+		{NewPin, Copied, someFiles}, {NewPin, Linked, someFiles},
 		{noClass, NoCode, noFiles}, {noClass, SamePins, noFiles},
 		{noClass, SameZip, func(i Item) bool { return i.Eco == "go" && i.Added+i.Changed > 0 }},
-		{noClass, Removed, func(i Item) bool { return i.Added+i.Changed == 0 }},
+		{noClass, Removed, onlyGone}, {noClass, Linked, onlyGone},
 	}
 	classes = []string{Drift, Anomaly, NewCode, NewPin, noClass}
 	ecos    = []string{"cargo", "go", "npm", "python"}

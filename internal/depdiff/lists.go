@@ -23,7 +23,7 @@ type kind int
 const (
 	lockfile  kind = iota // of the project: what it pins
 	installed             // a modules.txt, a RECORD or a pyvenv.cfg: what is in a dependency tree
-	project               // the package.json beside an npm lockfile
+	project               // the package.json beside a lockfile of npm, yarn, pnpm or bun
 	kinds
 )
 
@@ -108,25 +108,15 @@ var reasons = map[string]string{"too_large": depreport.TooLarge, "syntax": depre
 // npmLocks are npm's lockfiles. If both are in one directory, npm reads only the first.
 var npmLocks = []string{"npm-shrinkwrap.json", "package-lock.json"}
 
-// isLock is whether the file at rel in tree t is a lockfile of the project, one with a reader or one with none. in is whether a
-// dependency tree has it.
+// isLock is whether the file at rel in tree t is a lockfile of the project. in is whether a dependency tree has it.
 func (d *diff) isLock(t int, rel string, in bool) bool {
-	return d.isOwn(t, rel, in) && (depcheck.Reader(rel) != nil || d.unread(rel) || d.pip(rel))
+	return d.isOwn(t, rel, in) && (depcheck.Reader(rel) != nil || d.pip(rel))
 }
 
 // isOwn is whether the file at rel in tree t is one of the project itself. Git's own aren't: a branch can have the name of a lockfile.
 func (d *diff) isOwn(t int, rel string, in bool) bool {
 	_, rest := d.roots[t].InGit(rel)
 	return !in && !gitdir.IsGits(rest)
-}
-
-// unread is whether the file at rel is a lockfile that has no reader yet: a yarn.lock beside a lockfile of npm, which takes from it what an
-// entry lacks.
-func (d *diff) unread(rel string) bool {
-	return path.Base(rel) == "yarn.lock" && slices.ContainsFunc(npmLocks, func(lock string) bool {
-		at := path.Join(path.Dir(rel), lock)
-		return d.files[0][at] != nil || d.files[1][at] != nil
-	})
 }
 
 // readLists finds and reads the files of both trees that name packages.
@@ -180,14 +170,16 @@ func (d *diff) find(t int, e wsfs.Entry) error {
 	}
 	f := &file{path: e.Rel, mode: e.Mode, size: e.Size}
 	p, tree, in := d.venvs.Of(d.roots[t], e.Rel, false, e.Mode&fs.ModeSymlink != 0)
+	in = in && !p.Loose
 	switch name := path.Base(e.Rel); {
-	case d.isLock(t, e.Rel, in && !p.Loose):
-		if f.read, f.pip = depcheck.Reader(e.Rel), depcheck.IsRequirements(e.Rel); f.read == nil {
-			return nil
-		}
-	case name == "package.json" && t == 1:
+	case d.isLock(t, e.Rel, in):
+		f.read, f.pip = depcheck.Reader(e.Rel), depcheck.IsRequirements(e.Rel)
+	case name == "package.json" && t == 1 && !in:
 		dir := path.Dir(e.Rel)
-		if d.npmLock(1, dir) == nil && d.npmLock(0, dir) == nil { // a walk comes to both of them before
+		if d.npmLock(1, dir) == nil && d.npmLock(0, dir) == nil && !slices.ContainsFunc(jsLocks, func(lock string) bool { // a walk comes to npm's before
+			_, err := wsfs.Lstat(d.trees[1], path.Join(dir, lock))
+			return err == nil
+		}) {
 			return nil
 		}
 		f.kind, f.read = project, depcheck.PackageJSON
