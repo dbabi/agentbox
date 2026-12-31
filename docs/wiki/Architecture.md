@@ -499,6 +499,32 @@ Each service runs as its own Linux user, with only the access it needs.
 - To go one image back, run `/var/lib/agentbox/current/bin/agentbox workbench rollback --agent <name>`.
   With `--task-image`, the agent goes back to the task image. Neither needs a signature: they only bring back an image that the agent had.
 
+### A database for a task's tests
+
+- agentbox starts no database beside a task, and a compose file in the repo starts nothing.
+  A task can start its own, from Ubuntu's packages in [the agent's image](#adding-packages-to-an-agents-image): `postgresql`, `mariadb-server` or `redis-server`.
+  The agent asks for the package, or you add it for all of its tasks.
+- The task then starts the server as its own user. Each of these is ready within seconds:
+
+  ```sh
+  # PostgreSQL, for the user postgres
+  pg=$(echo /usr/lib/postgresql/*/bin)
+  $pg/initdb -D /tmp/pg -U postgres -A trust
+  $pg/pg_ctl -D /tmp/pg -l /tmp/pg.log -o "-c listen_addresses=127.0.0.1 -c unix_socket_directories=/tmp" -w start
+
+  # MariaDB, for the user root
+  mariadb-install-db --no-defaults --datadir=/tmp/my --auth-root-authentication-method=normal
+  mariadbd --no-defaults --datadir=/tmp/my --socket=/tmp/my.sock --bind-address=127.0.0.1 > /tmp/my.log 2>&1 &
+
+  # Redis
+  redis-server --bind 127.0.0.1 --save "" --dir /tmp --daemonize yes
+  ```
+
+- The tests reach it on `127.0.0.1`, at its usual port. Nothing else can: a task's network is its own loopback and no more.
+  So these servers ask for no password.
+- Its data is in memory, at most 2 GB in `/tmp`. The server and its data are gone once the task ends.
+- To save each task the search, put the commands for a repo into its `AGENTS.md` or `CLAUDE.md`.
+
 ### Starting from a devcontainer.json
 
 - Many repos have a `devcontainer.json`, which tells an editor how to build a container for the project.
