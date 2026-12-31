@@ -64,7 +64,7 @@ func cmdRepo(args []string) error {
 		fmt.Printf("main of %s is at %s already, as %s of your clone. There is nothing to do\n", name, m.OID, printable(m.Branch))
 		return nil
 	}
-	fmt.Printf("%s of your clone is at %s\nmain of %s gets %d new commits by it, and then has %d files. Nothing has changed yet\n",
+	fmt.Printf("%s of your clone is at %s\nnew commits for main of %s: %d. Files in it afterwards: %d. Nothing has changed yet\n",
 		printable(m.Branch), m.OID, name, m.Commits, m.Files)
 	fmt.Printf("%s waits for an approver's signature: on the laptop, run agentbox approve %s\n", m.Pending, m.Pending)
 	return nil

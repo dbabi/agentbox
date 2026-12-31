@@ -1,8 +1,8 @@
 #!/bin/sh
 # The box half of hack/git-gate.sh, run as root on the VM, with UP (the stub's forwarded port) and TOKEN (its fake
 # token) set before it, and the stub's CA in /run/gg/ca.pem. `setup` readies the box; `main`, `policy` (#303) and `last`
-# run the gate items, `floor` the floor's (#23), `admit` ask.batch admission's (#357) and `batch` a batch's approval and
-# run (#358). Every approval is the Mac's (laptop, below).
+# run the gate items, `floor` the floor's (#23), `admit` ask.batch admission's (#357), `batch` a batch's approval and
+# run (#358) and `import` the box's half of repo.import (#974). Every approval is the Mac's (laptop, below).
 # Prints PASS/FAIL lines, then fails=N. Test VMs only.
 # shellcheck disable=SC2034 # the check strings read the variables set for them, in eval
 fails=0
@@ -28,6 +28,8 @@ field() { $B task list | python3 -c 'import json,sys; t=[x for x in json.load(sy
 print(v if isinstance(v,str) else json.dumps(v))' "$1" "$2"; }
 wait_end() { i=0; while [ -z "$(field "$1" end_reason)" ]; do i=$((i+1)); [ $i -lt $(( $2 * 5 )) ] || return 1; sleep 0.2; done; }
 wait_file() { i=0; while [ ! -e "$1" ]; do i=$((i+1)); [ $i -lt $(( $2 * 5 )) ] || return 1; sleep 0.2; done; }
+# waitst ID STATE SECONDS: row ID reaches STATE within SECONDS
+waitst() { i=0; while [ "$(pstate "$1")" != "$2" ]; do i=$((i+1)); [ $i -lt $(( $3 * 5 )) ] || return 1; sleep 0.2; done; }
 # pnd FILE: the pending id of a NEEDS_SIGNATURE reply; code FILE: the code of a denial reply
 pnd() { grep -o '"id":"pnd_[0-9A-Z]*"' "$1" | head -1 | cut -d'"' -f4; }
 code() { grep -o '"code":"[A-Z_]*"' "$1" | head -1 | cut -d'"' -f4; }
@@ -1238,8 +1240,6 @@ for op, h in c.execute("select op, h from pending where id=? or batch=? order by
     print(hashlib.sha256(op.encode()).hexdigest(), h)
 PY
 }
-# waitst ID STATE SECONDS: row ID reaches STATE within SECONDS
-waitst() { i=0; while [ "$(pstate "$1")" != "$2" ]; do i=$((i+1)); [ $i -lt $(( $3 * 5 )) ] || return 1; sleep 0.2; done; }
 # order ID: in the chain, batch ID's members' INTENTs carry its h, batch {id, idx, n} and their own h; each INTENT comes
 # after the RESULT of the member before it; and the batch's signature in them verifies over its h under
 # agentbox-approve-batch-v1 with approver #1's key
@@ -1410,6 +1410,40 @@ rm -f $RS/agentbox-rootd.service.d/50-gg-batch.conf $G/claim-hold $G/batch-hold
 systemctl daemon-reload && systemctl restart agentbox-rootd.service && systemctl start ntfy.service
 check "the audit chain verifies" '$B audit verify'
 check "no failed units" 'sleep 2; [ -z "$(systemctl --failed --no-legend --plain)" ]'
+;;
+
+import)
+# --- #974: import first|again ID OID BLOB...: the Mac has signed ID, a branch of a clone that no other place has. OID is
+# its commit, and the BLOBs are its files a, b, c (and d), as git hash-object gives them from their bytes ---
+WG=$WS/gg W=$GIT/gg/website.git STEP=$2 ID=$3 OID=$4
+shift 4; BLOBS=$*
+WSG="workspace:gg#$(( $(id -u ag-gg) - 70000 ))"
+check "#974: the signed import has run: main of gg/website, a repo of agentbox-git's, is at the Mac's commit, and the INTENT is boxadmin's, with h and bound as signed" '
+  waitst "$ID" executed 60; presult "$ID"; [ "$(pstate "$ID")" = executed ] && [ "$(git --git-dir=$W rev-parse refs/heads/main)" = "$OID" ] && intent_hb "$ID" &&
+  grep -h "\"type\":\"INTENT\"" $A/seg-*.jsonl | grep "\"opId\":\"$ID\"" | grep -q "\"signer\":\"boxadmin:ssh\"" && [ -z "$(find $W ! -user agentbox-git)" ]'
+[ $STEP = again ] || check "#974: remote.set leaves that main as it is, and gg-site, a private remote, gets a standing push policy" '
+  $B remote set --id gg-site --agent gg --project website --url https://github.com/acme/app && [ "$(git --git-dir=$W rev-parse refs/heads/main)" = "$OID" ] &&
+  id=$($B remote push-policy --id gg-site --policy allow | sed -n "s/.*\"pending\":\"\(pnd_[0-9A-Z]*\)\".*/\1/p") && [ -n "$id" ] && approve "$id" | grep "\"state\":\"executed\""'
+{ echo "n=$STEP"; cat <<'S'
+rm -rf /workspace/$n && git clone http://127.0.0.1:8082/website /workspace/$n > /workspace/$n.out 2>&1
+cd /workspace/$n && git rev-parse HEAD > ../$n.oid && git hash-object -- * > ../$n.blobs
+[ $n = first ] || exit 0
+echo agent > agent.txt && git add agent.txt && git -c user.name=t -c user.email=t@t.example commit -qm agent && git rev-parse HEAD > ../new.oid
+git push http://127.0.0.1:8082/website HEAD:refs/heads/agent/gg/site > ../site.out 2>&1
+op repo.push "{\"remote\":\"gg-site\",\"ref\":\"refs/heads/agent/gg/site\",\"oid\":\"$(cat ../new.oid)\"}" op-site
+S
+} | script i-$STEP
+rm -f $WG/$STEP.oid $WG/$STEP.blobs
+T=$(new gg < $G/i-$STEP)
+check "#974: a task clones it, starts clean and ends clean: the clone has the Mac's commit and the bytes of its $# files" '
+  [ -n "$T" ] && wait_end $T 120; cat $WG/$STEP.out; [ "$(cat $WG/$STEP.oid)" = "$OID" ] && [ "$(echo $(cat $WG/$STEP.blobs))" = "$BLOBS" ] &&
+  grep -q "\"tainted\":false" $G/new.out && [ "$(taint task:$T)" != 1 ] && [ "$(taint "$WSG")" != 1 ]'
+[ $STEP = again ] || check "  ... its own commit on top goes to the GitHub stand-in under that policy, with no ask" '
+  o=$(cat $WG/new.oid) && cat $WG/site.out $WG/op-site && [ -n "$o" ] && grep -q "\"result\":{\"oid\":\"$o\",\"remote\":\"gg-site\"}" $WG/op-site &&
+  stub state | grep -q "\"acme/app refs/heads/agent/gg/site\": *\"$o\"" && [ "$(sq $DB "select count(*) from pending where task=? and kind=\"ask\"" $T)" = 0 ]'
+check "#974: git/.incoming is empty after rootd's next sweep, and the refused bundle made no repo" '
+  i=0; while [ -n "$(ls -A $GIT/.incoming)" ]; do i=$((i+1)); [ $i -lt 90 ] || { ls -lR $GIT/.incoming; exit 1; }; sleep 1; done; [ ! -e $GIT/gg/shallow.git ]'
+[ $STEP = first ] || check "the audit chain verifies, agentbox-git's drop counters are 0, and no unit has failed" '$B audit verify && [ "$(drops)" = 0 ] && [ -z "$(systemctl --failed --no-legend --plain)" ]'
 ;;
 esac
 echo "fails=$fails"

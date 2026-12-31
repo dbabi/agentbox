@@ -29,7 +29,7 @@ func TestRepoImportCommand(t *testing.T) {
 	at := `"branch":"refs/heads/main","oid":"` + oid + `","ok":true`
 	for _, c := range []struct{ name, early, reply, out, err string }{
 		{name: "a new branch", reply: `{"commits":3,"files":12,"h":"x","main":"","pending":"` + id + `",` + at + "}\n",
-			out: first + "refs/heads/main of your clone is at " + oid + "\nmain of claude/website gets 3 new commits by it, and then has 12 files. Nothing has changed yet\n" +
+			out: first + "refs/heads/main of your clone is at " + oid + "\nnew commits for main of claude/website: 3. Files in it afterwards: 12. Nothing has changed yet\n" +
 				id + " waits for an approver's signature: on the laptop, run agentbox approve " + id + "\n"},
 		{name: "main is there", reply: `{"main":"` + oid + `",` + at + "}\n",
 			out: first + "main of claude/website is at " + oid + " already, as refs/heads/main of your clone. There is nothing to do\n"},
