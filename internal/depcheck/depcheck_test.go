@@ -610,8 +610,8 @@ func TestLimits(t *testing.T) {
 		{"pyvenv.cfg", PyVenv, "home = /usr/bin\n", "", "# ", "\n", nil},
 		{"yarn.lock", YarnLock, "# yarn lockfile v1\n", "", "# ", "\n", func(i int) string { return fmt.Sprintf("a%d@1:\n  version \"1\"\n", i) }},
 		{"pnpm-lock.yaml", PnpmLock, "lockfileVersion: '9.0'\nsettings:\n  a: |2\n", "packages: {}\n", "", "\n", nil},
-		{"pnpm-lock.yaml with aliases", PnpmLock, expand.Replace("lockfileVersion: '9.0'\npackages:\n  b@1.0.0:\n    resolution: {integrity: {sha1}}\nsnapshots:\n  b@1.0.0:\n    dependencies:\n      a: b@1.0.0\n      c: |2\n"), "", "", "\n",
-			func(i int) string { return fmt.Sprintf("      a%d: b@1.0.0\n", i) }},
+		{"pnpm-lock.yaml with aliases", PnpmLock, expand.Replace("lockfileVersion: '9.0'\npackages:\n  b@1.0.0:\n    resolution: {integrity: {sha1}}\nimporters:\n  x: |2\n"), "", "", "\n",
+			func(i int) string { return fmt.Sprintf("  p%[1]d: {dependencies: {a%[1]d: {version: b@1.0.0}}}\n", i) }},
 		{"bun.lock", BunLock, `{"lockfileVersion":1,"packages":{`, `"a":["a@file:a",{}],}}`, "", "\n", nil},
 	} {
 		small, err := c.read([]byte(c.head + c.tail))

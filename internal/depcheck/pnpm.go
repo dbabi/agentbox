@@ -54,15 +54,14 @@ func (l *list) pnpmLocks(b []byte) error {
 	return err
 }
 
-// pnpmEntry is an entry of packages so far.
+// pnpmEntry is an entry of packages so far: its texts by their names, "" for what is no text, and those of its resolution.
 type pnpmEntry struct {
-	line   int
-	key    string
-	values map[string]string // by the names in it, as they stand in the file
+	line               int
+	key                string
+	values, resolution map[string]string
 
-	isRuntime bool
-	files     []map[string]string // the same of each file of a runtime
-	inFile    bool                // the line is one of these, and not one of the systems that a file is for
+	files  []map[string]string // the same of each file of a runtime
+	inFile bool                // the line is one of these, and not one of the systems that a file is for
 }
 
 // pnpmAlias is a name that a package can have for one that needs it, and the key of that package.
@@ -94,15 +93,6 @@ func (l *list) pnpmLock(b []byte, before int) error {
 		if y.depth < len(above) {
 			above[y.depth] = y.name
 		}
-		isNeed := part == "importers" && y.depth == 4 && y.name == "version" || part == "snapshots" && y.depth == 3 && y.name != ""
-		if isNeed && slices.Contains(pnpmNeeds, above[2]) {
-			if key, isAlias := aliasIn(above[3], y.value); isAlias {
-				if !npmName(above[3]) {
-					return &Error{syntax, y.number}
-				}
-				aliases = append(aliases, pnpmAlias{y.number, above[3], key})
-			}
-		}
 		if y.depth < 2 {
 			if err := end(); err != nil {
 				return err
@@ -110,24 +100,25 @@ func (l *list) pnpmLock(b []byte, before int) error {
 			e = nil
 		}
 		ok := true
-		switch isPackage := part == "packages"; {
+		switch isNeed := y.depth > 1 && slices.Contains(pnpmNeeds, above[2]); {
 		case y.depth == 0:
 			part, ok = y.name, slices.Contains(pnpmParts, y.name)
-			if part == "packages" || part == "snapshots" {
-				ok = ok && (y.value == "" || y.value == "{}") // the entries are on lines of their own
+			ok = ok && !(y.isText && (part == "importers" || part == "packages" || part == "snapshots"))
+		case part == "packages" && y.depth == 1:
+			e, ok = &pnpmEntry{line: y.number, key: y.name, values: map[string]string{}, resolution: map[string]string{}}, !y.isText
+		case part == "packages":
+			ok = e.read(y, above[2])
+		case part == "snapshots" && y.depth == 1:
+			ok = !y.isText
+		case part == "snapshots" && y.depth == 2:
+			ok = slices.Contains(pnpmSnapshot, y.name) && !(isNeed && y.isText)
+		case part == "snapshots" && isNeed, part == "importers" && isNeed && y.depth == 4 && y.name == "version":
+			key, isAlias := aliasIn(above[3], y.value)
+			if ok = y.name != "" && y.value != "" && (!isAlias || npmName(above[3])); isAlias {
+				aliases = append(aliases, pnpmAlias{y.number, above[3], key})
 			}
-		case isPackage && y.depth > 2:
-			ok = above[2] != "resolution" || e.runtime(y)
-		case !isPackage && part != "snapshots" || y.depth > 2:
-		case y.depth == 1 && isPackage:
-			e = &pnpmEntry{line: y.number, key: y.name, values: map[string]string{}} // one on this line has no values, so no pin either
-		case y.depth == 1:
-			ok = y.value == "" || y.value == "{}"
-		case isPackage:
-			ok = slices.Contains(pnpmPackage, y.name)
-			e.values[y.name] = y.value
-		default:
-			ok = slices.Contains(pnpmSnapshot, y.name)
+		case part == "importers" && isNeed && y.depth < 4:
+			ok = y.name != "" && !y.isText
 		}
 		if !ok {
 			return &Error{syntax, y.number}
@@ -155,48 +146,45 @@ func (l *list) pnpmLock(b []byte, before int) error {
 // aliasIn is whether value makes the name of a package that another one needs an alias, and the key of the package that it is for. The rule is pnpm's:
 // value is a version, an address or a folder of the package with this name, or the key of any package.
 func aliasIn(name, value string) (key string, ok bool) {
-	text, _, _ := yamlText(value, false)
-	at := strings.IndexByte(text, '@')
-	if other := strings.IndexAny(text, ":("); at < 0 || at > 0 && other >= 0 && other < at {
+	at := strings.IndexByte(value, '@')
+	if other := strings.IndexAny(value, ":("); at < 0 || at > 0 && other >= 0 && other < at {
 		return "", false
 	}
-	key, _, _ = strings.Cut(text, "(") // the peers that the package has there follow
+	key, _, _ = strings.Cut(value, "(") // the peers that the package has there follow
 	own, _ := nameAndRest(key)
 	return key, own != name
 }
 
-// runtime reads a line of a resolution that has lines of its own. ok is false if pnpm writes no such line: it does so only for a runtime.
-func (e *pnpmEntry) runtime(y yamlLine) (ok bool) {
-	switch y.depth {
-	case 3:
-		e.isRuntime = e.isRuntime || y.name == "type"
-		return y.name == "type" && y.value == "variations" || y.name == "variants" && y.value == ""
-	case 4:
+// read takes a line of the entry, which stands in the part of it with the name in. ok is false if pnpm writes no such line.
+func (e *pnpmEntry) read(y yamlLine, in string) (ok bool) {
+	switch {
+	case y.depth == 2:
+		e.values[y.name] = y.value
+		return slices.Contains(pnpmPackage, y.name) && !(y.name == "resolution" && y.isText)
+	case in != "resolution":
+	case y.depth == 3:
+		e.resolution[y.name] = y.value
+		return y.value != "" || y.name == "variants" && !y.isText
+	case y.depth == 4: // only a runtime has more: its files
 		e.files = append(e.files, map[string]string{})
-		return y.name == "" && y.value == ""
-	case 5:
+		return y.name == "" && !y.isText
+	case y.depth == 5:
 		e.inFile = y.name == "resolution"
-		return y.value == "" && (e.inFile || y.name == "targets")
-	case 6:
-		if e.inFile {
-			e.files[len(e.files)-1][y.name] = y.value
-			return slices.Contains(pnpmFile, y.name)
-		}
+		return !y.isText && (e.inFile || y.name == "targets")
+	case y.depth == 6 && e.inFile:
+		e.files[len(e.files)-1][y.name] = y.value
+		return slices.Contains(pnpmFile, y.name)
 	}
-	return true // a system, or a command
+	return true // a system, a command, or what no pin has
 }
 
 // runtimePin is the source and the hash of a runtime. The hash is "" if one of its files has none.
 func (e *pnpmEntry) runtimePin(version string) (source, hash string, ok bool) {
 	var sources, sums []string
 	for _, f := range e.files {
-		text := func(name string) string {
-			s, _, _ := yamlText(f[name], false)
-			return s
-		}
-		address, sum := text("url"), text("integrity")
+		address, sum := f["url"], f["integrity"]
 		at := reHTTP.FindStringSubmatch(address)
-		if _, ok := fetched(address); !ok || at == nil || at[3] == "" || text("type") != "binary" || !isHash(sum) {
+		if _, ok := fetched(address); !ok || at == nil || at[3] == "" || f["type"] != "binary" || !isHash(sum) {
 			return "", "", false
 		}
 		sources = append(sources, strings.ReplaceAll(address[:strings.LastIndexByte(address, '/')], version, "*"))
@@ -218,36 +206,19 @@ func (e *pnpmEntry) pin() (p Pin, ok bool) {
 	if !npmName(name) || strings.Contains(version, "(") { // only in snapshots a key has the peers of a package, in brackets
 		return p, false
 	}
-	if own, there := e.values["name"]; there {
-		if own, rest, ok := yamlText(own, false); !ok || rest != "" || own != name {
-			return p, false
-		}
+	if own, there := e.values["name"]; there && own != name {
+		return p, false
 	}
 	given, there := e.values["version"]
-	if there {
-		rest := ""
-		if given, rest, ok = yamlText(given, false); !ok || rest != "" || given == "" || !npmVersion(given) {
-			return p, false
-		}
-	}
 	switch {
+	case there && (given == "" || !npmVersion(given)):
+		return p, false
 	case !npmVersion(version):
 		version = given // the key has an address
 	case there && given != version:
 		return p, false
 	}
-	if e.isRuntime && len(e.files) > 0 && version != "" {
-		source, hash, ok := e.runtimePin(version)
-		return Pin{Name: name, Version: from(version, source), Hash: hash}, ok
-	}
-	text := map[string]string{} // of the resolution
-	rest, ok := yamlFlow(e.values["resolution"], 1, func(name, value string) bool {
-		text[name] = value
-		return value != ""
-	})
-	if !ok || rest != "" {
-		return p, false
-	}
+	text := e.resolution
 	var names []string // which ones a resolution of its type can have
 	switch text["type"] {
 	case "":
@@ -256,6 +227,8 @@ func (e *pnpmEntry) pin() (p Pin, ok bool) {
 		names = []string{"type", "repo", "commit", "path"}
 	case "directory":
 		names = []string{"type", "directory"}
+	case "variations":
+		names = []string{"type", "variants"}
 	}
 	for name := range text {
 		if !slices.Contains(names, name) {
@@ -264,6 +237,9 @@ func (e *pnpmEntry) pin() (p Pin, ok bool) {
 	}
 	source, hash, address := "", "", text["tarball"]
 	switch integrity := text["integrity"]; {
+	case len(e.files) > 0 && version != "":
+		source, hash, ok = e.runtimePin(version)
+		return Pin{Name: name, Version: from(version, source), Hash: hash}, ok
 	case text["repo"] != "" && text["commit"] != "":
 		if source = text["repo"] + "#" + text["commit"]; !strings.HasPrefix(source, "git") {
 			source = "git+" + source
@@ -294,21 +270,22 @@ func isHash(integrity string) bool {
 // comment, an anchor, a text that goes on in the next line and another document: with one of these the lines after it could stand for something else
 // than they seem to. A map with a name twice is no YAML.
 
-// yamlLine is a line of a YAML file. One with an item and the first name of a map counts as two.
+// yamlLine is a name or an item in a YAML file. One in a map or a list on one line counts as if it had a line of its own: for YAML the two are the same.
 type yamlLine struct {
 	number int
 	depth  int    // in steps
 	name   string // "" for an item
-	value  string // as it stands in the file; "" for a name or an item with lines of its own
+	value  string // its text; "" for a map, for a list, and for a text that no pin has (yamlText)
+	isText bool   // that is a text
 }
 
 var reYAMLBlock = regexp.MustCompile(`^[|>](2?)[-+]?$`) // a text on lines of its own follows, which begins with a blank if there is a 2
 
 // yamlLines calls f with each line of b, but for the empty ones and those of a text. b has before lines before it in its file.
 func yamlLines(b []byte, before int, f func(yamlLine) error) error {
-	last := yamlLine{depth: -1} // the file itself
-	var names []map[string]bool // so far, of the map at each depth that the line is in; nil for a list
-	inBlock := false            // a line of the text after last has come
+	last, value := yamlLine{depth: -1}, "" // the file itself, and what stands behind the last name or item in its line
+	var names []map[string]bool            // so far, of the map at each depth that the line is in; nil for a list
+	inBlock := false                       // a line of the text after last has come
 	for n, s := range lines(b) {
 		n += before
 		text := strings.TrimLeft(s, " ")
@@ -317,7 +294,7 @@ func yamlLines(b []byte, before int, f func(yamlLine) error) error {
 		if ok && s == "" {
 			continue
 		}
-		if block := reYAMLBlock.FindStringSubmatch(last.value); ok && block != nil && (text == "" || y.depth > last.depth) {
+		if block := reYAMLBlock.FindStringSubmatch(value); ok && block != nil && (text == "" || y.depth > last.depth) {
 			if !inBlock && block[1] == "" && (text == "" || len(s)-len(text) != 2*(last.depth+1)) {
 				return &Error{syntax, n} // this line says how deep the others have to be
 			}
@@ -326,7 +303,7 @@ func yamlLines(b []byte, before int, f func(yamlLine) error) error {
 		}
 		item, isItem := strings.CutPrefix(text, "- ")
 		ok = ok && len(s)-len(text) == 2*y.depth
-		if last.value == "" {
+		if value == "" {
 			ok = ok && y.depth == last.depth+1
 		} else {
 			ok = ok && y.depth <= last.depth && isItem == (names[y.depth] == nil)
@@ -335,14 +312,14 @@ func yamlLines(b []byte, before int, f func(yamlLine) error) error {
 			return &Error{syntax, n}
 		}
 		if names = names[:min(len(names), y.depth+1)]; isItem {
-			names = append(names[:y.depth], nil)
-			if isYAMLValue(item) {
-				y.value = item
+			names, value = append(names[:y.depth], nil), ""
+			if _, rest, isText := yamlText(item, false); isText && rest == "" || isYAMLFlow(item) {
+				value = item
 			}
-			if err := f(y); err != nil {
+			if err := y.give(value, f); err != nil {
 				return err
 			}
-			if last, inBlock = y, false; y.value != "" {
+			if last, inBlock = y, false; value != "" {
 				continue
 			}
 			y.depth, text = y.depth+1, item
@@ -350,75 +327,92 @@ func yamlLines(b []byte, before int, f func(yamlLine) error) error {
 		if len(names) == y.depth {
 			names = append(names, map[string]bool{})
 		}
-		rest, isName, isSpace := "", false, false
-		y.name, rest, ok = yamlText(text, false)
-		if rest, isName = strings.CutPrefix(rest, ":"); rest != "" {
-			y.value, isSpace = strings.CutPrefix(rest, " ")
-			ok = ok && isSpace && (isYAMLValue(y.value) || reYAMLBlock.MatchString(y.value))
+		isSpace := true
+		y.name, value, ok = yamlName(text, false, names[y.depth])
+		if value != "" {
+			value, isSpace = strings.CutPrefix(value, " ")
 		}
-		if !ok || !isName || y.name == "" || names[y.depth][y.name] {
+		if !ok || !isSpace {
 			return &Error{syntax, n}
 		}
-		names[y.depth][y.name] = true
-		if err := f(y); err != nil {
+		if err := y.give(value, f); err != nil {
 			return err
 		}
 		last, inBlock = y, false
 	}
-	if last.value == "" {
+	if value == "" {
 		return &Error{syntax, last.number} // YAML's null, which pnpm doesn't write
 	}
 	return nil
 }
 
-func isYAMLValue(s string) bool {
-	if strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[") {
-		rest, ok := yamlFlow(s, 4, nil)
-		return ok && rest == ""
+func isYAMLFlow(s string) bool { return strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[") }
+
+// give calls f with y, whose value stands in the file as s, and then with each name and item in that.
+func (y yamlLine) give(s string, f func(yamlLine) error) error {
+	rest, ok := "", true
+	if y.isText = s != "" && !isYAMLFlow(s); y.isText && !reYAMLBlock.MatchString(s) {
+		y.value, rest, ok = yamlText(s, false)
 	}
-	_, rest, ok := yamlText(s, false)
-	return ok && rest == ""
+	if !ok || rest != "" {
+		return &Error{syntax, y.number}
+	}
+	err := f(y)
+	if err == nil && isYAMLFlow(s) {
+		if rest, err = y.flow(s, 4, f); rest != "" {
+			err = &Error{syntax, y.number}
+		}
+	}
+	return err
 }
 
-// yamlFlow reads the map or the list at the start of s, with at most deep ones in each other, and gives what follows it. It calls f with
-// each name in it, "" in a list, and the text of that, "" for another map or list.
-func yamlFlow(s string, deep int, f func(name, text string) bool) (rest string, ok bool) {
-	end, isMap := "}", strings.HasPrefix(s, "{")
+// flow reads the map or the list at the start of s, which is the value of y and has at most deep ones in each other, and gives what follows it. It calls f
+// with each name and item in it.
+func (y yamlLine) flow(s string, deep int, f func(yamlLine) error) (rest string, err error) {
+	end, isMap := "}", s[0] == '{'
 	if !isMap {
 		end = "]"
 	}
-	if deep == 0 || !isMap && !strings.HasPrefix(s, "[") {
-		return "", false
-	}
 	s = s[1:]
-	names := map[string]bool{}
+	bad, names := &Error{syntax, y.number}, map[string]bool{}
 	for first := true; ; first = false {
-		if rest, ok = strings.CutPrefix(s, end); ok {
-			return rest, true
+		if rest, ok := strings.CutPrefix(s, end); ok {
+			return rest, nil
 		}
+		in, ok := yamlLine{number: y.number, depth: y.depth + 1}, true
 		if !first {
-			if s, ok = strings.CutPrefix(s, ", "); !ok {
-				return "", false
+			s, ok = strings.CutPrefix(s, ", ")
+		}
+		if ok && isMap {
+			if in.name, s, ok = yamlName(s, true, names); ok {
+				s, ok = strings.CutPrefix(s, " ")
 			}
 		}
-		name, text := "", ""
-		if isMap {
-			isText := false
-			name, s, isText = yamlText(s, true)
-			if s, ok = strings.CutPrefix(s, ": "); !ok || !isText || name == "" || names[name] {
-				return "", false
+		if in.isText = !isYAMLFlow(s); ok && in.isText {
+			in.value, s, ok = yamlText(s, true)
+		}
+		if !ok || deep == 1 && !in.isText {
+			return "", bad
+		}
+		if err := f(in); err != nil {
+			return "", err
+		}
+		if !in.isText {
+			if s, err = in.flow(s, deep-1, f); err != nil {
+				return "", err
 			}
-			names[name] = true
-		}
-		if strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[") {
-			s, ok = yamlFlow(s, deep-1, nil)
-		} else {
-			text, s, ok = yamlText(s, true)
-		}
-		if !ok || f != nil && !f(name, text) {
-			return "", false
 		}
 	}
+}
+
+// yamlName reads the name at the start of s and its ":", and gives what follows. ok is false if the map has it already, which had says, and for the name <<:
+// it stands for all that another map has, and pnpm doesn't write it.
+func yamlName(s string, inFlow bool, had map[string]bool) (name, rest string, ok bool) {
+	name, rest, ok = yamlText(s, inFlow)
+	rest, isName := strings.CutPrefix(rest, ":")
+	ok = ok && isName && name != "" && name != "<<" && !had[name]
+	had[name] = true
+	return name, rest, ok
 }
 
 // reYAMLOther is what YAML takes for a number, a date or nothing, in small letters, if it has no quotes.
