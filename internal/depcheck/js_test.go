@@ -184,6 +184,8 @@ func TestPnpmLock(t *testing.T) {
 	const d = "{gitHosted: true, integrity: {sha512}, tarball: https://codeload.github.com/x/d/tar.gz/0a1b}"
 	const e = "{commit: 0a1b, path: /s, repo: https://e.example/e, type: git}"
 	const c = "    resolution: {integrity: {sha512}}\n    engines: {node: '>=6 || ^1.0', npm: '*'}\n"
+	const link = "      f:\n        specifier: link:f\n        version: link:f\n"
+	const need = "      b: 2.0.0\n"
 	sample{"npm", PnpmLock, `lockfileVersion: '9.0'
 
 settings:
@@ -199,10 +201,7 @@ importers:
       '@s/a':
         specifier: ^1.0.0
         version: 1.0.0(p@1.0.0)
-      f:
-        specifier: link:f
-        version: link:f
-
+` + link + `
 packages:
 
   '@s/a@1.0.0':
@@ -237,8 +236,7 @@ snapshots:
 
   '@s/a@1.0.0(p@1.0.0)':
     dependencies:
-      b: 2.0.0
-    optionalDependencies:
+` + need + `    optionalDependencies:
       d: https://codeload.github.com/x/d/tar.gz/0a1b#path:s
     transitivePeerDependencies:
       - p
@@ -265,7 +263,23 @@ f|=> file:f
 		{"a folder of a package from the registry", b, "  b@2.0.0:\n    resolution: {integrity: {sha256}, path: s}\n", "b|2.0.0 => https://npm.example|", "b|2.0.0 => https://registry.npmjs.org/b/-/b-2.0.0.tgz&path:s|"},
 		{"a folder with its own name", "f@file:f:", "g@file:f:", "\nf|", "\ng|"},
 		{"a folder with a quote in its name", "{directory: f,", "{directory: 'it''s',", "file:f", "file:it's"},
-		{"an alias", "\n  b@2.0.0:\n", "\n  '@s/b@2.0.0':\n", "b|2.0.0 => https://npm.example|", "@s/b|2.0.0 => https://npm.example/b/-/b-2.0.0.tgz|"},
+		{"the file of another name", "\n  b@2.0.0:\n", "\n  '@s/b@2.0.0':\n", "b|2.0.0 => https://npm.example|", "@s/b|2.0.0 => https://npm.example/b/-/b-2.0.0.tgz|"},
+
+		// other names of a package
+		{"an alias that the project has", link, "      x:\n        specifier: npm:b@^2.0.0\n        version: b@2.0.0\n", "f|=> file:f\n", "f|=> file:f\nx|2.0.0 => npm:b|{sha256}\n"},
+		{"an alias of a package with a scope and peers", link, "      x:\n        specifier: npm:@s/a\n        version: '@s/a@1.0.0(p@1.0.0)'\n", "f|=> file:f\n", "f|=> file:f\nx|1.0.0 => npm:@s/a|{sha512}\n"},
+		{"an alias that a package has", need, need + "      '@t/x': b@2.0.0\n", "f|=> file:f\n", "f|=> file:f\n@t/x|2.0.0 => npm:b|{sha256}\n"},
+		{"an alias of a tarball", "      d: https://codeload", "      x: d@https://codeload", "f|=> file:f\n", "f|=> file:f\nx|1.5.0 => npm:d|{sha512}\n"},
+		{"an alias of a git source", need, need + "      x: e@git+https://e.example/e#0a1b&path:/s\n", "f|=> file:f\n", "f|=> file:f\nx|0.1.0 => npm:e\n"},
+		{"an alias of a folder", need, need + "      x: f@file:f\n", "f|=> file:f\n", "f|=> file:f\nx|=> file:f\n"},
+		{"an alias twice", need, need + "      x: b@2.0.0\n    optionalDependencies:\n      x: b@2.0.0\n    transitivePeerDependencies:\n      - p\n\n  c@1.0.0:\n    dependencies:\n      b: 2.0.0\n",
+			"f|=> file:f\n", "f|=> file:f\nx|2.0.0 => npm:b|{sha256}\n"},
+		{"a package by its own key", need, "      b: b@2.0.0\n", "", ""},
+		{"a link with an @ in its path", link, "      x:\n        specifier: link:../x@2.0.0\n        version: link:../x@2.0.0\n", "", ""},
+		{"an alias of a package that isn't there", need, need + "      x: b@2.0.1\n", "", ""},
+		{"an alias in double quotes", need, need + "      x: \"b@2.0.0\"\n", "", ""},
+		{"an alias that leaves the folder", need, need + "      ../x: b@2.0.0\n", "", "syntax at line 59"},
+		{"what looks like an alias, beside what the project needs", link, link + "    dependenciesMeta:\n      x:\n        version: b@2.0.0\n", "", ""},
 
 		// hashes
 		{"no hash beside an address", "integrity: {sha256}, tarball", "tarball", "|{sha256}", ""},
@@ -318,10 +332,10 @@ f|=> file:f
 		{"a package twice, once with quotes", "\n  f@file:f:\n", "\n  'b@2.0.0':\n    resolution: {integrity: {sha512}}\n\n  f@file:f:\n", "", "syntax at line 51"},
 		{"a package on one line", "\n  f@file:f:\n    resolution: {directory: f, type: directory}\n", "\n  f@file:f: {resolution: {directory: f, type: directory}}\n", "", "syntax at line 51"},
 		{"a resolution twice", "    hasBin: true\n", "    resolution: {integrity: {sha512}}\n", "", "syntax at line 41"},
-		{"a resolution on lines of its own", "    resolution: {directory: f, type: directory}\n", "    resolution:\n      directory: f\n      type: directory\n", "", "syntax at line 51"},
+		{"a resolution on lines of its own", "    resolution: {directory: f, type: directory}\n", "    resolution:\n      directory: f\n      type: directory\n", "", "syntax at line 53"},
 		{"a name twice in a resolution", "{directory: f, ", "{directory: f, directory: g, ", "", "syntax at line 52"},
 		{"an unknown name in a resolution", "{directory: f, ", "{directory: f, x: y, ", "", "syntax at line 51"},
-		{"a runtime", "{directory: f, type: directory}", "{type: variations, variants: []}", "", "syntax at line 51"},
+		{"a runtime with no file", "{directory: f, type: directory}", "{type: variations, variants: []}", "", "syntax at line 51"},
 		{"a map in a resolution", "{directory: f, ", "{directory: {}, ", "", "syntax at line 51"},
 		{"a map behind a resolution", "{directory: f, type: directory}", "{directory: f, type: directory}{}", "", "syntax at line 52"},
 		{"a part that pnpm 11 brought", "\nsettings:", "\nuntrackedPnpmfileReadPackageHook: true\n\nsettings:", "", ""},
@@ -366,6 +380,79 @@ snapshots:
 		{"a line before it", "---\nlockfile", "x: 1\n---\nlockfile", "", "version"},
 		{"an empty line before it", "---\nlockfile", "\n---\nlockfile", "", "version"},
 		{"more on the line before it", "---\nlockfile", "--- x\nlockfile", "", "syntax at line 1"},
+	})
+}
+
+// TestPnpmRuntime: the pin of a runtime has where its files come from, and their hashes. The text is what pnpm 10.34.11, 11.29.1 and 12.31.0 write for
+// "add node@runtime:24.4.0", but for the other systems. pnpm 10 writes a command as it is in the second file, and newer ones as in the first (#1068).
+func TestPnpmRuntime(t *testing.T) {
+	const kind = "      type: variations\n"
+	const file = "        - resolution:\n            archive: tarball\n"
+	const targets = "          targets:\n            - cpu: x64\n              os: linux\n"
+	const address = "https://nodejs.org/download/release/v24.4.0/node-v24.4.0-linux-x64.tar.gz"
+	const all = "https://nodejs.org/download/release/v* https://unofficial-builds.nodejs.org/download/release/v*"
+	sample{"npm", PnpmLock, `lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      node:
+        specifier: runtime:24.4.0
+        version: runtime:24.4.0
+
+packages:
+
+  node@runtime:24.4.0:
+    resolution:
+` + kind + `      variants:
+` + file + `            bin:
+              node: bin/node
+            integrity: {sha256}
+            type: binary
+            url: ` + address + `
+` + targets + `        - resolution:
+            archive: zip
+            bin: node.exe
+            integrity: {sha512}
+            prefix: node-v24.4.0-win-x64
+            type: binary
+            url: https://unofficial-builds.nodejs.org/download/release/v24.4.0/node-v24.4.0-win-x64.zip
+          targets:
+            - cpu: x64
+              os: win32
+    version: 24.4.0
+    hasBin: true
+
+  p@1.0.0:
+    resolution: {integrity: {sha512}}
+
+snapshots:
+
+  node@runtime:24.4.0: {}
+
+  p@1.0.0: {}
+`, "node|24.4.0 => " + all + "|{sha256} {sha512}\np|1.0.0|{sha512}\n"}.check(t, []change{
+		{"a file from elsewhere", "https://nodejs.org", "https://e.example", all, "https://e.example/download/release/v* https://unofficial-builds.nodejs.org/download/release/v*"},
+		{"a file of another version", "v24.4.0/node-v24.4.0-linux", "v18.0.0/node-v18.0.0-linux", all, "https://nodejs.org/download/release/v18.0.0 https://unofficial-builds.nodejs.org/download/release/v*"},
+		{"both from one folder", "https://unofficial-builds.", "https://", all, "https://nodejs.org/download/release/v*"},
+		{"another order of the hashes", "{sha256}", "{sha384}", "|{sha256} {sha512}", "|{sha384} {sha512}"},
+		{"a file with no hash", "            integrity: {sha256}\n", "", "|{sha256} {sha512}", ""},
+		{"a hash of two", "{sha256}", "{sha1} {sha256}", "", "syntax at line 13"},
+		{"no address", "            url: " + address + "\n", "", "", "syntax at line 13"},
+		{"an address with no path", address, "https://nodejs.org", "", "syntax at line 13"},
+		{"an address with a way back", address, "https://nodejs.org/v24.4.0/../x.tar.gz", "", "syntax at line 13"},
+		{"an address of another kind", address, "file:x.tar.gz", "", "syntax at line 13"},
+		{"a file of another type", "            type: binary\n            url: " + address, "            type: git\n            url: " + address, "", "syntax at line 13"},
+		{"a file that is no map", file, "        - x\n" + file, "", "syntax at line 17"},
+		{"a file with an unknown name", "            archive: tarball\n", "            x: y\n", "", "syntax at line 18"},
+		{"a file with an unknown part", targets, "          x:\n            - y\n", "", "syntax at line 24"},
+		{"a file with no systems", targets, "", "", ""},
+		{"files that are no list", "      variants:\n" + file, "      variants:\n        x: y\n        z:\n" + file[len("        - resolution:\n"):], "", "syntax at line 17"},
+		{"another type", kind, "      type: binary\n", "", "syntax at line 15"},
+		{"no type", kind, "", "", "syntax at line 13"},
+		{"a name that a runtime doesn't have", kind, kind + "      integrity: {sha512}\n", "", "syntax at line 16"},
+		{"no version", "    version: 24.4.0\n", "", "", "syntax at line 13"},
 	})
 }
 
@@ -457,7 +544,19 @@ snapshots: {}
 		{"an item in place of a name", more, "    - text\n", "", "syntax at line 7"},
 		{"a name in place of an item", "      - y\n", "      y: z\n", "", "syntax at line 12"},
 		{"items in an item", "      - y\n", "      - - y\n", "", "syntax at line 12"},
-		{"a map in an item", "      - y\n", "      - y: z\n", "", "syntax at line 12"},
+		{"a map in an item", "      - y\n", "      - y: z\n", "", ""},
+		{"a map in an item on two lines", "      - y\n", "      - y: z\n        'a b': c\n", "", ""},
+		{"an item behind a map", "      - x\n", "      - x: z\n        a: b\n", "", ""},
+		{"a list in a map in an item", "      - y\n", "      - y:\n          - z\n        a: b\n", "", ""},
+		{"a text of more lines in a map in an item", "      - y\n", "      - y: |-\n          a: b\n            c\n", "", ""},
+		{"one name in the maps of two items", "      - y\n", "      - y: z\n      - y: z\n", "", ""},
+		{"a name twice in the map of an item", "      - y\n", "      - y: z\n        y: z\n", "", "syntax at line 13"},
+		{"a map in an item, one blank deeper", "      - y\n", "      - y: z\n         a: b\n", "", "syntax at line 13"},
+		{"a map in an item, too deep", "      - y\n", "      - y: z\n          a: b\n", "", "syntax at line 13"},
+		{"a map in an item, three blanks behind it", "      - y\n", "      -   y: z\n", "", "syntax at line 12"},
+		{"an item in place of a name in the map of an item", "      - y\n", "      - y: z\n        - a\n", "", "syntax at line 13"},
+		{"items as deep as their name in the map of an item", "      - y\n", "      - y:\n        - z\n", "", "syntax at line 13"},
+		{"a name with nothing in the map of an item", "      - y\n", "      - y:\n", "", "syntax at line 14"},
 		{"an item with nothing", "      - y\n", "      -\n", "", "syntax at line 12"},
 		{"an item behind a value", more, more + "      - z\n", "", "syntax at line 8"},
 
@@ -565,8 +664,15 @@ w|=> file:w
 		{"a folder that asks for a hash", f, `"f": ["f@file:f", {}, "{sha512}"]`, "", "syntax"},
 
 		// what comes in another package's tarball
-		{"a bundled package", b, `"b": ["b@2.0.0", "", { "bundled": true }, "{sha512}"]`, "b|2.0.0|{sha512}", "b|2.0.0 => bundled"},
-		{"a package that isn't bundled", b, `"b": ["b@2.0.0", "", { "bundled": false }, "{sha512}"]`, "", ""},
+		{"a bundled package", `"", { "peerDependencies": {}, }`, `"", { "bundled": true }`, "b|1.9.0|{sha384}", "b|1.9.0 => bundled"},
+		{"a bundled package with an address and no hash", `"", { "peerDependencies": {}, }, "{sha384}"`, `"https://e.example/b.tgz", { "bundled": true }, ""`, "b|1.9.0|{sha384}", "b|1.9.0 => bundled"},
+		{"a bundled package in one that is bundled", `"", { "peerDependencies": {}, }, "{sha384}"]`, `"", { "bundled": true }, "{sha384}"], "@s/a/b/x": ["x@3.0.0", "", { "bundled": true }, "{sha1}"]`,
+			"b|1.9.0|{sha384}\nb|2.0.0|", "b|1.9.0 => bundled\nx|3.0.0 => bundled\nb|2.0.0|"},
+		{"a package that isn't bundled", `"", { "peerDependencies": {}, }`, `"", { "bundled": false }`, "", ""},
+		{"a bundled package that the project needs: bun fetches it", b, `"b": ["b@2.0.0", "https://e.example/b.tgz", { "bundled": true }, ""]`, "b|2.0.0|{sha512}", "b|2.0.0 => https://e.example/b.tgz"},
+		{"a bundled package that a workspace needs: bun fetches it", f, f + `, "w/b": ["b@2.0.0", "", { "bundled": true }, "{sha512}"]`, "", ""},
+		{"a bundled package that the project needs by its own name", f, `"f": ["f@root:", {}], "f/b": ["b@3.0.0", "", { "bundled": true }, "{sha1}"]`, "f|=> file:f", "f|=> file:\nb|3.0.0|{sha1}"},
+		{"a bundled package of one that isn't there", f, f + `, "x/b": ["b@2.0.0", "", { "bundled": true }, "{sha512}"]`, "", ""},
 		{"a bundled package of another type", b, `"b": ["b@2.0.0", "", { "bundled": 1 }, "{sha512}"]`, "", "syntax at line 15"},
 
 		// hashes
@@ -675,7 +781,7 @@ linked|0.0.0 => file:./linked
 local|1.0.0 => file:./local
 odd|3.0.1 => npm:is-odd|sha512-CQpnWPrD
 `},
-		{"pnpm-v9.yaml", PnpmLock, 21 + 17, `@pnpm/exe.android-arm64|12.31.0|sha512-myc3sYU2
+		{"pnpm-v9.yaml", PnpmLock, 22 + 17, `@pnpm/exe.android-arm64|12.31.0|sha512-myc3sYU2
 @pnpm/exe.android-x64|12.31.0|sha512-wa9e51sH
 @pnpm/exe.darwin-arm64|12.31.0|sha512-3lh5EZ3/
 @pnpm/exe.darwin-x64|12.31.0|sha512-n42JtIdY
@@ -696,6 +802,7 @@ is-odd|3.0.1|sha512-CQpnWPrD
 is-primitive|2.0.0 => ` + gitHub + `is-primitive/tar.gz/c512b7c95fb049aa9b1f039ddc0670611b66cce2|sha512-uLFFJaQZ
 kind-of|6.0.3 => ` + gitHub + `kind-of/tar.gz/abab085d65f7ee978011da8f135291892fcd97db|sha512-SAsiqeQC
 local|=> file:local
+odd|3.0.1 => npm:is-odd|sha512-CQpnWPrD
 pnpm|12.31.0|sha512-kM3+6MZe
 `},
 		{"bun-v3.jsonc", BunLock, 21, `is-buffer|=> https://registry.npmjs.org/is-buffer/-/is-buffer-2.0.5.tgz|sha512-i2R6zNFD

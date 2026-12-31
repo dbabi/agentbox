@@ -51,6 +51,7 @@ func (l *list) bunLock(b []byte) error {
 		if p == nil || len(key) > maxText || names == nil {
 			return &Error{Reason: syntax}
 		}
+		p.bundled = p.bundled && in.Packages[strings.TrimSuffix(strings.TrimSuffix(key, names[1]), "/")].isFetched()
 		version, hash, ok := p.pin(names[1])
 		if !ok {
 			return &Error{Reason: syntax}
@@ -103,6 +104,16 @@ type bunPackage struct {
 	texts   []string
 	form    string // of all its values: t for a text, o for the object
 	bundled bool   // it comes in the tarball of the package around it
+}
+
+// isFetched is whether bun gets the package from elsewhere: it isn't the project, nor one of its workspaces. bun looks for "bundled" only at what such
+// a package needs.
+func (p *bunPackage) isFetched() bool {
+	if p == nil || len(p.texts) == 0 {
+		return false
+	}
+	_, what := nameAndRest(p.texts[0])
+	return !strings.HasPrefix(what, "workspace:") && !strings.HasPrefix(what, "root:")
 }
 
 func (p *bunPackage) UnmarshalJSONFrom(d *jsontext.Decoder) error {

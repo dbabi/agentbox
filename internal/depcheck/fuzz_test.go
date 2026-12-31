@@ -216,6 +216,9 @@ func swallows(t *testing.T, k kind, b []byte, ps []Pin) {
 		end = all[len(all)-1][1] // of its last document that has packages
 	}
 	got, err := k.read(slices.Concat(b[:end], []byte(m.text), b[end:]))
+	if k.name == "pnpm-lock.yaml" { // its aliases come after the packages
+		n = max(0, slices.IndexFunc(got, func(p Pin) bool { return p.Name == "zz" }))
+	}
 	if err == nil && len(got) == len(ps)+1 {
 		m.pin.Direct = m.pin.Direct || got[n].Direct // a project in the file can ask for it
 		if got[n] == m.pin && slices.Equal(slices.Delete(got, n, n+1), ps) {
@@ -280,6 +283,11 @@ func FuzzLockfile(f *testing.F) {
 		{"pnpm-lock.yaml", "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: {sha512}}", "a|1.0.0|{sha512}\n"},
 		{"pnpm-lock.yaml", "---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    configDependencies: {}\n\npackages:\n\n  p@2.0.0:\n    resolution: {integrity: {sha256}}\n\nsnapshots:\n\n  p@2.0.0: {}\n\n" +
 			"---\nlockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: {sha512}}\n", "p|2.0.0|{sha256}\na|1.0.0|{sha512}\n"},
+		{"pnpm-lock.yaml", "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      x:\n        specifier: npm:@s/a@^1.0.0\n        version: '@s/a@1.0.0(p@2.0.0)'\n\npackages:\n\n" +
+			"  '@s/a@1.0.0':\n    resolution: {integrity: {sha512}}\n\n  r@runtime:2.0.0:\n    resolution:\n      type: variations\n      variants:\n        - resolution:\n            archive: zip\n            bin:\n" +
+			"              r: bin/r\n            integrity: {sha256}\n            type: binary\n            url: https://e.example/v2.0.0/r.zip\n          targets:\n            - cpu: x64\n              os: linux\n" +
+			"    version: 2.0.0\n\nsnapshots:\n\n  '@s/a@1.0.0(p@2.0.0)':\n    optionalDependencies:\n      y: r@runtime:2.0.0\n",
+			"@s/a|1.0.0|{sha512}\nr|2.0.0 => https://e.example/v*|{sha256}\nx|1.0.0 => npm:@s/a|{sha512}\ny|2.0.0 => npm:r|{sha256}\n"},
 		{"bun.lock", "{\n  \"lockfileVersion\": 3,\n  \"overrides\": { \"a\": { \"b\": \"1.9.0\" } },\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"r\",\n      \"dependencies\": {\n        \"a\": \"^1.0.0\",\n      },\n    },\n  },\n  \"packages\": {\n" +
 			"    \"a\": [\"a@1.0.0\", \"\", { \"dependencies\": { \"b\": \"^1.0.0\" } }, \"{sha512}\"],\n\n    \"a/b\": [\"c@1.9.0\", \"https://npm.example/c/-/c-1.9.0.tgz\", {}, \"{sha256}\"],\n\n" +
 			"    \"g\": [\"g@github:x/g#0a1b\", {}, \"x-y-0a1b\", \"{sha512}\"],\n\n    \"h\": [\"h@git+https://e.example/h#0a1b\", {}, \"0a1b\", \"{sha384}\"],\n\n    \"w\": [\"w@workspace:w\"],\n  }\n}\n",
