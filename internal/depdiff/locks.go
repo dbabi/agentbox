@@ -182,8 +182,8 @@ func isNPMs(p string) bool { return slices.Contains(npmLocks, path.Base(p)) }
 // byFolder is p, a pin of npm's for the package in the folder at, as the other lockfiles have it: an alias goes by the name of its folder there.
 func byFolder(p pin, at string) pin {
 	_, name := folder(at)
-	if version, source := p.split(); name != p.name && source == "" {
-		p.name, p.version = name, version+" => npm:"+p.name
+	if _, source := p.split(); name != p.name && (source == "" || strings.HasPrefix(source, "http")) {
+		p.name, p.version = name, depcheck.Alias(p.version, p.name)
 	}
 	return p
 }
@@ -194,8 +194,7 @@ func byOwn(p *pin) *pin {
 		return p
 	}
 	q := *p
-	q.version, _ = p.split()
-	q.name = aliasOf(*p)
+	q.name, q.version = depcheck.Own(p.version)
 	return &q
 }
 

@@ -19,7 +19,7 @@ var (
 )
 
 // BunLock reads a bun.lock of version 1, 2 or 3. The key of a package is the path of its folder, such as a/b for the b that only a gets. Its pin
-// has the last name of it: an alias has the source "npm:" and the package's own name.
+// has the last name of it, also for an alias (Alias).
 //
 // The rules are those of bun 1.3.14 and 1.5.0, which check the hash of a package from the registry, from GitHub and in a tarball. The three
 // versions have the same packages: from 2 on bun refuses more in them, and in 3 an override can be a map.

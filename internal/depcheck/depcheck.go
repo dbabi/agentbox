@@ -166,6 +166,30 @@ func Split(s string) (version, source string) {
 	return version, source
 }
 
+// Alias is the Version of an npm package that has another name in the project than its own one, own: s with own in its source. Own takes the two apart
+// again. For a package with its own name it gives "" and s.
+func Alias(s, own string) string {
+	version, source := Split(s)
+	return from(version, alias(own, source))
+}
+
+func alias(own, source string) string {
+	if source != "" {
+		own += " from " + source
+	}
+	return "npm:" + own
+}
+
+func Own(s string) (own, of string) {
+	version, source := Split(s)
+	own, isAlias := strings.CutPrefix(source, "npm:")
+	if !isAlias {
+		return "", s
+	}
+	own, source, _ = strings.Cut(own, " from ")
+	return own, from(version, source)
+}
+
 // NeedsHash says whether a pin of a lockfile with no hash is odd, because its package comes from elsewhere. It isn't for a local folder,
 // which is in the workspace, and for a package that comes in its parent's tarball.
 func NeedsHash(p Pin) bool {
