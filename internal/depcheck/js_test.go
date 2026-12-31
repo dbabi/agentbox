@@ -324,6 +324,48 @@ f|=> file:f
 		{"a runtime", "{directory: f, type: directory}", "{type: variations, variants: []}", "", "syntax at line 51"},
 		{"a map in a resolution", "{directory: f, ", "{directory: {}, ", "", "syntax at line 51"},
 		{"a map behind a resolution", "{directory: f, type: directory}", "{directory: f, type: directory}{}", "", "syntax at line 52"},
+		{"a part that pnpm 11 brought", "\nsettings:", "\nuntrackedPnpmfileReadPackageHook: true\n\nsettings:", "", ""},
+		{"another document at the end", "\n  b@2.0.0: {}\n", "\n  b@2.0.0: {}\n\n---\nlockfileVersion: '9.0'\n", "", "syntax at line 66"},
+	})
+
+	// the document for pnpm itself, first alone, as in a project without packages
+	const main = "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: {sha512}}\n"
+	const end = "\n  p@2.0.0: {}\n"
+	sample{"npm", PnpmLock, `---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    configDependencies:
+      p:
+        specifier: 2.0.0
+        version: 2.0.0
+
+packages:
+
+  p@2.0.0:
+    resolution: {integrity: {sha256}}
+
+snapshots:
+` + end + `
+---
+`, "p|2.0.0|{sha256}\n"}.check(t, []change{
+		{"the usual document behind it", end + "\n---\n", end + "\n---\n" + main, "p|2.0.0|{sha256}\n", "p|2.0.0|{sha256}\na|1.0.0|{sha512}\n"},
+		{"the same package in both", end + "\n---\n", end + "\n---\n" + strings.Replace(main, "a@1.0.0:\n    resolution: {integrity: {sha512}}", "p@2.0.0:\n    resolution: {integrity: {sha256}}", 1), "", ""},
+		{"no line behind it", end + "\n---\n", end, "", ""},
+		{"no end of the last line", end + "\n---\n", end + "\n---", "", ""},
+		{"line ends of Windows", end + "\n---\n", end + "\r\n---\r\n" + main, "p|2.0.0|{sha256}\n", "p|2.0.0|{sha256}\na|1.0.0|{sha512}\n"},
+		{"a line end of Windows before it", "---\nlockfile", "---\r\nlockfile", "", ""},
+		{"an error in it", "{integrity: {sha256}}", "{}", "", "syntax at line 14"},
+		{"an error in the usual one", end + "\n---\n", end + "\n---\n" + strings.Replace(main, "{integrity: {sha512}}", "{}", 1), "", "syntax at line 26"},
+		{"another format of the usual one", end + "\n---\n", end + "\n---\nlockfileVersion: '13.0'\n", "", "version"},
+		{"another format of the first one", "'9.0'", "'13.0'", "", "version"},
+		{"a third one", end + "\n---\n", end + "\n---\n" + main + "\n---\n" + main, "", "syntax at line 29"},
+		{"an empty one before it", "---\nlockfile", "---\n---\nlockfile", "", "version"},
+		{"a line before it", "---\nlockfile", "x: 1\n---\nlockfile", "", "version"},
+		{"an empty line before it", "---\nlockfile", "\n---\nlockfile", "", "version"},
+		{"more on the line before it", "---\nlockfile", "--- x\nlockfile", "", "syntax at line 1"},
 	})
 }
 
@@ -509,6 +551,7 @@ w|=> file:w
 		{"a package in two folders", b, b + `, "e/b": ["b@2.0.0", "", {}, "{sha512}"]`, "", ""},
 		{"a package in two folders with two hashes", b, b + `, "e/b": ["b@2.0.0", "", {}, "{sha256}"]`, "f|", "b|2.0.0|{sha256}\nf|"},
 		{"a git source with a tag", g, `"g": ["g@git+https://e.example/g.git#v1", {}, "0a1b"]`, "g.git#0a1b", "g.git#v1@0a1b"},
+		{"a git source with a hash, as of bun 1.5", g, `"g": ["g@git+https://e.example/g.git#0a1b", {}, "0a1b", "{sha512}"]`, "g.git#0a1b", "g.git#0a1b|{sha512}"},
 		{"a git source with no commit", g, `"g": ["g@git+https://e.example/g.git", {}, "0a1b"]`, "g.git#0a1b", "g.git@0a1b"},
 		{"a GitHub source with another tag", e, strings.Replace(e, "x-e-0a1b", "x-y-0a1b", 1), "x/e#0a1b|", "x/e#0a1b@x-y-0a1b|"},
 		{"a GitHub source with its tag in capitals", e, strings.Replace(e, "x-e-0a1b", "X-e-0a1b", 1), "", ""},
@@ -535,7 +578,9 @@ w|=> file:w
 
 		// the format
 		{"format 0", `"lockfileVersion": 1`, `"lockfileVersion": 0`, "", "version"},
-		{"format 2", `"lockfileVersion": 1`, `"lockfileVersion": 2`, "", "version"},
+		{"format 2", `"lockfileVersion": 1`, `"lockfileVersion": 2`, "", ""},
+		{"format 3, which has maps in its overrides", `"lockfileVersion": 1`, `"lockfileVersion": 3, "overrides": { "b": { "x": "1.0.0", }, }`, "", ""},
+		{"format 4", `"lockfileVersion": 1`, `"lockfileVersion": 4`, "", "version"},
 		{"format 1.0", `"lockfileVersion": 1`, `"lockfileVersion": 1.0`, "", "version"},
 		{"a format in quotes", `"lockfileVersion": 1`, `"lockfileVersion": "1"`, "", "version"},
 		{"no format", `"lockfileVersion": 1,`, "", "", "version"},
@@ -594,8 +639,10 @@ w|=> file:w
 // TestRealJSLocks: the pins of a real yarn.lock, pnpm-lock.yaml and bun.lock are those of a list that was written by hand from the files. It has the
 // first eight digits of each hash (#1068).
 //
-// yarn 1.22.22, pnpm 10.34.11 and bun 1.3.14 made the files with "install" from one project: a package in two versions, a scope, an alias, two
-// GitHub sources, a tarball, a local folder, packages for another system, and in yarn's file a link.
+// yarn 1.22.22, pnpm 12.31.0 and bun 1.5.0 made the files with "install" from one project: a package in two versions, a scope, an alias, two
+// GitHub sources, a tarball, a local folder, packages for another system, and in the files of yarn and pnpm a link. The project asked for this
+// version of pnpm, so its file begins with a document for that. For bun it had an override that is a map. pnpm 10.34.11 and 11.29.1 and
+// bun 1.3.14 wrote the same pins.
 func TestRealJSLocks(t *testing.T) {
 	const all = `@types/ms|0.7.34|sha512-nG96G3Wp
 JSONStream|1.3.5|sha512-E+iruNOY
@@ -628,13 +675,30 @@ linked|0.0.0 => file:./linked
 local|1.0.0 => file:./local
 odd|3.0.1 => npm:is-odd|sha512-CQpnWPrD
 `},
-		{"pnpm-v9.yaml", PnpmLock, 21, `is-buffer|2.0.5|sha512-i2R6zNFD
+		{"pnpm-v9.yaml", PnpmLock, 21 + 17, `@pnpm/exe.android-arm64|12.31.0|sha512-myc3sYU2
+@pnpm/exe.android-x64|12.31.0|sha512-wa9e51sH
+@pnpm/exe.darwin-arm64|12.31.0|sha512-3lh5EZ3/
+@pnpm/exe.darwin-x64|12.31.0|sha512-n42JtIdY
+@pnpm/exe.freebsd-x64|12.31.0|sha512-7j5KJQBz
+@pnpm/exe.linux-arm64-musl|12.31.0|sha512-LNjpKM5x
+@pnpm/exe.linux-arm64|12.31.0|sha512-zsHXvsTq
+@pnpm/exe.linux-loong64|12.31.0|sha512-3t6Kf8E0
+@pnpm/exe.linux-ppc64|12.31.0|sha512-vThFJ1mS
+@pnpm/exe.linux-riscv64|12.31.0|sha512-hbwxUdpo
+@pnpm/exe.linux-s390x|12.31.0|sha512-El49fqB5
+@pnpm/exe.linux-x64-musl|12.31.0|sha512-50WiKd0H
+@pnpm/exe.linux-x64|12.31.0|sha512-FbXjzFxW
+@pnpm/exe.netbsd-x64|12.31.0|sha512-9ZUyCb9M
+@pnpm/exe.win32-arm64|12.31.0|sha512-wb17+z33
+@pnpm/exe.win32-x64|12.31.0|sha512-Nhj88Nuk
+is-buffer|2.0.5|sha512-i2R6zNFD
 is-odd|3.0.1|sha512-CQpnWPrD
 is-primitive|2.0.0 => ` + gitHub + `is-primitive/tar.gz/c512b7c95fb049aa9b1f039ddc0670611b66cce2|sha512-uLFFJaQZ
 kind-of|6.0.3 => ` + gitHub + `kind-of/tar.gz/abab085d65f7ee978011da8f135291892fcd97db|sha512-SAsiqeQC
 local|=> file:local
+pnpm|12.31.0|sha512-kM3+6MZe
 `},
-		{"bun-v1.jsonc", BunLock, 21, `is-buffer|=> https://registry.npmjs.org/is-buffer/-/is-buffer-2.0.5.tgz|sha512-i2R6zNFD
+		{"bun-v3.jsonc", BunLock, 21, `is-buffer|=> https://registry.npmjs.org/is-buffer/-/is-buffer-2.0.5.tgz|sha512-i2R6zNFD
 is-primitive|=> github:jonschlinkert/is-primitive#721eb9e|sha512-Epmb5lqW
 kind-of|=> github:jonschlinkert/kind-of#668b595|sha512-D8LJZada
 local|=> file:local

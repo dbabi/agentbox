@@ -13,7 +13,7 @@ import (
 var (
 	pnpmParts = []string{
 		"lockfileVersion", "settings", "catalogs", "overrides", "packageExtensionsChecksum", "pnpmfileChecksum", "patchedDependencies",
-		"ignoredOptionalDependencies", "time", "importers", "packages", "snapshots",
+		"ignoredOptionalDependencies", "time", "importers", "packages", "snapshots", "untrackedPnpmfileReadPackageHook",
 	}
 	pnpmPackage = []string{
 		"resolution", "version", "name", "engines", "cpu", "os", "libc", "deprecated", "hasBin", "bundledDependencies", "peerDependencies", "peerDependenciesMeta",
@@ -21,12 +21,33 @@ var (
 	pnpmSnapshot = []string{"dependencies", "optionalDependencies", "transitivePeerDependencies", "optional"}
 )
 
-// PnpmLock reads a pnpm-lock.yaml of version 9.0, which pnpm 9 and 10 write: one pin for each entry of its packages. pnpm keeps a package
+// PnpmLock reads a pnpm-lock.yaml of version 9.0, which pnpm 9 to 12 write: one pin for each entry of its packages. pnpm keeps a package
 // in a folder with the package's own name and makes links to it, so an alias shows nowhere here.
 //
 // The rules are those of pnpm 10.34.11. It gets a package from what the entry's resolution says, and not from its key, and checks the hash of
 // all but a git source and a folder. So a folder in a repository that only the key names isn't in the pin: pnpm then installs the whole one.
-func PnpmLock(b []byte) ([]Pin, error) { return read("npm", b, (*list).pnpmLock) }
+//
+// From pnpm 11 on the file can have a YAML document before the usual one, for the version of pnpm that the project asks for and for pnpm's
+// plugins. It has packages of the same form, and pnpm runs their code, so their pins count too.
+func PnpmLock(b []byte) ([]Pin, error) { return read("npm", b, (*list).pnpmLocks) }
+
+var reYAMLDocument = regexp.MustCompile(`(?m)^---\r?(?:\n|\z)`) // the line before a document
+
+func (l *list) pnpmLocks(b []byte) error {
+	if !bytes.HasPrefix(b, []byte("---")) {
+		return l.pnpmLock(b, 0)
+	}
+	at := append(reYAMLDocument.FindAllIndex(b, 2), []int{len(b), len(b)})
+	if len(at) == 1 || at[0][0] > 0 {
+		return &Error{syntax, 1}
+	}
+	first, usual := b[at[0][1]:at[1][0]], b[at[1][1]:]
+	err := l.pnpmLock(first, 1)
+	if err == nil && len(usual) > 0 { // a project without packages can have only the first one
+		err = l.pnpmLock(usual, 2+bytes.Count(first, []byte("\n")))
+	}
+	return err
+}
 
 // pnpmEntry is an entry of packages so far.
 type pnpmEntry struct {
@@ -35,7 +56,8 @@ type pnpmEntry struct {
 	values map[string]string // by the names in it, as they stand in the file
 }
 
-func (l *list) pnpmLock(b []byte) error {
+// pnpmLock reads one document of the file, which has before lines before it.
+func (l *list) pnpmLock(b []byte, before int) error {
 	if first, _, _ := bytes.Cut(b, []byte("\n")); string(bytes.TrimSuffix(first, []byte("\r"))) != "lockfileVersion: '9.0'" {
 		return &Error{Reason: badFormat}
 	}
@@ -50,7 +72,7 @@ func (l *list) pnpmLock(b []byte) error {
 		}
 		return l.once(e.line, p)
 	}
-	err := yamlLines(b, func(y yamlLine) error {
+	err := yamlLines(b, before, func(y yamlLine) error {
 		if y.depth < 2 {
 			if err := end(); err != nil {
 				return err
@@ -160,7 +182,7 @@ func isHash(integrity string) bool {
 }
 
 // The part of YAML that pnpm writes: two spaces for each step, and on a line a name or an item of a list. Behind it stands a text, or a map
-// or a list on the same line. All else is refused, such as a comment, an anchor, a text that goes on in the next line and a second document:
+// or a list on the same line. All else is refused, such as a comment, an anchor, a text that goes on in the next line and another document:
 // with one of these the lines after it could stand for something else than they seem to. A map with a name twice is no YAML.
 
 // yamlLine is a line of a YAML file.
@@ -173,12 +195,13 @@ type yamlLine struct {
 
 var reYAMLBlock = regexp.MustCompile(`^[|>](2?)[-+]?$`) // a text on lines of its own follows, which begins with a blank if there is a 2
 
-// yamlLines calls f with each line of b, but for the empty ones and those of a text.
-func yamlLines(b []byte, f func(yamlLine) error) error {
+// yamlLines calls f with each line of b, but for the empty ones and those of a text. b has before lines before it in its file.
+func yamlLines(b []byte, before int, f func(yamlLine) error) error {
 	last := yamlLine{depth: -1} // the file itself
 	var names []map[string]bool // so far, of the map at each depth that the line is in
 	inBlock := false            // a line of the text after last has come
 	for n, s := range lines(b) {
+		n += before
 		text := strings.TrimLeft(s, " ")
 		y := yamlLine{number: n, depth: (len(s) - len(text)) / 2}
 		ok := plain(s) && !strings.ContainsAny(s, "\u00a0\ufeff") // pnpm writes a text with one of these in double quotes, as an escape

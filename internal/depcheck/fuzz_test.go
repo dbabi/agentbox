@@ -209,11 +209,11 @@ func swallows(t *testing.T, k kind, b []byte, ps []Pin) {
 			n = len(ps)
 		}
 	case "pnpm-lock.yaml":
-		at := rePackages.FindIndex(b)
-		if at == nil || bytes.Contains(b, []byte("zz")) {
+		all := rePackages.FindAllIndex(b, -1)
+		if all == nil || bytes.Contains(b, []byte("zz")) {
 			return
 		}
-		end = at[1]
+		end = all[len(all)-1][1] // of its last document that has packages
 	}
 	got, err := k.read(slices.Concat(b[:end], []byte(m.text), b[end:]))
 	if err == nil && len(got) == len(ps)+1 {
@@ -278,10 +278,12 @@ func FuzzLockfile(f *testing.F) {
 			"snapshots:\n\n  '@s/a@1.0.0(p@2.0.0)':\n    dependencies:\n      d: https://codeload.github.com/x/d/tar.gz/0a1b\n    transitivePeerDependencies:\n      - p\n",
 			"@s/a|1.0.0|{sha512}\nd|1.5.0 => https://codeload.github.com/x/d/tar.gz/0a1b&path:s|{sha256}\n"},
 		{"pnpm-lock.yaml", "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: {sha512}}", "a|1.0.0|{sha512}\n"},
-		{"bun.lock", "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"r\",\n      \"dependencies\": {\n        \"a\": \"^1.0.0\",\n      },\n    },\n  },\n  \"packages\": {\n" +
+		{"pnpm-lock.yaml", "---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    configDependencies: {}\n\npackages:\n\n  p@2.0.0:\n    resolution: {integrity: {sha256}}\n\nsnapshots:\n\n  p@2.0.0: {}\n\n" +
+			"---\nlockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: {sha512}}\n", "p|2.0.0|{sha256}\na|1.0.0|{sha512}\n"},
+		{"bun.lock", "{\n  \"lockfileVersion\": 3,\n  \"overrides\": { \"a\": { \"b\": \"1.9.0\" } },\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"r\",\n      \"dependencies\": {\n        \"a\": \"^1.0.0\",\n      },\n    },\n  },\n  \"packages\": {\n" +
 			"    \"a\": [\"a@1.0.0\", \"\", { \"dependencies\": { \"b\": \"^1.0.0\" } }, \"{sha512}\"],\n\n    \"a/b\": [\"c@1.9.0\", \"https://npm.example/c/-/c-1.9.0.tgz\", {}, \"{sha256}\"],\n\n" +
-			"    \"g\": [\"g@github:x/g#0a1b\", {}, \"x-y-0a1b\", \"{sha512}\"],\n\n    \"w\": [\"w@workspace:w\"],\n  }\n}\n",
-			"a|1.0.0|{sha512}\nb|1.9.0 => https://npm.example/c/-/c-1.9.0.tgz|{sha256}\ng|=> github:x/g#0a1b@x-y-0a1b|{sha512}\nw|=> file:w\n"},
+			"    \"g\": [\"g@github:x/g#0a1b\", {}, \"x-y-0a1b\", \"{sha512}\"],\n\n    \"h\": [\"h@git+https://e.example/h#0a1b\", {}, \"0a1b\", \"{sha384}\"],\n\n    \"w\": [\"w@workspace:w\"],\n  }\n}\n",
+			"a|1.0.0|{sha512}\nb|1.9.0 => https://npm.example/c/-/c-1.9.0.tgz|{sha256}\ng|=> github:x/g#0a1b@x-y-0a1b|{sha512}\nh|=> git+https://e.example/h#0a1b|{sha384}\nw|=> file:w\n"},
 	})
 	f.Fuzz(func(t *testing.T, i uint8, b []byte) {
 		k := kinds[int(i)%len(kinds)]

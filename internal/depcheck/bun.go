@@ -18,10 +18,11 @@ var (
 	reGitHub = regexp.MustCompile(`^github:([^/#]+)/([^/#]+)#([^#]+)$`)
 )
 
-// BunLock reads a bun.lock of version 1. The key of a package is the path of its folder, such as a/b for the b that only a gets. Its pin has
-// the last name of it: an alias has the source "npm:" and the package's own name.
+// BunLock reads a bun.lock of version 1, 2 or 3. The key of a package is the path of its folder, such as a/b for the b that only a gets. Its pin
+// has the last name of it: an alias has the source "npm:" and the package's own name.
 //
-// The rules are those of bun 1.3.14, which checks the hash of a package from the registry, from GitHub and in a tarball.
+// The rules are those of bun 1.3.14 and 1.5.0, which check the hash of a package from the registry, from GitHub and in a tarball. The three
+// versions have the same packages: from 2 on bun refuses more in them, and in 3 an override can be a map.
 func BunLock(b []byte) ([]Pin, error) { return read("npm", b, (*list).bunLock) }
 
 func (l *list) bunLock(b []byte) error {
@@ -32,7 +33,7 @@ func (l *list) bunLock(b []byte) error {
 	if err := unmarshal(b, &v); err != nil {
 		return err
 	}
-	if string(v.LockfileVersion) != "1" {
+	if version := string(v.LockfileVersion); version != "1" && version != "2" && version != "3" {
 		return &Error{Reason: badFormat}
 	}
 	if bytes.Count(b, []byte("{"))+bytes.Count(b, []byte("[")) > maxObjects {
@@ -94,7 +95,7 @@ func withoutLastCommas(b []byte) []byte {
 //
 //	name@1.0.0                  address or "", object, hash
 //	name@github:owner/repo#ref  object, tag, and a hash in newer versions
-//	name@git+address#commit     object, tag
+//	name@git+address#commit     object, tag, and a hash in newer versions
 //	name@address of a tarball   object, and a hash in newer versions
 //	name@file:folder            object; for name@link:folder and name@root: too
 //	name@workspace:folder
@@ -155,12 +156,12 @@ func (p *bunPackage) pin(name string) (version, hash string, ok bool) {
 		}
 	case p.form == "t" && kind == "workspace", p.form == "to" && (kind == "file" || kind == "link" || kind == "root"):
 		source = "file:" + folder
-	case p.form == "tot" && strings.HasPrefix(what, "git+"):
-		_, commit, _ := strings.Cut(what, "#")
-		source = tagged(what, p.texts[1], commit)
-	case (p.form == "tot" || p.form == "tott") && reGitHub.MatchString(what):
-		source = tagged(what, p.texts[1], strings.Join(reGitHub.FindStringSubmatch(what)[1:], "-"))
-		if p.form == "tott" {
+	case (p.form == "tot" || p.form == "tott") && (strings.HasPrefix(what, "git+") || reGitHub.MatchString(what)):
+		_, usual, _ := strings.Cut(what, "#")
+		if at := reGitHub.FindStringSubmatch(what); at != nil {
+			usual = strings.Join(at[1:], "-")
+		}
+		if source = tagged(what, p.texts[1], usual); p.form == "tott" {
 			integrity = p.texts[2]
 		}
 	case (p.form == "to" || p.form == "tot") && (kind == "http" || kind == "https" || reTarball.MatchString(what)):
