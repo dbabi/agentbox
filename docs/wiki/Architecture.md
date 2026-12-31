@@ -501,8 +501,11 @@ Each service runs as its own Linux user, with only the access it needs.
 ### A database for a task's tests
 
 - agentbox starts no database beside a task, and a compose file in the repo starts nothing.
-  A task can start its own, from Ubuntu's packages in [the agent's image](#adding-packages-to-an-agents-image): `postgresql`, `mariadb-server` or `redis-server`.
-  The agent asks for the package, or you add it for all of its tasks.
+  A task can start its own, from Ubuntu's packages in [the agent's image](#adding-packages-to-an-agents-image).
+  The agent asks for the packages, or you add them for all of its tasks:
+  - PostgreSQL: `postgresql`
+  - MariaDB: `mariadb-client-core` and `mariadb-server-core`. The box refuses `mariadb-server`, because it brings systemd, a protected package.
+  - Redis: `redis-server`
 - The task then starts the server as its own user. Each of these is ready within seconds:
 
   ```sh
