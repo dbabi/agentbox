@@ -5,8 +5,8 @@
 // Two rules hold wherever a task could have made two files disagree. A package whose files changed counts as one whose version is the
 // same if any list of the snapshot still gives it a version that a list of the base gives it: so a second lockfile, nearer to the
 // package, hides nothing. But a module that the snapshot's modules.txt names goes by modules.txt alone, because a go.mod can require
-// another version than vendor/ has. And what no list names goes by its directory: beside packages that a list names, it is no new one, but
-// drift.
+// another version than vendor/ has. A Python package goes by one lockfile too (pyLocks.of), because a requirements.txt beside a uv.lock is
+// often an old one. And what no list names goes by its directory: beside packages that a list names, it is no new one, but drift.
 package depdiff
 
 import (

@@ -1,15 +1,22 @@
 package rootd
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"agentbox/internal/controlpaths"
+	"agentbox/internal/depcheck"
 	"agentbox/internal/depreport"
 	"agentbox/internal/rootd/attach"
 	"agentbox/internal/treediff"
+	"agentbox/internal/wsfs"
 )
 
 // anyAccount is the one account every agent name resolves to.
@@ -51,6 +58,38 @@ func TestIsLockfile(t *testing.T) {
 		if got := isLockfile(controlpaths.Roots{}, rel); got != want {
 			t.Errorf("%s: %v", rel, got)
 		}
+	}
+}
+
+// #969: a file that many items are about is read once, and a lockfile not at all: the list has its inode and ctime. The time limit of the
+// check holds here too.
+func TestWithIncluded(t *testing.T) {
+	root := t.TempDir()
+	put := func(name, text string) { must(t, os.WriteFile(filepath.Join(root, name), []byte(text), 0o600)) }
+	sum := func(high ...depreport.Item) string {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		s, err := withIncluded(&wsfs.Limit{Ctx: ctx}, "of the list", root, controlpaths.Roots{}, high)
+		must(t, err)
+		return s
+	}
+	base, lock := depreport.Item{Dir: "base.in"}, depreport.Item{Dir: "go.sum"}
+	seen := map[string]bool{sum(): true, sum(lock): true, sum(base): true}
+	large := strings.Repeat("six==1.17.0\n", depcheck.MaxFile/12)
+	for _, text := range []string{"one\n", "two\n", large, large[:len(large)-2] + "1\n"} {
+		put("go.sum", text)
+		put("base.in", text)
+		seen[sum(lock)] = true
+		seen[sum(slices.Repeat([]depreport.Item{base}, 50_000)...)] = true
+	}
+	if len(seen) != 6 {
+		t.Errorf("%d digests, want 6: one without base.in, one for a base.in that isn't there and one for each of its four texts", len(seen))
+	}
+	over, cancel := context.WithDeadline(t.Context(), time.Now())
+	defer cancel()
+	var slow *wsfs.TreeError
+	if _, err := withIncluded(&wsfs.Limit{Ctx: over}, "", root, controlpaths.Roots{}, []depreport.Item{lock, base}); !errors.As(err, &slow) || slow.Path != "base.in" {
+		t.Errorf("past the time limit: %v", err)
 	}
 }
 
