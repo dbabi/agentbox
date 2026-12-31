@@ -1013,38 +1013,44 @@ func TestAlert(t *testing.T) {
 	}
 }
 
-// #218: fwcheck --repair also repairs a failed agentbox-firewall.service, since a failed load stopped every unit that
-// Requires= it, even once the table checks out. After the restart it starts those units, rootd first, and the TCP
-// sockets (#354). A failed
-// restart starts nothing. Without --repair, fwcheck only checks. #532: until the first boot is done, ntfy's unit is
+// #218: fwcheck --repair also repairs after a failed start of agentbox-firewall.service, since that stopped every unit that
+// Requires= it, even once the table checks out. It goes by the mark that the start left, and not by the unit's state, which
+// something else's start may have changed since (#1109). After the restart it starts those units, rootd first, and the TCP
+// sockets (#354). A failed restart starts nothing, and keeps the mark. Once the firewall is up the mark goes, also when one of
+// those units doesn't start: else each run would restart the firewall. Without --repair, fwcheck only checks. #532: until the
+// first boot is done, ntfy's unit is
 // reconcile's to set up and the units firstboot's to start, so a repair leaves ntfy's unit unchecked and restarts only
 // the firewall: no alert and no restart for a first boot whose reconcile fails or runs long. #741: a repair, and nothing
 // else, leaves its mark before it restarts anything.
 func TestFWCheckRepair(t *testing.T) {
 	healthStandIn(t)
 	dir := t.TempDir()
-	check, ctl, marks, sock, tok, db, done, mark := fwCheck, systemctl, alertDir, alertSock, alertToken, alertDB, firstbootDone, fwRepaired
+	check, ctl, marks, sock, tok, db, done, mark, fail := fwCheck, systemctl, alertDir, alertSock, alertToken, alertDB, firstbootDone, fwRepaired, fwFailed
 	defer func() {
-		fwCheck, systemctl, alertDir, alertSock, alertToken, alertDB, firstbootDone, fwRepaired = check, ctl, marks, sock, tok, db, done, mark
+		fwCheck, systemctl, alertDir, alertSock, alertToken, alertDB, firstbootDone, fwRepaired, fwFailed = check, ctl, marks, sock, tok, db, done, mark, fail
 	}()
 	alertDir, alertSock, alertToken = filepath.Join(dir, "alerts"), filepath.Join(dir, "none"), filepath.Join(dir, "token") // no ntfy
 	alertDB, firstbootDone, fwRepaired = filepath.Join(dir, "rootd.db"), filepath.Join(dir, ".firstboot-done"), filepath.Join(dir, "repaired")
+	fwFailed = filepath.Join(dir, "failed")
 	marked := func() bool { _, err := os.Stat(fwRepaired); return err == nil }
 	// #354: approvald's and the ntfy front's sockets Require= the firewall too
 	all := [][]string{{"restart", "agentbox-firewall.service"}, {"start", "agentbox-rootd.service"},
 		{"start", "agentbox-auditd.service", "agentboxd.service", "agentbox-keys.service", "ntfy.service", "agentbox-approvald.socket", "agentbox-ntfy-front.socket"}}
 	for _, tc := range []struct {
-		name                          string
-		firstboot                     bool // .firstboot-done is not there yet
-		altered, failed, restartFails bool
-		want                          [][]string
+		name            string
+		firstboot       bool // .firstboot-done is not there yet
+		altered, failed bool
+		fails           string // the systemctl command that fails
+		want            [][]string
 	}{
-		{"intact", false, false, false, false, nil},
-		{"an altered table", false, true, false, false, all},
-		{"a failed unit, an intact table", false, false, true, false, all},
-		{"a restart that fails", false, true, false, true, all[:1]},
-		{"first boot, ntfy's unit not set up yet", true, false, false, false, nil},
-		{"first boot, an altered table", true, true, false, false, all[:1]},
+		{"intact", false, false, false, "", nil},
+		{"an altered table", false, true, false, "", all},
+		{"a failed start, an intact table", false, false, true, "", all},
+		{"a restart that fails", false, true, false, "restart", all[:1]},
+		{"a failed start, and a restart that fails", false, false, true, "restart", all[:1]},
+		{"a failed start, and a rootd that doesn't start", false, false, true, "start", all[:2]},
+		{"first boot, ntfy's unit not set up yet", true, false, false, "", nil},
+		{"first boot, an altered table", true, true, false, "", all[:1]},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			os.RemoveAll(alertDir)
@@ -1053,6 +1059,10 @@ func TestFWCheckRepair(t *testing.T) {
 			os.Remove(fwRepaired)
 			if !tc.firstboot {
 				os.WriteFile(firstbootDone, nil, 0o644)
+			}
+			os.Remove(fwFailed)
+			if tc.failed {
+				os.WriteFile(fwFailed, nil, 0o644)
 			}
 			var calls [][]string
 			restarted := false
@@ -1069,28 +1079,25 @@ func TestFWCheckRepair(t *testing.T) {
 				return nil, nil
 			}
 			systemctl = func(args ...string) ([]byte, error) {
-				if args[0] == "is-failed" {
-					if tc.failed {
-						return nil, nil
-					}
-					return nil, errors.New("exit status 1")
-				}
 				calls = append(calls, args)
 				if !marked() {
 					t.Errorf("systemctl %q before the mark", args)
 				}
-				if args[0] == "restart" && tc.restartFails {
-					return []byte("Job for agentbox-firewall.service failed."), errors.New("exit status 1")
+				if args[0] == tc.fails {
+					return []byte("Job for " + args[1] + " failed."), errors.New("exit status 1")
 				}
 				restarted = restarted || args[0] == "restart"
 				return nil, nil
 			}
 			err := cmdFWCheck([]string{"--repair"})
-			if (err == nil) != !tc.restartFails || !slices.EqualFunc(calls, tc.want, slices.Equal[[]string]) {
+			if (err == nil) != (tc.fails == "") || !slices.EqualFunc(calls, tc.want, slices.Equal[[]string]) {
 				t.Fatalf("err %v, systemctl %q; want %q", err, calls, tc.want)
 			}
 			if marked() != (tc.want != nil) {
 				t.Errorf("the mark of a repair: %v", marked())
+			}
+			if _, err := os.Stat(fwFailed); (err == nil) != (tc.failed && tc.fails == "restart") {
+				t.Errorf("the mark of a failed start: %v", err)
 			}
 			queued := 0 // no ntfy here, so an alert waits in rootd.db's outbox
 			if db, err := rootd.OpenDB(alertDB); err == nil {
@@ -1114,6 +1121,32 @@ func TestFWCheckRepair(t *testing.T) {
 	}
 	if err := cmdFWCheck(nil); err == nil || marked() {
 		t.Errorf("fwcheck of an altered table: %v, and the mark of a repair: %v", err, marked())
+	}
+}
+
+// #1109: a start of agentbox-firewall.service that fails, however it fails, leaves the mark that fwcheck --repair looks for. A
+// stop leaves none: each repair stops the unit first.
+func TestFirewallUnitMark(t *testing.T) {
+	u, err := os.ReadFile(filepath.Join("..", "..", "systemd", "agentbox-firewall.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^ExecStopPost=-/bin/sh -c '(.*)'$`).FindSubmatch(u)
+	if m == nil || !strings.Contains(string(m[1]), fwFailed) {
+		t.Fatalf("agentbox-firewall.service: no ExecStopPost= line that makes %s", fwFailed)
+	}
+	mark := filepath.Join(t.TempDir(), "failed")
+	script := strings.NewReplacer("$$", "$", fwFailed, mark).Replace(string(m[1])) // as systemd passes it
+	for result, want := range map[string]bool{"success": false, "exit-code": true, "signal": true, "oom-kill": true} {
+		os.Remove(mark)
+		c := exec.Command("sh", "-c", script)
+		c.Env = []string{"SERVICE_RESULT=" + result}
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Errorf("%s: %v %s", result, err, out)
+		}
+		if _, err := os.Stat(mark); (err == nil) != want {
+			t.Errorf("%s: the mark: %v, want it: %v", result, err, want)
+		}
 	}
 }
 
@@ -1142,13 +1175,6 @@ func TestFWCheckReadOnly(t *testing.T) {
 	}
 	if err := os.WriteFile(roMark, []byte("A\n"), 0o600); err != nil { // the box restarted itself within the hour
 		t.Fatal(err)
-	}
-	systemctl = func(args ...string) ([]byte, error) {
-		if args[0] == "is-failed" {
-			return nil, errors.New("exit status 1")
-		}
-		calls = append(calls, args...)
-		return nil, nil
 	}
 	for _, c := range []struct {
 		name   string
@@ -1204,9 +1230,6 @@ func TestFWCheckResolveHooks(t *testing.T) {
 	}
 	fwCheck = func(bool) ([]string, error) { return nil, nil }
 	systemctl = func(args ...string) ([]byte, error) {
-		if args[0] == "is-failed" {
-			return nil, errors.New("exit status 1")
-		}
 		t.Errorf("systemctl %q for a resolve hook", args)
 		return nil, nil
 	}
