@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net"
@@ -721,8 +722,8 @@ func TestImportStalls(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatalf("after %d bytes the import goes on", n)
 		}
-		if last := v.last(); !strings.Contains(last, "nothing came for 100ms, so the box has ended the call") {
-			t.Errorf("after %d bytes, the client gets %s", n, last)
+		if said, err := io.ReadAll(v.in); err != nil || !strings.Contains(string(said), "nothing came for 100ms, so the box has ended the call") {
+			t.Errorf("after %d bytes, the client gets %s, %v", n, said, err)
 		}
 		if got := r.box(t); got != before || r.s.exporting.Load() != nil {
 			t.Errorf("after %d bytes, the box:\n%s", n, got)
