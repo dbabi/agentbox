@@ -97,9 +97,27 @@ Every ask costs you attention, so the box limits them, and agents can see the li
 | Open asks per task | 3 |
 | Asks per task (its ask budget) | 3, or 1 for a task no human started. A task that another one sent has none, unless its sender gives it some of its own. `agentbox budget set --task <id> --asks <n>` raises a live task's budget, up to 10. |
 | Asks per agent in 24 hours | 20 |
+| Operations that an agent asks for in 24 hours | 40. A batch is one ask for several operations. |
 | Asks a day from tasks no human started, box-wide | 5 |
 
 The other limits are in the box's `budgets.toml`, which `agentbox budget set` replaces. An ask over a limit is refused: nothing waits, no alert goes out, and the audit log records the refusal with its reason.
+
+`agentbox status`, on the box, names each agent that asked in the last 24 hours and has at most 5 asks or 5 operations left:
+
+```text
+asks
+  claude: 17 of 20 asks in 24 h
+  codex: 16 of 20 asks in 24 h; 36 of 40 asked operations in 24 h
+```
+
+An agent at a limit can ask again as its asks get older than 24 hours. You can also raise the limit, for all agents. `agentbox budget set` replaces the whole file, so these commands keep the other limits you set. Run them on the box:
+
+```sh
+F=/var/lib/agentbox/control/budgets.toml
+{ grep -v '^ask.agent_24h' $F; echo 'ask.agent_24h = 30'; } | sudo /var/lib/agentbox/current/bin/agentbox budget set
+```
+
+If you never set a limit on this box, `grep` says that there is no such file, and the command still works. The limit on operations is `ask.agent_ops_24h`.
 
 Agents see their own asks through three operations, also as tools of `agentbox mcp`, the MCP server that a task's agent CLI runs:
 
@@ -311,9 +329,9 @@ Then come the agent's notes and the files themselves:
 1. **Facts bound to this epoch.** The [notes that the agent's tainted tasks left](Architecture.md#notes-of-a-tainted-task), by the SHA-256 and the size of their texts, the newest first. Your clear ends them. The last lines of the page have the command that [shows them](#look-at-the-notes-of-a-tainted-workspace). If the box can't list them, it says `unknown`, and the clear ends them all the same.
 2. **Files.** Every other file, link and folder. The workspace's own folder is `.`. A file whose bytes, mode, owner and attributes are the same as before isn't listed, even if a task wrote it again. Files that you have read in a branch are [one line with their number](Clearing-Taint.md#clear-everything-of-one-agent). A file in `.git` that has the name of a log or an object, but not the form that git gives it, is listed here. So is a log over 1 MiB.
 3. **Other commits.** Each new commit that a branch, a tag or `HEAD` reaches ([below](#what-only-git-holds)).
-3. **Git logs.** New lines in git's own logs, which a task can read with `git reflog`, and in files such as `FETCH_HEAD`.
-4. **Files of new and changed packages.** What changed in the packages of the list that aren't suspicious, in the same order.
-5. **The rest of the dependency trees.** Every `routine` change, and then each file and folder that no package on the list has.
+4. **Git logs.** New lines in git's own logs, which a task can read with `git reflog`, and in files such as `FETCH_HEAD`.
+5. **Files of new and changed packages.** What changed in the packages of the list that aren't suspicious, in the same order.
+6. **The rest of the dependency trees.** Every `routine` change, and then each file and folder that no package on the list has.
 
 The last lines name each part that you left before its end.
 
@@ -343,7 +361,7 @@ git dir, 1 commit: website/.git/
 A git dir is the folder where git keeps a repo. Mostly it is called `.git`. The repo of a submodule and a bare repo have one too.
 
 - **Commits that no branch reaches.** No branch, tag or `HEAD` leads to them. An amended commit, a reset and a dropped stash leave such commits on a normal day too. So one is no bad sign by itself. Read its patch.
-- **`staged`.** What the next `git commit` would take, if neither the last commit nor the file in the workspace has it. A file that a task only announced with `git add -N` shows as an empty one.
+- **`staged`.** What the next `git commit` would take, if neither the last commit nor the file in the workspace has it. A file that a task only announced with `git add -N` shows as an empty one. The next commit leaves it out. So if the last commit has a file there, another line says that it is deleted.
 - **`tag`.** A new tag, with its message. `ref` is a branch or tag that names no commit.
 - **Other commits.** They come after the files of the workspace, because most of what they changed is in these files too. But a text that one commit adds and a later one removes is only here. Commits of a [branch that you cleared](Clearing-Taint.md#clear-one-branch-or-one-workspace) are only counted: `git dir, 2 commits, and 12 cleared with a branch`.
 
@@ -353,7 +371,7 @@ What a commit names and doesn't show, such as an image, is a high-risk item. It 
 
 | Reason | What to do |
 |---|---|
-| `its index doesn't pass the check` | The index is git's list of staged files. Have a task of the agent run `git read-tree HEAD` in that repo. That makes a new index from the last commit, and changes no file. |
+| `its index doesn't pass the check` | The index is git's list of staged files. Have a task of the agent delete the file `index` in that git dir, and then run `git reset` in the repo. That makes a new list from the last commit, and changes no file of the project. The box can't check a split index in a sparse checkout. If a setting makes git split it again, have the task run `git config core.splitIndex false` first. |
 | `its objects don't pass the check` | The line below names the file. Have a task clone the project again and copy the changed files over. The commits in the old repo can't be trusted. |
 | `its commit-graph or multi-pack-index doesn't fit its objects` | git makes these files to read faster, and works without them. Have a task delete what the line below names. |
 | `its objects are in another place` | The repo borrows from another one, as after `git clone --shared`, or one of its folders of objects is a link. Have a task clone it again without that. |
@@ -389,22 +407,22 @@ A line starts with the kind of the change. `direct` means that your project name
 | `drift` | Files of a package changed, but its version didn't. Or new code lies beside your packages, and no lockfile names it. What somebody planted looks like this. | Read the change, which stands below the list. Don't sign if you can't explain it. |
 | `anomaly` | A lockfile changed as an update normally doesn't change it. The reason says how, for example an older version, no hash, or a file that can't be read. | Find the change of the lockfile in the part `files`, and ask why it is there. |
 | `new` | A package with code that your last clear didn't have. If its line has no version, the box found no lockfile for it. Also what tools keep in `node_modules`, such as `.vite`, each time it changes. | Check its name, and that your project needs it. |
-| `changed` | Other code with another version. A Go module in `vendor` is here with each new version, also if its files stayed the same: later files of that version are `routine`. Also a lockfile that changed in a way that the box can't judge, such as each change of `uv.lock`. | Check that you want the new version. |
+| `changed` | Other code with another version. A Go module in `vendor` is here with each new version, also if its files stayed the same: later files of that version are `routine`. Also a change of a lockfile that the box can't judge, such as a new line in a `requirements.txt` that has no hashes. | Check that you want the new version. |
 | `routine` | No new code to trust: a version that is only in the lockfile so far, a removed package, or Go files in `vendor` that are the same as in the module that you accepted before. | Nothing. It isn't in the number that you type. |
 
 **Two numbers.** On the laptop you type how many high-risk items there are. If some are `drift` or `anomaly`, you type their number too. One planted file among 50 normal installs only turns 50 into 51, but the second number is 0 on a normal day.
 
-**What the box can't tell.** It has no copy of what npm or PyPI published. So it doesn't know if the code of a new npm or Python package is what its author wrote. Each new or updated one is a high-risk item, also after a normal install. Nor does it say yet if the new version of a Python package is an older one: compare the two on the line.
+**What the box can't tell.** It has no copy of what npm or PyPI published. So it doesn't know if the code of a new npm or Python package is what its author wrote. Each new or updated one is a high-risk item, also after a normal install.
 
 **What the number accepts.** You trust the code of these packages with it. If you don't want to, don't sign:
 
 1. Have a task of the agent delete the folder, such as `node_modules`.
-2. Run the review again. The packages that the task deleted are `routine`, or gone from the list.
+2. Run the review again. The packages that the task deleted are `routine`, or gone from the list. An `anomaly` of the lockfile stays. The next install goes by that lockfile, so have a task put the old one back.
 3. After the clear, let the next task install the packages again. That download taints the workspace again.
 
 **If the check fails,** the list says `check failed` and has every package that changed, and one more item for the failure. Run the review again. If it fails again, `sudo journalctl -g depcheck` on the box says why. Only `check failed: size` stays as it is: more than about 250,000 files of packages are new or changed, and the check can't list so many. You can still clear the workspace.
 
-The box looks for packages in three kinds of folder: `node_modules`, `vendor`, and a Python virtual environment, which is a folder with a `pyvenv.cfg`. It reads the lockfiles of npm and Go. For Python it goes by the lists that the installer left in the environment. It can't read the lockfiles of yarn, pnpm and bun yet, so with them an upgrade can show as `drift`. Installing the same packages again adds no line, because their bytes are the same. `report` is a hash of this list, which the approval on the laptop shows too.
+The box looks for packages in three kinds of folder: `node_modules`, `vendor`, and a Python virtual environment, which is a folder with a `pyvenv.cfg`. It reads the lockfiles of npm, Go, uv and cargo, and each `requirements*.txt` with the files that it includes. Which files belong to a Python package it knows from the lists that the installer left in the environment. It can't read the lockfiles of yarn, pnpm and bun yet, so with them an upgrade can show as `drift`. Installing the same packages again adds no line, because their bytes are the same. `report` is a hash of this list, which the approval on the laptop shows too.
 
 ### Limits
 

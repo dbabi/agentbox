@@ -30,7 +30,7 @@ jobs:
       - name: build unsigned
         run: |
           v="${GITHUB_REF_NAME#v}"
-          go run ./hack/release -unsigned -version "$v" -out dist
+          go run ./hack/release -unsigned -version "$v" -repo "$GITHUB_REPOSITORY" -out dist
           printf 'commit %s\ngo %s\nversion %s\n' "$GITHUB_SHA" "$(go env GOVERSION)" "$v" > dist/BUILDINFO
           (cd dist && sha256sum "agentbox-$v.tgz" "agentbox-cli-$v-darwin-arm64.tar.gz" "agentbox-cli-$v-darwin-amd64.tar.gz" \
             "agentbox-cli-$v-linux-arm64.tar.gz" "agentbox-cli-$v-linux-amd64.tar.gz" > SHA256SUMS)
@@ -79,11 +79,9 @@ jobs:
           {
             echo "Unsigned until the owner signs it: this stays a draft until \`hack/sign-release.sh $GITHUB_REF_NAME\` rebuilds it, checks the bytes match and adds a \`.minisig\` for each archive."
             echo
-            echo "Seed flags: \`--release-url $url --release-sha256 $sum\`"
+            echo "The laptop CLI, \`agentbox seed\` and \`agentbox approve\` among its commands: \`agentbox-cli-$v-<os>-<arch>.tar.gz\` for darwin and linux, arm64 and amd64."
             echo
-            echo "The laptop CLI, \`agentbox approve\` among its commands: \`agentbox-cli-$v-<os>-<arch>.tar.gz\` for darwin and linux, arm64 and amd64."
-            echo
-            echo "Render the seed with \`bin/agentbox\` built from this tag (\`git checkout $GITHUB_REF_NAME\`): firstboot starts the units that its own commit's release ships."
+            echo "Make the seed with it: it takes this release by itself. An \`agentbox\` built from this tag (\`git checkout $GITHUB_REF_NAME\`) needs \`--release-url $url --release-sha256 $sum\` and the key in \`keys/release-minisign.pub\`. One from another commit doesn't fit: firstboot starts the units that its own commit's release ships."
             echo
             echo "Built from \`$GITHUB_SHA\` with $gover. Check the provenance with \`gh attestation verify agentbox-$v.tgz -R $GITHUB_REPOSITORY\`."
           } > notes.md

@@ -449,6 +449,66 @@ func TestAcceptedState(t *testing.T) {
 	has("a first clear", "snap_3", map[string]string{"z": "1"})
 }
 
+// #1034: the list has each byte of a name and of a link's target, so one that isn't UTF-8 is accepted once and for all, and two names
+// never become one. A list of an older release has U+FFFD for such a byte: it asks about that path once more, and about no other.
+func TestAcceptedNames(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "r.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(BaselineSchema); err != nil {
+		t.Fatal(err)
+	}
+	asks := func(when string, cur map[string]string, want ...string) {
+		t.Helper()
+		list, _, err := Baseline(db, "a")
+		if got := ControlChanges(list, nil, cur); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: asks about %q (%v), want %q", when, got, err, want)
+		}
+	}
+	const home = "/home/agent/.agents/skills/\xff"
+	cur := map[string]string{"AGENTS.md": "1", "a\xfe": "1", "a\xff": "2", "a\ufffd": "3", ".claude/rules": "link \xff", home: "4",
+		"\x01\t\"\\<\u2028\U0001f600\x7f": `link "\xff"`}
+	if err := SaveBaseline(db, "a", cur, ""); err != nil {
+		t.Fatal(err)
+	}
+	asks("nothing changed", cur)
+	workspace := maps.Clone(cur)
+	delete(workspace, home)
+	if _, err := SaveWorkspace(db, "a", workspace, ""); err != nil {
+		t.Fatal(err)
+	}
+	asks("a clear, which keeps session-home's part", cur)
+	for p, v := range cur {
+		next := maps.Clone(cur)
+		for _, s := range []string{v + "\xfe", strings.ReplaceAll(v, "\xff", "\ufffd")} {
+			if s != v {
+				next[p] = s
+				asks(fmt.Sprintf("%q is now %q", p, s), next, p)
+			}
+		}
+		delete(next, p)
+		asks(fmt.Sprintf("%q is gone", p), next, p)
+	}
+
+	if _, err := db.Exec(`UPDATE attach_baseline SET manifest=?`,
+		`{"same":"1","changed":"1","gone":"1","a\ufffd":"1",".claude/rules":"link \ufffd"}`); err != nil {
+		t.Fatal(err)
+	}
+	cur = map[string]string{"same": "1", "changed": "2", "new": "1", "a\xff": "1", ".claude/rules": "link \xff"}
+	asks("an older release's list", cur, ".claude/rules", "a\ufffd", "a\xff", "changed", "gone", "new")
+	plain := map[string]string{"AGENTS.md": "1", ".claude/é": "link <x>"}
+	if err := SaveBaseline(db, "a", plain, ""); err != nil {
+		t.Fatal(err)
+	}
+	var s string
+	older := map[string]string{}
+	if err := db.QueryRow(`SELECT manifest FROM attach_baseline`).Scan(&s); err != nil || json.Unmarshal([]byte(s), &older) != nil || !maps.Equal(older, plain) {
+		t.Errorf("an older release reads %q (%v), want %q", older, err, plain)
+	}
+}
+
 func TestBlock(t *testing.T) {
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "r.db"))
 	if err != nil {
@@ -807,6 +867,79 @@ func TestPodmanRunImage(t *testing.T) {
 	}
 	if b, err := os.ReadFile(log); err != nil || !strings.HasSuffix(string(b), " sha256:of-at bash\n") {
 		t.Errorf("the session runs %q, %v", b, err)
+	}
+}
+
+// #1115: rootd can end a session whatever the agent's systemd does. The stop has a limit, and so has the wait for a systemd-run that never sees
+// the unit's end, as when the agent's user is gone. A child of systemd-run that outlives it changes nothing.
+func TestPodmanRunEnds(t *testing.T) {
+	s, e := stopWait, exitWait
+	t.Cleanup(func() { stopWait, exitWait = s, e })
+	const (
+		asks        = "--user -M ag-at@ stop agentbox-attach-ses_1.service\n"
+		short, long = 300 * time.Millisecond, time.Minute // a busy host needs seconds for a stand-in's start: short is for one that hangs
+	)
+	// fake makes the two stand-ins. Each says in a file that it ran: systemd-run in runs, systemctl what it was asked for in asked
+	fake := func(t *testing.T, run, ctl string) (file func(string) string) {
+		dir := t.TempDir()
+		for name, sh := range map[string]string{"systemd-run": `echo > "$D/runs"; ` + run, "systemctl": `echo "$@" > "$D/asked"; ` + ctl} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+sh+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("D", dir)
+		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+		return func(name string) string { b, _ := os.ReadFile(filepath.Join(dir, name)); return string(b) }
+	}
+	for _, c := range []struct {
+		name, run, ctl string
+		stop, exit     time.Duration // stopWait and exitWait
+		want           string
+	}{
+		{"the stop ends the unit", `until [ -e "$D/asked" ]; do sleep 0.02; done; exit 143`, "", long, long, "session exited 143"},
+		{"systemd-run waits on", "exec sleep 90", "exit 1", long, short, "session stopped"},
+		{"the stop gets no answer either", "exec sleep 90", "exec sleep 90", short, short, "session stopped"},
+		{"the session ended, and a child waits on", "sleep 90 & exit 0", "", long, short, ""},
+		{"the session failed, and a child waits on", "sleep 90 & echo why >&2; exit 3", "", long, time.Second, "session exited 3: why"},
+		{"rootd ended it before it began", "", "", long, long, "session stopped"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			stopWait, exitWait = c.stop, c.exit
+			file, want := fake(t, c.run, c.ctl), ""
+			ctx, end := context.WithCancel(t.Context())
+			defer end()
+			switch {
+			case c.run == "":
+				end()
+			case !strings.Contains(c.name, "a child"):
+				want = asks
+				go func() {
+					for ctx.Err() == nil && file("runs") == "" {
+						time.Sleep(5 * time.Millisecond)
+					}
+					end()
+				}()
+			}
+			start, got := time.Now(), ""
+			if err := (Podman{Image: "img"}).Run(ctx, Session{ID: "ses_1", Agent: "at", Argv: []string{"bash"}}); err != nil {
+				got = err.Error()
+			}
+			if d := time.Since(start); got != c.want || d > 45*time.Second {
+				t.Errorf("%q after %v, want %q", got, d, c.want)
+			}
+			if got := file("asked"); got != want && c.stop == long { // a short one can end before it says so
+				t.Errorf("systemctl was asked for %q, want %q", got, want)
+			}
+			if ran := file("runs") != ""; ran != (c.run != "") {
+				t.Errorf("systemd-run ran: %v", ran)
+			}
+		})
+	}
+	stopWait = short
+	fake(t, "", "exec sleep 90")
+	start := time.Now()
+	if err := (Podman{}).Stop("at", "ses_1"); err == nil || time.Since(start) > 45*time.Second {
+		t.Errorf("a stop with no answer: %v after %v", err, time.Since(start))
 	}
 }
 

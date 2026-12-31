@@ -13,6 +13,7 @@ import (
 
 	"agentbox/internal/image"
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd/attach"
 	"agentbox/internal/task"
 	"agentbox/internal/taskenv"
 )
@@ -209,6 +210,21 @@ func TestImagePins(t *testing.T) {
 		if !slices.Contains(ps, p) {
 			t.Errorf("packages has no %s", p)
 		}
+	}
+	// #1097: the programs that git starts in the terminal of an attach session, each with its package
+	from := map[string]string{"less": "less", "vi": "vim-tiny"}
+	starts := 0
+	for i, e := range attach.GitEnv {
+		if !regexp.MustCompile(`^GIT_CONFIG_KEY_\d+=(core\.pager|core\.editor|sequence\.editor)$`).MatchString(e) {
+			continue
+		}
+		starts++
+		if _, prog, _ := strings.Cut(attach.GitEnv[i+1], "="); !slices.Contains(ps, from[prog]) {
+			t.Errorf("%s is %q, which the image doesn't have", e, prog)
+		}
+	}
+	if starts != 3 {
+		t.Errorf("a session's git is told %d of its pager and its two editors", starts)
 	}
 	srcs, sha, err := c.Sources("/k.gpg")
 	if err != nil {

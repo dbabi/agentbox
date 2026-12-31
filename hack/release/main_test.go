@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -28,8 +29,8 @@ import (
 
 // TestBuild builds one release twice: the same bytes both times, root-owned entries with fixed modes, one ELF per
 // architecture carrying the version, and a signature that minisign verifies with the version as trusted comment. The
-// laptop CLI's four archives (#352) hold agentbox, a Mach-O or ELF binary of their target, LICENSE and
-// THIRD-PARTY-NOTICES, the same bytes both times, each signed with its target in the trusted comment. Each
+// laptop CLI's four archives (#352) hold agentbox, a Mach-O or ELF binary of their target, LICENSE, THIRD-PARTY-NOTICES and
+// the two pages of the setup by a coding agent (#997), the same bytes both times, each signed with its target in the trusted comment. Each
 // THIRD-PARTY-NOTICES has a license for exactly the modules hack/testdata/modules.txt lists for its binaries (#361).
 func TestBuild(t *testing.T) {
 	if skipUnderRace != "" {
@@ -48,7 +49,7 @@ func TestBuild(t *testing.T) {
 	if b, err := exec.Command(ms, "-G", "-W", "-s", key, "-p", pub).CombinedOutput(); err != nil {
 		t.Fatalf("minisign -G: %v\n%s", err, b)
 	}
-	tgz, sum, err := build("1.2.3-test", key, out, true)
+	tgz, sum, err := build("1.2.3-test", key, "", out, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +73,7 @@ func TestBuild(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, again, err := build("1.2.3-test", key, out, true); err != nil || !bytes.Equal(sum, again) {
+	if _, again, err := build("1.2.3-test", key, "", out, true); err != nil || !bytes.Equal(sum, again) {
 		t.Fatalf("a second build, with the caller's Go settings changed, differs: %v", err)
 	}
 	for _, target := range cliTargets {
@@ -80,16 +81,18 @@ func TestBuild(t *testing.T) {
 			t.Fatalf("a second build's %s archive differs: %v", target, err)
 		}
 	}
-	// CI builds unsigned and the owner rebuilds and signs: both must give the same bytes, and no signature
-	if _, plain, err := build("1.2.3-test", "", out, false); err != nil || !bytes.Equal(sum, plain) {
+	// CI builds unsigned and the owner rebuilds and signs: both must give the same bytes, and no signature. The repository
+	// that publishes a release changes only its laptop CLI
+	if _, plain, err := build("1.2.3-test", "", "acme/box", out, false); err != nil || !bytes.Equal(sum, plain) {
 		t.Fatalf("unsigned build: %v, sum %x, want %x", err, plain, sum)
 	}
+	namesRelease(t, out, sum)
 	for _, f := range append([]string{tgz}, cliPaths(out, "1.2.3-test")...) {
 		if _, err := os.Stat(f + ".minisig"); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("unsigned build left a signature for %s: %v", f, err)
 		}
 	}
-	if _, _, err := build("1.2.3-test", key, out, true); err != nil { // the checks below verify the signed release
+	if _, _, err := build("1.2.3-test", key, "", out, true); err != nil { // the checks below verify the signed release
 		t.Fatal(err)
 	}
 	// the tarball and the CLI archives for darwin and linux, arm64 and amd64, each with its signature, and nothing else
@@ -222,8 +225,18 @@ func TestBuild(t *testing.T) {
 			order = append(order, h.Name)
 			ent[h.Name], _ = io.ReadAll(tr)
 		}
-		if got := strings.Join(order, " "); got != "agentbox LICENSE THIRD-PARTY-NOTICES" {
-			t.Errorf("%s holds %s, want agentbox LICENSE THIRD-PARTY-NOTICES", target, got)
+		if got, want := strings.Join(order, " "), "agentbox LICENSE PROBLEMS.md PLAYBOOK.md THIRD-PARTY-NOTICES"; got != want {
+			t.Errorf("%s holds %s, want %s", target, got, want)
+		}
+		for name, src := range map[string]string{"PLAYBOOK.md": "setup/PLAYBOOK.md", "PROBLEMS.md": "docs/wiki/Install-Problems.md"} {
+			if want, err := os.ReadFile(src); err != nil || !bytes.Equal(ent[name], want) {
+				t.Errorf("%s: its %s is not %s (%v)", target, name, src, err)
+			}
+			for _, l := range regexp.MustCompile(`\]\(([^)]+)\)`).FindAllSubmatch(ent[name], -1) {
+				if !bytes.HasPrefix(l[1], []byte("https://")) && l[1][0] != '#' {
+					t.Errorf("%s: %s links to %s, which is not in the archive", target, name, l[1])
+				}
+			}
 		}
 		if !bytes.Equal(ent["LICENSE"], license) {
 			t.Errorf("%s: its LICENSE is not the repo's", target)
@@ -293,8 +306,13 @@ func TestBuild(t *testing.T) {
 		}
 	}
 	for _, v := range []string{"", "../x", ".hidden", "1 2", "a/b", "1.0+git", strings.Repeat("1", 65)} {
-		if _, _, err := build(v, key, out, true); err == nil {
+		if _, _, err := build(v, key, "", out, true); err == nil {
 			t.Errorf("version %q accepted", v)
+		}
+	}
+	for _, r := range []string{"acme", "acme/box/x", "acme/box -X main.version=2", "/"} {
+		if _, _, err := build("1.2.3-test", key, r, out, true); err == nil || !strings.Contains(err.Error(), "need OWNER/NAME") {
+			t.Errorf("repository %q: %v", r, err)
 		}
 	}
 	// firstboot's curl refuses a release over its cap, so make release must not build one
@@ -303,8 +321,54 @@ func TestBuild(t *testing.T) {
 	}
 	defer func(n int64) { maxTarball = n }(maxTarball)
 	maxTarball = int64(len(data)) - 1
-	if _, _, err := build("1.2.3-test", key, out, true); err == nil || !strings.Contains(err.Error(), "--max-filesize") {
+	if _, _, err := build("1.2.3-test", key, "", out, true); err == nil || !strings.Contains(err.Error(), "--max-filesize") {
 		t.Errorf("a release 1 byte over the cap was built: %v", err)
+	}
+}
+
+// namesRelease: each laptop CLI in out holds the release's URL, SHA-256 and key, and the one for this machine makes a seed
+// for it with no release flags.
+func namesRelease(t *testing.T, out string, sum []byte) {
+	t.Helper()
+	pub, err := os.ReadFile("keys/release-minisign.pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := strings.Split(string(pub), "\n")[1]
+	url := "https://github.com/acme/box/releases/download/v1.2.3-test/agentbox-1.2.3-test.tgz"
+	here := false
+	for _, target := range cliTargets {
+		dir := t.TempDir()
+		if b, err := exec.Command("tar", "-xf", filepath.Join(out, cliArchive("1.2.3-test", target)), "-C", dir).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", target, err, b)
+		}
+		bin := filepath.Join(dir, "agentbox")
+		b, err := os.ReadFile(bin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range []string{url, fmt.Sprintf("%x", sum), key, "1.2.3-test"} {
+			if !bytes.Contains(b, []byte(w)) {
+				t.Errorf("%s: the laptop CLI lacks %s", target, w)
+			}
+		}
+		if target != runtime.GOOS+"/"+runtime.GOARCH {
+			continue
+		}
+		here = true
+		msg, err := exec.Command(bin, "seed", "--encryption", "none", "--out", filepath.Join(dir, "seed"),
+			"--ssh-key", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI"+strings.Repeat("A", 43)+" k@laptop",
+			"--password-hash", "$y$j9T$agentboxgatesalt0000$nVjZH1ZaNBH.vEdKjhLQLZVUy6bJDJKQOxEO8qRil23").CombinedOutput()
+		if err != nil {
+			t.Fatalf("a seed with no release flags: %v\n%s", err, msg)
+		}
+		ud, err := os.ReadFile(filepath.Join(dir, "seed", "user-data"))
+		if want := fmt.Sprintf("'AGENTBOX_RELEASE_URL=%s' 'AGENTBOX_RELEASE_SHA256=%x' 'AGENTBOX_MINISIGN_PUBKEY=%s'", url, sum, key); err != nil || !bytes.Contains(ud, []byte(want)) {
+			t.Errorf("the seed lacks %s (%v)", want, err)
+		}
+	}
+	if !here {
+		t.Errorf("no laptop CLI for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
 }
 

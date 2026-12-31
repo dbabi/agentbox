@@ -85,8 +85,8 @@ func TestGateSecondInstallNote(t *testing.T) {
 	}
 }
 
-// TestGateUnwritten runs gate.sh's dup-serial disk check under dash on real qcow2 images: a fresh image passes, and an
-// image the guest wrote fails, a Write Zeroes ("data": false) included, as does one qemu-img can't read.
+// TestGateUnwritten runs gate.sh's check of a disk that nothing may write to, under dash, on real qcow2 images: a fresh
+// image passes, and an image the guest wrote fails, a Write Zeroes ("data": false) included, as does one qemu-img can't read.
 func TestGateUnwritten(t *testing.T) {
 	dash, err := exec.LookPath("dash")
 	if err != nil {
@@ -101,9 +101,9 @@ func TestGateUnwritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loop := regexp.MustCompile(`(?s)\n *for d in disk disk2; do.*?\n *done\n`).Find(src)
-	if loop == nil {
-		t.Fatal("the dup-serial disk loop not found in gate.sh")
+	fn := regexp.MustCompile(`(?s)\nunwritten\(\) \{.*?\n\}\n`).Find(src)
+	if fn == nil {
+		t.Fatal("unwritten() not found in gate.sh")
 	}
 	for _, c := range []struct {
 		name, io string // qemu-io command on disk2.qcow2; "" leaves it fresh, "-" removes it
@@ -131,7 +131,7 @@ func TestGateUnwritten(t *testing.T) {
 				t.Fatalf("qemu-io %s: %v\n%s", c.io, err, out)
 			}
 		}
-		cmd := exec.Command(dash, "-c", "VM=. n=0"+string(loop)+"echo n=$n")
+		cmd := exec.Command(dash, "-c", "VM=. n=0"+string(fn)+"unwritten disk disk2; echo n=$n")
 		cmd.Dir = dir
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -305,7 +305,7 @@ echo "podman $1 $a" >> calls
 [ "$1" = logs ] && [ "$a" = agentbox-tang-3 ] && [ -e up ] || { echo "Error: no container with name or ID \"$a\" found" >&2; exit 125; }
 echo "tangd $(cat n): GET /adv => 200"; echo "tangd $(cat n): POST /rec/x => 200" >&2
 `), 0o755)
-	script := "VM=" + filepath.Join(root, ".vm") + " TAG=tpm2+tang-bios ENC=tpm2+tang SRV= LSN= AGENTBOX_VM_ID=3\n" +
+	script := "VM=" + filepath.Join(root, ".vm") + " TAG=tpm2+tang-bios ENC=tpm2+tang SRV= LSN= TYPIST= AGENTBOX_VM_ID=3\n" +
 		string(fn) + string(cl) + "hack/vm.sh tang up\ntang_down\nhack/vm.sh tang up\ncleanup\n"
 	c := exec.Command(dash, "-euc", script)
 	c.Dir, c.Env = root, append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))

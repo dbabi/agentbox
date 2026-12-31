@@ -1,4 +1,4 @@
-This page takes you from a fresh Apple Silicon Mac to a passing install gate in a QEMU VM. Part 2 then shows a first install on a real PC with the zero-touch USB stick.
+This page takes you from a fresh Apple Silicon Mac to a passing install gate in a QEMU VM. Part 2 then shows a first install on a real PC from a USB stick.
 
 > **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Today it is an installer and an OS layer: an unattended Ubuntu Server 26.04.1 install with optional disk encryption and btrfs A/B generations. It also has the first host services (a firewall, an audit daemon and a root daemon), the checks for agent requests, agent accounts, sealed task containers, and the brokers: the egress proxy, the LLM keys broker and the git service. It has been tested in QEMU VMs only. No real hardware has run it yet.
 
@@ -24,7 +24,7 @@ brew install go qemu xorriso minisign uv pkg-config
 |---|---|
 | `go`, 1.26 or later | building `agentbox`, `make release`, the unit tests |
 | `qemu`, 11.0 or later | the test VM. The arm64 VM uses the `virt-11.0` machine type. `qemu-img` comes with it. |
-| `xorriso` | the seed ISO and the zero-touch install ISO |
+| `xorriso` | the image that the VM installs from, and the one for a real PC's USB stick |
 | `minisign` | signing the test releases |
 | `uv` | running `hack/verify-seed.py` in step 5 |
 | `pkg-config` | building the VM's network helper, `hack/vmnet`, against the `libslirp` that `qemu` installs. The Xcode Command Line Tools provide the C compiler. |
@@ -145,7 +145,7 @@ The gate does this, in order:
 
 1. Builds the binaries, throwaway keys and signed test releases. It serves the releases on `127.0.0.1:7600`.
 2. Renders a `--dev` test seed into `.vm/gate-seed-none/`.
-3. Resets the VM. Then it installs Ubuntu unattended from a zero-touch copy of the ISO. The VM boots it through its UEFI firmware with Secure Boot on.
+3. Resets the VM. Then it installs Ubuntu unattended, from an image that it makes of the ISO and the seed. A real PC's USB stick gets the same kind of image. The VM boots it through its UEFI firmware with Secure Boot on.
 4. Boots the installed box and runs the checks over SSH on `127.0.0.1:2222`.
 5. Offers firstboot three bad releases, which it must refuse. Then it offers the good one.
 6. Reboots, checks again, and powers the VM off.
@@ -269,7 +269,7 @@ rm -rf .vm bin
 
 ## Part 2: first install on a real PC
 
-> **No real hardware has run agentbox yet.** The zero-touch ISO has been booted only in VMs. Expect rough edges. The install erases the target disk completely.
+> **No real hardware has run agentbox yet.** The installer has run only in VMs. Expect rough edges. The install erases the target disk completely.
 
 Know this before you install on real hardware:
 
@@ -283,10 +283,9 @@ Know this before you install on real hardware:
 - The Mac from Part 1, with `bin/agentbox` built.
 - A target PC: amd64 (UEFI or legacy BIOS) or arm64 (UEFI), with one disk you can erase.
 - Wired Ethernet with DHCP. The install needs HTTP access to the Ubuntu package archive.
-- A TPM 2.0 for disk encryption. Without one, use `--encryption none`.
-- Two USB sticks: one of 4 GB or more for the install ISO, and one of any size for the seed.
+- A TPM 2.0 for disk encryption. Without one, the disk is not encrypted.
+- A USB stick of 4 GB or more. It gets erased.
 - An HTTPS server you control, with a CA-trusted certificate. Firstboot downloads the agentbox release from it.
-- `podman` on the Mac, to make a password hash (`brew install podman`).
 
 ### Step 1: make your keys (once)
 
@@ -295,7 +294,8 @@ Know this before you install on real hardware:
 minisign -G -p ~/agentbox-keys/minisign.pub -s ~/agentbox-keys/minisign.key
 ```
 
-- `recovery keygen` writes `recovery.key` and `recovery.pub`. The seed needs only `recovery.pub`. `recovery.key` can unlock the box's disk, so keep it offline.
+- `recovery keygen` asks twice for a passphrase of 8 characters or more, and doesn't show it. Write the passphrase down. Nobody can reset it.
+- It writes `recovery.key` and `recovery.pub`. The seed needs only `recovery.pub`. `recovery.key` with its passphrase can unlock the box's disk, so keep it offline.
 - `minisign -G` asks for a password for the release signing key.
 
 ### Step 2: build and host a release
@@ -316,123 +316,65 @@ Write `"$HOME/..."` in `MINISIGN_KEY=`, not `~`: zsh does not expand `~` after `
 
 No server yet? Any well-formed `https://` URL and SHA-256 still let the OS install finish. Firstboot then fails and retries every 60 seconds. You can't change packages with agentbox until then, because the box gets its `agentbox` binary from the release.
 
-### Step 3: make the zero-touch USB stick
+### Step 3: make the seed and the stick's image
+
+The first command below asks twice for the password of the box's admin user, and doesn't show it. It is for console login and sudo. SSH accepts keys only. The second one makes the seed, and the image that goes on the stick. Replace each `<...>` with your value from step 2. Keep the single quotes.
 
 ```sh
-mkdir -p .vm
-curl -fL -o .vm/ubuntu-26.04.1-live-server-amd64.iso \
-  https://releases.ubuntu.com/26.04.1/ubuntu-26.04.1-live-server-amd64.iso
-hack/remaster-iso.sh .vm/ubuntu-26.04.1-live-server-amd64.iso agentbox-amd64.iso
+./bin/agentbox password-hash > ~/agentbox-keys/admin.hash
+./bin/agentbox seed \
+  --encryption auto --recovery-pub ~/agentbox-keys/recovery.pub \
+  --ssh-key "$(cat ~/.ssh/id_ed25519.pub)" \
+  --password-hash-file ~/agentbox-keys/admin.hash \
+  --minisign-pubkey "$(sed -n 2p ~/agentbox-keys/minisign.pub)" \
+  --release-url '<https URL of agentbox-0.0.1.tgz>' \
+  --release-sha256 '<64 hex digits from make release>' \
+  --out seed --usb agentbox.iso
+uv run --with pyyaml python3 -I hack/verify-seed.py seed/user-data
 ```
 
-`hack/remaster-iso.sh` refuses an ISO that does not match its pin. It adds `autoinstall ds=nocloud` to GRUB's `linux` lines, so the installer does not wait for a typed confirmation. It changes only `grub.cfg` and that file's line in `md5sum.txt`. The boot setup, Secure Boot included, stays as Ubuntu shipped it. It prints the changed `linux` lines.
+- `agentbox.iso` is Ubuntu's installer with your seed in it. The first run downloads that installer, about 3 GB, and checks its SHA-256. If the download breaks off, run the command again. It goes on where it stopped.
+- For an arm64 machine, add `--arch arm64`. To use the ISO from Part 1, write the image beside it: `--usb .vm/agentbox.iso`.
+- With `auto`, the installer encrypts the disk with a key that the PC's TPM 2.0 keeps. On a PC without one, the disk is not encrypted. The PC's screen says which of the two it is, before you choose the disk.
+- The TPM protects the data if someone takes the disk without the PC. It does not protect against theft of the whole machine. The seed prints a warning that says so.
+- This seed names no disk, so the installer asks on the PC's screen which one to erase. For an install that asks nothing, put the disk's serial into the seed: see [Installing on Real Hardware](Installing-on-Real-Hardware.md#step-4-read-the-disk-serial-on-the-target).
 
-For an arm64 machine, use the arm64 ISO from Part 1 instead: `hack/remaster-iso.sh .vm/ubuntu-26.04.1-live-server-arm64.iso agentbox-arm64.iso`.
+Good to know:
 
-Write the image to the first stick.
+- The default mode, `tpm2+tang`, also needs a Tang server on your LAN. See [Encryption and Recovery](Encryption-and-Recovery.md).
+- No `~/.ssh/id_ed25519.pub`? Make one with `ssh-keygen -t ed25519`. The seed needs at least one `ssh-ed25519` or `sk-ssh-ed25519@openssh.com` key. It refuses a seed with only ECDSA or RSA keys.
+- `seed` prints `approver #1:` with your key's fingerprint. `ssh-keygen -lf ~/.ssh/id_ed25519.pub` prints the same `SHA256:` value.
+- `admin.hash`, `seed/user-data` and `agentbox.iso` hold your password hash. Keep them private, and delete them after the install. git ignores the last two.
+
+### Step 4: write the stick
 
 > **`dd` erases the target device without asking.** Check the disk number twice. A wrong number erases that disk.
 
 ```sh
 diskutil list external
 diskutil unmountDisk /dev/diskN
-sudo dd if=agentbox-amd64.iso of=/dev/rdiskN bs=4m
+sudo dd if=agentbox.iso of=/dev/rdiskN bs=4m
 diskutil eject /dev/diskN
 ```
 
-Replace `N` with the stick's number from `diskutil list external`.
+Replace `N` with the stick's number from `diskutil list external`. The stick now holds your password hash too: erase it after the install.
 
-### Step 4: read the disk's ID_SERIAL
+### Step 5: install
 
-The seed names the install disk by its udev `ID_SERIAL`. Read it on the target PC:
-
-1. Plug in only the install stick. Boot it from the firmware's one-time boot menu.
-2. Without a seed, the installer starts in its normal interactive mode and waits. Do not start an install from its screens.
-3. Open a shell: press F2, or open Help and choose Enter shell.
-4. Run these four commands:
-
-```sh
-lsblk -d -o NAME,SIZE,MODEL,TRAN
-udevadm info --query=property --property=ID_SERIAL --value /dev/nvme0n1
-[ -d /sys/firmware/efi ] && echo uefi || echo bios
-test -c /dev/tpmrm0 && echo tpm2 || echo no-tpm
-```
-
-- `lsblk` lists the disks. The USB sticks show `usb` under `TRAN`. Pick the disk you want to erase. If it is not `nvme0n1`, use its name in the `udevadm` line, for example `/dev/sda`.
-- `udevadm` prints the `ID_SERIAL`. Copy it exactly. Do not use the `SERIAL` column of `lsblk`: it is a short form and never matches.
-- The third command prints the value for `--boot`.
-- The fourth command tells you if `--encryption tpm2` is possible.
-
-Then turn the PC off.
-
-If the serial in the seed is wrong, the install stops before it writes to any disk. It logs every disk's `ID_SERIAL`. Read them in the installer shell with `journalctl -b | grep 'agentbox: disk'`.
-
-### Step 5: make the seed
-
-The admin user needs a password hash for console login and sudo. SSH accepts keys only. On a Mac, run `mkpasswd` in a container. If `podman machine list` already shows a machine, skip `podman machine init`. If that machine is `Currently running`, also skip `podman machine start`.
-
-```sh
-podman machine init
-podman machine start
-podman run --rm -it docker.io/library/ubuntu:26.04 sh -c 'apt-get update -qq && apt-get install -qq -y whois >/dev/null && mkpasswd -m yescrypt'
-```
-
-It asks for the password and prints a hash that starts with `$y$`. On Debian or Ubuntu, run `mkpasswd -m yescrypt` directly (package `whois`). The seed refuses weak hashes, such as `openssl passwd -6` output.
-
-Render the seed. Replace `<the $y$ hash>` with the hash from above. Replace each other `<...>` with your value from steps 2 and 4. Keep the single quotes.
-
-```sh
-./bin/agentbox seed \
-  --disk-serial '<ID_SERIAL from step 4>' \
-  --boot '<uefi or bios from step 4>' \
-  --encryption tpm2 --recovery-pub ~/agentbox-keys/recovery.pub \
-  --ssh-key "$(cat ~/.ssh/id_ed25519.pub)" \
-  --password-hash '<the $y$ hash>' \
-  --minisign-pubkey "$(sed -n 2p ~/agentbox-keys/minisign.pub)" \
-  --release-url '<https URL of agentbox-0.0.1.tgz>' \
-  --release-sha256 '<64 hex digits from make release>' \
-  --out seed --iso seed.iso
-uv run --with pyyaml python3 -I hack/verify-seed.py seed/user-data
-```
-
-- No TPM: use `--encryption none` and leave out `--recovery-pub`.
-- `tpm2` protects the data if someone takes the disk without the PC. It does not protect against theft of the whole machine. The seed prints a warning that says so.
-- The default mode, `tpm2+tang`, also needs a Tang server on your LAN. See [Encryption and Recovery](Encryption-and-Recovery.md).
-- No `~/.ssh/id_ed25519.pub`? Make one with `ssh-keygen -t ed25519`. The seed needs at least one `ssh-ed25519` or `sk-ssh-ed25519@openssh.com` key. It refuses a seed with only ECDSA or RSA keys.
-- `seed` prints `approver #1:` with your key's fingerprint. `ssh-keygen -lf ~/.ssh/id_ed25519.pub` prints the same `SHA256:` value.
-- `seed/user-data` and `seed.iso` hold your password hash. Keep them private. git ignores both paths.
-
-Write `seed.iso` to the second stick, with the same `dd` warning as in step 3:
-
-```sh
-diskutil list external
-diskutil unmountDisk /dev/diskM
-sudo dd if=seed.iso of=/dev/rdiskM bs=4m
-diskutil eject /dev/diskM
-```
-
-The installer finds the seed by its volume label, `cidata`.
-
-### Step 6: install
-
-1. In the firmware settings, check that USB is not first in the permanent boot order. With both sticks attached, a USB-first order reinstalls at every boot.
-2. Plug both sticks into the PC.
-3. Open the firmware's one-time boot menu and pick the install stick, in the same mode (UEFI or legacy) that you used in step 4.
+1. In the firmware settings, check that USB is not first in the permanent boot order. With the stick attached, a USB-first order starts the installer again at every boot.
+2. Plug the stick into the PC.
+3. Open the firmware's one-time boot menu and pick the stick.
 4. GRUB shows its menu for 30 seconds. To abort, turn the PC off now.
-5. The install runs with no input. It erases the disk with your `ID_SERIAL`.
-6. When the installer reboots the PC, remove both sticks.
+5. The installer lists the PC's disks and asks which one to erase. Type the last 4 or more characters of its serial number, then press Enter. An answer that fits no disk erases nothing: the installer asks again. **The right answer starts the install, which erases that whole disk.** There is no second question.
+6. When the installer reboots the PC, remove the stick.
 
-The install stops before any disk write if:
+The install stops before any disk write if no internal disk has a serial number, or if the Ubuntu archive does not answer (not yet tested in a VM).
 
-- the serial does not match exactly one disk
-- the Ubuntu archive does not answer (not yet tested in a VM)
-- an encrypted mode finds no TPM 2.0 (not yet tested in a VM)
-
-### Step 7: first boot
+### Step 6: first boot
 
 At first boot, `agentbox-firstboot.service` downloads the release. It checks the SHA-256 pin first, then the minisign signature, and only then installs it. On failure, it retries every 60 seconds.
 
-Find the box's IP address in your router's DHCP list, or log in on the console and run `ip -4 -br addr`. On the console, `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` prints the host key fingerprint. Compare it with the one `ssh` shows when you first connect.
+When that is done, the PC's screen says `agentbox is ready.` It shows the command to log in, with the box's address, and the fingerprint of its SSH key. Compare that with the one `ssh` shows when you first connect.
 
 In the commands below, replace `<box-ip>` with the box's address. From the Mac, log in. The other two commands run on the box:
 
@@ -442,7 +384,7 @@ test -e /var/lib/agentbox/.firstboot-done && echo firstboot done || echo firstbo
 /var/lib/agentbox/current/bin/agentbox os status
 ```
 
-If it prints `firstboot not done`, firstboot has not succeeded yet. See why with `sudo journalctl -u agentbox-firstboot`.
+If it prints `firstboot not done`, firstboot has not succeeded yet. See why with `sudo journalctl -u agentbox-firstboot`. [Install Problems](Install-Problems.md) says what to do about it.
 
 In an encrypted mode, copy the encrypted recovery blob off the box. Keep it with `recovery.key`:
 

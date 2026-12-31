@@ -56,7 +56,7 @@ agentbox does not run single commands for an agent that lives somewhere else, an
 
 ### Can agents use remote MCP servers?
 
-No. An MCP server gives an agent extra tools, such as access to a ticket system. The only one in a task is agentbox's own, `agentbox mcp`. Policy files in the task's image turn off all others, even on a host that you allowed.
+No. An MCP server gives an agent extra tools, such as access to a ticket system. The only one in a task is agentbox's own, `agentbox mcp`. Policy files in the task's image turn off all others, even on a host that you allowed. Each agent reads that at the start of its task, so it doesn't ask you for such a host.
 
 Many remote MCP servers also need a sign-in in a browser. A run without a person can't do that: Claude Code's docs say to [sign in from an interactive session first](https://code.claude.com/docs/en/mcp). Each task starts with a fresh home directory, so it has no saved sign-in to use.
 
@@ -135,7 +135,7 @@ agentbox is not a new Linux distribution. It is stock Ubuntu Server 26.04 LTS. a
 - **Agents know it.** The bet is that agents work best on a common, well-documented Linux, with the tools and paths they have seen most.
 - **The base is not the product.** A new distribution means drivers, patching and hardware support. None of that is what agentbox adds.
 - **Packages come from Ubuntu.** Every package the installer adds comes from the signed Ubuntu archive, for amd64 and arm64.
-- **The boot chain stays stock.** The zero-touch USB changes only GRUB's config file and its checksum entry on Ubuntu's own ISO. The signed shim and GRUB stay as shipped. The stick boots the same path as the stock ISO, Secure Boot included. So far, Secure Boot has been tested only on arm64 VMs.
+- **The boot chain stays stock.** The install stick changes only GRUB's config file and its checksum entry on Ubuntu's own ISO, and adds your seed. The signed shim and GRUB stay as shipped. The stick boots the same path as the stock ISO, Secure Boot included. So far, Secure Boot has been tested only in VMs.
 - **It is headless, with long-term support.** Ubuntu Server has no desktop. 26.04 is a long-term support (LTS) release.
 
 ### Why not NixOS or an immutable distro?
@@ -161,7 +161,7 @@ btrfs makes OS generations cheap. It also keeps the OS and your data apart, in o
 - ntfy and Tailscale keep their state in two more subvolumes. If a change of either package fails its trial, both get their state from before the trial back ([Generations and Updates](Generations-and-Updates.md#ntfy-and-tailscale-after-a-fallback)).
 - All subvolumes share one pool with zstd compression. In the encrypted modes, that pool sits inside one LUKS2 volume.
 - btrfs quotas keep a disk reserve: one parent quota group, `2/0`, caps every store agents and apps can fill, so the OS and agentbox's control state always have room (built in milestone 2). Each agent also gets its own quota group under `2/0`, with its own limit (built in milestone 4).
-- Before each task starts, agentbox takes a read-only snapshot of the agent's workspace. `agentbox task undo` makes a restore of the workspace from it, which runs once an approver signs it on the laptop (built). The last 5 snapshots of each agent stay. Tasks that another task started have 5 of their own, so they never use up your undo points.
+- Before each task starts, agentbox takes a read-only snapshot of the agent's workspace. `agentbox task undo` makes a restore of the workspace from it, which runs once an approver signs it on the laptop (built). The last 5 snapshots of each agent stay. Tasks that another task started have 5 of their own, so they never use up your undo points. An undo keeps the files that it replaces, which still use the agent's disk. `agentbox snapshot remove` [frees that room](Architecture.md#removing-a-snapshot).
 
 The power-cut test harness replays the VM disk at each flush. It runs `btrfs check --readonly` on every replayed state. At the time of writing, every checked state passed. Those checks ran only on an unencrypted (`none`) disk. The harness does not model writes that land out of order between flushes, torn (partly written) sectors, or disks that ignore flushes. [Testing and Gates](Testing-and-Gates.md) has the full list.
 

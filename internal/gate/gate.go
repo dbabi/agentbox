@@ -978,7 +978,8 @@ func (s *Server) Rebind(list []byte) error {
 		OK    bool `json:"ok"`
 		Tasks []struct {
 			reg
-			Probed bool
+			Probed   bool
+			Stopping string
 		} `json:"tasks"`
 		Apps []struct {
 			App, UID int
@@ -989,9 +990,9 @@ func (s *Server) Rebind(list []byte) error {
 		return fmt.Errorf("task.list_live: %s", bytes.TrimSpace(list))
 	}
 	if s.state != nil {
-		live := map[string]bool{}
+		live := map[string]string{}
 		for _, t := range r.Tasks {
-			live[t.Task] = true
+			live[t.Task] = t.Stopping
 		}
 		err := s.restarted(live)
 		if err == nil {

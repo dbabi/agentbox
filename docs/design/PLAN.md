@@ -297,7 +297,7 @@ The week-2 extras also passed: `secureboot-off-direct-kernel-none` and `zero-tou
 
 ## Week 2
 - **Old PC and amd64.** Done for the VM: the amd64 BIOS VM (q35, SeaBIOS, SATA, tpm-tis; TCG on the Mac) in `c3b3983`, and `hack/apply-gate.sh <mode> bios` in `35dbe87`. The old-PC run is open: see Needs you.
-- **Zero-touch USB.** Done (`c3b3983`): `hack/remaster-iso.sh`. `vm.sh install` boots it through shim and GRUB. Suite `zero-touch-iso`.
+- **Zero-touch USB.** Done (`c3b3983`): `hack/remaster-iso.sh`. `vm.sh install` boots it through shim and GRUB. Suite `zero-touch-iso`. Since #997, `agentbox seed --usb` writes one image with the seed in it instead.
 - **Secure Boot leg.** Done (`c3b3983`): resolute's `AAVMF_CODE.ms.fd` and `AAVMF_VARS.ms.fd`, pinned in `hack/SHA256SUMS`, on by default. Suite `secureboot-off-direct-kernel-none` covers the off leg.
 - **Release pipeline, finished.** Done (`b2621dc`): `--release-sha256` (required) and `--dev`.
 - **Harness.** Done: `vm.sh` argv built with `set --` (`421cebf`); power-cut fidelity with `blklogwrites` and xfstests `replay-log` in the podman machine (`163bd16`, `3ddb21d`; suite `powercut-fidelity`).
@@ -309,7 +309,7 @@ The week-2 extras also passed: `secureboot-off-direct-kernel-none` and `zero-tou
 - **THREAT-MODEL.md.** Done (`b85c300`, merged in `470f750`), plus the weeks 1–2 residuals (`e3414c3`, `33c203b`). Closes C-spec-conformance-16. Still to add: the v5.3 residuals (ARCHITECTURE §10, §17 Round 6).
 
 ## Needs you
-1. **Old-PC gate** (row 1–2, about 1 h hands-on plus the install; #41). The install steps are in `README.md`, "On real hardware (zero-touch USB)", and the checks in the wiki's Installing on Real Hardware, step 12 ("Check the box"):
+1. **Old-PC gate** (row 1–2, about 1 h hands-on plus the install; #41). The install steps are in the `README.md` of tag `v0.2.0`, "On real hardware (zero-touch USB)", and the checks in that tag's wiki page Installing on Real Hardware, step 12 ("Check the box"). `main`'s pages describe the install from one stick (#997), which v0.2.0 doesn't have:
    1. Publish v0.2.0, signed, once you say go. Milestone 5's final regression and 24 h fuzz gate passed at `m5-rc4`. The release key exists (key ID `6D16B43B32D11140`, `keys/release-minisign.pub`), so make no new one. The steps are in the wiki's Release Pipeline, "Releases on GitHub":
       1. Once, make the macOS user that `hack/sign-release.sh` runs the rebuild as: `sudo sysadminctl -addUser agentbox-build -password -` (Release Pipeline, "The build user").
       2. An agent pushes tag `v0.2.0` at the final commit, and `release.yml` drafts the release.

@@ -3,7 +3,8 @@
 # encryption={{.Encryption}} boot={{.Boot}}
 write_files: # in the live installer only, before subiquity starts: what error-commands runs
   - {path: /run/agentbox-install-error, content: {{json .InstallError}}}
-autoinstall:
+{{template "autoinstall" .}}
+{{- define "autoinstall"}}autoinstall:
   version: 1
   apt: {fallback: abort}
   kernel-crash-dumps: {enabled: false}
@@ -19,12 +20,8 @@ autoinstall:
       - {{json .}}
 {{- end}}
   early-commands:
-    - {{json .DiskGuardCmd}}
-    - {{json `M=http://archive.ubuntu.com/ubuntu; [ "$(dpkg --print-architecture)" = amd64 ] || M=http://ports.ubuntu.com/ubuntu-ports; curl -fsS --connect-timeout 10 --retry 10 --retry-delay 3 --retry-all-errors -o /dev/null "$M/dists/resolute/InRelease"`}}
-{{- if .Encrypted}}
-    - {{json `test -c /dev/tpmrm0 || { echo "agentbox: no TPM2 (/dev/tpmrm0): enable it in firmware or use --encryption=none" >&2; exit 1; }`}}
-    - {{json `umask 077 && tr -dc 0-9 </dev/urandom | head -c 48 > /run/agentbox-luks.key && [ "$(wc -c < /run/agentbox-luks.key)" -eq 48 ]`}}
-    - {{json .RecoveryPubCmd}}
+{{- range .Early}}
+    - {{json .}}
 {{- end}}
   # subiquity prints a command with its output, so this one is short. Its shell's parent is subiquity's server
   error-commands:
@@ -178,10 +175,14 @@ autoinstall:
       # dracut hostonly would bake the installer's top-level root flags (subvolid=5) into the initramfs cmdline; GRUB owns them.
       # os.apply's nspawn rebuild sees no disks, so force the unlock modules and the root disk's driver chain (the loadable
       # modules behind udevadm info -a's DRIVERS==, recorded here from the real hardware; built-in drivers have no initstate).
+      # An NVMe disk that can have several controllers is a virtual device below its subsystem, which links to each of them
       # Ubuntu blacklists every watchdog module and systemd-modules-load honors that, so dracut loads the box's watchdog
       # driver (else softdog) with modprobe
-      DRV=; p=$(readlink -f "/sys/class/block/$(basename "$(readlink -f {{if .Encrypted}}"$LUKSDEV"{{else}}"$DEV"{{end}})")")
-      while [ "${p#/sys/devices/}" != "$p" ]; do [ -e "$p/driver/module/initstate" ] && DRV="$DRV $(basename "$(readlink -f "$p/driver/module")")"; p=${p%/*}; done
+      DRV=; P=$(readlink -f "/sys/class/block/$(basename "$(readlink -f {{if .Encrypted}}"$LUKSDEV"{{else}}"$DEV"{{end}})")")
+      case $P in /sys/devices/virtual/nvme-subsystem/*) P=$(readlink -f "${P%/*/*}"/nvme*[0-9]) ;; esac
+      for p in $P; do
+        while [ "${p#/sys/devices/}" != "$p" ]; do [ -e "$p/driver/module/initstate" ] && DRV="$DRV $(basename "$(readlink -f "$p/driver/module")")"; p=${p%/*}; done
+      done
       WD=$(sort -u /sys/bus/*/devices/*/modalias | xargs -n 1 modprobe -R 2>/dev/null | xargs -r modinfo -F filename 2>/dev/null |
         sed -n 's|.*/drivers/watchdog/\([^/.]*\)\.ko.*|\1|p' | head -n 1)
       printf '%s\n' 'hostonly="yes"' 'hostonly_cmdline="no"' 'add_dracutmodules+=" {{.DracutModules}} "' \
@@ -247,7 +248,9 @@ autoinstall:
       # decide's local LLM: systemd skips it until its model is there, and health takes an enabled unit that nothing ever
       # started for one that is down (#741). A retry may find the model: its load must not hold up or fail this run
       systemctl start --no-block agentbox-llm@decide.service
+      rm -f /etc/issue.d/agentbox.issue # it says that this script isn't done
       touch /var/lib/agentbox/.firstboot-done
+      systemctl start --no-block agentbox-screen.service
       FB
 {{- if .SSHFromCmd}}
       # agentbox-firewall.service's input chain takes SSH only from these prefixes (ARCHITECTURE.md §6.1)
@@ -263,6 +266,24 @@ autoinstall:
         'RuntimeDirectory=agentbox-firstboot' 'RuntimeDirectoryMode=0700' \
         'Restart=on-failure' 'RestartSec=60' '[Install]' 'WantedBy=multi-user.target' > /mnt/new/etc/systemd/system/agentbox-firstboot.service
       chroot /mnt/new systemctl enable agentbox-firstboot.service
+      mkdir -p /mnt/new/etc/issue.d # what the PC's screen says above its login prompt until firstboot is done
+      printf '%s\n' 'agentbox is setting itself up. This text changes when it is ready.' \
+        'If that takes more than 15 minutes, log in here and run:' '  sudo journalctl -u agentbox-firstboot' '' > /mnt/new/etc/issue.d/agentbox.issue
+      # after each start, above the login prompt: how to reach this box, and what ssh asks about it. \4 is its address. systemd's and
+      # cloud-init's lines push away what is on the screen before the start has ended, and agetty shows a text again only when it has
+      # changed: so it comes at the end, and lies in /run (#997)
+      install -m 0755 /dev/stdin /mnt/new/usr/local/sbin/agentbox-screen <<'SC'
+      #!/bin/sh
+      systemctl is-system-running --wait
+      mkdir -p /run/issue.d
+      printf '%s\n' 'agentbox is ready. On your own computer, run:  ssh {{.AdminUser}}@\4' \
+        "This PC's SSH key: $(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f2)" '' > /run/issue.d/agentbox.issue
+      agetty --reload
+      SC
+      printf '%s\n' '[Unit]' "Description=agentbox shows on the PC's screen how to log in" \
+        'ConditionPathExists=/var/lib/agentbox/.firstboot-done' '[Service]' 'ExecStart=/usr/local/sbin/agentbox-screen' \
+        '[Install]' 'WantedBy=multi-user.target' > /mnt/new/etc/systemd/system/agentbox-screen.service
+      chroot /mnt/new systemctl enable agentbox-screen.service
       # commit deadline (§3.3): reboot an uncommitted generation after 900 s. Plain shell, so it works before the agentbox
       # binary exists; it starts early in sysinit, so a unit that blocks boot can't stop it.
       install -m 0755 /dev/stdin /mnt/new/usr/local/sbin/agentbox-boot-deadline <<'BD'
@@ -289,3 +310,26 @@ autoinstall:
       umount -R /mnt/new
       mountpoint -q /dev/pts; mountpoint -q /sys/fs/cgroup # the rslave rbinds kept umount -R out of the live installer
       mount -o subvol=@var_log "$DEV" /target/var/log
+{{end}}
+{{- define "ask" -}}
+#cloud-config
+# Generated by `agentbox seed` (ARCHITECTURE.md Appendix A). Public keys plus the admin password hash: keep it private.
+# encryption={{.Encryption}} boot=auto
+write_files: # in the live installer only, before subiquity starts: what error-commands and early-commands run
+  - {path: /run/agentbox-install-error, content: {{json .InstallError}}}
+  - {path: /run/agentbox-seed/ask.sh, content: {{json .Ask}}}
+  # one install for each kind of PC: its autoinstall and its early commands
+{{- range .Installs}}
+  - {path: /run/agentbox-seed/{{.Name}}.yaml, permissions: '0600', content: {{json .YAML}}}
+  - {path: /run/agentbox-seed/{{.Name}}.sh, permissions: '0600', content: {{json .Early}}}
+{{- end}}
+autoinstall:
+  version: 1
+  # ask.sh writes the install for this PC and for the chosen disk to /autoinstall.yaml, which subiquity reads again after
+  # these commands, and that install's early commands to early.sh
+  early-commands:
+    - sh /run/agentbox-seed/ask.sh {{.Encryption}}
+    - sh /run/agentbox-seed/early.sh
+  error-commands:
+    - timeout 120 sh /run/agentbox-install-error $PPID
+{{end -}}

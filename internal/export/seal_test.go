@@ -20,7 +20,7 @@ var keys = sync.OnceValues(func() (*rsa.PublicKey, []byte) {
 		panic(err)
 	}
 	defer os.RemoveAll(dir)
-	priv, pub, _, err := recovery.GenerateKey(dir)
+	priv, pub, _, err := recovery.GenerateKey(dir, "")
 	if err != nil {
 		panic(err)
 	}
@@ -107,7 +107,7 @@ func TestOpenRefuses(t *testing.T) {
 		}
 	}
 	dir := t.TempDir()
-	priv, _, _, err := recovery.GenerateKey(dir)
+	priv, _, _, err := recovery.GenerateKey(dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}

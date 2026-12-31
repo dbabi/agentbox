@@ -67,10 +67,11 @@ func (s *server) rescan(agent string, ack bool) reply {
 	if !agentRe.MatchString(agent) {
 		return reply{"ok": false, "error": "bad agent name"}
 	}
-	if _, ok := s.live.Load(agent); ok {
+	b, ok, err := attach.Blocked(s.db, agent)
+	// after the block: an attach is live before that has its session's name, so none that starts now looks like one that is left
+	if _, live := s.live.Load(agent); live {
 		return reply{"ok": false, "error": "the attach is live: rescan after it ends"}
 	}
-	b, ok, err := attach.Blocked(s.db, agent)
 	if err != nil || !ok {
 		return reply{"ok": err == nil, "blocked": false}
 	}
@@ -96,6 +97,9 @@ func (s *server) rescan(agent string, ack bool) reply {
 		// task.stop, this only removes capability (the end of that agent.attach), so it doesn't wait for an ACK.
 		if err := s.endSession(agent, b.Session); err != nil {
 			return reply{"ok": false, "blocked": true, "error": err.Error()}
+		}
+		if _, ok, err := attach.Blocked(s.db, agent); err == nil && !ok { // the agent was removed
+			return reply{"ok": true, "blocked": false}
 		}
 	}
 	p := attach.AgentPaths(s.attachRoot(), agent, b.Session)
@@ -368,8 +372,9 @@ func (s *server) sweepSessions() {
 }
 
 // sessionWait bounds the wait for an attach session's unit cgroup to empty once its Stop returned, as §4.2 Stop step 2
-// bounds a task's.
-var sessionWait = 10 * time.Second
+// bounds a task's. removedWait bounds it for a removed agent, for which nobody says when the stop has returned: so the
+// unit's own two limits come on top. Tests shorten both.
+var sessionWait, removedWait = 10 * time.Second, 10*time.Second + 2*task.StopTimeout
 
 // AttachClean is rootd's end line for an attach whose session exited 0 and whose token scan lifted the block (#213),
 // up to AttachEnd. rootd writes its end line once the output relay has stopped, so no session byte comes after it, and
@@ -380,36 +385,43 @@ const AttachClean = "[agentbox] session ended; token scan: clean, tasks may star
 // of the line that the session prints last, before a rootd that stops, can't pass for rootd's (#508).
 func AttachEnd(nonce string) string { return "; nonce " + nonce + "\r\n" }
 
-// stopSession stops attach session id of agent, whose user has uid, and confirms that the session's unit cgroup is
-// empty or gone (#210): neither systemd-run's exit nor Stop's error says that, since stopping a unit that is gone
-// fails too. A cgroup that still has processes after sessionWait, or that can't be read, is the error, and the caller
+// sessionGone confirms that the unit cgroup of attach session id, whose user has uid, is empty or gone after its stop
+// (#210): neither systemd-run's exit nor Stop's error says that, since stopping a unit that is gone
+// fails too. A cgroup that still has processes after wait, or that can't be read, is the error, and the caller
 // keeps the agent's block: a session that still runs can write a token after the scan.
-func (s *server) stopSession(agent, id string, uid int) error {
-	s.cfg.Attach.Stop(agent, id)
+func (s *server) sessionGone(id string, uid int, wait time.Duration) error {
 	cg := filepath.Join(s.cfg.Tasks.Cgroup, attach.CgroupDir(uid, id))
-	if waitEmpty(cg, time.Now().Add(sessionWait)) == "" {
+	if waitEmpty(cg, time.Now().Add(wait)) == "" {
 		return nil
 	}
 	if _, err := populated(cg); err != nil {
 		return fmt.Errorf("attach session %s: %v", id, err)
 	}
-	return fmt.Errorf("attach session %s still has processes in its unit cgroup %s, %v after its stop", id, cg, sessionWait)
+	return fmt.Errorf("attach session %s still has processes in its unit cgroup %s, %v after its stop", id, cg, wait)
 }
 
 // endSession ends attach session id of agent, which no attach of this rootd holds: an earlier rootd's, or one whose end
 // left its block (#90, #210). Its sockets, its unit, then, once its unit cgroup is empty, its CODEX_HOME and its writer
 // registration. Each step only removes capability, so none waits for auditd: the WRITER_DEL waits in the audit outbox,
-// and one that comes twice changes nothing. The block stays: only a clean attach.rescan lifts it.
+// and one that comes twice changes nothing. The block stays: only a clean attach.rescan lifts it. That of a removed agent goes, as no task
+// of it starts again (#1084).
 func (s *server) endSession(agent, id string) error {
 	if s.tasks == nil {
 		return errors.New("no task registry")
 	}
 	s.tasks.closeSession(id)
-	uid, _, err := lookupAgent(agent)
+	old, err := s.removedOf(agent)
 	if err != nil {
-		return fmt.Errorf("attach session %s: no user ag-%s: %v", id, agent, err)
+		return err
 	}
-	if err := s.stopSession(agent, id, uid); err != nil {
+	uid := old.UID()
+	if old.N == 0 { // the agent is still there
+		if uid, _, err = lookupAgent(agent); err != nil {
+			return fmt.Errorf("attach session %s: no user ag-%s: %v", id, agent, err)
+		}
+	}
+	s.cfg.Attach.Stop(agent, id)
+	if err := s.sessionGone(id, uid, sessionWait); err != nil {
 		return err
 	}
 	// not once a rescan lifted this session's block: the agent's next attach has its CODEX_HOME in the same place (#954)
@@ -423,6 +435,9 @@ func (s *server) endSession(agent, id string) error {
 		}
 	}
 	s.tasks.auditLater(map[string]any{"type": "WRITER_DEL", "holder": "session:" + id})
+	if old.N != 0 {
+		return attach.End(s.db, agent, id, nil)
+	}
 	return nil
 }
 

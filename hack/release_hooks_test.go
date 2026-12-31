@@ -148,7 +148,7 @@ func TestNoMilestone7Shortcuts(t *testing.T) {
 // "comes with memory". The issues that come after it stay open, #969 to #975, so a shortcut may name them. A wrong pattern would
 // find nothing, so a made-up comment for each spelling has to be found too.
 func TestNoMilestone8Shortcuts(t *testing.T) {
-	const re = `#(3[345]|165|292|453|910|949|95\d|96[0-8]|1013|1014|1031|1048|1053|1056|107[468]|1082)\b|(?i)\b(milestone |m)8\b|\bweeks? 1[34]\b|\b13([-–]| to )14\b|\b(A-G1[678]|B-G([4-9]|1[0-2])|C-G8|D-G11|X-G[345])\b|comes with memory`
+	const re = `#(3[345]|165|292|453|910|949|95\d|96[0-8]|1013|1014|1031|1048|1053|1056|107[468]|1082|1086|1091)\b|(?i)\b(milestone |m)8\b|\bweeks? 1[34]\b|\b13([-–]| to )14\b|\b(A-G1[678]|B-G([4-9]|1[0-2])|C-G8|D-G11|X-G[345])\b|comes with memory`
 	noShortcuts(t, re)
 	made := func(file, name string) bool {
 		d := t.TempDir()
@@ -163,7 +163,7 @@ func TestNoMilestone8Shortcuts(t *testing.T) {
 	}
 	ours := []string{"milestone 8", "Milestone 8", "M8", "week 13", "Week 14", "weeks 13-14", "13–14", "13 to 14", "it comes with memory",
 		"A-G16", "A-G17", "A-G18", "B-G4", "B-G5", "B-G6", "B-G7", "B-G8", "B-G9", "B-G10", "B-G11", "B-G12", "C-G8", "D-G11", "X-G3", "X-G4", "X-G5",
-		"#33", "#34", "#35", "#165", "#292", "#453", "#910", "#1013", "#1014", "#1031", "#1048", "#1053", "#1056", "#1074", "#1076", "#1078", "#1082"}
+		"#33", "#34", "#35", "#165", "#292", "#453", "#910", "#1013", "#1014", "#1031", "#1048", "#1053", "#1056", "#1074", "#1076", "#1078", "#1082", "#1086", "#1091"}
 	for i := 949; i <= 968; i++ {
 		ours = append(ours, fmt.Sprint("#", i))
 	}

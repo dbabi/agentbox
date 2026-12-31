@@ -166,12 +166,12 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 			return
 		}
 	}
-	// the check can take minutes: the nightly stops only a session that runs, and a removal leaves this attach's task block
+	// the check can take minutes: the nightly and a removal stop only a session that runs
 	if rep := s.notNow(r); rep != nil {
 		deny(rep)
 		return
 	}
-	if now, err := s.tasks.cfg.Accounts.Lookup(r.Name); err != nil || now.UID != acct.UID {
+	if err := s.tasks.stillThere(acct); err != nil {
 		refuse("agent %s was removed during the check", r.Name)
 		return
 	}
@@ -252,6 +252,8 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	log.Printf("agent.attach %s: session %s on %s, cli %s", r.Name, id, slave.Name(), r.CLI)
 	ctx, end := context.WithCancel(context.Background())
 	defer end()
+	s.ends.Store(id, end)
+	defer s.ends.Delete(id)
 	c.SetReadDeadline(time.Time{})
 	nonce := rand.Text() // for the end line: only agentbox attach gets it (#508)
 	rep = reply{"ok": true, "session": id, "nonce": nonce}
@@ -304,9 +306,16 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		}
 	}()
 	runErr := s.cfg.Attach.Run(ctx, sess)
-	s.tasks.closeSession(id)               // its network ends with it, before the token scan (#90)
-	gone := s.stopSession(r.Name, id, uid) // systemd-run's exit doesn't prove that the session ended (#210)
-	slave.Close()                          // with the session's processes gone, the master now drains to EIO
+	s.tasks.closeSession(id) // its network ends with it, before the token scan (#90)
+	// systemd-run's exit doesn't prove that the session ended (#210). A removal ends all that the agent's user runs, and a call to that user's
+	// systemd can wait for minutes meanwhile (#1115)
+	wait := removedWait
+	if !errors.Is(s.tasks.stillThere(acct), accounts.ErrNotFound) {
+		s.cfg.Attach.Stop(r.Name, id)
+		wait = sessionWait
+	}
+	gone := s.sessionGone(id, uid, wait)
+	slave.Close() // with the session's processes gone, the master now drains to EIO
 	select {
 	case <-out:
 	case <-time.After(drainWait):
@@ -343,6 +352,12 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		status = "the session's processes did not end, tasks stay blocked: " + gone.Error()
 		log.Printf("agent.attach %s %s: %s", r.Name, id, status)
 		s.alert(r.Name, "an attach session's processes did not end; tasks stay blocked")
+	case errors.Is(s.tasks.stillThere(acct), accounts.ErrNotFound): // after the scan, which a removal during it fails
+		status = "the agent was removed" // so no task of it starts again, and its removal waits for this block to go (#1084)
+		log.Printf("agent.attach %s %s: %s", r.Name, id, status)
+		if err := attach.End(s.db, r.Name, id, nil); err != nil {
+			log.Printf("agent.attach %s %s: task block: %v", r.Name, id, err)
+		}
 	case serr != nil:
 		// the block stays attach_live: an unfinished scan must not let a task start. The error can name a workspace path
 		status = "token scan failed, tasks stay blocked: " + wayOut(serr, r.Name, "agentbox attach rescan --agent "+r.Name)
@@ -376,7 +391,9 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	result("executed", detail)
 	log.Printf("agent.attach %s: session %s ended (%v); %s", r.Name, id, runErr, status)
 	s.dropAttach(acct, loose...)
-	// one line with both results, the last the admin reads: agentbox attach exits 0 only on AttachClean (#213)
+	// one line with both results, the last the admin reads: agentbox attach exits 0 only on AttachClean (#213). An admin who stopped the CLI
+	// doesn't read it, and s.live would keep the agent
+	c.SetWriteDeadline(time.Now().Add(replyTimeout))
 	c.Write([]byte("\r\n[agentbox] session ended; " + status + "; " + exit + AttachEnd(nonce)))
 	c.CloseWrite()
 	c.SetReadDeadline(time.Now().Add(5 * time.Second)) // the admin's side closes once it has read the end

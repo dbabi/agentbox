@@ -7,6 +7,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"errors"
 	"flag"
@@ -16,6 +17,9 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
+
+	"golang.org/x/crypto/bcrypt"
 
 	"agentbox/internal/escape"
 	"agentbox/internal/fw"
@@ -30,12 +34,19 @@ import (
 
 var version = "dev"
 
+// hack/release sets these too, in the laptop CLI of a published release: that release, for a seed without release flags.
+var releaseURL, releaseSHA256, releaseKey string
+
 const usage = `usage:
-  agentbox seed --disk-serial S --ssh-key KEY --password-hash H --minisign-pubkey K --release-url URL --release-sha256 HEX --out DIR
+  agentbox seed [--disk-serial S] --ssh-key KEY --password-hash-file F | --password-hash H --out DIR
+                [--minisign-pubkey K --release-url URL --release-sha256 HEX]   (only the laptop CLI of a published release can go without: it takes that release)
                 --encryption tpm2+tang --tang-url U --tang-thp T --recovery-pub recovery.pub   (default mode)
                 --encryption tpm2 --recovery-pub recovery.pub | --encryption none
-                [--boot uefi|bios] [--hostname agentbox] [--admin boxadmin] [--ssh-from CIDR ...] [--iso seed.iso] [--dev]
-  agentbox recovery keygen --out DIR
+                --encryption auto --recovery-pub recovery.pub   (tpm2 if the PC has a TPM, else none; only without --disk-serial, which has the installer ask on the PC's screen which disk to erase)
+                [--boot uefi|bios] [--hostname agentbox] [--admin boxadmin] [--ssh-from CIDR ...] [--dev]
+                [--usb agentbox.iso [--arch amd64|arm64] [--console ttyS0 ...]]
+  agentbox password-hash > F   (asks for the box's admin password and prints its hash, for seed --password-hash-file F)
+  agentbox recovery keygen --out DIR [--no-passphrase]   (asks for a passphrase for recovery.key)
   agentbox recovery decrypt --key recovery.key --in recovery.bin --out -   (or --out FILE: a new 0600 file)
   agentbox export --to recovery.pub|-   (admin, on the box: once an approver signs it with agentbox approve, the agents' workspaces, repos, facts and messages and the audit log, encrypted to that key, on stdout)
   agentbox export verify --key recovery.key --in FILE   (on the laptop: whether FILE is a whole export that this key opens, and what it holds)
@@ -83,6 +94,7 @@ const usage = `usage:
   agentbox task show --task T [--json]   (admin, on the box: the task from rootd.db, its asks, denials and witness check, and the tasks it sent)
   agentbox task result --task T   (admin, on the box: what the task answered: what it sent back to its sender, and the end of what its CLI printed; exits 1 when it has no result)
   agentbox task undo --task T   (admin: the signed restore of the workspace to that task's start; an approver runs agentbox approve ID)
+  agentbox snapshot list --agent A | remove --id SNAP   (admin, on the box: the snapshots of an agent's workspace, with the room that each one holds on its disk; remove frees it at once)
   agentbox taskrun   (the task container's PID 1)
   agentbox attachrun --session S [--login] -- CLI [ARGS...]   (an attach session container's PID 1)
   agentbox app-exec [--egress-listen ADDR] COMMAND   (an app container's entrypoint: the boundary check, then the image's command)
@@ -206,6 +218,8 @@ func run(args []string) error {
 	switch args[0] {
 	case "seed":
 		return cmdSeed(args[1:])
+	case "password-hash":
+		return cmdPasswordHash(args[1:])
 	case "recovery":
 		return cmdRecovery(args[1:])
 	case "export":
@@ -265,6 +279,8 @@ func run(args []string) error {
 		return cmdAccounts(args[1:])
 	case "task":
 		return cmdTask(args[1:])
+	case "snapshot":
+		return cmdSnapshot(args[1:])
 	case "secretscan":
 		return cmdSecretscan(args[1:])
 	case "depcheck":
@@ -353,32 +369,55 @@ func run(args []string) error {
 func cmdSeed(args []string) error {
 	fs := flag.NewFlagSet("seed", flag.ContinueOnError)
 	var c seed.Config
-	var keys, sshFrom multi
-	var recPub, out, iso string
+	var keys, sshFrom, consoles multi
+	var hashFile, recPub, out, usb, arch string
 	fs.StringVar(&c.Hostname, "hostname", "agentbox", "box hostname")
 	fs.StringVar(&c.AdminUser, "admin", "boxadmin", "admin user name (installer-reserved names such as admin are refused)")
-	fs.StringVar(&c.AdminPasswordHash, "password-hash", "", "yescrypt hash (mkpasswd -m yescrypt), or sha512-crypt with rounds=100000 or more; console and sudo only")
+	fs.StringVar(&c.AdminPasswordHash, "password-hash", "", "hash of the admin password, as agentbox password-hash prints it (or yescrypt, or sha512-crypt with rounds=100000 or more); console and sudo only")
+	fs.StringVar(&hashFile, "password-hash-file", "", "a file that holds that hash, instead of --password-hash: every program on this computer can read a command line")
 	fs.Var(&keys, "ssh-key", "admin OpenSSH public key line (repeatable)")
 	fs.Var(&sshFrom, "ssh-from", "prefix the firewall accepts SSH from, e.g. 192.168.1.0/24 (repeatable; default: "+strings.Join(fw.DefaultSSHFrom, ", ")+")")
-	fs.StringVar(&c.DiskSerial, "disk-serial", "", "install disk udev ID_SERIAL; on the target run: udevadm info --query=property --property=ID_SERIAL --value /dev/DISK (lsblk SERIAL is the short form and never matches)")
-	fs.StringVar(&c.Boot, "boot", "uefi", "uefi or bios")
-	fs.StringVar(&c.Encryption, "encryption", seed.EncTPM2Tang, "tpm2+tang (recommended), tpm2 (disk-removal only), none")
+	fs.StringVar(&c.DiskSerial, "disk-serial", "", "install disk udev ID_SERIAL; on the target run: udevadm info --query=property --property=ID_SERIAL --value /dev/DISK (lsblk SERIAL is the short form and never matches). Without it the installer asks on the PC's screen which disk to erase")
+	fs.StringVar(&c.Boot, "boot", "", "uefi or bios (default uefi), only with --disk-serial: without it the installer finds the boot mode itself")
+	fs.StringVar(&c.Encryption, "encryption", seed.EncTPM2Tang, "tpm2+tang (recommended), tpm2 (disk-removal only), none, or only without --disk-serial auto: tpm2 if the PC has a TPM 2.0, else none")
 	fs.StringVar(&c.TangURL, "tang-url", "", "Tang server URL, http://<LAN IPv4>[:port] (tpm2+tang)")
 	fs.StringVar(&c.TangThp, "tang-thp", "", "Tang signing-key thumbprint (tpm2+tang)")
 	fs.StringVar(&recPub, "recovery-pub", "", "recovery.pub from `agentbox recovery keygen` (required unless --encryption=none)")
-	fs.StringVar(&c.MinisignPubKey, "minisign-pubkey", "", "release signing public key")
+	fs.StringVar(&c.MinisignPubKey, "minisign-pubkey", "", "release signing public key. The laptop CLI of a published release takes that release if you give none of the three release flags")
 	fs.StringVar(&c.ReleaseURL, "release-url", "", "https URL of the agentbox release tarball")
 	fs.StringVar(&c.ReleaseSHA256, "release-sha256", "", "SHA-256 of that tarball (make release prints it): firstboot installs only this release")
 	fs.BoolVar(&c.Dev, "dev", false, "QEMU VM only: also accept http://10.0.2.2:PORT release URLs (sha256 and minisign are still checked)")
 	fs.StringVar(&out, "out", "", "output directory for user-data and meta-data")
-	fs.StringVar(&iso, "iso", "", "also write a NoCloud cidata ISO here (needs xorriso)")
+	fs.StringVar(&usb, "usb", "", "also write the image for one USB stick here: Ubuntu's installer with this seed in it (needs xorriso). curl downloads the installer, about 3 GB, to the same directory, unless it is there already")
+	fs.StringVar(&arch, "arch", "", "with --usb, the PC's CPU: amd64 (default) or arm64")
+	fs.Var(&consoles, "console", "with --usb, a console for a PC with no screen, such as ttyS0; the installer asks on the last one (repeatable)")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if out == "" {
 		return errors.New("seed: --out is required")
 	}
+	if usb == "" && (arch != "" || consoles != nil) {
+		return errors.New("seed: --arch and --console only apply with --usb")
+	}
+	own := c.ReleaseURL == "" && c.ReleaseSHA256 == "" && c.MinisignPubKey == ""
+	if own {
+		c.ReleaseURL, c.ReleaseSHA256, c.MinisignPubKey = releaseURL, releaseSHA256, releaseKey
+	}
+	if hashFile != "" {
+		if c.AdminPasswordHash != "" {
+			return errors.New("seed: --password-hash and --password-hash-file say the same thing: leave one out")
+		}
+		b, err := os.ReadFile(hashFile)
+		if err != nil {
+			return err
+		}
+		c.AdminPasswordHash = strings.TrimSpace(string(b))
+	}
 	c.SSHKeys, c.SSHFrom = keys, sshFrom
+	if c.Boot == "" && c.DiskSerial != "" {
+		c.Boot = "uefi"
+	}
 	if recPub != "" {
 		b, err := os.ReadFile(recPub)
 		if err != nil {
@@ -390,19 +429,28 @@ func cmdSeed(args []string) error {
 		return err
 	}
 	fmt.Printf("wrote %s/user-data and %s/meta-data (0600: user-data holds the admin password hash, keep it private)\n", out, out)
+	if own {
+		fmt.Printf("release: agentbox %s, as this laptop CLI, from %s\n", version, releaseURL)
+	}
 	line, fp := c.Approver()
 	typ, _, _ := strings.Cut(line, " ")
 	fmt.Printf("approver #1: %s, %s %s (check that ssh-keygen -lf on that key's .pub file prints the same SHA256:)\n", c.AdminUser, typ, fp)
 	if len(c.RecoveryPubPEM) > 0 { // the bytes just validated and embedded, never a second read of the file
 		fmt.Printf("recovery.pub SHA-256: %x (check that it matches what recovery keygen printed)\n", sha256.Sum256(c.RecoveryPubPEM))
 	}
-	if iso != "" {
-		if err := seed.BuildCidataISO(out, iso); err != nil {
+	if usb != "" {
+		if err := (seed.USB{Seed: out, Out: usb, Arch: cmp.Or(arch, "amd64"), Consoles: consoles}).Build(); err != nil {
 			return err
 		}
-		fmt.Printf("wrote %s (volume label cidata)\n", iso)
+		fmt.Printf("wrote %s (0600: it holds the password hash too): copy it to a whole USB stick\n", usb)
 	}
-	if c.Encryption == seed.EncTPM2 {
+	if c.DiskSerial == "" {
+		fmt.Println("no --disk-serial: the installer lists the PC's disks on its screen and erases the one whose serial number you type there")
+	}
+	if c.Encryption == seed.EncAuto {
+		fmt.Fprintln(os.Stderr, "warning: --encryption=auto: a PC without a TPM 2.0 gets a disk that is NOT encrypted; its screen says so before you choose the disk")
+	}
+	if c.Encryption == seed.EncTPM2 || c.Encryption == seed.EncAuto {
 		fmt.Fprintln(os.Stderr, "warning: tpm2 mode protects against disk removal only, not whole-machine theft (ARCHITECTURE.md §3.1)")
 	}
 	if c.Encryption == seed.EncNone {
@@ -472,6 +520,27 @@ func cmdReconcile(args []string) (err error) {
 	return setupNtfy()
 }
 
+// cmdPasswordHash is `agentbox password-hash`: the hash of the box's admin password, for seed --password-hash-file. bcrypt is the
+// form that golang.org/x/crypto makes and Ubuntu's libxcrypt checks. At cost 12 a guess takes about 0.25 s, and so does a sudo.
+func cmdPasswordHash(args []string) error {
+	if err := parse(flag.NewFlagSet("password-hash", flag.ContinueOnError), args); err != nil {
+		return err
+	}
+	p, err := newSecret("Password for the box's admin user")
+	if err != nil {
+		return fmt.Errorf("password-hash: %w", err)
+	}
+	if p == "" {
+		return errors.New("password-hash: no password. Run it in your own terminal and type one")
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(p), 12)
+	if err != nil {
+		return fmt.Errorf("password-hash: %w", err)
+	}
+	fmt.Printf("$2b%s\n", h[3:]) // Go says $2a, under which libxcrypt has an odd rule for bytes above 0x7f; $2b is the same hash without it
+	return nil
+}
+
 func cmdRecovery(args []string) error {
 	if len(args) == 0 {
 		return errors.New("recovery: expected keygen or decrypt")
@@ -485,18 +554,33 @@ func cmdRecovery(args []string) error {
 	switch args[0] {
 	case "keygen":
 		out := fs.String("out", "", "directory for recovery.key (keep offline) and recovery.pub")
+		bare := fs.Bool("no-passphrase", false, "whoever gets a copy of recovery.key can then open the disk")
 		if err := parse(fs, args[1:]); err != nil {
 			return err
 		}
 		if *out == "" {
 			return errors.New("recovery keygen: --out is required")
 		}
-		priv, pub, sum, err := recovery.GenerateKey(*out)
+		passphrase := ""
+		if !*bare {
+			var err error
+			if passphrase, err = newSecret("Passphrase for recovery.key, 8 characters or more"); err != nil {
+				return fmt.Errorf("recovery keygen: %w", err)
+			}
+			if utf8.RuneCountInString(passphrase) < 8 {
+				return errors.New("recovery keygen: need a passphrase of 8 characters or more. Run it in your own terminal and type one (--no-passphrase makes a key without one)")
+			}
+		}
+		priv, pub, sum, err := recovery.GenerateKey(*out, passphrase)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("wrote %s (0600: keep it offline; it unlocks the box's disk)\nwrote %s (pass to `agentbox seed --recovery-pub`)\n"+
-			"recovery.pub SHA-256: %s (agentbox seed prints it again: check that they match)\n", priv, pub, sum)
+		how := "it"
+		if passphrase != "" {
+			how = "with its passphrase, which nobody can replace, it"
+		}
+		fmt.Printf("wrote %s (0600: keep it offline; %s unlocks the box's disk)\nwrote %s (pass to `agentbox seed --recovery-pub`)\n"+
+			"recovery.pub SHA-256: %s (agentbox seed prints it again: check that they match)\n", priv, how, pub, sum)
 		return nil
 	case "decrypt":
 		key := fs.String("key", "", "recovery.key")
@@ -508,11 +592,11 @@ func cmdRecovery(args []string) error {
 		if *key == "" || *in == "" || *out == "" {
 			return errors.New("recovery decrypt: --key, --in and --out are required")
 		}
-		privPEM, err := os.ReadFile(*key)
+		ct, err := os.ReadFile(*in)
 		if err != nil {
 			return err
 		}
-		ct, err := os.ReadFile(*in)
+		privPEM, err := recoveryKey(*key)
 		if err != nil {
 			return err
 		}
@@ -548,6 +632,18 @@ func cmdRecovery(args []string) error {
 		return nil
 	}
 	return fmt.Errorf("recovery: unknown subcommand %q", args[0])
+}
+
+// recoveryKey reads recovery.key at path, and asks for its passphrase if it has one.
+func recoveryKey(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return recovery.Unlock(b, func() (string, error) {
+		s, _, err := secretLine("Passphrase for " + path + " (not shown): ")
+		return s, err
+	})
 }
 
 // writeKey writes the LUKS key pt to w, then zeroes it. On a terminal it prints groups of 8 for typing at the box's

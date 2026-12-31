@@ -127,7 +127,8 @@ func (s *server) compareAttach(ctx context.Context, f *attachCheck, acct Account
 	defer turn()
 	within, cancel := context.WithTimeout(ctx, reviewTime)
 	defer cancel()
-	files, sum, err := changedPackages(&wsfs.Limit{Ctx: within, Entries: reviewEntries, Lines: reviewLines}, roots, trees)
+	l := &wsfs.Limit{Ctx: within, Entries: reviewEntries, Lines: reviewLines}
+	files, sum, err := changedPackages(l, roots, trees)
 	if err != nil {
 		return err
 	}
@@ -147,6 +148,9 @@ func (s *server) compareAttach(ctx context.Context, f *attachCheck, acct Account
 				break
 			}
 		}
+	}
+	if sum, err = withIncluded(l, sum, roots[1], trees[1].Roots, f.report.High); err != nil {
+		return err
 	}
 	if f.base == "" && f.named != "" {
 		f.report.High = slices.Insert(f.report.High, 0, lostBase)
@@ -233,18 +237,32 @@ func changedPackages(l *wsfs.Limit, roots [2]string, trees [2]attach.Tree) (file
 	return list.files, hex.EncodeToString(h.Sum(nil)), err
 }
 
-// isLockfile is whether the file at rel is a lockfile by its name, also one of a kind that depcheck can't read yet (#969). roots are the
-// git dirs of its tree: a branch can have such a name.
+// isLockfile is whether the file at rel is a lockfile by its name, also a yarn.lock, which depcheck can't read. roots are the git dirs of
+// its tree: a branch can have such a name.
 func isLockfile(roots controlpaths.Roots, rel string) bool {
-	if _, rest := roots.InGit(rel); gitdir.IsGits(rest) {
-		return false
+	_, rest := roots.InGit(rel)
+	name := path.Base(rel)
+	return !gitdir.IsGits(rest) && (depcheck.Reader(name) != nil || name == "yarn.lock")
+}
+
+// withIncluded is sum with the content of the files below root that the high-risk items of high are about and that are no lockfiles by their
+// names: a requirements file can include another one with any name, and only the report tells (#969). Of a file over depcheck's limit, which
+// it doesn't read either, only the first bytes count, and of the directory of a package nothing.
+func withIncluded(l *wsfs.Limit, sum, root string, roots controlpaths.Roots, high []depreport.Item) (string, error) {
+	h, last := sha256.New(), ""
+	fmt.Fprintf(h, "%s\n", sum)
+	for _, i := range high {
+		if i.Dir == last || isLockfile(roots, i.Dir) {
+			continue
+		}
+		if err := l.Err(root, i.Dir); err != nil {
+			return "", err
+		}
+		last = i.Dir
+		b, _ := wsfs.ReadFile(root, i.Dir, depcheck.MaxFile)
+		fmt.Fprintf(h, "%s\x00%x\n", i.Dir, sha256.Sum256(b))
 	}
-	switch name := path.Base(rel); name {
-	case "Cargo.lock", "uv.lock", "yarn.lock":
-		return true
-	default:
-		return depcheck.Reader(name) != nil || strings.HasPrefix(name, "requirements") && strings.HasSuffix(name, ".txt")
-	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // inWorkspace is err, of a reader of the tree at dir and maybe of session-home, with the workspace in dir's place: what someone has to delete

@@ -196,21 +196,42 @@ func (s *Server) eachOpen(f func(*sql.Tx, bus.Task) error) error {
 	})
 }
 
-// restarted brings the open rows up to date with live, the tasks that rootd has after a restart: a task that isn't there
-// ended while agentboxd was down, and one that is there was started.
-func (s *Server) restarted(live map[string]bool) error {
+// restarted brings the open rows up to date with live, the tasks that rootd has after a restart, each with the reason for
+// which rootd is stopping it, if it is. A task that isn't there ended while agentboxd was down, one that rootd is stopping
+// ends as its revoke would end it, which the last run may have lost (#1098), and any other was started.
+func (s *Server) restarted(live map[string]string) error {
 	return s.eachOpen(func(tx *sql.Tx, t bus.Task) error {
-		if live[t.ID] {
+		stopping, ok := live[t.ID]
+		if ok && stopping == "" {
 			return bus.Started(tx, t.ID)
 		}
-		_, err := s.end(tx, t.ID, bus.Failed, "agentboxd_restart")
+		e := bus.Ending{State: bus.Failed, Reason: "agentboxd_restart"}
+		if ok {
+			e = ending(stopping)
+		}
+		_, err := s.end(tx, t.ID, e.State, e.Reason)
 		return err
 	})
 }
 
+// ending is how a task's row ends for reason, which is rootd's word for the task's end.
+func ending(reason string) bus.Ending {
+	switch reason {
+	case "completed":
+		return bus.Ending{State: bus.Completed}
+	case "canceled":
+		return bus.Ending{State: bus.Canceled}
+	case "parent_stopped":
+		return bus.Ending{State: bus.Canceled, Reason: reason}
+	case "timeout", "deadline", "reboot":
+		return bus.Ending{State: bus.Failed, Reason: reason}
+	}
+	return bus.Ending{State: bus.Failed} // failed, or no reason
+}
+
 // settle writes f, which ends task's row, and returns after the first try. rootd says how a task ended only once, so a
-// write that fails is tried again every endEvery. A closed state.db takes no more writes: agentboxd is ending, and its next
-// start ends the row.
+// write that fails is tried again every endEvery. A closed state.db takes no more writes: agentboxd is ending, and restarted
+// ends the row at the next start.
 func (s *Server) settle(task string, f func(*sql.Tx) error) {
 	if err := s.state.Write(context.Background(), f); errors.Is(err, bus.ErrClosed) {
 		return
@@ -228,17 +249,7 @@ func (s *Server) settle(task string, f func(*sql.Tx) error) {
 // end counts from before the socket closes, so a post that comes to the row after that changes nothing. It is written in
 // the background: rootd waits for the revoke's answer while it stops the task, and a slow disk must not hold that up.
 func (s *Server) revokeFor(task, reason string) bool {
-	e := bus.Ending{State: bus.Failed} // failed, or no reason
-	switch reason {
-	case "completed":
-		e.State = bus.Completed
-	case "canceled":
-		e.State = bus.Canceled
-	case "parent_stopped":
-		e = bus.Ending{State: bus.Canceled, Reason: reason}
-	case "timeout", "deadline", "reboot":
-		e.Reason = reason
-	}
+	e := ending(reason)
 	s.named(task, e)
 	had := s.revoke(task)
 	start, starting := s.starts.Load(task)

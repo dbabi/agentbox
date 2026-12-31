@@ -1192,6 +1192,20 @@ func TestSendHosts(t *testing.T) {
 	if got := connect(kid, "codex.example:443"); got != "200" {
 		t.Errorf("the host is on both lists: %s", got)
 	}
+	// A service that restarts has the chains from task.list_live alone. Without the child's, keys would book its model
+	// requests for codex, not for claude, who sent it the work (#1013).
+	var live struct{ Tasks []map[string]any }
+	json.Unmarshal(b.s.line("resolve-keys", []byte(`{"op":"task.list_live"}`)), &live)
+	got := map[any]string{}
+	for _, r := range live.Tasks {
+		got[r["task"]] = jsonOf(r["chain"])
+	}
+	human := "human:" + userName(t)
+	for id, want := range map[string][]string{p: {human, "agent:claude"}, kid: {human, "agent:claude", "agent:codex"}, own: {human, "agent:codex"}} {
+		if got[id] != jsonOf(want) {
+			t.Errorf("task.list_live has the chain %s, want %s", got[id], jsonOf(want))
+		}
+	}
 }
 
 type dialFunc func(context.Context, proxy.Holder, resolve.Entry) (net.Conn, error)
