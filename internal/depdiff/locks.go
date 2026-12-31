@@ -298,7 +298,8 @@ type pair struct{ was, now *pin }
 // pairs are the pins of the file at p that only one of the trees has.
 //
 // A file can have a package in more than one version. A pin that both trees have drops out. A new one is compared with the old one of the
-// same version. The others are paired by version, the highest first, and what is left over is new, or gone.
+// same version. The others are paired by version, the highest first: those of one major version, and then the rest. What is left over is
+// new, or gone.
 func (d *diff) pairs(p, eco string) (pairs []pair) {
 	was, now := d.pinned(0, p), d.pinned(1, p)
 	old, version, hashed := map[key]*pin{}, map[key]*pin{}, map[key]*pin{} // the pins of the base, by all of a key, without the source, and by the hash in place of the version
@@ -349,6 +350,20 @@ func (d *diff) pairs(p, eco string) (pairs []pair) {
 	}
 	slices.SortFunc(news, order)
 	slices.SortFunc(gone, order)
+	majors := map[[2]string][]*pin{}
+	for _, x := range gone {
+		majors[majorOf(x)] = append(majors[majorOf(x)], x)
+	}
+	news = slices.DeleteFunc(news, func(y *pin) bool {
+		of := majors[majorOf(y)]
+		if len(of) == 0 {
+			return false
+		}
+		pairs = append(pairs, pair{of[0], y})
+		used[of[0]], majors[majorOf(y)] = true, of[1:]
+		return true
+	})
+	gone = slices.DeleteFunc(gone, func(x *pin) bool { return used[x] })
 	for len(news)+len(gone) > 0 {
 		var next int // whose name comes first
 		switch {
@@ -369,6 +384,17 @@ func (d *diff) pairs(p, eco string) (pairs []pair) {
 		pairs = append(pairs, pair{x, y})
 	}
 	return pairs
+}
+
+// majorOf is the name of the package and its major version: 5 of 5.7.2, and 0.9 of 0.9.5, because each 0.x can break what the one before did.
+func majorOf(p *pin) [2]string {
+	version, _ := p.split()
+	major, rest, _ := strings.Cut(version, ".")
+	if major == "0" {
+		minor, _, _ := strings.Cut(rest, ".")
+		major += "." + minor
+	}
+	return [2]string{p.name, major}
 }
 
 // within is whether a has hashes, and b has all of them.

@@ -180,6 +180,10 @@ func TestJS(t *testing.T) {
 				"changed, 2 changed (new version, changed code): npm a 1.0.0 to 0.9.5, node_modules/a: FILES(node_modules/a)\n" +
 					"changed, 2 changed (same files as another copy of it): npm a 0.9.0 to 1.0.0, node_modules/b/node_modules/a: FILES(node_modules/b/node_modules/a)\n"},
 
+			{"the higher one of two versions is gone, and the other one goes up", lock("a 1.0.0 1", "a 0.9.0 3").with(unpacked("app/"+a, "1.0.0", "a"), unpacked("app/"+d, "0.9.0", "old")),
+				lock("a 0.9.5 4").with(unpacked("app/"+a, "0.9.5", "new"), unpacked("app/"+d, "", "").removed()),
+				"changed, 2 changed (new version, changed code): npm a 1.0.0 to 0.9.5, app/node_modules/a: FILES(app/node_modules/a)\n" +
+					"routine, 2 deleted (removed): npm a 0.9.0, app/node_modules/b/node_modules/a\nroutine (removed): npm a 1.0.0, LOCK\n"},
 			{"two versions change places, one with a downgrade", two, lock("b 1.0.0 2", "a 0.9.0 3", "a 0.8.0 4").with(unpacked(a, "0.9.0", "old"), unpacked(d, "0.8.0", "older")),
 				"anomaly, 2 changed (downgrade): npm a 1.0.0 to 0.8.0, node_modules/b/node_modules/a: FILES(node_modules/b/node_modules/a)\n" +
 					"changed, 2 changed (same files as another copy of it): npm a 1.0.0 to 0.9.0, node_modules/a: FILES(node_modules/a)\n"},
