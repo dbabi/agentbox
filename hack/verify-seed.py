@@ -57,6 +57,7 @@ def install(ai, errors):
     assert 'mount --make-rslave "/mnt/new/$d"' in script, "rbind copies must be slaves before umount -R"
     sh_n("09_agentbox", heredoc(script, "G9"))
     sh_n("agentbox-firstboot", heredoc(script, "FB"))
+    sh_n("agentbox-screen", heredoc(script, "SC"))
     sh_n("agentbox-boot-deadline", heredoc(script, "BD"))
 
 

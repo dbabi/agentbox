@@ -177,11 +177,12 @@ func openExport(cmd string, args []string) (f *os.File, in io.Reader, err error)
 	if *key == "" || *file == "" {
 		return nil, nil, errors.New(cmd + ": --key and --in are required")
 	}
-	priv, err := os.ReadFile(*key)
-	if err != nil {
+	if f, err = os.Open(*file); err != nil {
 		return nil, nil, err
 	}
-	if f, err = os.Open(*file); err != nil {
+	priv, err := recoveryKey(*key)
+	if err != nil {
+		f.Close()
 		return nil, nil, err
 	}
 	in, err = export.Open(bufio.NewReaderSize(f, 1<<20), priv)

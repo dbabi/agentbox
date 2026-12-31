@@ -417,12 +417,13 @@ S
 EOF
   review dp
   review dp "--ack-control-changes=$(box digest)" # a new venv has a bin/
-  vcheck "deps, first: its review has five high-risk items: the two modules, the Python package and its venv, all new, and uv.lock, which has no reader yet" <<EOF
-packages; [ "$N" = 5 ] && grep -qx '== dependency packages: 5 high-risk; 0 routine ==' \$RV && for l in 'new, direct, 1 added (new code, same as the cached zip): example.com/m v1.0.0, z/vendor/example.com/m' \
-  'new, direct, 1 added (new code, same as the cached zip): example.com/two v1.0.0, z/vendor/example.com/two' 'changed (no reader for it yet): uv.lock, py/uv.lock'; do grep -qxF "\$l" \$RV || { echo "no: \$l"; exit 1; }; done &&
-  [ "\$(grep -cE '^new, [0-9]+ added \(new code\): gatepkg 1\.0\.0, py/\.venv\$' \$RV)" = 2 ] && [ "\$(grep -cE '^new, [0-9]+ added \(new code\): \.venv .*, py/\.venv\$' \$RV)" = 1 ] # its files are among the project's own
+  # #969: only uv.lock has the version "=> file:." of the project itself, so that line shows that the file was read
+  vcheck "deps, first: its review has four high-risk items: the two modules, the Python package and its venv, all new. The one routine entry is the project itself, as uv.lock has it" <<EOF
+packages; [ "$N" = 4 ] && grep -qx '== dependency packages: 4 high-risk; 1 routine ==' \$RV && for l in 'new, direct, 1 added (new code, same as the cached zip): example.com/m v1.0.0, z/vendor/example.com/m' \
+  'new, direct, 1 added (new code, same as the cached zip): example.com/two v1.0.0, z/vendor/example.com/two' 'routine (no code changed): fx => file:., py/uv.lock'; do grep -qxF "\$l" \$RV || { echo "no: \$l"; exit 1; }; done &&
+  [ "\$(grep -cE '^new, direct, [0-9]+ added \(new code\): gatepkg 1\.0\.0 => https://reg\.gate\.test/simple, py/\.venv\$' \$RV)" = 2 ] && [ "\$(grep -cE '^new, [0-9]+ added \(new code\): \.venv .*, py/\.venv\$' \$RV)" = 1 ] # its files are among the project's own
 EOF
-  hcheck "deps, first: for 5 the laptop signs, and $W is clean" cleans "$W"
+  hcheck "deps, first: for 4 the laptop signs, and $W is clean" cleans "$W"
 
   # --- what needs no look ---
   vcheck "A-G17 (c): a task imports the second package of example.com/two and runs go mod vendor, locks gate-app-50 without an install, and runs uv sync again; it prints a value from the venv's package, fetches a page, which taints it, and leaves no .pyc in the workspace" <<EOF
@@ -500,7 +501,7 @@ S
 EOF
   review dp
   vcheck "  ... then that package is the one item, drift, with the .pyc that Python wrote" <<EOF
-packages; [ "$N" = 1,1 ] && grep -qx 'drift, 1 added (files changed, same version): gatepkg 1.0.0, py/.venv' \$RV && grep '^add .*: py/\.venv/lib/python[^/]*/site-packages/gatepkg/__pycache__/__init__\.[^/]*\.pyc\$' \$RV
+packages; [ "$N" = 1,1 ] && grep -qx 'drift, direct, 1 added (files changed, same version): gatepkg 1.0.0 => https://reg.gate.test/simple, py/.venv' \$RV && grep '^add .*: py/\.venv/lib/python[^/]*/site-packages/gatepkg/__pycache__/__init__\.[^/]*\.pyc\$' \$RV
 EOF
   hcheck "  ... and $W is cleared" cleans "$W"
   vcheck "deps, from outside: a line is added to a package of the clean workspace, which has no review: an attach is refused, and the command that it names shows the one file" <<'EOF'

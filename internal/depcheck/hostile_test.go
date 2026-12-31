@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 // readers are the readers of the hostile files, by the name of a file that each one takes.
 var readers = map[string]func([]byte) ([]Pin, error){
 	"go.mod": GoMod, "go.work": GoWork, "go.sum": GoSum, "modules.txt": ModulesTxt, "x.go": GoImports, "package-lock.json": NPMLock, "package.json": PackageJSON,
+	"Cargo.lock": CargoLock, "uv.lock": UVLock, "requirements.txt": Requirements,
 	"RECORD": recordOf("a-1.0.dist-info"), "deep RECORD": recordOf(strings.Repeat("d/", 450) + "a-1.0.dist-info"), "pyvenv.cfg": PyVenv,
 	"RECORD in a long folder": func(b []byte) ([]Pin, error) {
 		return Record("d/"+strings.Repeat("d", 988)+"/a-1.0.dist-info/RECORD", b)
@@ -97,12 +99,108 @@ const (
 // outside is the start of a lockfile whose packages lie in a folder with a long name beside the project.
 var outside = lock1 + `"l":{"version":"file:../` + strings.Repeat("n", 980) + `","dependencies":{`
 
-// hostiles are files made to take time or memory. want is what the reader gives: the number of its pins, or its error.
-var hostiles = []struct {
+// hostile is a file made to take time or memory. want is what the reader gives: the number of its pins, or its error.
+type hostile struct {
 	reader, what string
 	text         func() string
 	want         string
-}{
+}
+
+// inTOML are files for a reader of TOML. The load stands below free, where every name is allowed: a file that is refused in its first line
+// is fast. head is the line with the format. The first six take the most memory (#969).
+func inTOML(reader, head, free string) []hostile {
+	const values = "\"%x\","
+	in := func(what, unit, tail string, n int) hostile {
+		return hostile{reader, what, numbered(head+free+"=[\n", unit, tail, n), "0 pins"}
+	}
+	full := func(what, start, unit, end, want string) hostile {
+		return hostile{reader, what, repeated(head+start, unit, end), want}
+	}
+	return []hostile{
+		in("lists eight deep", "[[[[[[[]]]]]]], # %d\n", "]\n", 142_000),
+		in("a list of numbers", "%d,\n", "]\n", 999_000),
+		in("a list of texts", values, "]\n", 999_000),
+		in("a list of small tables", "{a=%d},", "]\n", 499_000),
+		in("tables of nine names", "{a=%d,b=1,c=1,d=1,e=1,f=1,g=1,h=1,i=1},", "]\n", 99_900),
+		in("tables eight deep", "{a={a={a={a={a={a={a=%d}}}}}}},", "]\n", 124_000),
+		{reader, "a table with many names", numbered(head+"["+free+"]\n", "a%d=1\n", "", 999_000), "0 pins"},
+		{reader, "a table on one line with many names", numbered(head+free+"={", "a%d=1,", "z=1}\n", 999_000), "0 pins"},
+		{reader, "headers with seven new names each", numbered(head, "["+free+".a%d.b.c.d.e.f.g]\n", "", 142_000), "0 pins"},
+		{reader, "headers of eight names that differ in the last one", numbered(head, "["+free+".a.b.c.d.e.f.g%x]\n", "", 700_000), "0 pins"},
+		{reader, "many tables before many of [[a]]", numbered(numbered(head, "["+free+".a%d]\n", "", 400_000)(), "[["+free+".z]] # %d\n", "", 400_000), "0 pins"},
+		{reader, "many of [[a]] with a table below each", numbered(head, "[["+free+".z]]\n["+free+".z.y] # %d\n", "", 330_000), "0 pins"},
+		full("more values", free+"=[", "1,", "]\n", "too_many at line 2"),
+		full("one long text", free+"=\"", "a", "\"\n", "0 pins"),
+		full("one long text of escapes", free+"=\"", `\t`, "\"\n", "0 pins"),
+		full("one long comment", "#", "a", "\n", "0 pins"),
+		full("comments", "", "#\n", "", "0 pins"),
+		full("lines", "", "\n", "", "0 pins"),
+		full("comments in a list", free+"=[\n", "#\n", "]\n", "0 pins"),
+		full("one long key", "["+free+"]\n", "a", "=1\n", "0 pins"),
+		full("one long name in a header", "["+free+".", "a", "]\n", "0 pins"),
+		full("one long number", free+"=", "1", "\n", "syntax at line 2"),
+		full("an open quote", free+"=\"", "a", "", "syntax at line 2"),
+		full("an open list", free+"=", "[", "", "syntax at line 2"),
+	}
+}
+
+var hash64 = strings.Repeat("1a", 32) // the digits of a SHA-256
+
+const (
+	crate = "[[package]]\nname=\"a\"\nversion=\"1.0.0\"\n"
+	wheel = "version=1\n[[package]]\nname=\"a\"\nversion=\"1\"\nsource={registry=\"http://r\"}\nwheels=[\n"
+)
+
+var hostiles = slices.Concat(inTOML("Cargo.lock", "version=3\n", "patch")[:6], inTOML("uv.lock", "version=1\n", "options"), []hostile{
+	{"Cargo.lock", "all its pins", filled("", "[[package]]\nname=\"%0*d\"\nversion=\"1.0.0\"\ndependencies=[\"a\"]\n", "", 190_000), "190000 pins"},
+	{"Cargo.lock", "all its pins, each with a source", numbered("", "[[package]]\nname=\"%d\"\nversion=\"1.0.0\"\nsource=\"registry+https://e.co/index\"\n", "", 190_000), "190000 pins"},
+	{"Cargo.lock", "more pins", numbered("", "[[package]]\nname=\"%d\"\nversion=\"1.0.0\"\n", "", 300_000), "too_many at line 600001"},
+	{"Cargo.lock", "one package again and again", numbered("", "[[package]] # %d\nname=\"a\"\nversion=\"1.0.0\"\n", "", 330_000), "1 pins"},
+	{"Cargo.lock", "a bad package after many good ones", numbered("", "[[package]] # %d\nname=\"a\"\nversion=\"1.0.0\"\n", "[[package]]\n", 330_000), "syntax at line 990001"},
+	{"Cargo.lock", "packages with no name", numbered("", "[[package]] # %d\n", "", 990_000), "syntax at line 1"},
+	{"Cargo.lock", "one package that asks for many", numbered(crate+"dependencies=[\n", "\"%x\",\n", "]\n", 990_000), "1 pins"},
+	{"Cargo.lock", "one long request", repeated(crate+"dependencies=[\"", "a ", "\"]\n"), "1 pins"},
+	{"Cargo.lock", "one long name", repeated("[[package]]\nversion=\"1.0.0\"\nname=\"", "a-", "\"\n"), "syntax at line 1"},
+	{"Cargo.lock", "one long version", repeated("[[package]]\nname=\"a\"\nsource=\"x\"\nversion=\"1.0.0-", "a.", "a\"\n"), "syntax at line 1"},
+	{"Cargo.lock", "one long source", repeated(crate+"source=\"", "a", "\"\n"), "syntax at line 1"},
+
+	{"uv.lock", "all its pins", filled("version=1\n", "[[package]]\nname=\"%0*d\"\nversion=\"1\"\nsource={registry=\"https://pypi.org/simple\"}\n", "", 190_000), "190000 pins"},
+	{"uv.lock", "all its pins, each with a file", numbered("version=1\n", "[[package]]\nname=\"%[1]d\"\nversion=\"1\"\nsource={registry=\"http://r\"}\nwheels=[{url=\"http://r/%[1]d-1-a.whl\"}]\n", "", 124_000), "124000 pins"},
+	{"uv.lock", "more pins", numbered("version=1\n", "[[package]]\nname=\"%d\"\nsource={url=\"x\"}\n", "", 249_000), "too_many at line 600002"},
+	{"uv.lock", "one package again and again", numbered("version=1\n", "[[package]] # %d\nname=\"a\"\nsource={url=\"x\"}\n", "", 249_000), "1 pins"},
+	{"uv.lock", "a project that asks for many", numbered("version=1\n[[package]]\nname=\"a\"\nsource={virtual=\".\"}\ndependencies=[\n", "{name=\"%x\"},\n", "]\n", 490_000), "1 pins"},
+	{"uv.lock", "groups of the whole workspace", numbered("version=1\n[manifest.dependency-groups]\n", "a%[1]d=[{name=\"%[1]d\"}]\n", "", 330_000), "0 pins"},
+	{"uv.lock", "wheels on many hosts", numbered(wheel, "{url=\"http://%x/a-1-b.whl\"},\n", "]\n", 499_000), "syntax at line 2"},
+	{"uv.lock", "packages with wheels on 40 hosts each", numbered("version=1\n", "[[package]]\nname=\"%d\"\nversion=\"1\"\nsource={registry=\"http://r\"}\nwheels=["+
+		numbered("", "{url=\"http://h%d/a\"},", "", 40)()+"]\n", "", 11_000), "11000 pins"},
+	{"uv.lock", "wheels of a package with a version of 1,000 bytes", numbered(strings.Replace(wheel, `"1"`, `"1`+strings.Repeat(".1", 490)+`"`, 1), "{url=\"http://r/a-2-b.whl\"}, # %d\n", "]\n", 480_000), "1 pins"},
+	{"uv.lock", "wheels of a package with a version of 8 MiB", numbered(strings.Replace(wheel, `"1"`, `"1`+strings.Repeat(".1", 4<<20)+`"`, 1), "{url=\"http://r/a-2-b.whl\"},#%d\n", "]\n", 480_000), "syntax at line 2"},
+	{"uv.lock", "hashes of many wheels", numbered(wheel, "{url=\"http://r/a-1-b.whl\",hash=\"sha256:%064x\"},\n", "]\n", all), "1 pins"},
+	{"uv.lock", "one wheel with a long name", repeated(wheel+"{url=\"http://r/", "a_", "a-1-b.whl\"}]\n"), "syntax at line 2"},
+	{"uv.lock", "one wheel with a long version", repeated(wheel+"{url=\"http://r/a-1", ".1", "-b.whl\"}]\n"), "syntax at line 2"},
+	{"uv.lock", "one long name", repeated("version=1\n[[package]]\nsource={url=\"x\"}\nname=\"", "a-", "a\"\n"), "syntax at line 2"},
+	{"uv.lock", "one long version", repeated("version=1\n[[package]]\nname=\"a\"\nsource={url=\"x\"}\nversion=\"1", ".1", "\"\n"), "syntax at line 2"},
+	{"uv.lock", "one long source", repeated("version=1\n[[package]]\nname=\"a\"\nsource={url=\"", "/", "\"}\n"), "syntax at line 2"},
+
+	{"requirements.txt", "all its pins", filled("", "%0*d==1.0\n", "", 190_000), "190000 pins"},
+	{"requirements.txt", "all its pins, each with a hash", numbered("", "%d==1 --hash=sha256:"+hash64+"\n", "", 186_000), "186000 pins"},
+	{"requirements.txt", "all its pins are files", numbered("", "-r %d.txt\n", "", 190_000), "190000 pins"},
+	{"requirements.txt", "one line again and again", repeated("", "a==1\n", ""), "too_many at line 200001"},
+	{"requirements.txt", "comments", repeated("", "#\n", ""), "too_many at line 200001"},
+	{"requirements.txt", "one requirement over many lines", numbered("a==1", " \\\n--hash=sha256:%064x", "\n", 199_000), "1 pins"},
+	{"requirements.txt", "one requirement with many hashes on its line", numbered("a==1", " --hash=sha256:%064x", "\n", all), "1 pins"},
+	{"requirements.txt", "one long comment", repeated("#", "a", "\n"), "0 pins"},
+	{"requirements.txt", "one long comment of signs", repeated("a==1", " #", "\n"), "1 pins"},
+	{"requirements.txt", "one long comment about coding", repeated("#", "coding", "\n"), "0 pins"},
+	{"requirements.txt", "white space", repeated("", " ", "\n"), "0 pins"},
+	{"requirements.txt", "white space over many lines", repeated("a==1", strings.Repeat(" ", 90)+"\\\n", " \n"), "1 pins"},
+	{"requirements.txt", "one line of words", repeated("a==1 ", "a ", "\n"), "syntax at line 1"},
+	{"requirements.txt", "one line of options", repeated("a==1 ", "--hash ", "\n"), "syntax at line 1"},
+	{"requirements.txt", "one long name", repeated("", "a-", "a==1\n"), "syntax at line 1"},
+	{"requirements.txt", "one long version", repeated("a==1", ".1", "\n"), "syntax at line 1"},
+	{"requirements.txt", "one long marker", repeated("a==1;", "a", "\n"), "syntax at line 1"},
+	{"requirements.txt", "one long value", repeated("-r ", "../", "a\n"), "syntax at line 1"},
+
 	{"go.mod", "all its pins", filled("module m\n", "require e.co/%0*d v1.0.0\n", "", 199_999), "199999 pins"},
 	{"go.mod", "replaces", filled("module m\n", "replace e.co/%0*d => ../x\n", "", 199_999), "199999 pins"},
 	{"go.mod", "excludes", filled("module m\n", "exclude e.co/%0*d v1.0.0\n", "", 199_999), "0 pins"},
@@ -254,7 +352,7 @@ var hostiles = []struct {
 	{"pyvenv.cfg", "lines", repeated("home = /usr/bin\n", "\n", ""), "1 pins"},
 	{"pyvenv.cfg", "one long value", repeated("home = ", "a", "\n"), "syntax"},
 	{"pyvenv.cfg", "one long name", repeated("", "a", " = b\n"), "syntax"},
-}
+})
 
 // TestHostileFiles: each reader ends within 10 s of CPU time and below 1 GiB on files of up to 16 MiB that are made to
 // take more. Each file is read in a process of its own with two CPUs, which reports the memory that it took from the
