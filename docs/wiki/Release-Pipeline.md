@@ -14,9 +14,11 @@ The project signs its own releases and publishes them on GitHub. Do not install 
 
 One seed installs exactly one release. There is no way yet to update the release on an installed box.
 
+For a release that the project publishes, only step 5 is left: its [laptop CLI](#the-laptop-cli) makes a seed with the three values already in it. No published release has such a CLI yet.
+
 | Part | State at the time of writing |
 |---|---|
-| `make release` | Built. Run on macOS only. |
+| `make release` | Built. Run on macOS and on Linux. |
 | Firstboot checks and install | Built. Proven in QEMU VM gates. |
 | `install.sh` link switch and re-run | Built. Proven in QEMU VM gates. |
 | Release download over HTTPS | Built. The release gate downloads releases from GitHub at first boot, but has not yet installed one that way. See [Testing and Gates](Testing-and-Gates.md). |
@@ -85,7 +87,7 @@ What `make release` does:
 3. It takes `install/install.sh`, `git-hooks/pre-receive`, `kernel/modprobe`, `LICENSE` and the files in `apt/`, `image/task/`, `systemd/`, `sysusers.d/` and `tmpfiles.d/` from git, so only committed files ship. It stops if `git status` shows anything in those paths, even an ignored file. It also stops at a symlink there, or at anything else that is not a regular file.
 4. It packs one tarball. Every entry is a regular file owned by root. The entries are sorted and share one fixed timestamp.
 5. It refuses a tarball over 64 MiB, because firstboot downloads no more than that. At the time of writing, the tarball is about 14 MB.
-6. It packs the laptop CLI: `agentbox-cli-<ver>-<os>-<arch>.tar.gz` for darwin and linux, arm64 and amd64. Each archive holds `agentbox`, `LICENSE` and a `THIRD-PARTY-NOTICES` for that binary's modules. The linux ones hold the same binary as the tarball. Each `THIRD-PARTY-NOTICES` comes from the module cache that the build used, and the build stops if a linked module ships no license file.
+6. It packs the laptop CLI: `agentbox-cli-<ver>-<os>-<arch>.tar.gz` for darwin and linux, arm64 and amd64. Each archive holds `agentbox`, `LICENSE`, a `THIRD-PARTY-NOTICES` for that binary's modules, and two pages for a new install: `PLAYBOOK.md` (`setup/PLAYBOOK.md`) and `PROBLEMS.md` (`docs/wiki/Install-Problems.md`). The linux ones hold the same binary as the tarball. Each `THIRD-PARTY-NOTICES` comes from the module cache that the build used, and the build stops if a linked module ships no license file.
 7. It signs the tarball and each archive with minisign. Each signature also covers a trusted comment: `agentbox <ver>` for the tarball, and `agentbox-cli <ver> <os>/<arch>`, which names the archive's platform, for each archive.
 8. It prints the seed flags.
 
@@ -168,7 +170,7 @@ The release gate downloads only from GitHub. Treat your first install from a hos
 
 ## 4. Pin the release in the seed
 
-Add these three flags to your `agentbox seed` command. Replace each `<...>` with your value, and keep the single quotes:
+Add these three flags to your `agentbox seed` command. Replace each `<...>` with your value, and keep the single quotes. The [laptop CLI](#the-laptop-cli) of a published release needs none of them.
 
 ```
 --minisign-pubkey "$(sed -n 2p ~/agentbox-keys/minisign.pub)"
@@ -180,9 +182,9 @@ Add these three flags to your `agentbox seed` command. Replace each `<...>` with
 |---|---|
 | `--minisign-pubkey` | The 56-character Ed25519 minisign public key that starts with `RW`. |
 | `--release-url` | A URL that meets the rules above. With `--dev` only, also `http://10.0.2.2:PORT/path` (see [Testing in a VM](#testing-in-a-vm)). |
-| `--release-sha256` | Exactly 64 lowercase hex digits. It is required and has no default. |
+| `--release-sha256` | Exactly 64 lowercase hex digits. |
 
-The full seed command is in [Getting Started](Getting-Started.md) and [Installing on Real Hardware](Installing-on-Real-Hardware.md).
+A seed needs all three, or none with the laptop CLI of a published release. The full seed command is in [Getting Started](Getting-Started.md) and [Installing on Real Hardware](Installing-on-Real-Hardware.md).
 
 The seed pins the SHA-256 as well as the key for one reason. A minisign check alone accepts any release that the same key signed, including an older one. An attacker who controls the host could then serve an old release with known bugs. The pin allows exactly one tarball.
 
@@ -383,7 +385,7 @@ At the time of writing, this takes about 9-17 minutes. The results go to `.vm/ga
 
 - There is no way to update the agentbox release on an installed box. `install.sh` supports only `--from-firstboot`. A new release means a reinstall with a new seed. [An export](Encryption-and-Recovery.md#export-the-agents-work) carries the agents' work over.
 - The design notes leave a release-update operation out of scope for v1. If one is built later, it must work like `os apply`: a health window, and on failure it switches `current` back to `previous` and restores the pre-migration database copy.
-- There is no official release, no release host and no project signing key. A signed project release is planned for milestone 9, the last one. See [Roadmap](Roadmap.md).
+- No published release is ready to install yet. The first one is planned for milestone 9, the last one. See [Roadmap](Roadmap.md).
 
 Changes to the OS's packages use a different path, `agentbox os plan` and your signature. See [Generations and Updates](Generations-and-Updates.md).
 
@@ -418,7 +420,7 @@ The owner first makes the build user, once on the machine that signs ([The build
 
 1. Push a tag: `git tag v<ver> && git push origin v<ver>`. Tag a commit that was pushed to `main` or to a `release/` branch: `ci` runs on those pushes, and step 3 needs its run.
 2. `.github/workflows/release.yml` runs two jobs.
-   - `build` runs the tests and builds `agentbox-<ver>.tgz` and the four CLI archives with `go run ./hack/release -unsigned`. It records the commit and the Go version in `BUILDINFO` and writes `SHA256SUMS` of the five archives. Its token can only read the repository.
+   - `build` runs the tests and builds `agentbox-<ver>.tgz` and the four CLI archives with `go run ./hack/release -unsigned -repo dbabi/agentbox`. `-repo` writes the tarball's URL on GitHub, its SHA-256 and the release key into the laptop CLI. It records the commit and the Go version in `BUILDINFO` and writes `SHA256SUMS` of the five archives. Its token can only read the repository.
    - `publish` runs none of the repository's code. It takes only those seven files, checks them against the tag and its commit, adds a GitHub build-provenance attestation for each archive, and drafts the release.
 
    Only `publish` can write to the repository or get the token that signs the attestation. A step can change the environment of the later steps in its job, so the tested code never shares a job with those permissions. `build` can still hand over a tarball that its tests changed. The rebuild in step 3 catches that.
@@ -426,11 +428,11 @@ The owner first makes the build user, once on the machine that signs ([The build
    - `SHA256SUMS` lists exactly the tarball and the four CLI archives, and the draft's files match it.
    - `gh attestation verify` shows each of them was built by `release.yml` from the tag's commit.
    - The `ci` and `release` workflows both have a successful push run on that commit. Wait for `ci`, including its BIOS gates, to finish before you sign.
-   - A rebuild of that commit with the same Go version, run with `-unsigned`, is byte-identical to CI's five archives. The script hashes CI's files before the rebuild starts, and again after it. The rebuild is the only place the tagged code runs, and it runs as the build user (below), not as you.
+   - A rebuild of that commit with the same Go version and the same flags is byte-identical to CI's five archives. The script hashes CI's files before the rebuild starts, and again after it. The rebuild is the only place the tagged code runs, and it runs as the build user (below), not as you.
    - The script then signs each of CI's archives with `minisign`, which asks for the password each time. Each signature must have the key ID of `keys/release-minisign.pub`, verify with that key and carry its trusted comment: `agentbox <ver>`, or `agentbox-cli <ver> <os>/<arch>`. The key comes from the clone you run the script from, not from the tagged commit.
 
    Then it uploads the five `.minisig` files and publishes the release.
-4. The script prints the seed flags: `--release-url https://github.com/dbabi/agentbox/releases/download/v<ver>/agentbox-<ver>.tgz --release-sha256 <sum>`. Render the seed with an `agentbox` built from the same tag, never from `main`. [The release key](#the-release-key) gives the commands and the reason.
+4. The script prints how to make a seed for the release. Its [laptop CLI](#the-laptop-cli) needs no release flags. An `agentbox` built from the same tag needs `--release-url https://github.com/dbabi/agentbox/releases/download/v<ver>/agentbox-<ver>.tgz --release-sha256 <sum>` and the release key. Never use one built from `main`: [The release key](#the-release-key) gives the reason.
 5. Run the `release-gate` workflow by hand with `gh workflow run release-gate.yml -R dbabi/agentbox`, or wait for its weekly run. It installs the latest release in the amd64 VM, from that release's own tag, as [Testing and Gates](Testing-and-Gates.md) describes.
 
 `MINISIGN_KEY` defaults to `~/agentbox-keys/minisign.key`. It must be the secret half of `keys/release-minisign.pub`. A draft stays unsigned, and a seed refuses it, until step 3 runs.
@@ -458,19 +460,23 @@ Official releases are signed with this minisign key (key ID `6D16B43B32D11140`),
 RWRAEdEyO7QWbdF1dnHQ3YdfMIDTWPP1KF4ZoQB22/ICPAqWLI6Z5e1f
 ```
 
-Pass it to the seed with `--minisign-pubkey RWRAEdEyO7QWbdF1dnHQ3YdfMIDTWPP1KF4ZoQB22/ICPAqWLI6Z5e1f`. Check a downloaded release by hand with:
+The laptop CLI of a release puts it into the seed by itself. For another `agentbox`, pass it with `--minisign-pubkey RWRAEdEyO7QWbdF1dnHQ3YdfMIDTWPP1KF4ZoQB22/ICPAqWLI6Z5e1f`. Check a downloaded release by hand with:
 
 ```sh
 minisign -Vm agentbox-<ver>.tgz -P RWRAEdEyO7QWbdF1dnHQ3YdfMIDTWPP1KF4ZoQB22/ICPAqWLI6Z5e1f
 ```
 
-Render the seed with an `agentbox` built from the release's tag, not from `main`: in your checkout, run `git checkout v<ver>`, then `go build -o bin/agentbox ./cmd/agentbox`. The seed's firstboot starts the units that the release of its own commit ships. A seed from another commit can name a unit that the release lacks, and firstboot then fails and retries forever. For example, a seed from `main` names `agentbox-keys.service`, which v0.1.0 does not ship.
+Make the seed with the release's [laptop CLI](#the-laptop-cli), or with an `agentbox` built from the release's tag, not from `main`. To build one, run `git checkout v<ver>` in your checkout, then `go build -o bin/agentbox ./cmd/agentbox`. The seed's firstboot starts the units that the release of its own commit ships. A seed from another commit can name a unit that the release lacks, and firstboot then fails and retries forever. For example, a seed from `main` names `agentbox-keys.service`, which v0.1.0 does not ship.
 
 > **Do not install v0.1.0.** Its firewall has no inbound rules, so anything that listens on the box, SSH included, is open to the network. Its first boot also starts none of the services it installs, so they stay off until the box reboots. Wait for a later release, or build your own.
 
 ## The laptop CLI
 
-Releases after v0.1.0 also ship the `agentbox` CLI for your laptop, which runs `agentbox approve` ([Git and GitHub](Git-and-GitHub.md#approve-or-deny)). Use the CLI of your box's release: it signs only operations from the same list of operations as the box.
+Releases after v0.1.0 also ship the `agentbox` CLI for your laptop. You need it twice:
+
+- `agentbox seed` makes the seed and the stick's image for a new box ([Installing on Real Hardware](Installing-on-Real-Hardware.md#step-7-make-the-seed-and-the-image)). The CLI holds its release's URL and SHA-256 and the release key, so leave out `--release-url`, `--release-sha256` and `--minisign-pubkey`. The archives that your own `make release` writes don't have these: it can't know where you will host the tarball.
+- The same archive holds a playbook, with which [your own coding agent](Installing-on-Real-Hardware.md#with-a-coding-agent) takes you through that install, and a page of problems and what to do about them. Your check of the archive's signature covers both.
+- `agentbox approve` signs approvals ([Git and GitHub](Git-and-GitHub.md#approve-or-deny)). Use the CLI of your box's release: it signs only operations from the same list of operations as the box.
 
 On a Mac with Apple Silicon, for release `v<ver>`, download it with curl into an empty directory, check it, and unpack it:
 
@@ -482,6 +488,6 @@ tar -xzf agentbox-cli-<ver>-darwin-arm64.tar.gz agentbox
 ./agentbox version
 ```
 
-minisign must print `Trusted comment: agentbox-cli <ver> darwin/arm64`. For an Intel Mac, use `darwin-amd64`, and on Linux `linux-arm64` or `linux-amd64`.
+minisign must print `Trusted comment: agentbox-cli <ver> darwin/arm64`. Don't run the CLI if it doesn't: this check also covers the release that your seed will name. For an Intel Mac, use `darwin-amd64`, and on Linux `linux-arm64` or `linux-amd64`.
 
 The macOS binary is not notarized by Apple. macOS lets a binary that curl downloaded run, but it blocks one that a browser downloaded, so use curl.

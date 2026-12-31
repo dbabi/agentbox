@@ -140,10 +140,11 @@ The VM gates check these, with a software TPM (swtpm): unattended unlock in `tpm
 ### Recovery key
 
 - `agentbox recovery keygen --out DIR` makes an RSA-4096 key pair on the operator machine. It writes `recovery.key` with mode 0600. Keep that file offline.
+- keygen asks for a passphrase and encrypts `recovery.key` with it. So a copy of the file opens nothing without the passphrase. Nobody can reset it.
 - keygen refuses to overwrite key files. It also refuses a directory that other users can write.
 - The installer makes the LUKS key: 48 random digits, in tmpfs only.
 - It encrypts that key to your public key (RSA-OAEP with SHA-256), as `/bootpart/agentbox/recovery.bin`. Then it shreds the tmpfs copy.
-- `recovery.bin` is useless without `recovery.key`.
+- `recovery.bin` is useless without `recovery.key` and its passphrase.
 
 ### Release integrity
 
@@ -152,8 +153,9 @@ The VM gates check these, with a software TPM (swtpm): unattended unlock in `tpm
 - Firstboot downloads over HTTPS. It follows redirects only to HTTPS, and it accepts at most 64 MiB per file.
 - It checks the SHA-256 pin first, then the signature. A valid signature alone would accept any older signed release. The pin stops a rollback to an old release.
 - If either check fails, firstboot installs nothing. It retries every 60 s.
+- The laptop CLI of a published release holds that release's URL and SHA-256 and the release key, and puts them into the seed. The signature on the CLI's archive covers them. Check it before you run the CLI.
 - Every install gate serves firstboot a tampered tarball, an older signed release, and a release signed by another key. Firstboot refuses all three.
-- `hack/remaster-iso.sh` and `hack/vm.sh install` refuse a stock Ubuntu ISO that does not match its pin in `hack/SHA256SUMS`.
+- `agentbox seed --usb` refuses an Ubuntu installer whose SHA-256 is not the one built into `agentbox`. `hack/vm.sh install` refuses one that does not match its pin in `hack/SHA256SUMS`.
 - Release builds are reproducible: a CI build on Linux and a rebuild on a Mac with the same Go version gave byte-identical tarballs. `hack/sign-release.sh` signs only when they match.
 
 [Release Pipeline](Release-Pipeline.md) has the details.
@@ -177,8 +179,8 @@ This protects the box from a broken update. It does not protect the box from a h
 ### Secrets in the seed and logs
 
 - The seed holds public keys and the admin password hash. It holds no plaintext secrets.
-- `agentbox seed` writes `user-data`, `meta-data` and `seed.iso` with mode 0600.
-- The password hash must be yescrypt, or sha512-crypt with at least 100000 rounds. The seed must resist offline guessing, so `agentbox seed` refuses `openssl passwd -6` hashes (5000 rounds).
+- `agentbox seed` writes `user-data`, `meta-data` and the stick's image with mode 0600.
+- The password hash must be bcrypt with a cost of 12 to 19, yescrypt, or sha512-crypt with at least 100000 rounds. `agentbox password-hash` makes the first. The seed must resist offline guessing, so `agentbox seed` refuses `openssl passwd -6` hashes (5000 rounds).
 - The installer deletes its copy of the seed, and the install configs it generated, before it saves its logs.
 - The install gate checks that no password hash appears under `/var/log`, and that the installer's LUKS keyfile is shredded.
 - It also checks that the LUKS key is in no file under `/var/log`, `/etc`, `/bootpart` or `/boot`.
@@ -293,7 +295,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 **Accounts and the seed**
 
 - The admin account is root-equivalent: the installer adds it to the `sudo` group. Whoever controls the admin account can become root.
-- The seed is not signed. Whoever can change `user-data` or `seed.iso` before the install chooses the box's SSH keys, password hash and release.
+- The seed is not signed. Whoever can change `user-data`, the stick's image or the stick before the install chooses the box's SSH keys, password hash and release.
 - Whoever can read the seed has the password hash, and can try to guess the password offline.
 
 **Physical access**
@@ -309,7 +311,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 **Availability and recovery**
 
 - With `tpm2+tang`, a Tang outage stops unattended boot. The box reboots in a loop of about 8 minutes, until Tang is back or someone types the recovery key.
-- If the TPM or Tang can no longer unlock the disk, and you lose `recovery.key` or every copy of `recovery.bin`, the data is gone.
+- If the TPM or Tang can no longer unlock the disk, and you lose `recovery.key`, its passphrase or every copy of `recovery.bin`, the data is gone.
 - After a cleared TPM or a board swap, the design says to unlock with the recovery key and then run `clevis luks regen`. No test covers this yet.
   The old TPM also sealed the LLM API keys and the GitHub token. rootd alerts for each one, and the brokers stay down until you set each one again with `agentbox secret set` ([Encryption and Recovery](Encryption-and-Recovery.md#when-the-tpm-is-cleared-or-the-mainboard-is-replaced)).
 
@@ -339,8 +341,8 @@ The full list, with upgrade paths, is in [`docs/THREAT-MODEL.md`](../../docs/THR
 Before the install:
 
 1. Use `--encryption tpm2+tang`, the default. Keep the Tang server reachable from your LAN only. agentbox has not tested a real Tang server. [Encryption and Recovery](Encryption-and-Recovery.md) has untested setup steps.
-2. Make the recovery key pair on the operator machine with `./bin/agentbox recovery keygen --out ~/agentbox-keys`. Run it from the repo root. Keep `recovery.key` offline.
-3. Use a strong admin password. On Debian or Ubuntu, `mkpasswd -m yescrypt` makes the hash (package `whois`).
+2. Make the recovery key pair on the operator machine with `./bin/agentbox recovery keygen --out ~/agentbox-keys`. Run it from the repo root. Type a passphrase that nobody can guess, and write it down. Keep `recovery.key` offline, and apart from the passphrase.
+3. Use a strong admin password. `./bin/agentbox password-hash` asks for it on the operator machine and prints its hash.
 4. Guard the admin SSH key like a root key. The seed also accepts a FIDO security key (`sk-ssh-ed25519@openssh.com`). No test has used one yet.
 
 After the install:
@@ -351,7 +353,7 @@ After the install:
    scp boxadmin@<box-ip>:/bootpart/agentbox/recovery.bin ~/agentbox-keys/
    ```
 
-6. Remove the install stick and the seed stick. Keep any copies of `user-data` and `seed.iso` private.
+6. Remove the stick, and erase it. Keep any copies of `user-data` and the stick's image private.
 7. Keep the box on a network you trust. The host firewall accepts SSH from every private LAN range unless you narrow `--ssh-from`, and everything from your tailnet once Tailscale runs.
 8. Keep the packages up to date, and read every change before you sign it. Run the first command on the box, and the second on your laptop. The box builds the update and reboots into the trial generation. Or let it [update itself at night](Generations-and-Updates.md#at-night).
 
@@ -387,8 +389,8 @@ Include:
 
 Never send:
 
-- `recovery.key` or `luks.key`;
-- a real `user-data` or `seed.iso`, because they hold your password hash;
+- `recovery.key`, its passphrase or `luks.key`;
+- a real `user-data` or the image of an install stick, because they hold your password hash;
 - private SSH or minisign keys.
 
 Remove any disk serials, host names and addresses that you do not want to share.
@@ -401,7 +403,7 @@ Out of scope:
 - bugs in Ubuntu packages (report those to Ubuntu);
 - the residual risks on this page, unless you find a way past a stated limit.
 
-What to expect: agentbox is an early alpha with no releases. A fix to agentbox needs a reinstall.
+What to expect: agentbox is an early alpha, and no published release is ready to install yet. A fix to agentbox needs a reinstall.
 
 There is no bug bounty. Replies are best effort, with no fixed response time. Please give the maintainers time to fix a problem before you publish it.
 

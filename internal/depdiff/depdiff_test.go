@@ -304,7 +304,7 @@ func TestNPM(t *testing.T) {
 	const a, b = "node_modules/a/index.js", "node_modules/b/index.js"
 	base := files{"package-lock.json": npm("node_modules/a 1.2.0 1", "node_modules/b 1.0.0 2"), a: "a", b: "b", "node_modules/a/lib/x.js": "x"}
 	lock := func(entries ...string) files { return files{"package-lock.json": npm(entries...)} }
-	const keepB = "node_modules/b 1.0.0 2"
+	const keepB, goneB = "node_modules/b 1.0.0 2", "routine, 1 deleted (removed): npm b 1.0.0, node_modules/b\n"
 
 	for _, r := range []row{
 		{"nothing changed", base, files{}, ""},
@@ -320,8 +320,18 @@ func TestNPM(t *testing.T) {
 			"drift, 1 deleted (files changed, same version): npm a 1.2.0, node_modules/a: node_modules/a/index.js\n"},
 		{"another file in the place of all of a package's", base, files{b: gone, "node_modules/b/x.js": "planted"},
 			"drift, 1 added, 1 deleted (files changed, same version): npm b 1.0.0, node_modules/b: node_modules/b/index.js node_modules/b/x.js\n"},
-		{"a package that is gone, but not its pin", base, files{b: gone}, "routine, 1 deleted (removed): npm b 1.0.0, node_modules/b\n"},
-		{"a package that is gone", base, files{b: gone}.with(lock("node_modules/a 1.2.0 1")), "routine, 1 deleted (removed): npm b 1.0.0, node_modules/b\n"},
+		{"a package that is gone", base, files{b: gone}.with(lock("node_modules/a 1.2.0 1")), goneB},
+		{"a package that is gone, but not its pin", base, files{b: gone}, goneB},
+		{"one whose pin has another hash", base, files{b: gone}.with(lock("node_modules/a 1.2.0 1", "node_modules/b 1.0.0 3")),
+			"anomaly (same version, other hash): npm b 1.0.0, package-lock.json\n" + goneB},
+		{"one whose pin is older", base, files{b: gone}.with(lock("node_modules/a 1.2.0 1", "node_modules/b 0.9.0 3")), "anomaly (downgrade): npm b 1.0.0 to 0.9.0, package-lock.json\n" + goneB},
+		{"one whose pin is another package", base, files{b: gone}.with(lock("node_modules/a 1.2.0 1", `"node_modules/b": {"name": "real", "version": "1.0.0", "integrity": "sha512-`+digest(3, 64)+`"}`)),
+			"anomaly (other source): npm real 1.0.0, package-lock.json\n" + goneB},
+		{"one whose pin is newer", base, files{b: gone}.with(lock("node_modules/a 1.2.0 1", "node_modules/b 1.1.0 3")), goneB + "routine (no code changed): npm b 1.0.0 to 1.1.0, package-lock.json\n"},
+		{"one with an odd pin in a second lockfile", files{"app/" + b: "b", "package-lock.json": npm("app/node_modules/b 1.0.0 2"), "app/package-lock.json": npm(keepB)}, files{"app/" + b: gone, "package-lock.json": npm("app/node_modules/b 1.0.0 3")},
+			"anomaly (same version, other hash): npm b 1.0.0, package-lock.json\nroutine, 1 deleted (removed): npm b 1.0.0, app/node_modules/b\n"},
+		{"one that no pin was for, and its first pin", base.with(lock("node_modules/a 1.2.0 1")), files{b: gone}.with(lock("node_modules/a 1.2.0 1", "node_modules/b 1.0.0 0")),
+			"anomaly (no hash): npm b 1.0.0, package-lock.json\nroutine, 1 deleted (removed): npm b, node_modules/b\n"},
 		{"a pin that is gone, but not its package", base, lock("node_modules/a 1.2.0 1"), "changed (same pins, other text): npm package-lock.json, package-lock.json\n"},
 		{"a package that no pin has any more", base, files{b: "planted"}.with(lock("node_modules/a 1.2.0 1")),
 			"drift, 1 changed (files changed, same version): npm b 1.0.0, node_modules/b: node_modules/b/index.js\n"},
@@ -456,14 +466,20 @@ func TestNPM(t *testing.T) {
 			"anomaly, 1 changed (same version, other hash): npm c 1.1.0, app/node_modules/c: app/node_modules/c/x.js\n"},
 		{"two lockfiles, each with an odd pin of it", files{"app/package-lock.json": npm("node_modules/c 2.0.0 3"), "app/node_modules/c/x.js": "x"}.with(lock("app/node_modules/c 2.0.0 3")),
 			files{"app/package-lock.json": npm("node_modules/c 1.1.0 4"), "app/node_modules/c/x.js": "y"}.with(lock("app/node_modules/c 3.0.0 0")),
-			"anomaly, 1 changed (downgrade): npm c 2.0.0 to 1.1.0, app/node_modules/c: app/node_modules/c/x.js\n"},
+			"anomaly, 1 changed (downgrade): npm c 2.0.0 to 1.1.0, app/node_modules/c: app/node_modules/c/x.js\nanomaly (no hash): npm c 2.0.0 to 3.0.0, package-lock.json\n"},
+		{"an edit, and an odd pin of it in the farther lockfile", files{"app/package-lock.json": npm("node_modules/c 2.0.0 3"), "app/node_modules/c/x.js": "x"}.with(lock("app/node_modules/c 2.0.0 3")),
+			files{"app/node_modules/c/x.js": "y"}.with(lock("app/node_modules/c 1.1.0 4")),
+			"drift, 1 changed (files changed, same version): npm c 2.0.0, app/node_modules/c: app/node_modules/c/x.js\nanomaly (downgrade): npm c 2.0.0 to 1.1.0, package-lock.json\n"},
+		{"one new version in two lockfiles", files{"app/package-lock.json": npm("node_modules/c 2.0.0 3"), "app/node_modules/c/x.js": "x"}.with(lock("app/node_modules/c 2.0.0 3")),
+			files{"app/package-lock.json": npm("node_modules/c 2.1.0 4"), "app/node_modules/c/x.js": "y"}.with(lock("app/node_modules/c 2.1.0 4")),
+			"changed, 1 changed (new version, changed code): npm c 2.0.0 to 2.1.0, app/node_modules/c: app/node_modules/c/x.js\n"},
 		{"but it is another package", files{"app/package-lock.json": npm("node_modules/c 2.0.0 3"), "app/node_modules/c/x.js": "x"}.with(
 			lock(`"app/node_modules/c": {"name": "real", "version": "1.1.0", "integrity": "sha512-` + digest(4, 64) + `"}`)),
 			files{"app/package-lock.json": npm("node_modules/c 1.1.0 5"), "app/node_modules/c/x.js": "y"}.with(lock()),
 			"anomaly, 1 changed (downgrade): npm c 2.0.0 to 1.1.0, app/node_modules/c: app/node_modules/c/x.js\n"},
 		{"a nearer lockfile that a task planted", files{"app/node_modules/c/x.js": "x"}.with(lock("app/node_modules/c 1.0.0 3")),
 			files{"app/node_modules/c/x.js": "y", "app/package-lock.json": npm("node_modules/c 1.1.0 4")},
-			"drift, 1 changed (files changed, same version): npm c 1.0.0, app/node_modules/c: app/node_modules/c/x.js\n"},
+			"drift, 1 changed (files changed, same version): npm c 1.0.0, app/node_modules/c: app/node_modules/c/x.js\nroutine (no code changed): npm c 1.0.0 to 1.1.0, app/package-lock.json\n"},
 
 		{"what a tool made for a package", base, files{"node_modules/.bin/a": link + "../a/index.js", a: "new"}.with(lock("node_modules/a 1.3.0 3", keepB)),
 			"changed, 1 added, 1 changed (new version, changed code): npm a 1.2.0 to 1.3.0, node_modules/a: node_modules/.bin/a node_modules/a/index.js\n"},
@@ -957,6 +973,12 @@ func TestGo(t *testing.T) {
 			"drift, 2 deleted (files changed, same version): " + isM + ": vendor/example.com/m/sub/more.go " + sub + "\n" + relisted +
 				"new, 1 added (new code): go example.com/m/sub v1.0.0, vendor/example.com/m/sub: vendor/example.com/m/sub/new.go\n"},
 		{"a deleted vendor/", base, files{m: gone, "vendor/modules.txt": gone}, "routine, 1 deleted (removed): " + isM + "\n"},
+		{"a deleted vendor/, and a downgrade", next.with(files{"go.sum": sum("example.com/m v1.0.0", "example.com/m v1.1.0")}), files{m: gone, "vendor/modules.txt": gone}.with(req("require example.com/m v1.0.0")),
+			"anomaly (downgrade): go example.com/m v1.1.0 to v1.0.0, go.mod\nroutine, 1 deleted (removed): go example.com/m v1.1.0, vendor/example.com/m\n"},
+		{"a deleted vendor/, and another source", base, files{m: gone, "vendor/modules.txt": gone}.with(req("require example.com/m v1.0.0", "replace example.com/m => ./m")),
+			"anomaly (other source): go example.com/m v1.0.0 to v1.0.0 => ./m, go.mod\nroutine, 1 deleted (removed): " + isM + "\n"},
+		{"a deleted vendor/, and an upgrade", base, files{m: gone, "vendor/modules.txt": gone}.with(req("require example.com/m v1.1.0"), files{"go.sum": next["go.sum"]}),
+			"routine (no code changed): go example.com/m v1.0.0 to v1.1.0, go.mod\nroutine, 1 deleted (removed): " + isM + "\n"},
 		{"a deleted directory of a module that changed its version", base.with(vendored(m1, "sub"), both), next.with(files{sub: gone, "vendor/example.com/m/sub/more.go": gone}),
 			"changed, 1 changed, 2 deleted (new version, changed code): go example.com/m v1.0.0 to v1.1.0, vendor/example.com/m: " + m + " vendor/example.com/m/sub/more.go " + sub + "\n"},
 

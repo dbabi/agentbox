@@ -2,9 +2,11 @@ package rootd
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,6 +21,8 @@ import (
 	"agentbox/internal/budgets"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
+	"agentbox/internal/rootd/accounts"
+	"agentbox/internal/rootd/gens"
 )
 
 // opIn sends op name with args as task's, agent claude's, as agentboxd forwards it.
@@ -191,6 +195,106 @@ func TestAskCaps(t *testing.T) {
 	}
 	if d := refused(g.taskOf(t, "daemon", 1), 3, "BUSY", "", "daemon_pool"); d.AfterMs == nil || *d.AfterMs != 60000 {
 		t.Fatalf("the pool's BUSY: %s", d.JSON())
+	}
+}
+
+// #975: agentbox status's section asks has a line for an agent with at most 5 asks, or 5 asked operations, left of its caps. It counts
+// as the caps do: claude asks until rootd refuses, and its line then says that every ask is used.
+func TestCapStatus(t *testing.T) {
+	g := newGitRig(t)
+	if _, err := accounts.Add(g.s.db, "codex", 0, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	section := func() map[string]string {
+		rows, _, err := g.s.activeRows("")
+		return g.s.capStatus(rows, err)
+	}
+	lines := func(when string, want map[string]string) {
+		t.Helper()
+		if got := section(); !maps.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", when, got, want)
+		}
+	}
+	lines("no ask yet", nil)
+	g.budgets(t, "ask.agent_24h = 3\nask.agent_ops_24h = 3\n")
+	lines("no ask yet, with caps of 3", nil)
+	g.budgets(t, "")
+	asked := 0
+	for {
+		d := g.comment(t, g.taskOf(t, "admin:x", 1), asked+1)
+		if d.Code == "ASK_CAP" && d.What == "agent_24h" {
+			break
+		}
+		if d.Code != "NEEDS_SIGNATURE" || asked == 20 {
+			t.Fatalf("ask %d: %s", asked+1, d.JSON())
+		}
+		asked++
+		var want map[string]string
+		if asked >= 15 {
+			want = map[string]string{"claude": fmt.Sprintf("%d of 20 asks in 24 h", asked)}
+		}
+		lines(fmt.Sprintf("ask %d", asked), want)
+	}
+	lines("a refused ask", map[string]string{"claude": "20 of 20 asks in 24 h"})
+	g.age(t, capWindow+time.Minute, "1")
+	lines("the asks of the day before", nil)
+
+	// asks makes an ask of each of sizes operations, in one task of agent's
+	asks := func(agent string, uid int, sizes ...int) {
+		t.Helper()
+		task := g.taskOf(t, "admin:x", 10)
+		for _, n := range sizes {
+			batchRow(t, g, task, n)
+		}
+		for _, q := range []string{`UPDATE pending SET agent=?1 WHERE task=?3`, `UPDATE task_registry SET agent=?1, uid=?2 WHERE task=?3`} {
+			if _, err := g.s.db.Exec(q, agent, uid, task); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	asks("codex", 70002, 8, 8, 8, 8, 2)
+	lines("34 operations", nil)
+	asks("codex", 70002, 1)
+	lines("35 operations", map[string]string{"codex": "35 of 40 asked operations in 24 h"})
+	g.age(t, capWindow+time.Minute, "1")
+	asks("claude", 70009, slices.Repeat([]int{2}, 20)...)
+	lines("a removed agent's asks, under claude's name", nil)
+	asks("claude", 70001, slices.Repeat([]int{1}, 17)...)
+	asks("codex", 70002, append(slices.Repeat([]int{1}, 13), 8, 8, 7)...)
+	want := map[string]string{"claude": "17 of 20 asks in 24 h", "codex": "16 of 20 asks in 24 h; 36 of 40 asked operations in 24 h"}
+	lines("one agent near one cap, one near both", want)
+
+	// the reply that agentbox status prints has the section
+	lower(t, &booted, func() (string, string, error) { return "gen-3", genKernel, nil })
+	lower(t, &committedEntry, func() (string, error) { return gens.Entry("gen-3", genKernel), nil })
+	g.s.cfg.Systemctl = func(...string) ([]byte, error) { return []byte("ActiveState=inactive\n"), nil }
+	g.s.cfg.Model, g.s.cfg.DecideSock, g.s.cfg.Tasks.Image = filepath.Join(g.dir, "none.gguf"), filepath.Join(g.dir, "llama.sock"), "stub"
+	if got, _ := g.s.admin(request{Op: "status"}, peer{})["asks"].(map[string]string); !maps.Equal(got, want) {
+		t.Errorf("status has %v, want %v", got, want)
+	}
+	g.budgets(t, "ask.agent_24h = 30\n")
+	lines("once a person has raised a cap", map[string]string{"codex": "36 of 40 asked operations in 24 h"})
+	// what rootd can't read isn't "no line"
+	g.budgets(t, "ask.agent_24h = many\n")
+	if got := section(); len(got) != 1 || !strings.HasPrefix(got["error"], "budgets.toml does not parse, so every ask is refused: ") {
+		t.Errorf("with a budgets.toml that doesn't parse: %v", got)
+	}
+	g.budgets(t, "ask.agent_24h = 30\n")
+	for _, q := range []string{`PRAGMA ignore_check_constraints=1`, `UPDATE pending SET op='{' WHERE id=(SELECT id FROM pending WHERE agent='claude' ORDER BY created_at DESC LIMIT 1)`} {
+		if _, err := g.s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := section()["claude"]; !strings.HasPrefix(got, "unknown: ") || !strings.Contains(got, "malformed JSON") {
+		t.Errorf("a row in the middle that SQLite can't read: %q", got)
+	}
+	if d := g.comment(t, g.taskOf(t, "admin:x", 1), 99); d.Code != "EFFECT_FAILED" {
+		t.Errorf("an ask then: %s", d.JSON())
+	}
+	g.s.rdb.Close()
+	lines("a closed database", map[string]string{"claude": "unknown: sql: database is closed", "codex": "unknown: sql: database is closed"})
+	if got := g.s.capStatus(nil, sql.ErrConnDone)["error"]; got != sql.ErrConnDone.Error() {
+		t.Errorf("without the list of agents: %q", got)
 	}
 }
 
@@ -696,8 +800,8 @@ func (g *gitRig) status(t *testing.T, task string, args map[string]any) (ops.Sta
 // ask.status (§5.3, §5.4 Budget view, #349): rootd answers for the caller's task only, with its budget view, rootd's
 // taint view and its open ids; with id, the row: its state as every read path shows it, its code bare with its what,
 // next, its op's channel and only its agentbox-generated outputs. Every view passes ops.CheckStatusReply. Another
-// task's id and a missing one are one NOT_FOUND_OR_NOT_OWNED, at receipt + 200 ms. No call writes an audit record.
-// auditd down: tainted, and no workspace bound.
+// task's id and a missing one are one NOT_FOUND_OR_NOT_OWNED, at receipt + 200 ms, whatever waitMs says. No call writes
+// an audit record. auditd down: tainted, and no workspace bound.
 func TestAskStatus(t *testing.T) {
 	g := newGitRig(t)
 	g.s.db.Exec(`UPDATE task_registry SET asks_budget=5 WHERE task=?`, g.task)
@@ -730,11 +834,11 @@ func TestAskStatus(t *testing.T) {
 	other := g.comment(t, g.startTaskID(t), 9)
 	var bodies, missed []string
 	for _, id := range []string{other.ID, ids.New(ids.Pending), "T42"} {
-		start := time.Now()
-		_, rep := g.status(t, g.task, map[string]any{"id": id})
-		d := denialOf(t, "ask.status", map[string]any{"id": id}, rep)
-		if d.Code != "NOT_FOUND_OR_NOT_OWNED" || time.Since(start) < 200*time.Millisecond {
-			t.Errorf("ask.status of %s: %s after %v", id, d.JSON(), time.Since(start))
+		args, start := map[string]any{"id": id, "waitMs": 20000}, time.Now() // no miss waits: that would tell that the ask is there
+		_, rep := g.status(t, g.task, args)
+		d := denialOf(t, "ask.status", args, rep)
+		if took := time.Since(start); d.Code != "NOT_FOUND_OR_NOT_OWNED" || took < 200*time.Millisecond || took > 10*time.Second {
+			t.Errorf("ask.status of %s: %s after %v", id, d.JSON(), took)
 		}
 		missed = append(missed, d.ID)
 		d.ID = ""

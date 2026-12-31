@@ -20,6 +20,9 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/var/lib/agentbox/current/bin/agentbox fw load
 ExecReload=/var/lib/agentbox/current/bin/agentbox fw load
+# a start that fails leaves this mark for fwcheck --repair: it stopped every unit that Requires= this one, and they stay
+# down also when something else then starts this unit again (#1109)
+ExecStopPost=-/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || : > /run/agentbox-firewall-failed'
 
 [Install]
 WantedBy=multi-user.target

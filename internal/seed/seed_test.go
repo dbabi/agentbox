@@ -11,7 +11,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/pem"
-	"io"
 	"math/big"
 	"os"
 	"os/exec"
@@ -35,7 +34,7 @@ var testPub = sync.OnceValues(func() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, pub, _, err := recovery.GenerateKey(dir)
+	_, pub, _, err := recovery.GenerateKey(dir, "")
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +194,10 @@ func TestRenderModes(t *testing.T) {
 		"mountpoint -q /dev/pts; mountpoint -q /sys/fs/cgroup",
 		// day 4: the committed file 09_agentbox falls back to, and the commit deadline
 		`printf '%s\n' "agentbox-gen-1-$KV" > /mnt/new/bootpart/agentbox/committed`, "systemctl enable agentbox-boot-deadline.service",
-		"'DefaultDependencies=no'", "'WantedBy=sysinit.target'"}
+		"'DefaultDependencies=no'", "'WantedBy=sysinit.target'",
+		// what the PC's screen says after each start (#997)
+		`'ConditionPathExists=/var/lib/agentbox/.firstboot-done' '[Service]' 'ExecStart=/usr/local/sbin/agentbox-screen'`,
+		"systemctl enable agentbox-screen.service"}
 	for _, enc := range []string{EncTPM2Tang, EncTPM2, EncNone} {
 		for _, boot := range []string{"uefi", "bios"} {
 			t.Run(enc+"/"+boot, func(t *testing.T) {
@@ -291,7 +293,11 @@ func TestValidateRejects(t *testing.T) {
 		{"ssh-from overlapping", "--ssh-from", EncNone, func(c *Config) { c.SSHFrom = []string{"10.0.0.0/8", "10.1.0.0/16"} }},
 		{"serial with quote", "disk serial", EncNone, func(c *Config) { c.DiskSerial = "S4EV'x" }},
 		{"serial with newline", "disk serial", EncNone, func(c *Config) { c.DiskSerial = "S4EV\n" }},
-		{"empty serial", "disk serial", EncNone, func(c *Config) { c.DiskSerial = "" }},
+		{"--boot without a serial", "--boot only applies with --disk-serial", EncNone, func(c *Config) { c.DiskSerial = "" }},
+		{"no boot mode for a serial", "must be uefi or bios", EncNone, func(c *Config) { c.Boot = "" }},
+		{"auto with a serial", "encryption auto", EncTPM2, func(c *Config) { c.Encryption = EncAuto }},
+		{"auto without a recovery key", "--recovery-pub is required", EncTPM2, func(c *Config) { c.DiskSerial, c.Boot, c.Encryption, c.RecoveryPubPEM = "", "", EncAuto, nil }},
+		{"auto with Tang", "tang url/thp", EncTPM2Tang, func(c *Config) { c.DiskSerial, c.Boot, c.Encryption = "", "", EncAuto }},
 		{"quote in ssh comment", "ssh key", EncNone, func(c *Config) { c.SSHKeys = []string{"ssh-ed25519 AAAA you'@laptop"} }},
 		{"truncated ed25519 blob", "ssh key", EncNone, func(c *Config) { c.SSHKeys = []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGb9c8 you@laptop"} }},
 		{"no ssh keys", "--ssh-key", EncNone, func(c *Config) { c.SSHKeys = nil }},
@@ -305,6 +311,18 @@ func TestValidateRejects(t *testing.T) {
 		{"md5-crypt", "password hash", EncNone, func(c *Config) { c.AdminPasswordHash = "$1$saltsalt$qjXMvbEw8oaL.CzflDugX/" }},
 		{"yescrypt hash cut short", "password hash", EncNone, func(c *Config) {
 			c.AdminPasswordHash = "$y$j9T$agentboxgatesalt0000$nVjZH1ZaNBH.vEdKjhLQLZVUy6bJDJKQOxEO8qRil2"
+		}},
+		{"bcrypt that a guess costs little", "password hash", EncNone, func(c *Config) {
+			c.AdminPasswordHash = "$2b$10$agentboxgatesalt00000OYZ/6OyXxP0SVfbzQpwpWUv6HBNHTxpK"
+		}},
+		{"bcrypt that a login takes minutes for", "password hash", EncNone, func(c *Config) {
+			c.AdminPasswordHash = "$2b$20$agentboxgatesalt00000OYZ/6OyXxP0SVfbzQpwpWUv6HBNHTxpK"
+		}},
+		{"bcrypt under libxcrypt's odd prefix", "password hash", EncNone, func(c *Config) {
+			c.AdminPasswordHash = "$2a$12$agentboxgatesalt00000OYZ/6OyXxP0SVfbzQpwpWUv6HBNHTxpK"
+		}},
+		{"bcrypt hash cut short", "password hash", EncNone, func(c *Config) {
+			c.AdminPasswordHash = "$2b$12$agentboxgatesalt00000OYZ/6OyXxP0SVfbzQpwpWUv6HBNHTxp"
 		}},
 		{"yescrypt without params", "password hash", EncNone, func(c *Config) {
 			c.AdminPasswordHash = "$y$$agentboxgatesalt0000$nVjZH1ZaNBH.vEdKjhLQLZVUy6bJDJKQOxEO8qRil23"
@@ -396,7 +414,9 @@ func TestValidateAccepts(t *testing.T) {
 			t.Errorf("serial %q: %v", s, err)
 		}
 	}
-	for _, h := range []string{ // libxcrypt 4.5.1 crypt("x"): sha512 at the floor, and a non-default yescrypt cost
+	for _, h := range []string{ // libxcrypt 4.5.1 crypt("x"): sha512 at the floor, a non-default yescrypt cost, and bcrypt as agentbox password-hash and htpasswd -B write it
+		"$2b$12$agentboxgatesalt00000OYZ/6OyXxP0SVfbzQpwpWUv6HBNHTxpK",
+		"$2y$14$agentboxgatesalt00000OoR3ao9vKEZFM6Tk8PinJwcme5l.CsVa",
 		"$6$rounds=100000$gatesalt$PJzNps4L0wTr6EuAOurqVB/VEVeGKeSEpNIR4BLw3eJyf2vEAyw2ETSqg5VBL1fNrlHAQO7p7ZzCYTHME6iRp1",
 		"$y$jFT$0123456789abcdef$DYe.xGroU4Z4Ik0GuQULaEeoxCOS7MfKcL.WEiOxeB/",
 	} {
@@ -459,7 +479,7 @@ func TestDiskGuard(t *testing.T) {
 			os.WriteFile(filepath.Join(root, target), nil, 0o644)
 			os.Symlink(filepath.Join(root, target), filepath.Join(root, "byid", name))
 		}
-		cmd := strings.NewReplacer("/sys/block/", root+"/block/", "/dev/disk/by-id/", root+"/byid/", "/sys/class/block/", root+"/class/").Replace(v.DiskGuardCmd)
+		cmd := strings.NewReplacer("/sys/block/", root+"/block/", "/dev/disk/by-id/", root+"/byid/", "/sys/class/block/", root+"/class/").Replace(v.Early[0])
 		c := exec.Command(dash, "-c", cmd)
 		c.Env = append(os.Environ(), "PATH="+root+"/bin:"+os.Getenv("PATH"))
 		return c.Run()
@@ -785,7 +805,8 @@ func TestFirstbootStartsEveryUnit(t *testing.T) {
 // firewall and the health timer need nothing reconcile writes, so they start right after install.sh: a failing
 // reconcile or mark-last-good ends the run under set -e, and firstboot then retries every 60 s with no reboot, so a
 // later start would leave the box with no input chain and no fwcheck all that time (#218). A pending os apply trial
-// is health's to commit, after its checks: mark-last-good would commit it with none (#215).
+// is health's to commit, after its checks: mark-last-good would commit it with none (#215). The PC's screen says that agentbox
+// is setting itself up until a run did all of it (#997).
 func TestFirstbootFirewallFirst(t *testing.T) {
 	dash, err := exec.LookPath("dash")
 	if err != nil {
@@ -804,7 +825,7 @@ func TestFirstbootFirewallFirst(t *testing.T) {
 		"usermod -a -G agentbox-admin boxadmin", "systemctl start agentbox-reconcile.service", "agentbox os mark-last-good",
 		"systemctl start agentbox-rootd.service",
 		"systemctl start agentbox-modprobe.service agentbox-auditd.service agentboxd.service agentbox-keys.service ntfy.service sockets.target timers.target",
-		"systemctl start --no-block agentbox-llm@decide.service"}
+		"systemctl start --no-block agentbox-llm@decide.service", "systemctl start --no-block agentbox-screen.service"}
 	for _, tc := range []struct {
 		fail    string
 		pending bool
@@ -817,32 +838,37 @@ func TestFirstbootFirewallFirst(t *testing.T) {
 			os.WriteFile(filepath.Join(root, gens.StateDir, "pending.json"), []byte("{}\n"), 0o600)
 		}
 		script := strings.NewReplacer("/etc/agentbox-firstboot.env", root+"/etc/agentbox-firstboot.env",
-			"D=/run/agentbox-firstboot", "D="+root+"/run/agentbox-firstboot", "/var/lib/agentbox/", root+"/var/lib/agentbox/").
+			"D=/run/agentbox-firstboot", "D="+root+"/run/agentbox-firstboot", "/var/lib/agentbox/", root+"/var/lib/agentbox/",
+			"/etc/issue.d/", root+"/etc/issue.d/").
 			Replace(string(regexp.MustCompile(`(?m)^      `).ReplaceAll(m[1], nil)))
 		for _, p := range []string{"/etc/", "/run/", "/var/"} { // the run below must write only under root
 			if strings.Contains(strings.ReplaceAll(script, root+"/", "@"), p) {
 				t.Fatalf("firstboot names %s outside the paths moved into the temp dir", p)
 			}
 		}
-		for _, d := range []string{"bin", "etc", "run/agentbox-firstboot", "var/lib/agentbox/current/bin"} {
+		for _, d := range []string{"bin", "etc/issue.d", "run/agentbox-firstboot", "var/lib/agentbox/current/bin"} {
 			os.MkdirAll(filepath.Join(root, d), 0o755)
 		}
 		os.WriteFile(filepath.Join(root, "etc/agentbox-firstboot.env"), []byte("AGENTBOX_RELEASE_URL=https://releases.example.com/ab.tgz\n"+
 			"AGENTBOX_RELEASE_SHA256="+testSHA+"\nAGENTBOX_MINISIGN_PUBKEY=RWQ"+strings.Repeat("A", 53)+"\n"), 0o644)
+		os.WriteFile(filepath.Join(root, "etc/issue.d/agentbox.issue"), []byte("agentbox is setting itself up.\n"), 0o644)
 		for name, body := range map[string]string{
 			"bin/findmnt": "echo /dev/vda3", "bin/mount": ":", "bin/umount": ":", "bin/minisign": ":",
 			"bin/curl":      `for a; do [ "$p" = -o ] && : > "$a"; p=$a; done`,
 			"bin/sha256sum": "echo '" + testSHA + "  '\"$1\"",
 			"bin/tar":       `for a; do [ "$p" = -C ] && d=$a; p=$a; done; printf '#!/bin/sh\necho "install.sh $*" >> "$TRACE"\n' > "$d/install.sh" && chmod 0755 "$d/install.sh"`,
-			"bin/systemctl": `echo "systemctl $*" >> "$TRACE"; [ "$*" != "start agentbox-reconcile.service" ] || [ "$FAIL" != reconcile ]`,
-			"bin/usermod":   `echo "usermod $*" >> "$TRACE"; [ "$FAIL" != usermod ]`,
+			// systemd skips agentbox-screen.service while .firstboot-done isn't there
+			"bin/systemctl": `echo "systemctl $*" >> "$TRACE"
+case "$*" in "start agentbox-reconcile.service") [ "$FAIL" != reconcile ] ;; *agentbox-screen.service) [ -e "$DONE" ] ;; esac`,
+			"bin/usermod": `echo "usermod $*" >> "$TRACE"; [ "$FAIL" != usermod ]`,
 			// the release's binary, at the path firstboot runs it from
 			"var/lib/agentbox/current/bin/agentbox": `echo "agentbox $*" >> "$TRACE"; [ "$FAIL" != mark-last-good ]`,
 		} {
 			os.WriteFile(filepath.Join(root, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755)
 		}
 		c := exec.Command(dash, "-c", script)
-		c.Env = append(os.Environ(), "PATH="+root+"/bin:"+os.Getenv("PATH"), "TRACE="+root+"/trace", "FAIL="+tc.fail)
+		done := filepath.Join(root, "var/lib/agentbox/.firstboot-done")
+		c.Env = append(os.Environ(), "PATH="+root+"/bin:"+os.Getenv("PATH"), "TRACE="+root+"/trace", "FAIL="+tc.fail, "DONE="+done)
 		got, err := c.CombinedOutput()
 		if (err == nil) != (tc.fail == "") {
 			t.Fatalf("%s failing: firstboot exit %v\n%s", tc.fail, err, got)
@@ -851,13 +877,57 @@ func TestFirstbootFirewallFirst(t *testing.T) {
 		if trace := strings.Split(strings.TrimSpace(string(b)), "\n"); !slices.Equal(trace, tc.want) {
 			t.Errorf("%s failing, trial pending %v: firstboot ran\n%s\nwant\n%s", tc.fail, tc.pending, b, strings.Join(tc.want, "\n"))
 		}
-		if _, err := os.Stat(filepath.Join(root, "var/lib/agentbox/.firstboot-done")); (err == nil) != (tc.fail == "") {
+		if _, err := os.Stat(done); (err == nil) != (tc.fail == "") {
 			t.Errorf("%s failing: .firstboot-done: %v", tc.fail, err)
+		}
+		if _, err := os.Stat(filepath.Join(root, "etc/issue.d/agentbox.issue")); (err == nil) != (tc.fail != "") {
+			t.Errorf("%s failing: the text that agentbox is setting itself up: %v", tc.fail, err)
 		}
 	}
 }
 
-func TestWriteNoCloudAndISO(t *testing.T) {
+// TestScreen runs the rendered agentbox-screen under dash: it waits for the end of the start, also of one where a unit failed, then
+// writes how to log in, and makes each login prompt show it (#997).
+func TestScreen(t *testing.T) {
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("dash not installed")
+	}
+	out, err := Render(validConfig(t, EncNone, "uefi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?s)<<'SC'\n(.*?)\n      SC\n`).FindSubmatch(out)
+	if m == nil {
+		t.Fatal("agentbox-screen heredoc not found")
+	}
+	root := t.TempDir()
+	issue := root + "/run/issue.d/agentbox.issue"
+	for name, body := range map[string]string{
+		"systemctl":  `echo "systemctl $*"; ls ` + issue + ` 2> /dev/null; echo degraded; exit 1`,
+		"ssh-keygen": `[ "$*" = "-lf ` + root + `/etc/ssh/ssh_host_ed25519_key.pub" ] && echo "256 SHA256:a+b/c root@agentbox (ED25519)"`,
+		"agetty":     `echo "agetty $*"; cat ` + issue,
+	} {
+		os.MkdirAll(filepath.Join(root, "bin"), 0o755)
+		os.WriteFile(filepath.Join(root, "bin", name), []byte("#!/bin/sh\n"+body+"\n"), 0o755)
+	}
+	os.Mkdir(filepath.Join(root, "run"), 0o755)
+	script := regexp.MustCompile(`(?m)^      `).ReplaceAllString(string(m[1]), "")
+	c := exec.Command(dash, "-c", strings.NewReplacer("/run/", root+"/run/", "/etc/", root+"/etc/").Replace(script))
+	c.Env = append(os.Environ(), "PATH="+root+"/bin:"+os.Getenv("PATH"))
+	const want = `systemctl is-system-running --wait
+degraded
+agetty --reload
+agentbox is ready. On your own computer, run:  ssh boxadmin@\4
+This PC's SSH key: SHA256:a+b/c
+
+`
+	if got, err := c.CombinedOutput(); err != nil || string(got) != want {
+		t.Errorf("%v\n%s\nwant\n%s", err, got, want)
+	}
+}
+
+func TestWriteNoCloud(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "seed")
 	c := validConfig(t, EncNone, "uefi")
 	if err := WriteNoCloud(c, dir, time.Unix(1762800000, 0)); err != nil {
@@ -872,64 +942,10 @@ func TestWriteNoCloudAndISO(t *testing.T) {
 			t.Fatalf("%s must be private, got %v %v", p, fi.Mode(), err)
 		}
 	}
-	x, err := exec.LookPath("xorriso")
-	if err != nil {
-		t.Skip("xorriso not installed")
-	}
-	// xorriso creates its output under the umask: this wrapper fails unless xorriso wrote into a file already 0600
-	bin := t.TempDir()
-	shim := "#!/bin/sh\numask 022\n'" + x + "' \"$@\" || exit\nfor a; do [ \"$p\" = -o ] && o=$a; p=$a; done\n" +
-		"case $(ls -l \"$o\") in -rw-------*) ;; *) ls -l \"$o\" >&2; exit 3 ;; esac\n"
-	if err := os.WriteFile(filepath.Join(bin, "xorriso"), []byte(shim), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	iso := filepath.Join(filepath.Dir(dir), "seed.iso") // README layout: --out seed --iso seed.iso
-	if err := os.WriteFile(iso, []byte("old"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	old, err := os.Open(iso) // a reader who opened an earlier, world-readable seed.iso
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer old.Close()
-	if err := BuildCidataISO(t.TempDir(), iso); err == nil {
-		t.Fatal("BuildCidataISO without user-data succeeded")
-	}
-	if b, _ := os.ReadFile(iso); string(b) != "old" {
-		t.Fatalf("a failed build replaced the earlier ISO (%d bytes)", len(b))
-	}
-	if err := BuildCidataISO(dir, iso); err != nil {
-		t.Fatal(err)
-	}
-	if fi, err := os.Stat(iso); err != nil {
-		t.Fatal(err)
-	} else if fi.Mode().Perm() != 0o600 {
-		t.Fatalf("iso mode %v, want 0600", fi.Mode())
-	}
-	if b, _ := io.ReadAll(old); string(b) != "old" {
-		t.Fatalf("the build wrote %d bytes into the inode an earlier reader holds open", len(b))
-	}
-	if ents, _ := os.ReadDir(filepath.Dir(dir)); len(ents) != 2 {
-		t.Fatalf("temp file left next to the ISO: %v", ents)
-	}
-	link := filepath.Join(t.TempDir(), "seed.iso")
-	if err := os.Symlink(iso, link); err != nil {
-		t.Fatal(err)
-	}
-	if err := BuildCidataISO(dir, link); err == nil {
-		t.Fatal("BuildCidataISO replaced a symlink instead of refusing it")
-	}
-	out, _ := exec.Command(x, "-indev", iso, "-pvd_info", "-find", "/", "-type", "f").CombinedOutput()
-	for _, w := range []string{"Volume Id    : cidata", "'/user-data'", "'/meta-data'"} {
-		if !bytes.Contains(out, []byte(w)) {
-			t.Fatalf("iso missing %q:\n%s", w, out)
-		}
-	}
 }
 
 // TestWriteNoCloudRefusesSharedDir: a local user who can write to the output dir, or to a directory above it, could
-// swap user-data before the ISO is built, so WriteNoCloud refuses those dirs and writes nothing (#218).
+// swap user-data before the image is built, so WriteNoCloud refuses those dirs and writes nothing (#218).
 func TestWriteNoCloudRefusesSharedDir(t *testing.T) {
 	c := validConfig(t, EncNone, "uefi")
 	write := func(t *testing.T, dir, why string) {
@@ -978,61 +994,6 @@ func TestWriteNoCloudRefusesSharedDir(t *testing.T) {
 	// recovery.PrivateDir makes the check; its tests cover a dir, or a directory above it, that another user owns
 }
 
-// TestBuildCidataISORefusesSharedDir: a local user who can write to the ISO's directory, or to a directory above it,
-// could swap the finished ISO before it goes on a stick, so BuildCidataISO refuses those and leaves no file there. A
-// sticky directory, as /tmp is, passes: no one else can rename or delete the ISO in it (#387).
-func TestBuildCidataISORefusesSharedDir(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "seed")
-	if err := WriteNoCloud(validConfig(t, EncNone, "uefi"), dir, time.Unix(0, 0)); err != nil {
-		t.Fatal(err)
-	}
-	mkdir := func(t *testing.T, p string, mode os.FileMode) string {
-		t.Helper()
-		if err := os.Mkdir(p, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(p, mode); err != nil { // past the umask
-			t.Fatal(err)
-		}
-		r, err := filepath.EvalSymlinks(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r
-	}
-	shared := mkdir(t, filepath.Join(t.TempDir(), "shared"), 0o777)
-	own := mkdir(t, filepath.Join(shared, "own"), 0o700)
-	// a symlink in shared, which anyone could point elsewhere once the check is done, to a private dir; and a link of
-	// the caller's, in a private dir, that leads through it
-	priv := mkdir(t, filepath.Join(t.TempDir(), "priv"), 0o700)
-	link, hop := filepath.Join(shared, "link"), filepath.Join(mkdir(t, filepath.Join(t.TempDir(), "hop"), 0o700), "hop")
-	for l, target := range map[string]string{link: priv, hop: link} {
-		if err := os.Symlink(target, l); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, d := range []string{shared, own, link, hop} {
-		iso := filepath.Join(d, "seed.iso")
-		if err := BuildCidataISO(dir, iso); err == nil || !strings.Contains(err.Error(), shared+" is writable by others") {
-			t.Errorf("BuildCidataISO(%s): %v, want it refused: %s is writable by others", iso, err, shared)
-		}
-	}
-	for d, want := range map[string]int{shared: 2, own: 0, priv: 0} { // shared holds own and link
-		if ents, _ := os.ReadDir(d); len(ents) != want {
-			t.Errorf("the refused builds left %d entries in %s, want %d", len(ents), d, want)
-		}
-	}
-	if _, err := exec.LookPath("xorriso"); err != nil {
-		t.Skip("xorriso not installed")
-	}
-	iso := filepath.Join(mkdir(t, filepath.Join(t.TempDir(), "sticky"), 0o777|os.ModeSticky), "seed.iso")
-	if err := BuildCidataISO(dir, iso); err != nil {
-		t.Errorf("BuildCidataISO(%s) in a sticky dir: %v", iso, err)
-	} else if fi, err := os.Stat(iso); err != nil || fi.Size() == 0 {
-		t.Errorf("no ISO at %s: %v", iso, err)
-	}
-}
-
 // TestInstallerOpenSSLLine runs the seed's own openssl line and opens the result with `agentbox recovery decrypt`'s code.
 func TestInstallerOpenSSLLine(t *testing.T) {
 	openssl, err := exec.LookPath("openssl")
@@ -1043,7 +1004,7 @@ func TestInstallerOpenSSLLine(t *testing.T) {
 		t.Skip("LibreSSL lacks OAEP-SHA256")
 	}
 	dir := t.TempDir()
-	priv, pub, _, err := recovery.GenerateKey(dir)
+	priv, pub, _, err := recovery.GenerateKey(dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1191,7 +1152,8 @@ func TestSSHKeyBlobs(t *testing.T) {
 	}
 }
 
-// TestRenderedSeedsVerify runs hack/verify-seed.py (real YAML parse, structure asserts, dash -n on every script) on all six seeds.
+// TestRenderedSeedsVerify runs hack/verify-seed.py (real YAML parse, structure asserts, dash -n on every script) on all six
+// seeds with a disk serial and the four without one.
 func TestRenderedSeedsVerify(t *testing.T) {
 	var cmd []string
 	if uv, err := exec.LookPath("uv"); err == nil {
@@ -1205,10 +1167,18 @@ func TestRenderedSeedsVerify(t *testing.T) {
 		}
 		t.Skip("needs dash plus uv, or python3 with pyyaml")
 	}
-	for _, enc := range []string{EncTPM2Tang, EncTPM2, EncNone} {
-		for _, boot := range []string{"uefi", "bios"} {
+	for _, enc := range []string{EncTPM2Tang, EncTPM2, EncNone, EncAuto} {
+		for _, boot := range []string{"uefi", "bios", ""} {
+			if boot != "" && enc == EncAuto {
+				continue
+			}
 			dir := t.TempDir()
-			c := validConfig(t, enc, boot)
+			var c *Config
+			if boot == "" {
+				c = askConfig(t, enc)
+			} else {
+				c = validConfig(t, enc, boot)
+			}
 			if enc == EncNone {
 				c.SSHFrom = []string{"192.168.1.0/24", "fd00::/8"}
 			}
@@ -1235,11 +1205,11 @@ func TestDracutHardware(t *testing.T) {
 		t.Fatal(err)
 	}
 	const conf = "/mnt/new/etc/dracut.conf.d/90-agentbox.conf"
-	m := regexp.MustCompile(`(?s)\n      (DRV=; p=.*?` + regexp.QuoteMeta(conf) + `)\n`).FindSubmatch(out)
+	m := regexp.MustCompile(`(?s)\n      (DRV=; P=.*?` + regexp.QuoteMeta(conf) + `)\n`).FindSubmatch(out)
 	if m == nil {
 		t.Fatal("driver chain and watchdog lines not found")
 	}
-	run := func(t *testing.T, watchdog bool) string {
+	run := func(t *testing.T, watchdog, shared bool) string {
 		root, err := filepath.EvalSymlinks(t.TempDir()) // readlink -f must not leave the fake root (macOS /var -> /private/var)
 		if err != nil {
 			t.Fatal(err)
@@ -1254,7 +1224,14 @@ func TestDracutHardware(t *testing.T) {
 		}
 		os.WriteFile(root+"/dev/nvme0n1p3", nil, 0o644)
 		os.WriteFile(root+"/sys/module/nvme/initstate", []byte("live\n"), 0o644)
-		os.Symlink(dev+"/nvme/nvme0/nvme0n1/nvme0n1p3", root+"/sys/class/block/nvme0n1p3")
+		part := dev + "/nvme/nvme0/nvme0n1/nvme0n1p3"
+		if shared { // the disk says that it can have several controllers: only its subsystem names them
+			subsys := root + "/sys/devices/virtual/nvme-subsystem/nvme-subsys0"
+			part = subsys + "/nvme0n1/nvme0n1p3"
+			os.MkdirAll(part, 0o755)
+			os.Symlink(dev+"/nvme/nvme0", subsys+"/nvme0")
+		}
+		os.Symlink(part, root+"/sys/class/block/nvme0n1p3")
 		os.Symlink(root+"/sys/bus/pci/drivers/nvme", dev+"/driver")
 		os.Symlink(root+"/sys/module/nvme", root+"/sys/bus/pci/drivers/nvme/module")
 		os.Symlink(root+"/sys/bus/pci/drivers/pcieport", port+"/driver")
@@ -1277,13 +1254,13 @@ func TestDracutHardware(t *testing.T) {
 		return string(b)
 	}
 	for _, tc := range []struct {
-		watchdog bool
-		want     string
-	}{{true, `force_drivers+=" i6300esb "`}, {false, `force_drivers+=" softdog "`}} {
-		got := run(t, tc.watchdog)
+		watchdog, shared bool
+		want             string
+	}{{true, false, `force_drivers+=" i6300esb "`}, {false, false, `force_drivers+=" softdog "`}, {true, true, `force_drivers+=" i6300esb "`}} {
+		got := run(t, tc.watchdog, tc.shared)
 		for _, w := range []string{`hostonly="yes"`, `add_dracutmodules+=" btrfs "`, `add_drivers+=" nvme "`, tc.want} {
 			if !strings.Contains(got, w+"\n") {
-				t.Errorf("watchdog device %v: 90-agentbox.conf lacks %q:\n%s", tc.watchdog, w, got)
+				t.Errorf("watchdog device %v, disk behind an NVMe subsystem %v: 90-agentbox.conf lacks %q:\n%s", tc.watchdog, tc.shared, w, got)
 			}
 		}
 	}

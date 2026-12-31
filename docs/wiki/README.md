@@ -48,8 +48,8 @@ Built:
 - An offline recovery key for the encrypted modes.
 - btrfs A/B OS generations. A package change is built offline into a new generation. That generation boots once as a trial, and the box commits it only once it is healthy. Anything else falls back to the committed generation, with no console input.
 - Power-cut tests. In `tpm2` mode, QMP power cuts at five points during `os apply`, plus one right after it returns, each left a generation that boots. The cut right after it returns has run only on a fix branch so far. A write-by-write replay of one logged apply also passed. After every write to the boot partition, GRUB still found the entry it boots, with its kernel and initrd. [Testing and Gates](Testing-and-Gates.md) lists what these tests do not model.
-- Releases you build and sign yourself with `make release`. At first boot, the box checks a pinned SHA-256 and then your minisign signature. It installs nothing unless both checks pass. There is no official release yet.
-- A zero-touch install from two USB sticks: a remastered Ubuntu ISO and a seed ISO.
+- Releases you build and sign yourself with `make release`. At first boot, the box checks a pinned SHA-256 and then your minisign signature. It installs nothing unless both checks pass. Do not install v0.1.0, the only release that the project has published: [The release key](Release-Pipeline.md#the-release-key) says why.
+- An install from one USB stick: Ubuntu's own installer with your settings in it.
 - A host firewall (milestone 2). An nftables table holds each agentbox service user to its own destinations. `fwcheck` checks it about every 50 seconds, restores an altered table, and keeps agent units from starting while it fails.
 - An audit daemon (milestone 2). It records each operation durably before the operation runs, in a hash-chained log, and keeps a taint ledger. `agentbox audit verify` checks the chain.
 - A root daemon skeleton (milestone 2). It resolves names for the brokers, fills their firewall sets, and seals finished audit segments.
@@ -88,7 +88,8 @@ No real machine has run agentbox yet.
 | [Getting Started](Getting-Started.md) | From zero to a passing install test in a QEMU VM on an Apple Silicon Mac. Then a first install on a real PC. | Built; the real-PC part has not run |
 | [FAQ](FAQ.md) | Short answers: why Ubuntu and btrfs, which agents it will run, whether it is ready for production. | n/a |
 | [Comparison](Comparison.md) | agentbox next to OpenShell, nono, bot-bottle, stereOS, t3os and three credential gateways: network, keys, approvals, and what they do better. | n/a |
-| [Installing on Real Hardware](Installing-on-Real-Hardware.md) | The zero-touch USB install on a PC: the disk serial, a real seed, BIOS or UEFI, Secure Boot. | Built, not yet run on real hardware |
+| [Installing on Real Hardware](Installing-on-Real-Hardware.md) | The install on a PC from a USB stick, with your own coding agent or by hand: a real seed, the question which disk to erase, BIOS or UEFI, Secure Boot. | Built, not yet run on real hardware |
+| [Install Problems](Install-Problems.md) | What can go wrong during an install, what to check, and what to do. | n/a |
 | [Encryption and Recovery](Encryption-and-Recovery.md) | The three encryption modes, what each protects against, the recovery key, and what happens when Tang is down. | Built |
 | [Generations and Updates](Generations-and-Updates.md) | btrfs A/B generations, package and unit changes that you sign, rollbacks, trial boots, health checks, fallback and retention. | Built |
 | [Release Pipeline](Release-Pipeline.md) | `make release`, the signed tarball, the SHA-256 pin in the seed, and firstboot. | Built |
@@ -131,12 +132,12 @@ Try it in a VM first.
 1. Read [Status](#status) above. No task has run with a real LLM API key yet, and nightly updates are off until you sign a policy for them.
 2. [Getting Started](Getting-Started.md): install agentbox in a QEMU VM on an Apple Silicon Mac.
 3. [Encryption and Recovery](Encryption-and-Recovery.md): choose `tpm2+tang`, `tpm2` or `none`. For an encrypted mode, make the recovery key pair before you install.
-4. [Installing on Real Hardware](Installing-on-Real-Hardware.md): the zero-touch USB install. It has not run on real hardware yet.
+4. [Installing on Real Hardware](Installing-on-Real-Hardware.md): the install from a USB stick. It has not run on real hardware yet. If something goes wrong, see [Install Problems](Install-Problems.md).
 5. [Generations and Updates](Generations-and-Updates.md): change packages with `os plan`, not `apt`.
 
 Before you install on a real machine:
 
-- The install wipes the whole target disk. It picks that disk by its exact udev `ID_SERIAL`, which you pass as `--disk-serial`. If the serial matches no disk, or more than one, the install stops before it writes anything.
+- The install wipes one whole disk. You choose it on the machine's screen, by the end of its serial number. Or you pass its exact udev `ID_SERIAL` as `--disk-serial`: then the install does not ask. If that serial matches no disk, or more than one, it stops before it writes anything.
 - The seed holds your admin password hash. Keep the seed files private.
 - Keep `recovery.key` offline. If the box cannot unlock its disk on its own and `recovery.key` is lost, the data is gone.
 
@@ -174,7 +175,7 @@ Report vulnerabilities privately. [Security Model](Security-Model.md) says how.
 |---|---|
 | operator machine | Your own computer, macOS or Linux. You build agentbox, make keys and render seeds there. |
 | box | The machine agentbox is installed on. |
-| seed | The autoinstall files that `agentbox seed` writes: `user-data` and `meta-data`, plus an ISO labeled `cidata` with `--iso`. It holds the admin password hash. |
+| seed | The autoinstall files that `agentbox seed` writes: `user-data` and `meta-data`. With `--usb` it also writes the image for an install stick, with the two files in it. They hold the admin password hash. |
 | generation | One bootable copy of the OS: a btrfs subvolume `@gen-N` with its own kernels and initrds. |
 | committed generation | The generation the box boots by default. Fallback returns to it. |
 | trial boot | The one-time boot of a new generation. The box commits it once it is healthy. Anything else falls back. |

@@ -1,4 +1,5 @@
-package render
+// Package ptytest opens a terminal for a test to type into.
+package ptytest
 
 import (
 	"os"
@@ -8,9 +9,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// openPTY opens a terminal pair of rows by cols for TestPager: the master to type into and read from, the slave for
-// the pager.
-func openPTY(t *testing.T, rows, cols int) (master, slave *os.File) {
+// Open opens a terminal pair of rows by cols: the master to type into and read from, the slave for the code under test.
+func Open(t *testing.T, rows, cols int) (master, slave *os.File) {
 	m, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		t.Skipf("no pty: %v", err)

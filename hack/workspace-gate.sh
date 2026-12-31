@@ -2,7 +2,7 @@
 # Workspace ops gate (PLAN.md row 11-12; ARCHITECTURE.md §4.1, §5.3, §5.4; issue #30) on the local QEMU VM, none
 # mode, through the real rootd, agentboxd, auditd and the proxy: an agent's workspace.snapshot and workspace.restore,
 # and the one lock per workspace they share with a task's start snapshot and an undo's restore.
-#   hack/workspace-gate.sh [install|release|hold|restore|phone ...]   default: install hold restore phone
+#   hack/workspace-gate.sh [install|release|hold|restore|phone|room ...]   default: install hold restore phone room
 # install  hack/gate.sh none: the unattended install and the release pipeline.
 # release  installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
 #          that install made.
@@ -35,6 +35,10 @@
 #          made the workspace clean, and a clean task asks for that snapshot (#910): the snapshot keeps its own taint. Control: a
 #          clean snapshot's restore on the same box asks cli_or_phone, its ntfy message carries its view link, the
 #          authenticator approves it as approvald would, it waits while its task runs, and it runs once the task ends.
+# room     the same rootd and agentboxd, and an agent with 1 GiB of disk (#1090). A task fills that disk. Its undo names the snapshot that
+#          will keep the replaced files, and how to remove it. Once it ran, those files are gone from the workspace, and the agent still
+#          can't write. agentbox snapshot list names the snapshot that holds the room; agentbox snapshot remove deletes it, with its INTENT and
+#          RESULT in the audit chain, and the agent writes 512 MiB at once. With the task's start snapshot removed too it has no undo.
 # Not covered: that such a restore taints the workspace again (hack/clear-gate.sh restore); an attach session's end, which
 # retries an approved restore as a task's end does (rootd's sweep also retries it each minute).
 # PASS/FAIL lines go to .vm/workspace-gate.txt, command output to .vm/workspace-gate.log; exit 1 on any FAIL.
@@ -43,7 +47,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-[ $# -gt 0 ] || set -- install hold restore phone
+[ $# -gt 0 ] || set -- install hold restore phone room
 OUT="$VM/workspace-gate.txt" LOG="$VM/workspace-gate.log"
 UP_PORT=$((7900 + ${AGENTBOX_VM_ID:-0}))
 A=/var/lib/agentbox/current/bin/agentbox
@@ -374,7 +378,50 @@ EOF
 \$B task stop --task $P3 >/dev/null; \$B audit verify && [ -z "\$(systemctl --failed --no-legend --plain)" ]
 EOF
   ;;
-*) die "unknown stage $s (install, release, hold, restore, phone)" ;;
+room)
+  [ -f "$VM/id_vm.pub" ] || die "no $VM/id_vm.pub: run install first"
+  [ -n "${K:-}" ] || K=$(mktemp -d /tmp/agentbox-workspace.XXXXXX)
+  up
+  CHECKED=1
+  copylib
+  vcheck "setup: rootd starts tasks with no launch; agentboxd runs tasks as sh; a task of agent wf, which has 1 GiB of disk, wrote the file kept" <<'EOF'
+setup && agent wf --disk-bytes 1073741824 && t=$(tnew wf) && [ -n "$t" ] && put wf kept one && tdone wf $t
+EOF
+  failed && die "the box setup failed; see $OUT and $LOG"
+  TF=$(box "tnew wf") || :
+  vcheck "room: a task of wf fills its disk: it can't write 1 MiB more" <<EOF
+[ -n "$TF" ] && stuffs wf && ! swells wf 1M && tdone wf $TF
+EOF
+  U=$(box "\$B task undo --task $TF > \$G/undo.out; sed -n 's/.*\"pending\":\"\(pnd_[0-9A-Z]*\)\".*/\1/p' \$G/undo.out") || :
+  S=$(box "bnd $U preRestore") || :
+  vcheck "room: agentbox task undo of it names the snapshot that will keep the replaced files, and the command that removes it" <<EOF
+cat \$G/undo.out; [ -n "$U" ] && [ -n "$S" ] && grep -qF 'in snapshot $S,' \$G/undo.out && grep -q ' agentbox snapshot remove --id $S\$' \$G/undo.out
+EOF
+  sign "$U"
+  hcheck "room: signed on the Mac, the undo is approved" approved "$(submit "$U")"
+  vcheck "  ... and runs: kept is the one file of the workspace, and wf still can't write 1 MiB" <<EOF
+waits $U executed 90 && ls \$WS/wf && [ "\$(ls \$WS/wf)" = kept ] && ! swells wf 1M
+EOF
+  vcheck "  ... agentbox snapshot list says why: that snapshot, made for the undo of the task, alone holds more than 900 MiB, and wf can write less than 1" <<EOF
+rm -f \$WS/wf/more; \$B snapshot list --agent wf | tee \$G/list.out
+awk -v s=$S '\$1 == s && \$2 == "pre-restore" && \$7 > 900 && / of it alone, task $TF\$/ {a = 1} /^wf can write / && \$4 < 1 {b = 1} END {exit !(a && b)}' \$G/list.out
+EOF
+  vcheck "room: agentbox snapshot remove of it answers with the room, more than 900 MiB, and wf writes 512 MiB at once; the snapshot and its row are gone" <<EOF
+\$B snapshot remove --id $S > \$G/remove.out && swells wf 512M; r=\$?; cat \$G/remove.out; [ \$r = 0 ] && [ ! -e \$AG/wf/snapshots/$S ] && [ -z "\$(srow $S)" ] &&
+  python3 -c 'import json, sys; r = json.load(sys.stdin); sys.exit(not (r["ok"] and r["agent"] == "wf" and r["room"] > 900 << 20))' < \$G/remove.out
+EOF
+  vcheck "  ... the audit chain has its INTENT, an admin's, and then its RESULT" <<EOF
+grep -hF '"name":"snapshot.remove"' \$AU/seg-*.jsonl | grep -F '"id":"$S"' | tee \$G/intent && [ "\$(grep -c '"origin":"admin"' \$G/intent)" = 1 ] &&
+  op=\$(sed -n 's/.*"opId":"\(op_[0-9A-Z]*\)".*/\1/p' \$G/intent) && i=\$(at INTENT \$op) r=\$(at RESULT \$op) && echo "INTENT at \$i, RESULT at \$r" && [ "\$i" -gt 0 ] && [ "\$r" -gt "\$i" ]
+EOF
+  vcheck "room: with the start snapshot of the task removed too, the task has no undo" <<EOF
+\$B snapshot remove --id \$(startsnap $TF) && ! \$B task undo --task $TF > \$G/undo2.out; cat \$G/undo2.out; grep -qF 'no start snapshot' \$G/undo2.out
+EOF
+  vcheck "room: the audit chain verifies; no unit failed" <<'EOF'
+rm -f $WS/wf/more; $B audit verify && [ -z "$(systemctl --failed --no-legend --plain)" ]
+EOF
+  ;;
+*) die "unknown stage $s (install, release, hold, restore, phone, room)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 ! failed || die "workspace gate failed; see $OUT and $LOG"

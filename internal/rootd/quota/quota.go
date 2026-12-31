@@ -842,6 +842,30 @@ func LimitSubvol(p string, max uint64) error {
 	return err
 }
 
+// Held is what each of the subvolumes paths holds: Rfer is all of it, and Excl what no other subvolume holds. One that is gone holds
+// nothing.
+func Held(paths ...string) ([]Qgroup, error) {
+	if _, err := run("btrfs", "filesystem", "sync", Agentbox); err != nil { // else the counts can be 30 s old
+		return nil, err
+	}
+	qs, err := Show()
+	if err != nil {
+		return nil, err
+	}
+	held := make([]Qgroup, len(paths))
+	for i, p := range paths {
+		id, err := rootID(p)
+		if _, gone := os.Lstat(p); errors.Is(gone, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		held[i] = qs[id]
+	}
+	return held, nil
+}
+
 // Owner is the agent N whose qgroup 1/N holds subvolume p, or 0 if no 1/N does.
 func Owner(p string) (int, error) {
 	id, err := rootID(p)

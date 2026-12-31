@@ -3,11 +3,17 @@
 #   hack/gate.sh none|tpm2|tpm2+tang [uefi|bios]   build and serve test releases, render a test seed, install unattended,
 #                                                  boot, check every gate item (bad releases refused, firstboot), reboot,
 #                                                  check, power off
+#   hack/gate.sh ask [uefi|bios]                   the same with a seed that has no --disk-serial (#997), on a VM with two
+#                                                  disks and the installer on a USB stick: it lists the two disks and not
+#                                                  the stick. A wrong serial number erases nothing, and the right one
+#                                                  installs on that disk alone. UEFI: asked on the serial console, second
+#                                                  disk, and the TPM found there encrypts it. BIOS: asked on the PC's
+#                                                  screen, first disk, no TPM, so no encryption
 #   hack/gate.sh dup-serial                        two disks with the same ID_SERIAL: the install must stop before any
 #                                                  disk write
 # uefi (default) is a VM of the host's own architecture with Secure Boot on (SECUREBOOT=0 turns it off); bios is the amd64
-# VM, on the Mac under TCG, about five times slower. The installer boots the zero-touch ISO through the firmware unless
-# DIRECT_KERNEL=1 (see vm.sh).
+# VM, on the Mac under TCG, about five times slower. The installer is the image that `agentbox seed --usb` writes for a
+# stick, and boots through the firmware unless DIRECT_KERNEL=1 (see vm.sh).
 # tpm2+tang runs a throwaway Tang container (vm.sh tang) on 127.0.0.1:7500+ID; the VM reaches it as 10.0.2.2:7500+ID. It then
 # boots with Tang down: no unlock and a reboot after the LUKS prompt times out, a typed recovery key unlocks, and the box
 # unlocks by itself once Tang is back.
@@ -31,10 +37,12 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
 mkdir -p "$VM" # a fresh worktree has no .vm yet
-MODE=${1:?usage: hack/gate.sh none|tpm2|tpm2+tang [uefi|bios] | dup-serial} BOOT=${2:-uefi}
-case "$MODE/$BOOT" in none/uefi|none/bios|tpm2/uefi|tpm2/bios|tpm2+tang/uefi|tpm2+tang/bios|dup-serial/uefi) ;;
-  *) echo "usage: hack/gate.sh none|tpm2|tpm2+tang [uefi|bios] | dup-serial" >&2; exit 2 ;; esac
-ENC=$MODE; [ "$MODE" = dup-serial ] && ENC=none
+MODE=${1:?usage: hack/gate.sh none|tpm2|tpm2+tang|ask [uefi|bios] | dup-serial} BOOT=${2:-uefi}
+case "$MODE/$BOOT" in none/uefi|none/bios|tpm2/uefi|tpm2/bios|tpm2+tang/uefi|tpm2+tang/bios|ask/uefi|ask/bios|dup-serial/uefi) ;;
+  *) echo "usage: hack/gate.sh none|tpm2|tpm2+tang|ask [uefi|bios] | dup-serial" >&2; exit 2 ;; esac
+# ENC: how the box is encrypted, SN: the serial number of the disk that it is on
+ENC=$MODE SN=QM00001
+case $MODE/$BOOT in dup-serial/*|ask/bios) ENC=none ;; ask/uefi) ENC=tpm2 SN=QM00002 ;; esac
 die() { echo "gate.sh: $*" >&2; exit 1; }
 case ${AGENTBOX_VM_ID:-0} in [0-9]) ;; *) die "AGENTBOX_VM_ID must be 0-9" ;; esac
 TANG_URL=http://10.0.2.2:$((7500 + ${AGENTBOX_VM_ID:-0})) # vm.sh tang up serves this instance on 127.0.0.1:7500+ID
@@ -50,15 +58,16 @@ case $BOOT in uefi) SLOW=1 TAG=$MODE B=${DISKBUS:-nvme} WD=softdog WDID="Softwar
 # the disk's udev ID_SERIAL, and the loadable modules of its driver chain that the seed records (virtio_blk is built in;
 # on amd64 sd_mod and libata are too, ahci is not)
 case $B in
-  nvme) SER=QEMU_NVMe_Ctrl_QM00001_1 DRV=" nvme" ;;
-  sata) SER=QEMU_HARDDISK_QM00001 DRV=" ahci" ;;
-  virtio) SER=QM00001 DRV= ;;
+  nvme) SER=QEMU_NVMe_Ctrl_${SN}_1 DRV=" nvme" ;;
+  sata) SER=QEMU_HARDDISK_$SN DRV=" ahci" ;;
+  virtio) SER=$SN DRV= ;;
   *) die "DISKBUS must be nvme, sata or virtio" ;;
 esac
 SB=${SECUREBOOT:-1}
-# libxcrypt crypt("x"): yescrypt (Ubuntu's default) and sha512-crypt at the 100000-round floor, so both forms get installed
+# libxcrypt crypt("x"): yescrypt (Ubuntu's default) and sha512-crypt at the 100000-round floor, so both forms get installed, and with ask the bcrypt of agentbox password-hash
 PW='$y$j9T$agentboxgatesalt0000$nVjZH1ZaNBH.vEdKjhLQLZVUy6bJDJKQOxEO8qRil23'
 [ "$ENC" = tpm2 ] && PW='$6$rounds=100000$gatesalt$PJzNps4L0wTr6EuAOurqVB/VEVeGKeSEpNIR4BLw3eJyf2vEAyw2ETSqg5VBL1fNrlHAQO7p7ZzCYTHME6iRp1'
+RPASS="agentbox gate" # recovery.key's passphrase
 OUT="$VM/gate-$TAG.txt" QEMU=
 vmroot() { { echo x; cat; } | hack/vm.sh ssh 'sudo -S -p "" sh -s'; } # stdin runs as root in the VM
 ssh_up() { e=$(( $(date +%s) + $1 )); until hack/vm.sh ssh true 2>/dev/null; do [ "$(date +%s)" -lt "$e" ] || return 1; sleep 3; done; }
@@ -70,20 +79,34 @@ vm_off() { echo 'systemctl poweroff' | vmroot >/dev/null 2>&1 || :; i=0
 verdict() { ! grep -q '^FAIL' "$OUT" || die "gate $TAG failed; see $OUT"
   [ "$(grep -c '^fails=0$' "$OUT")" -eq "$1" ] || die "gate $TAG did not finish its checks; see $OUT"
   echo "gate $TAG: all checks passed"; }
+result() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fi | tee -a "$OUT"; }
+# seen <pattern> <count> <seconds>: wait until $LOG, a console's log, has that many lines with it
+seen() { e=$(( $(date +%s) + $3 )); until [ "$(grep -ac "$1" "$LOG")" -ge "$2" ]; do [ "$(date +%s)" -lt "$e" ] || return 1; sleep 2; done; }
+# console <text>: type it and Enter on the VM's serial console
+console() { { printf '%s\r' "$1"; sleep 3; } | nc -U "$VM/console.sock" >/dev/null 2>&1 & k=$!; sleep 6; kill "$k" 2>/dev/null || :; }
+# unwritten <image>...: the guest never wrote to these disks. Every extent that it wrote is "present", a zero write
+# ("data": false) too; a map with no "present": false can't tell
+unwritten() {
+  for d; do
+    if m=$(qemu-img map --output=json "$VM/$d.qcow2") && echo "$m" | grep -q '"present": false' && ! echo "$m" | grep -q '"present": true'; then echo "PASS $d.qcow2 never written"; else echo "FAIL $d.qcow2 written or unreadable"; n=1; fi
+  done
+}
 
 go build -o bin/agentbox ./cmd/agentbox
 [ -f "$VM/id_vm" ] || ssh-keygen -q -t ed25519 -N "" -C agentbox-vm -f "$VM/id_vm"
-[ -f "$VM/keys/recovery.pub" ] || ./bin/agentbox recovery keygen --out "$VM/keys" >/dev/null
+[ -f "$VM/keys/recovery.pub" ] || echo "$RPASS" | ./bin/agentbox recovery keygen --out "$VM/keys" >/dev/null
+[ "$MODE" != ask ] || PW=$(echo x | ./bin/agentbox password-hash)
 [ -f "$VM/keys/minisign.key" ] || minisign -G -W -p "$VM/keys/minisign.pub" -s "$VM/keys/minisign.key" >/dev/null
 
 sha() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
 [ -d "$REL" ] && rm -r "$REL"
-SRV='' LSN=''
+SRV='' LSN='' TYPIST=''
 # tang_down: podman rm deletes the Tang container's log, so append it to .vm/gate-<tag>-tang.log first (ci.yml uploads it)
 tang_down() { podman logs -t "agentbox-tang-${AGENTBOX_VM_ID:-0}" >>"$VM/gate-$TAG-tang.log" 2>&1 || :; hack/vm.sh tang down; }
 cleanup() {
   [ -z "$SRV" ] || kill "$SRV" 2>/dev/null || :
   [ -z "$LSN" ] || kill "$LSN" 2>/dev/null || :
+  [ -z "$TYPIST" ] || kill "$TYPIST" 2>/dev/null || :
   [ "$ENC" != tpm2+tang ] || tang_down >/dev/null 2>&1 || :
 }
 trap cleanup EXIT
@@ -145,7 +168,9 @@ fi
 
 SEED="$VM/gate-seed-$TAG"
 [ -d "$SEED" ] && rm -r "$SEED"
-set -- --disk-serial "$SER" --boot "$BOOT" --ssh-key "$(cat "$VM/id_vm.pub")" --password-hash "$PW" --encryption "$ENC" --out "$SEED"
+set -- --ssh-key "$(cat "$VM/id_vm.pub")" --password-hash "$PW" --out "$SEED"
+if [ "$MODE" = ask ]; then set -- "$@" --encryption auto --recovery-pub "$VM/keys/recovery.pub"
+else set -- "$@" --disk-serial "$SER" --boot "$BOOT" --encryption "$ENC"; fi
 if [ -n "$RTAG" ]; then set -- "$@" --minisign-pubkey "$KEY" --release-url "$URL" --release-sha256 "$NOPIN"
 else set -- "$@" --minisign-pubkey "$(sed -n 2p "$VM/keys/minisign.pub")" --dev --release-url "http://10.0.2.2:$RPORT/agentbox-$V.tgz" --release-sha256 "$SHA"; fi
 [ "$ENC" = none ] || set -- "$@" --recovery-pub "$VM/keys/recovery.pub"
@@ -167,15 +192,55 @@ fi
 hack/vm.sh reset >/dev/null
 if [ "$MODE" = dup-serial ]; then
   # early-commands[0], the disk guard, must stop subiquity before storage runs: nothing may land on either disk
-  ! INSTALL_TIMEOUT=900 DUP_DISK=1 hack/vm.sh install "$SEED" || die "the install with two same-serial disks went through"
+  ! INSTALL_TIMEOUT=900 DISK2=QM00001 hack/vm.sh install "$SEED" || die "the install with two same-serial disks went through"
   vm_off # QEMU must let go of the images before qemu-img reads them
   { n=0
     if grep -aqF "agentbox: --disk-serial $SER matched 2 disks, need exactly 1" "$VM/install.log"; then echo "PASS the disk guard refused two disks with ID_SERIAL=$SER"; else echo "FAIL no disk-guard refusal in install.log"; n=1; fi
-    for d in disk disk2; do # every extent the guest wrote is "present", a zero write ("data": false) too; a map with no "present": false can't tell
-      if m=$(qemu-img map --output=json "$VM/$d.qcow2") && echo "$m" | grep -q '"present": false' && ! echo "$m" | grep -q '"present": true'; then echo "PASS $d.qcow2 never written"; else echo "FAIL $d.qcow2 written or unreadable"; n=1; fi
-    done
+    unwritten disk disk2
     echo "fails=$n"; } | tee "$OUT"
   verdict 1; exit 0
+fi
+if [ "$MODE" = ask ]; then
+  # qmp: QEMU does the commands on stdin, one a line. writes: how often the guest has written to each disk, "d0=0 d1=0"
+  qmp() { { echo '{"execute":"qmp_capabilities"}'; cat; } | nc -w 2 -U "$VM/qmp.sock"; }
+  writes() { echo '{"execute":"query-blockstats"}' | qmp | python3 -c 'import json, sys
+for l in sys.stdin:
+  r = json.loads(l).get("return")
+  if isinstance(r, list): print(*sorted("%s=%d" % (d["device"], d["stats"]["wr_operations"] + d["stats"]["unmap_operations"]) for d in r if d["device"] in ("d0", "d1")))'; }
+  shot() { echo '{"execute":"screendump","arguments":{"filename":"'"$VM/gate-$TAG-$1.png"'","format":"png"}}' | qmp >/dev/null; }
+  # types: what a person types at the question, one key a word, and Enter. asked N: the question is there for the Nth time;
+  # on the VM's screen nothing but a picture of it says so
+  if [ "$BOOT" = bios ]; then
+    types() { for k in $1 ret; do echo '{"execute":"send-key","arguments":{"keys":[{"type":"qcode","data":"'"$k"'"}]}}'; done | qmp >/dev/null; }
+    asked() { seen '^agentbox: asking on /dev/tty1 which disk to erase' 1 $((360 * SLOW)) && sleep 10 && shot "$1"; }
+  else
+    types() { console "$(echo "$1" | tr -d ' ')"; }
+    asked() { seen '^> ' "$1" $((360 * SLOW)); }
+  fi
+  # the person at the PC, in the background of the install: once for each one, because vm.sh starts a second one after a
+  # failed download. After a FAIL there is no install to wait for
+  typist() {
+    LOG="$VM/install.log" OUT="$VM/ask-typed.txt"
+    while :; do
+      : > "$OUT"
+      asked 1 || :
+      result "the installer came from a USB stick" 'grep -aq "usb-storage .*: USB Mass Storage device detected" "$LOG"'
+      result "it asks which disk to erase, and has written to none" '[ "$(writes)" = "d0=0 d1=0" ]'
+      [ "$BOOT" = bios ] || result "it lists the two disks, each once" '[ "$(grep -a " GB  .*  serial number " "$LOG" | tr -d "\r" | sed "s/.* //" | sort | paste -sd, -)" = QM00001,QM00002 ]'
+      types "9 9 9 9"
+      asked 2 || :
+      result "the end of no disk's serial number: it asks again, and has still written to none" '[ "$(writes)" = "d0=0 d1=0" ] && ! grep -aq "^agentbox: installing on " "$LOG"'
+      types "0 0 0 ${SN#QM0000}"
+      result "the end of $SN: it installs on that disk, with --boot=$BOOT --encryption=$ENC" 'seen "^agentbox: installing on .*, serial number $SN, and erasing it (--boot=$BOOT --encryption=$ENC)" 1 60'
+      ! grep -q '^FAIL' "$OUT" || { kill "$(cat "$VM/qemu.pid")"; return; }
+      while grep -aq '^agentbox: installing on ' "$LOG"; do sleep 5; done
+    done
+  }
+  export DISK2=QM00002 VM_BOOT="$BOOT" VM_USB=1
+  [ "$BOOT" = uefi ] || export VM_TPM=0 VM_SCREEN=1
+  : > "$VM/install.log"
+  typist &
+  TYPIST=$!
 fi
 hack/vm.sh install "$SEED"
 : > "$OUT"
@@ -227,11 +292,13 @@ check "dracut: hostonly, forced modules, driver chain [$DRV ], watchdog driver" 
 check "every kernel's initrd has btrfs$DRV $WD" 'for k in \$(ls /boot | sed -n "s/^vmlinuz-//p"); do l=\$(lsinitrd /boot/initrd.img-\$k) || exit 1; for m in btrfs $DRV $WD; do echo "\$l" | grep -q "/\$m\.ko" || exit 1; done; done'
 check "installer logs persist in @var_log" '[ "\$(findmnt -n -o FSROOT -T /var/log/installer)" = /@var_log ] && [ -s /var/log/installer/installer-journal.txt ] && [ -s /var/log/installer/subiquity-server-debug.log ] && [ -s /var/log/installer/cloud-init.log ]'
 # grep exits 2 on a missing path or a read error even after a match: PASS only on 1 (read everything, matched nothing)
-check "no password hash under /var/log (installer, subiquity, cloud-init, journal)" 'grep -rqF gatesalt /var/log; [ \$? = 1 ] && { grep -rqF -e "\\\$6\\\$" -e "\\\$y\\\$" /var/log/installer /var/log/cloud-init.log /var/log/cloud-init-output.log; [ \$? = 1 ]; }'
+check "no password hash under /var/log (installer, subiquity, cloud-init, journal)" 'grep -rqF -e gatesalt -e "\\\$2b\\\$12\\\$" /var/log; [ \$? = 1 ] && { grep -rqF -e "\\\$6\\\$" -e "\\\$y\\\$" /var/log/installer /var/log/cloud-init.log /var/log/cloud-init-output.log; [ \$? = 1 ]; }'
 check "seed copy scrubbed"               '[ ! -e /var/log/installer/autoinstall-user-data ]'
 check "disk guard saw exactly one $SER"  '[ "\$(grep -c "agentbox: disk [^ ]* ID_SERIAL=$SER\\\$" /var/log/installer/installer-journal.txt)" = 1 ]'
 check "umount -R left the live installer's /dev/pts and /sys/fs/cgroup" 'grep -q "+ mountpoint -q /sys/fs/cgroup" /var/log/installer/installer-journal.txt'
 check "firstboot script installed from stdin, 0755" '[ "\$(stat -c %a /usr/local/sbin/agentbox-firstboot)" = 755 ] && grep -q "touch /var/lib/agentbox/.firstboot-done" /usr/local/sbin/agentbox-firstboot'
+screen() { script -qec "agetty --show-issue" /dev/null </dev/null | tr -d "\r"; } # what stands above the login prompt
+check "#997 the PC's screen says that agentbox is still setting itself up" 'screen | grep -qxF "agentbox is setting itself up. This text changes when it is ready."'
 bad=\$(systemctl --failed --no-legend --plain | awk '{print \$1}' | paste -sd' ' -) # the FAIL line names them (#919)
 check "no failed units\${bad:+: \$bad}"  '[ -z "\$bad" ]'
 check "dracut builds the initramfs"      'dpkg -s dracut | grep -q "Status: install ok installed"'
@@ -281,7 +348,7 @@ if [ "$ENC" != none ]; then # the offline recovery path: recovery.bin -> key -> 
   W=$(mktemp -d "$VM/recov.XXXX")
   hack/vm.sh ssh cat /bootpart/agentbox/recovery.bin > "$W/recovery.bin"
   # the documented path, --out -: into a pipe or a file it writes the bare digits (cryptsetup --key-file - keeps a newline)
-  (umask 077 && ./bin/agentbox recovery decrypt --key "$VM/keys/recovery.key" --in "$W/recovery.bin" --out - >"$W/luks.key")
+  (umask 077 && echo "$RPASS" | ./bin/agentbox recovery decrypt --key "$VM/keys/recovery.key" --in "$W/recovery.bin" --out - >"$W/luks.key")
   # tr -dc 0-9 | head -c 48 ran under the live installer's uutils: the key must be exactly 48 digits, typeable at the prompt
   if grep -qxE '[0-9]{48}' "$W/luks.key" && [ "$(wc -c <"$W/luks.key")" -eq 48 ]; then echo "PASS the LUKS key is 48 digits, with no newline"; else echo "FAIL the LUKS key is not 48 digits alone"; fi | tee -a "$OUT"
   # PASS/FAIL from the exit status, printed here: a failed ssh or sudo can't drop the line, and the key file goes either way
@@ -370,6 +437,23 @@ check "no failed units\${bad:+: \$bad}"  '[ -z "\$bad" ]'
 check "nothing rewrote grubenv during this boot" '[ "\$(stat -c %Y /boot/grub/grubenv)" -lt "\$(awk "/^btime/{print \\\$2}" /proc/stat)" ]'
 echo "fails=\$fails"
 EOF
+# #997: a person reads the box's address from the PC's screen, so it has to stand below all lines that systemd and cloud-init write
+# there. /dev/vcs1 is the screen's text with no line ends, and the second byte of /dev/vcsa1 is the length of a line
+login_text() {
+vm_check "$1: the PC's screen ends with how to log in: the box's address, its SSH key and the login prompt" <<'EOF'
+# a character of the screen is one byte of /dev/vcs1, and one that isn't ASCII, such as the dots of a name that systemd
+# has cut short, can be any byte
+s() { tr -c ' -~' '?' < /dev/vcs1 | fold -w $(od -An -tu1 -j1 -N1 /dev/vcsa1) | sed 's/ *$//' | grep . | tail -n 3; }
+w="agentbox is ready. On your own computer, run:  ssh boxadmin@$(ip -o route get 10.0.2.2 | sed 's/.* src //; s/ .*//')
+This PC's SSH key: $(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | cut -d ' ' -f 2)
+$(hostname) login:"
+for i in $(seq 100); do [ "$(s)" = "$w" ] && break; sleep 0.2; done
+s; [ "$(s)" = "$w" ] &&
+  [ "$(systemctl show -P ExecMainExitTimestampMonotonic agentbox-screen.service)" -gt "$(systemctl show -P FinishTimestampMonotonic)" ]
+EOF
+}
+login_text "firstboot"
+[ "$MODE/$BOOT" != ask/bios ] || shot 3 # the PC's screen, now with the login prompt
 # #287: a gate's box fetches no model by itself. The pinned model is 675 MB, and once it is in place decide's instance
 # holds about 0.8 GB from boot, which would change every other gate's box. The fetch's timer first fires 15 min after
 # boot, well after this drop-in; the model gates (hack/llm-gate.sh, hack/keys-gate.sh) remove it, or install the model
@@ -499,6 +583,7 @@ limits "next boot"
 vm_check "next boot finishes, reconcile started by multi-user.target, no failed units" <<EOF
 [ "\$(timeout $((600 * SLOW)) systemctl is-system-running --wait)" = running ] && [ "\$(systemctl is-active agentbox-reconcile.service)" = active ]
 EOF
+login_text "next boot"
 # #936: a process at its memory limit whose fsync needs a new page for the super block can leave the disk read-only
 vm_check "next boot: rootd keeps the page of the disk's super block in memory, however often root drops it" <<'EOF'
 python3 - "$(findmnt -n -v -o SOURCE /)" <<'PY'
@@ -524,8 +609,6 @@ if [ "$ENC" = tpm2+tang ]; then
   # Tang down, no input: clevis can't unlock, so the LUKS prompt waits out crypttab's timeout=300s, dracut's rd.retry
   # (180 s) runs out and rd.emergency=reboot reboots. Type the recovery key at the next prompt. Then reboot and bring Tang
   # back while the prompt waits: clevis keeps retrying and unlocks with no input.
-  result() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fi | tee -a "$OUT"; }
-  seen() { e=$(( $(date +%s) + $3 )); until [ "$(grep -ac "$1" "$LOG")" -ge "$2" ]; do [ "$(date +%s)" -lt "$e" ] || return 1; sleep 2; done; }
   P='Please enter passphrase for disk'
   tang_down
   last=$(ls -t "$VM"/boot-*.log | head -n 1)
@@ -536,7 +619,7 @@ if [ "$ENC" = tpm2+tang ]; then
   seen "$P" 1 $((180 * SLOW)) && t1=$(date +%s) && seen 'reboot: Restarting system' 1 $((720 * SLOW)) && t2=$(date +%s)
   result "Tang down: no unlock; the box rebooted $((t2 - t1)) s after the LUKS prompt (timeout=300s, then rd.retry)" \
     '[ "$t1" -gt 0 ] && [ $((t2 - t1)) -ge 300 ] && grep -aq "Could not boot" "$LOG"'
-  if seen "$P" 2 $((180 * SLOW)); then sleep 2; { cat "$W/luks.key"; printf '\r'; sleep 3; } | nc -U "$VM/console.sock" >/dev/null 2>&1 & k=$!; sleep 6; kill "$k" 2>/dev/null || :; fi
+  if seen "$P" 2 $((180 * SLOW)); then sleep 2; console "$(cat "$W/luks.key")"; fi
   ssh_up $((240 * SLOW)) || :
   result "typed recovery key unlocks (Tang down, clevis did not)" '! podman container exists "agentbox-tang-${AGENTBOX_VM_ID:-0}" &&
     echo "journalctl -b -o cat" | vmroot | grep -q "Finished systemd-cryptsetup@croot.service" &&
@@ -549,4 +632,6 @@ if [ "$ENC" = tpm2+tang ]; then
   vm_off
 fi
 [ "$ENC" = none ] || { rm -P "$W/luks.key" 2>/dev/null || rm -f "$W/luks.key"; }
+# neither the install nor the box has written to the disk that nobody picked
+[ "$MODE" != ask ] || { cat "$VM/ask-typed.txt"; case $SN in *1) unwritten disk2 ;; *) unwritten disk ;; esac; } | tee -a "$OUT"
 verdict 2

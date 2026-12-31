@@ -147,7 +147,7 @@ func TestSignReleaseFailsClosed(t *testing.T) {
 			t.Errorf("never published:\n%s", log)
 		}
 		for _, f := range []string{"--signer-workflow dbabi/agentbox/.github/workflows/release.yml", "--source-ref refs/tags/v1.0.0",
-			"--source-digest 0123abc", "sudo -u nobody env -i PATH=", "go run ./hack/release -unsigned", "go: in a copy of the clone"} {
+			"--source-digest 0123abc", "sudo -u nobody env -i PATH=", "go run ./hack/release -unsigned -version 1.0.0 -repo dbabi/agentbox -out ", "go: in a copy of the clone"} {
 			if !strings.Contains(log, f) {
 				t.Errorf("no %q in the calls:\n%s", f, log)
 			}
@@ -341,6 +341,10 @@ func TestReleaseWorkflow(t *testing.T) {
 		if !strings.Contains(publish, p) {
 			t.Errorf("publish lacks %s", p)
 		}
+	}
+	// as sign-release.sh's rebuild, or its bytes would differ from CI's
+	if !strings.Contains(build, ` go run ./hack/release -unsigned -version "$v" -repo "$GITHUB_REPOSITORY" -out dist`+"\n") {
+		t.Error("build doesn't give hack/release the version and the repository")
 	}
 	if regexp.MustCompile(`actions/checkout|setup-go|(?m)^ +go `).MatchString(publish) {
 		t.Error("publish checks out the repo or runs Go")

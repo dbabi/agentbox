@@ -105,6 +105,17 @@ func (b *box) conflict(name string) {
 	b.feed("", fmt.Sprintf("0 %040d\t%s\n100644 %s 1\t%s\n100644 %s 3\t%s\n", 0, name, ours, name, theirs, name), "update-index", "--index-info")
 }
 
+// announce has the entry of the staged file name say that git add -N made it, so that no commit takes it. It keeps its content, and with table the
+// table keeps the id of its directory.
+func (b *box) announce(name string, table bool) {
+	b.t.Helper()
+	b.git("", "update-index", "--skip-worktree", name) // which gives it the flags
+	if table {
+		b.git("", "write-tree")
+	}
+	b.resum(".git/index", func(s []byte) { s[bytes.Index(s, []byte(name+"\x00"))-2] = 0x20 })
+}
+
 // next is what the next commit takes for the file name, if somebody stages the new file add and commits with plain git. The workspace stays as
 // it is.
 func (b *box) next(dir, name, add string) string {
@@ -130,10 +141,17 @@ func TestIndexThatLies(t *testing.T) {
 		b.swapID(".git/index", b.git("", "rev-parse", "HEAD:"+dir), b.feed("", fmt.Sprintf(format, args...), "mktree"), 0)
 		return "", ".git"
 	}
+	// With index.sparse=true, git 2.53 loses y and samples there in the next commit, and git 2.56 doesn't.
+	later := func(b *box) {
+		b.dirs("")
+		b.git("", "sparse-checkout", "set", "--cone", "docs")
+		b.write("docs/later", "x\n")
+		b.git("", "add", "-N", "docs/later")
+	}
 	for _, x := range []struct {
 		name string
 		lie  func(b *box) (dir, git string) // where the repo and its git dir are
-		took string                         // a file, and what the next commit takes for it; "" if git refuses such an index
+		took string                         // a file, and what the next commit takes for it; "" if git refuses such an index, or if that shows nothing
 		text string
 		add  string // the file that is staged before that, "new" if it isn't here
 	}{
@@ -237,7 +255,7 @@ func TestIndexThatLies(t *testing.T) {
 			b.git("", "worktree", "add", "-q", "--detach", "tree")
 			b.git("tree", "read-tree", "HEAD") // it fills in the directories
 			b.swapID(".git/worktrees/tree/index", vendor(b, ""), b.tree("", "x", hidden), 0)
-			return "", ".git/worktrees/tree"
+			return "tree", ".git/worktrees/tree"
 		}, "", "", ""},
 		{"in a split index", func(b *box) (string, string) {
 			b.dirs("")
@@ -282,6 +300,63 @@ func TestIndexThatLies(t *testing.T) {
 			})
 			return "", ".git"
 		}, "", "", ""},
+		{"the table for a directory with a file that is only announced", func(b *box) (string, string) {
+			b.dirs("")
+			b.announce("ci/x", true)
+			return "", ".git"
+		}, "ci", "tree HEAD:ci\n\nnew\n", "ci/new"}, // x is gone, because the new file makes git leave the table
+		{"a split index with a file that is only announced", func(b *box) (string, string) {
+			b.dirs("")
+			b.git("", "update-index", "--split-index")
+			b.write("ci/later", "x\n")
+			b.git("", "add", "-N", "ci/later")
+			return "", ".git"
+		}, "", "", ""},
+		{"a split index with such a file in the rest", func(b *box) (string, string) {
+			b.dirs("")
+			b.write("ci/later", "x\n")
+			b.git("", "add", "-N", "ci/later")
+			b.git("", "update-index", "--split-index")
+			return "", ".git"
+		}, "", "", ""},
+		{"a file that is only announced in a sparse checkout", func(b *box) (string, string) {
+			later(b)
+			return "", ".git"
+		}, "", "", ""},
+		{"a file that is only announced in a sparse checkout, whose patterns are behind a link", func(b *box) (string, string) {
+			later(b)
+			b.no(os.Rename(b.at(".git/info"), b.at("info")), os.Symlink("../info", b.at(".git/info")))
+			return "", ".git"
+		}, "", "", ""},
+		{"a split index of a sparse checkout", func(b *box) (string, string) {
+			b.dirs("")
+			b.no(os.Chtimes(b.at("z"), time.Unix(1, 0), time.Unix(1, 0))) // so git has no doubt about it, and leaves its entry in the other file
+			b.git("", "update-index", "--refresh")
+			b.git("", "sparse-checkout", "set", "--cone", "ci")
+			b.git("", "update-index", "--split-index")
+			b.git("", "update-index", "--assume-unchanged", "vendor/x") // the fourth entry, and with docs and vendor as one each that is z
+			b.git("", "config", "--worktree", "index.sparse", "true")
+			return "", ".git"
+		}, "z", "vendor/x\n", "ci/new"},
+		{"a split index with a path that git takes only with other settings", func(b *box) (string, string) {
+			b.dirs("")
+			b.git("", "update-index", "--split-index")
+			b.git("", "config", "core.protectNTFS", "false")
+			b.write("git~1/x", hidden)
+			b.git("", "add", "git~1/x")
+			b.no(os.RemoveAll(b.at("git~1")))
+			return "", ".git"
+		}, "git~1/x", hidden, "new"},
+		{"a split index with a path that git leaves out with other settings", func(b *box) (string, string) {
+			b.dirs("")
+			b.git("", "update-index", "--split-index")
+			b.git("", "config", "core.protectHFS", "false")
+			b.write("docs/.g\u200cit", "x\n")
+			b.git("", "add", ".")
+			b.git("", "commit", "-qm", "odd")
+			b.git("", "config", "core.protectHFS", "true")
+			return "", ".git"
+		}, "docs", "tree HEAD:docs\n\nnew\nsamples/\ny\n", "docs/new"},
 		{"a table that is cut", func(b *box) (string, string) {
 			b.dirs("")
 			b.resum(".git/index", func(s []byte) { copy(s[bytes.Index(s, []byte("vendor\x001 0\n")):], "vendor\x001 7\n") })
@@ -301,6 +376,15 @@ func TestIndexThatLies(t *testing.T) {
 			for _, d := range h.Dirs {
 				if want := d.Dir == at; (d.Unread == "index" && d.At == "index") != want || !want && d.Unread != "" {
 					t.Errorf("%s is unread: %q %q\n%s", d.Dir, d.Unread, d.At, said)
+				}
+			}
+			// the way out that docs/wiki/Approvals.md names
+			b.no(os.Remove(b.at(at + "/index")))
+			b.git(dir, "-c", "core.protectHFS=false", "reset", "-q") // else git refuses the odd name in HEAD
+			h, said = b.report()
+			for _, d := range h.Dirs {
+				if d.Unread != "" {
+					t.Errorf("%s is still unread: %q %q\n%s", d.Dir, d.Unread, d.At, said)
 				}
 			}
 		})
@@ -594,6 +678,8 @@ func TestDirs(t *testing.T) {
 	}
 	odd := file("a", 0)
 	odd.mode = 0o100600
+	runs := file("a", 0)
+	runs.mode = 0o100755
 	for _, x := range []struct {
 		has, lists []entry // the second one is the first if it is nil
 		want       string  // of the error, "" for none
@@ -625,8 +711,18 @@ func TestDirs(t *testing.T) {
 			t.Errorf("%v listed as %v: %v, want %q", x.has, lists, err, x.want)
 		}
 	}
-	if _, err := (&parsed{split: true, entries: []entry{{name: "a/", mode: gitdir.ModeDir}}}).dirs(files("a/b")); err == nil {
-		t.Error("a split index has a whole directory")
+	for _, x := range []struct { // of a split index
+		has, lists []entry
+		ok         bool
+	}{
+		{files("b", ""), files("a", "b"), true}, // the one without a name changes one of the other file
+		{files("c"), files("a", "b"), false},
+		{files("a"), []entry{runs}, false},
+		{[]entry{{name: "a/", mode: gitdir.ModeDir}}, files("a/b"), false},
+	} {
+		if _, err := (&parsed{split: true, entries: x.has}).dirs(x.lists); (err == nil) != x.ok {
+			t.Errorf("%v of a split index, listed as %v: %v", x.has, x.lists, err)
+		}
 	}
 }
 

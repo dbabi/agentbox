@@ -944,3 +944,22 @@ func TestResultCall(t *testing.T) {
 		t.Errorf("with no database: %v", got)
 	}
 }
+
+// #1098: rootd's list says that it is stopping a task, and why. The task's row ends as rootd's revoke would have ended it, and
+// the task gets no socket. A task that rootd isn't stopping runs on.
+func TestRebindStopping(t *testing.T) {
+	for reason, want := range map[string]string{"": "working ", "completed": "completed ", "failed": "failed ", "canceled": "canceled ",
+		"parent_stopped": "canceled parent_stopped", "timeout": "failed timeout", "deadline": "failed deadline", "reboot": "failed reboot"} {
+		s, _ := newServer(t, func(map[string]any) ([]byte, error) { return []byte(okReply), nil })
+		s.revoke("T1") // the old agentboxd is gone
+		n := restart(t, s, func(map[string]any) ([]byte, error) { return []byte(okReply), nil })
+		line, _ := json.Marshal(map[string]any{"ok": true, "tasks": []any{map[string]any{"task": "T1", "agent": "claude",
+			"chain": []string{"human:boxadmin", "agent:claude"}, "stopping": reason}}})
+		if err := n.Rebind(line); err != nil {
+			t.Fatal(err)
+		}
+		if r := row(t, n, "T1"); r.State+" "+r.Reason != want || n.Live("T1") != (reason == "") {
+			t.Errorf("stopping %q: the row is %q, want %q; it has a socket: %v", reason, r.State+" "+r.Reason, want, n.Live("T1"))
+		}
+	}
+}

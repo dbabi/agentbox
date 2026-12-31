@@ -1,5 +1,5 @@
 # The suites of VM gates on amd64 with UEFI and Secure Boot, as most PCs are: each suite of hack/suites.json installs its
-# own VM. The arm64 runs of the same list are on the Mac's VM (HVF). Weekly, but for those that can't pass on these
+# own VM. On arm64 the same list needs a Mac's VM (HVF) and is run by hand. Weekly, but for those that can't pass on these
 # runners ("fails" in the list), so a change that breaks a gate on amd64 shows up within days.
 name: gates
 on:
@@ -9,7 +9,7 @@ on:
     inputs:
       suites: {description: "suites to run: a regular expression on hack/suites.json's names", default: '.'}
   pull_request: # a change to these runs two short suites before it merges
-    paths: [.github/workflows/gates.yml, hack/suites.json, hack/vm.sh, hack/gate.sh, hack/remaster-iso.sh, hack/SHA256SUMS, 'hack/vmnet/**']
+    paths: [.github/workflows/gates.yml, hack/suites.json, hack/vm.sh, hack/gate.sh, 'hack/usb/**', internal/seed/usb.go, hack/SHA256SUMS, 'hack/vmnet/**']
 permissions:
   contents: read
 jobs:

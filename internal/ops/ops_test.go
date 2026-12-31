@@ -56,7 +56,7 @@ func TestGoldenSets(t *testing.T) {
 			"agent.add agent.attach agent.remove agent.skills.set approver.add approver.remove apps.base.add apps.base.remove apps.stop " +
 				"attach.login attach.logout attach.rescan box.export budget.set cache.purge egress.allow egress.remove go.private.set memory.purge memory.review onfailure.set op.resolve " +
 				"os.plan passkey.confirm passkey.register passkey.revoke pending.deny phone.setup policy.set procedural.set push.policy.set " +
-				"remote.set secret.set taint.clear update.policy.set workbench.plan workbench.rollback"},
+				"remote.set secret.set snapshot.remove taint.clear update.policy.set workbench.plan workbench.rollback"},
 		{"signed admin ops (§5.3 admin trust)", func(o Op) bool { return o.Class == Admin && o.Sig != SigNone && len(o.Bound) > 0 },
 			"approver.add box.export memory.purge memory.review passkey.confirm push.policy.set taint.clear update.policy.set"},
 		{"signed only to set allow", func(o Op) bool { return o.Sig == SigAllow }, "push.policy.set"},

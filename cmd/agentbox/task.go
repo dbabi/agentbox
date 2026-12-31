@@ -14,6 +14,7 @@ import (
 
 	"agentbox/internal/bus"
 	"agentbox/internal/gate"
+	"agentbox/internal/ids"
 	"agentbox/internal/rootd"
 	"agentbox/internal/secrets"
 	"agentbox/internal/task"
@@ -82,11 +83,26 @@ func cmdTask(args []string) error {
 			return err
 		}
 		req["task"] = *id
-		return pendingCall(req, "task undo") // nothing changes until an approver signs the restore
+		return taskUndo(req)
 	default:
 		return fmt.Errorf("task: unknown subcommand %q", args[0])
 	}
 	return adminCall(req, "task "+args[0])
+}
+
+// taskUndo is `agentbox task undo --task T`: nothing changes until an approver signs the restore. It also says what the restore keeps, since
+// that counts against the agent's disk limit (#1090).
+func taskUndo(req map[string]any) error {
+	line, err := adminLine(req, "task undo")
+	printReply(line)
+	var rep struct {
+		PreRestore string `json:"preRestore"`
+	}
+	if err == nil && json.Unmarshal(line, &rep) == nil && ids.Is(ids.Snap, rep.PreRestore) {
+		fmt.Printf("The undo keeps the files that it replaces in snapshot %[1]s, on the agent's disk. To free that room afterwards: agentbox snapshot remove --id %[1]s\n",
+			rep.PreRestore)
+	}
+	return err
 }
 
 // taskStop is `agentbox task stop --task T`. rootd says ok only once each task below T has stopped too (#1031).

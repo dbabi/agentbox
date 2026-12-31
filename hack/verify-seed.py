@@ -27,12 +27,8 @@ def heredoc(script, tag):
     return m.group(1)
 
 
-def main(path):
-    text = open(path).read()
-    if not text.startswith("#cloud-config\n"):
-        sys.exit("FAIL first line must be #cloud-config")
-    doc = yaml.safe_load(text)
-    ai = doc["autoinstall"]
+def install(ai, errors):
+    """One whole autoinstall."""
     assert ai["version"] == 1
     assert ai["ssh"]["allow-pw"] is False and ai["ssh"]["authorized-keys"], "ssh"
     cfg = ai["storage"]["config"]
@@ -53,9 +49,7 @@ def main(path):
     print(f"ok   yaml: {len(cfg)} storage actions, references resolve")
     for i, c in enumerate(ai.get("early-commands", [])):
         sh_n(f"early-commands[{i}]", c)
-    script = doc["write_files"][0]
-    assert ai["error-commands"] == [f"timeout 120 sh {script['path']} $PPID"], "error-commands must run the script in write_files"
-    sh_n("install-error.sh", script["content"])
+    assert ai["error-commands"] == errors, "error-commands must run the script in write_files"
     late = ai["late-commands"]
     assert len(late) == 1
     script = late[0]
@@ -63,7 +57,44 @@ def main(path):
     assert 'mount --make-rslave "/mnt/new/$d"' in script, "rbind copies must be slaves before umount -R"
     sh_n("09_agentbox", heredoc(script, "G9"))
     sh_n("agentbox-firstboot", heredoc(script, "FB"))
+    sh_n("agentbox-screen", heredoc(script, "SC"))
     sh_n("agentbox-boot-deadline", heredoc(script, "BD"))
+
+
+def asks(ai, files, enc, errors):
+    """A seed without --disk-serial: ask.sh picks one of its installs, which subiquity then reads instead of this one."""
+    d = "/run/agentbox-seed/"
+    assert ai == {"version": 1, "early-commands": [f"sh {d}ask.sh {enc}", f"sh {d}early.sh"], "error-commands": errors}, ai
+    sh_n("ask.sh", files.pop(d + "ask.sh")["content"])
+    for boot in ("uefi", "bios"):
+        for e in ("tpm2", "none") if enc == "auto" else (enc,):
+            print(f"-- {boot}, {e}")
+            y, early = files.pop(f"{d}{boot}-{e}.yaml"), files.pop(f"{d}{boot}-{e}.sh")
+            assert y["permissions"] == early["permissions"] == "0600", "the password hash is for root only"
+            doc = yaml.safe_load(y["content"])
+            assert list(doc) == ["autoinstall"]
+            i = doc["autoinstall"]
+            install(i, errors)
+            assert [x["serial"] for x in i["storage"]["config"] if x["type"] == "disk"] == ["@AGENTBOX_DISK@"]
+            assert early["content"] == "".join(f"(\n{c}\n) || exit 1\n" for c in i["early-commands"]), "early.sh"
+            sh_n("early.sh", early["content"])
+    assert not files, f"files that nothing uses: {list(files)}"
+
+
+def main(path):
+    text = open(path).read()
+    if not text.startswith("#cloud-config\n"):
+        sys.exit("FAIL first line must be #cloud-config")
+    doc = yaml.safe_load(text)
+    script = doc["write_files"][0]
+    sh_n("install-error.sh", script["content"])
+    errors = [f"timeout 120 sh {script['path']} $PPID"]
+    enc, boot = re.search(r"^# encryption=(\S+) boot=(\S+)$", text, re.M).groups()
+    if boot == "auto":
+        asks(doc["autoinstall"], {f["path"]: f for f in doc["write_files"][1:]}, enc, errors)
+    else:
+        assert len(doc["write_files"]) == 1
+        install(doc["autoinstall"], errors)
     for bad in ("PRIVATE KEY", "|| true", "-y -k"):
         assert bad not in text, f"forbidden text {bad!r}"
     print("ok   no private keys, no failure suppression")
