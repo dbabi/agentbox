@@ -29,8 +29,8 @@ import (
 
 // TestBuild builds one release twice: the same bytes both times, root-owned entries with fixed modes, one ELF per
 // architecture carrying the version, and a signature that minisign verifies with the version as trusted comment. The
-// laptop CLI's four archives (#352) hold agentbox, a Mach-O or ELF binary of their target, LICENSE and
-// THIRD-PARTY-NOTICES, the same bytes both times, each signed with its target in the trusted comment. Each
+// laptop CLI's four archives (#352) hold agentbox, a Mach-O or ELF binary of their target, LICENSE, THIRD-PARTY-NOTICES and
+// the two pages of the setup by a coding agent (#997), the same bytes both times, each signed with its target in the trusted comment. Each
 // THIRD-PARTY-NOTICES has a license for exactly the modules hack/testdata/modules.txt lists for its binaries (#361).
 func TestBuild(t *testing.T) {
 	if skipUnderRace != "" {
@@ -225,8 +225,18 @@ func TestBuild(t *testing.T) {
 			order = append(order, h.Name)
 			ent[h.Name], _ = io.ReadAll(tr)
 		}
-		if got := strings.Join(order, " "); got != "agentbox LICENSE THIRD-PARTY-NOTICES" {
-			t.Errorf("%s holds %s, want agentbox LICENSE THIRD-PARTY-NOTICES", target, got)
+		if got, want := strings.Join(order, " "), "agentbox LICENSE PROBLEMS.md PLAYBOOK.md THIRD-PARTY-NOTICES"; got != want {
+			t.Errorf("%s holds %s, want %s", target, got, want)
+		}
+		for name, src := range map[string]string{"PLAYBOOK.md": "setup/PLAYBOOK.md", "PROBLEMS.md": "docs/wiki/Install-Problems.md"} {
+			if want, err := os.ReadFile(src); err != nil || !bytes.Equal(ent[name], want) {
+				t.Errorf("%s: its %s is not %s (%v)", target, name, src, err)
+			}
+			for _, l := range regexp.MustCompile(`\]\(([^)]+)\)`).FindAllSubmatch(ent[name], -1) {
+				if !bytes.HasPrefix(l[1], []byte("https://")) && l[1][0] != '#' {
+					t.Errorf("%s: %s links to %s, which is not in the archive", target, name, l[1])
+				}
+			}
 		}
 		if !bytes.Equal(ent["LICENSE"], license) {
 			t.Errorf("%s: its LICENSE is not the repo's", target)

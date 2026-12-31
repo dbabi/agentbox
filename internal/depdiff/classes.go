@@ -2,15 +2,11 @@ package depdiff
 
 import (
 	"bytes"
-	"errors"
 	goversion "go/version"
-	"io/fs"
 	"maps"
 	"path"
 	"slices"
 	"strings"
-
-	"golang.org/x/sys/unix"
 
 	"agentbox/internal/depcheck"
 	"agentbox/internal/depreport"
@@ -18,13 +14,19 @@ import (
 )
 
 // equal is whether the pin y of S is the pin x of the base. The hash decides if both have one. A hash that only the base lacks is no
-// change.
+// change, and for a Python package, which can have several files, neither is one that only S lacks. But a line that includes a file is
+// another one once nobody can read that file.
 func equal(x, y pin) bool {
 	if x.hash != "" && x.hash == y.hash {
 		return true
 	}
-	return x.name == y.name && x.version == y.version && (x.hash == "" || y.unsure)
+	python := x.eco == "python"
+	return x.name == y.name && (x.version == y.version || python && keyOf(x) == keyOf(y)) &&
+		(x.hash == "" || y.unsure || python && within(y.hash, x.hash)) && (y.followed || !x.followed)
 }
+
+// sameVersion is whether v and w are one version of a package, each in some form.
+func sameVersion(eco, v, w string) bool { return depcheck.Key(eco, v) == depcheck.Key(eco, w) }
 
 // ofTree are those of a package's pins that the list of its dependency tree gives, or all if it gives none.
 func ofTree(pins []pin) []pin {
@@ -56,7 +58,10 @@ func before(base, now []pin, y pin) *pin {
 		base = ofTree(base)
 	}
 	version, source := depcheck.Split(y.version)
-	at := slices.IndexFunc(base, func(x pin) bool { v, _ := depcheck.Split(x.version); return v == version && x.name == y.name })
+	at := slices.IndexFunc(base, func(x pin) bool {
+		v, _ := depcheck.Split(x.version)
+		return x.name == y.name && sameVersion(x.eco, v, version)
+	})
 	if at < 0 {
 		at = slices.IndexFunc(base, func(x pin) bool { return x.at == y.at })
 	}
@@ -69,27 +74,47 @@ func before(base, now []pin, y pin) *pin {
 // fault is what is odd about y, a pin of S that the base doesn't have and that was x before; "" for nothing. files is whether files of the
 // package changed: then its go.sum needs the hash of these.
 func fault(x *pin, y pin, files bool) string {
+	if y.followed {
+		return "" // the file that it includes has entries of its own
+	}
+	version, source := y.split()
+	ofVenv := y.eco == "python" && y.at == "" // the pin of a venv itself, or what the name of a .dist-info says
+	v, s := "", ""
 	if x != nil {
-		v, s := depcheck.Split(x.version)
-		switch version, source := depcheck.Split(y.version); {
+		if v, s = x.split(); ofVenv && source == "" {
+			s = "" // that name doesn't say where the package is from
+		}
+		switch {
 		case x.name != y.name || s != source:
 			return depreport.OtherSource
-		case v == version && y.hash != "": // so has x, or y would be x
+		case y.hash != "" && !x.loose && !y.loose && sameVersion(y.eco, v, version): // x has a hash too, or y would be x
 			return depreport.OtherHash
 		}
 	}
-	if y.hash == "" && !y.unsure && (files || !y.noZip) && depcheck.NeedsHash(depcheck.Pin{Eco: y.eco, Version: y.version}) {
+	if y.hash == "" && !y.unsure && (files || !y.noZip) && needsHash(x, y) {
 		return depreport.NoHash
 	}
-	if x != nil && y.eco != "python" { // whose versions have no order here
-		switch order, ok := depcheck.Compare(y.eco, x.version, y.version); {
-		case !ok:
-			return depreport.NoOrder
-		case order > 0:
-			return depreport.Downgrade
-		}
+	// without a version there is no order. But if a line that takes more than one has a hash now, that can be the hash of an older one. A venv's
+	// own version has no order either: it can have another form than a package's
+	if x == nil || v == "" || version == "" && y.hash == "" || ofVenv && source != "" {
+		return ""
+	}
+	switch order, ok := depcheck.Compare(y.eco, v, version); {
+	case !ok:
+		return depreport.NoOrder
+	case order > 0:
+		return depreport.Downgrade
 	}
 	return ""
+}
+
+// needsHash is whether it is odd that the pin y, which was x before, has no hash. Most requirements files have none at all. But if one line
+// has a hash, each of them needs one.
+func needsHash(x *pin, y pin) bool {
+	if y.pip {
+		return y.hashes || x != nil && x.hash != ""
+	}
+	return depcheck.NeedsHash(depcheck.Pin{Eco: y.eco, Version: y.version})
 }
 
 // faults looks for something odd about the pins that go with the files of a package and that the base has none of, and gives the first
@@ -425,7 +450,7 @@ func (d *diff) listsAt(rel string) bool {
 // inBase is whether the base has something at rel, or nobody can say that it hasn't.
 func (d *diff) inBase(rel string) bool {
 	_, err := wsfs.Lstat(d.trees[0], rel)
-	return !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, unix.ENOTDIR) && !errors.Is(err, unix.ELOOP) // a file or a link above it
+	return !isMissing(err)
 }
 
 // sole is whether these pins of a package have one from the list of its dependency tree, and only one. Those come first.
@@ -464,7 +489,7 @@ func (d *diff) item(class, why string, i id, x, y *pin, files []change) {
 	case name == "":
 		name = path.Base(dir)
 	}
-	it := depreport.Item{Class: class, Why: why, Eco: i.eco, Direct: d.isDirect(i)}
+	it := depreport.Item{Class: class, Why: why, Eco: i.eco, Direct: d.isDirect(i) || y != nil && y.direct}
 	if y == nil {
 		y = x
 	}
@@ -488,7 +513,7 @@ func (d *diff) item(class, why string, i id, x, y *pin, files []change) {
 			}
 		}
 	}
-	it.Name, it.Dir = depreport.Shown(name), depreport.Shown(dir)
+	it.Name, it.Dir = shown(name), depreport.Shown(dir) // a line of a requirements file can have an address as its name
 	var n [3]int64
 	for _, c := range files {
 		if n[c.verb]++; class != "" {
@@ -544,10 +569,14 @@ func (d *diff) alone(i id, base, now []pin, y pin) {
 	}
 }
 
-// pinsAlone adds an entry for each pin of a lockfile that is new, changed or gone, unless the item of its package is for this pin. What a
-// go.mod says is compared with what it said before, and not with the vendor/ beside it, which in a workspace can have another version.
+// pinsAlone adds an entry for each pin of a lockfile of npm or go that is new, changed or gone, unless the item of its package is for this
+// pin. What a go.mod says is compared with what it said before, and not with the vendor/ beside it, which in a workspace can have another
+// version.
 func (d *diff) pinsAlone() {
 	for i, now := range d.pins[1] {
+		if i.eco == "python" {
+			continue // compareLock
+		}
 		base, seen := ofFiles(d.pins[0][i]), map[pin]bool{} // two lockfiles can have one pin
 		told := ofTree(now)
 		if y := d.told[i]; y != nil && y.at != "" { // no list of the tree has it, and two lockfiles can have two pins
@@ -566,7 +595,7 @@ func (d *diff) pinsAlone() {
 	}
 	for i, base := range d.pins[0] {
 		at := slices.IndexFunc(base, func(p pin) bool { return p.at != "" })
-		if at < 0 || len(d.pins[1][i]) > 0 || d.code[1][i] > 0 || d.said[i] || d.went[i] || d.isBroken(base[at]) {
+		if i.eco == "python" || at < 0 || len(d.pins[1][i]) > 0 || d.code[1][i] > 0 || d.said[i] || d.went[i] || d.isBroken(base[at]) {
 			continue // a package that keeps its code keeps its pin
 		}
 		d.item("", depreport.Removed, i, &base[at], nil, nil)
@@ -673,8 +702,19 @@ func (d *diff) replaces() {
 }
 
 // lockfiles adds what a changed lockfile says beside the pins that have an entry: that it can't be read, that it has no reader, another
-// hash of go's, another text of npm's, or that its pins are the same.
+// hash of go's, another text of npm's, or that its pins are the same. A Cargo.lock, a uv.lock and a requirements file have no entry yet.
 func (d *diff) lockfiles() {
+	told := [2]map[pin]bool{{}, {}} // of Python's packages: the pins that the item of one is for, and those of one that is gone
+	for i, y := range d.told {
+		if i.eco == "python" && y != nil {
+			told[1][*y] = true
+		}
+	}
+	for i, gone := range d.went {
+		for _, x := range d.pins[0][i] {
+			told[0][x] = told[0][x] || gone && i.eco == "python"
+		}
+	}
 	var goFiles []string
 	for _, p := range slices.Sorted(maps.Keys(d.locks)) { // else which go.sum has the item of a hash could change from run to run
 		f, i, dir := d.files[1][p], id{eco: "go", dir: p, file: true}, path.Dir(p)
@@ -686,9 +726,13 @@ func (d *diff) lockfiles() {
 			}
 		}
 		switch {
-		case d.unread(p) != "":
-			i.eco = d.unread(p)
+		case d.unread(p):
+			i.eco = "npm"
 			d.item(depreport.NewPin, depreport.NoReader, i, nil, nil, nil)
+		case d.pip(p) || path.Base(p) == "uv.lock":
+			d.compareLock(p, "python", told)
+		case path.Base(p) == "Cargo.lock":
+			d.compareLock(p, "cargo", told)
 		case f == nil: // it is gone, and the packages keep their pins
 		case f.why != "":
 			d.item(depreport.Anomaly, f.why, i, nil, nil, nil)

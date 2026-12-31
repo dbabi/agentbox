@@ -60,6 +60,7 @@ const (
 
 	Upgraded  = "new version, changed code"
 	NoReader  = "no reader for it yet"
+	Unhashed  = "the file has no hashes"
 	OtherText = "same pins, other text"
 	Bundled   = "bundled, no code changed"
 
@@ -87,7 +88,7 @@ var (
 		{Anomaly, NoParse, noFiles}, {Anomaly, NoVersion, noFiles}, {Anomaly, TooMany, noFiles}, {Anomaly, TooLarge, noFiles}, {Anomaly, OverLimit, noFiles},
 		{Anomaly, NotRegular, noFiles},
 		{NewCode, Installed, someFiles}, {NewCode, InstalledZip, goFiles}, {NewCode, NoCode, noFiles},
-		{NewPin, Upgraded, someFiles}, {NewPin, NoReader, noFiles}, {NewPin, OtherText, noFiles}, {NewPin, Bundled, noFiles}, {NewPin, NoCode, noFiles},
+		{NewPin, Upgraded, someFiles}, {NewPin, NoReader, noFiles}, {NewPin, Unhashed, noFiles}, {NewPin, OtherText, noFiles}, {NewPin, Bundled, noFiles}, {NewPin, NoCode, noFiles},
 		{noClass, NoCode, noFiles}, {noClass, SamePins, noFiles},
 		{noClass, SameZip, func(i Item) bool { return i.Eco == "go" && i.Added+i.Changed > 0 }},
 		{noClass, Removed, func(i Item) bool { return i.Added+i.Changed == 0 }},

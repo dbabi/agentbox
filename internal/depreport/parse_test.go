@@ -30,7 +30,7 @@ func good() (*Report, []File) {
 		item("anomaly", "doesn't parse", "npm", "package-lock.json", "", "", "x/package-lock.json", 0, 0, 0, false),
 		item("new", "new code", "npm", `!a\u{000A}b`, "", "", `!node_modules/a\u{000A}b`, 1, 0, 0, false, Shown(odd)),
 		item("changed", "new version, changed code", "npm", "lodash", "4.17.21", "4.17.20", "node_modules/lodash", 1, 1, 1, true, "node_modules/lodash/a.js", "node_modules/lodash/b.js", "node_modules/lodash/c.js"),
-		item("changed", "no reader for it yet", "cargo", "Cargo.lock", "", "", "Cargo.lock", 0, 0, 0, false),
+		item("changed", "no reader for it yet", "npm", "yarn.lock", "", "", "yarn.lock", 0, 0, 0, false),
 	}, Routine: Routine{Direct: []Item{
 		item("", "same as the cached zip", "go", "example.com/two", "v1.0.0", "", "vendor/example.com/two", 2, 1, 1, true),
 	}, Rest: []Item{

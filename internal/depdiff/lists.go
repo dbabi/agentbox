@@ -27,14 +27,21 @@ const (
 	kinds
 )
 
-// The most that one run reads of each kind of file, in both trees together. A file has at most depcheck.MaxFile.
-const (
-	maxFiles = 2000
-	maxBytes = 64 << 20
-)
+// maxFiles is the most files of each kind that one run reads, in both trees together. A file has at most depcheck.MaxFile.
+const maxFiles = 2000
 
-// maxPins is the most pins of each kind, which would take some 500 MB. A var: a test lowers it.
-var maxPins = 1_000_000
+// room is what is left of it.
+type room struct {
+	files int
+	bytes int64
+	pins  int
+}
+
+// maxBytes is the most that these files can have together, and maxPins the most pins, which would take some 500 MB. Vars: a test lowers them.
+var (
+	maxBytes int64 = 64 << 20
+	maxPins        = 1_000_000
+)
 
 // file is one of them, in one tree. why is why it can't be read, "" if it was.
 type file struct {
@@ -42,7 +49,8 @@ type file struct {
 	kind       kind
 	mode       fs.FileMode
 	size       int64
-	read       func([]byte) ([]depcheck.Pin, error)
+	read       func([]byte) ([]depcheck.Pin, error) // nil once it was read
+	pip        bool                                 // a requirements file, by its name or because another one includes it
 
 	why    string
 	text   []byte // of a lockfile
@@ -53,6 +61,8 @@ type file struct {
 // lists are what these files of the two trees say.
 type lists struct {
 	files  [2]map[string]*file
+	rooms  [kinds]room
+	dirs   [2]map[string]string                        // of each requirements file: the directory that its pins count for
 	owners [2]map[id]func(string) (depcheck.Pin, bool) // of a directory: what each kind of list there names
 	pins   [2]map[id][]pin                             // those of a package, that of the list that is nearest to it first
 	asks   [2]map[ask][]pin                            // the pins of npm that have no folder
@@ -69,8 +79,23 @@ type pin struct {
 	eco, name, version, hash string
 	at                       string // the lockfile, "" for the list of a dependency tree
 	noZip                    bool   // of go: the module's go.mod has a hash, its files have none
-	unsure                   bool   // a file that can have its hash can't be read
+	unsure                   bool   // a file that can have its hash can't be read, or none can have it
 	used                     bool   // of a replace: a require of its file goes by it, in S one whose pin the base doesn't have, so that it has an entry
+	direct                   bool   // of the three files of locks.go: the project names it itself
+
+	// of a line of a requirements file
+	pip      bool
+	hashes   bool // a line of the file has a hash
+	loose    bool // it takes more than one version
+	followed bool // it includes a file, and that one was read too
+}
+
+// split is a pin's version and its source. A line that takes more than one version has no source for this: what it says is which ones.
+func (p pin) split() (version, source string) {
+	if p.loose {
+		return "", ""
+	}
+	return depcheck.Split(p.version)
 }
 
 // ask names a pin that no folder goes with: what the package in the folder by asks for in the lockfile of dir, or the project itself
@@ -86,28 +111,22 @@ var npmLocks = []string{"npm-shrinkwrap.json", "package-lock.json"}
 // isLock is whether the file at rel in tree t is a lockfile of the project, one with a reader or one with none. in is whether a
 // dependency tree has it.
 func (d *diff) isLock(t int, rel string, in bool) bool {
-	if _, rest := d.roots[t].InGit(rel); in || gitdir.IsGits(rest) {
-		return false // a branch can have such a name
-	}
-	return depcheck.Reader(rel) != nil || d.unread(rel) != ""
+	return d.isOwn(t, rel, in) && (depcheck.Reader(rel) != nil || d.unread(rel) || d.pip(rel))
 }
 
-// unread is the ecosystem of a lockfile that has no reader yet (#969), and "" for any other file. A yarn.lock counts beside a lockfile
-// of npm, which takes from it what an entry lacks.
-func (d *diff) unread(rel string) string {
-	name := path.Base(rel)
-	switch {
-	case name == "Cargo.lock":
-		return "cargo"
-	case name == "uv.lock" || strings.HasPrefix(name, "requirements") && strings.HasSuffix(name, ".txt"):
-		return "python"
-	case name == "yarn.lock" && slices.ContainsFunc(npmLocks, func(lock string) bool {
+// isOwn is whether the file at rel in tree t is one of the project itself. Git's own aren't: a branch can have the name of a lockfile.
+func (d *diff) isOwn(t int, rel string, in bool) bool {
+	_, rest := d.roots[t].InGit(rel)
+	return !in && !gitdir.IsGits(rest)
+}
+
+// unread is whether the file at rel is a lockfile that has no reader yet: a yarn.lock beside a lockfile of npm, which takes from it what an
+// entry lacks.
+func (d *diff) unread(rel string) bool {
+	return path.Base(rel) == "yarn.lock" && slices.ContainsFunc(npmLocks, func(lock string) bool {
 		at := path.Join(path.Dir(rel), lock)
 		return d.files[0][at] != nil || d.files[1][at] != nil
-	}):
-		return "npm"
-	}
-	return ""
+	})
 }
 
 // readLists finds and reads the files of both trees that name packages.
@@ -119,9 +138,21 @@ func (d *diff) readLists() error {
 		}
 	}
 	for k := range kinds {
-		if err := d.read(k); err != nil {
+		paths := map[string]bool{}
+		for t := range 2 {
+			for p, f := range d.files[t] {
+				if f.kind == k {
+					paths[p] = true
+				}
+			}
+		}
+		d.rooms[k] = room{maxFiles, maxBytes, maxPins}
+		if err := d.read(k, paths); err != nil {
 			return err
 		}
+	}
+	if err := d.follow(); err != nil {
+		return err
 	}
 	d.modules, d.names, d.tracked = map[string]map[string]bool{}, map[string]map[string]bool{}, map[string]bool{}
 	for t := range 2 {
@@ -151,7 +182,7 @@ func (d *diff) find(t int, e wsfs.Entry) error {
 	p, tree, in := d.venvs.Of(d.roots[t], e.Rel, false, e.Mode&fs.ModeSymlink != 0)
 	switch name := path.Base(e.Rel); {
 	case d.isLock(t, e.Rel, in && !p.Loose):
-		if f.read = depcheck.Reader(e.Rel); f.read == nil {
+		if f.read, f.pip = depcheck.Reader(e.Rel), depcheck.IsRequirements(e.Rel); f.read == nil {
 			return nil
 		}
 	case name == "package.json" && t == 1:
@@ -177,30 +208,27 @@ func (d *diff) find(t int, e wsfs.Entry) error {
 	return e.Keep(len(f.path) + len(f.meta) + 256)
 }
 
-// read reads the files of one kind, those nearest the root first, as far as the limits of one run go. A file that is the same in both
-// trees is read once. If there is no room for one of the versions of a file, neither is read: with one of them alone, every pin would
-// look like a new one.
-func (d *diff) read(k kind) error {
-	paths := map[string]bool{}
-	for t := range 2 {
-		for p, f := range d.files[t] {
-			if f.kind == k {
-				paths[p] = true
-			}
-		}
-	}
-	files, left, pins := maxFiles, int64(maxBytes), maxPins
-	for _, p := range slices.SortedFunc(maps.Keys(paths), func(a, b string) int {
-		return cmp.Or(cmp.Compare(strings.Count(a, "/"), strings.Count(b, "/")), cmp.Compare(a, b))
-	}) {
+// fromRoot sorts paths, those nearest the root first.
+func fromRoot(a, b string) int {
+	return cmp.Or(cmp.Compare(strings.Count(a, "/"), strings.Count(b, "/")), cmp.Compare(a, b))
+}
+
+// read reads the files of one kind at paths, those nearest the root first, as far as the limits of one run go. A file that is the same in
+// both trees is read once. If there is no room for one of the versions of a file, neither counts: with one of them alone, every pin would
+// look like a new one. That holds too if they come one after the other, as those of a file that another one includes can.
+func (d *diff) read(k kind, paths map[string]bool) error {
+	left := &d.rooms[k]
+	for _, p := range slices.SortedFunc(maps.Keys(paths), fromRoot) {
 		both := [2]*file{d.files[0][p], d.files[1][p]}
 		if both[0] != nil && both[1] != nil && both[0].meta == both[1].meta {
 			both[0] = nil
 		}
-		n, size := 0, int64(0)
+		n, size, fits := 0, int64(0), left.pins > 0
 		for _, f := range both {
 			switch {
-			case f == nil:
+			case f == nil || f.read == nil:
+			case f.why == depreport.OverLimit:
+				fits = false
 			case !f.mode.IsRegular():
 				f.why = depreport.NotRegular
 			case f.size > depcheck.MaxFile:
@@ -209,9 +237,8 @@ func (d *diff) read(k kind) error {
 				n, size = n+1, size+f.size
 			}
 		}
-		fits := n <= files && size <= left && pins > 0
-		if fits {
-			files, left = files-n, left-size
+		if fits = fits && n <= left.files && size <= left.bytes; fits {
+			left.files, left.bytes = left.files-n, left.bytes-size
 		}
 		for t, f := range both {
 			switch {
@@ -219,6 +246,8 @@ func (d *diff) read(k kind) error {
 				continue
 			case !fits:
 				f.why = depreport.OverLimit
+				continue
+			case f.read == nil:
 				continue
 			}
 			b, err := wsfs.ReadFile(d.trees[t], p, depcheck.MaxFile)
@@ -234,7 +263,8 @@ func (d *diff) read(k kind) error {
 			} else if err != nil {
 				return err
 			}
-			if pins -= len(f.pins); strings.HasSuffix(p, ".sum") {
+			f.read = nil
+			if left.pins -= len(f.pins); strings.HasSuffix(p, ".sum") && !f.pip {
 				f.hashes = make(map[string]string, len(f.pins))
 				for _, l := range f.pins {
 					f.hashes[l.Name+" "+l.Version] = l.Hash
@@ -260,11 +290,11 @@ func (d *diff) npmLock(t int, dir string) *file {
 }
 
 // sortedFiles are the files of tree t with one of names, those furthest from the root first: a package's nearest list is the one that
-// counts most.
+// counts most. A requirements file can have any name.
 func (d *diff) sortedFiles(t int, names ...string) []*file {
 	return slices.SortedFunc(func(yield func(*file) bool) {
 		for p, f := range d.files[t] {
-			if slices.Contains(names, path.Base(p)) && !yield(f) {
+			if !f.pip && slices.Contains(names, path.Base(p)) && !yield(f) {
 				return
 			}
 		}
@@ -425,21 +455,34 @@ func (d *diff) sumFiles(t int, dir string) []*file {
 	return fs
 }
 
-// pythonPins takes the pins of the RECORD files of each environment, and that of the environment itself. All rows of a RECORD are of one
+// pythonPins takes the pins of the packages of each environment, and that of the environment itself. All rows of a RECORD are of one
 // package.
 func (d *diff) pythonPins(t int) {
-	all := map[string][]depcheck.Pin{}
-	for _, f := range d.sortedFiles(t, "RECORD", "pyvenv.cfg") {
-		if len(f.pins) == 0 {
-			continue
-		}
+	all, lists := map[string][]depcheck.Pin{}, slices.DeleteFunc(d.sortedFiles(t, "RECORD", "pyvenv.cfg"), func(f *file) bool { return len(f.pins) == 0 })
+	names := map[string]bool{}
+	for _, f := range lists {
+		names[f.pins[0].Name] = true
+	}
+	locks := d.pyLocks(t, names)
+	for _, f := range lists {
 		_, tree, _ := d.venvs.Of(d.roots[t], f.path, false, false)
 		i, p := id{eco: "python", dir: tree}, f.pins[0]
-		if path.Base(f.path) == "RECORD" {
-			i.name, all[tree] = p.Name, append(all[tree], f.pins...)
-			d.tracked[path.Dir(path.Dir(f.path))] = true
+		own := pin{eco: "python", name: p.Name, version: p.Version, unsure: true}
+		if path.Base(f.path) != "RECORD" {
+			d.pins[t][i] = append(d.pins[t][i], own)
+			continue
 		}
-		d.pins[t][i] = append(d.pins[t][i], pin{eco: "python", name: p.Name, version: p.Version})
+		i.name, all[tree] = p.Name, append(all[tree], f.pins...)
+		d.tracked[path.Dir(path.Dir(f.path))] = true
+		if len(d.pins[t][i]) > 0 { // a second RECORD of the package
+			d.pins[t][i] = append(d.pins[t][i], own)
+			continue
+		}
+		var base []pin
+		if t == 1 {
+			base = d.pins[0][i]
+		}
+		d.pins[t][i] = locks.of(i, own, base)
 	}
 	for tree, pins := range all {
 		d.owners[t][id{eco: "python", dir: tree}] = depcheck.Owners(pins)

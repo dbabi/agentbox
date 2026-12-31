@@ -178,10 +178,40 @@ func goVersionOf(t *testing.T, b []byte) {
 	}
 }
 
-// FuzzLockfile reads a go.mod, a go.work, a package.json or an npm lockfile twice and wants one answer. That of the first
+// oneMore is a package at the end of a lockfile, and its pin (#969).
+var oneMore = map[string]struct {
+	text string
+	pin  Pin
+}{
+	"Cargo.lock":       {"\n[[package]]\nname = \"zz\"\nversion = \"1.0.0\"\nsource = \"x\"\n", Pin{Eco: "cargo", Name: "zz", Version: "1.0.0 => x"}},
+	"uv.lock":          {"\n[[package]]\nname = \"zz\"\nversion = \"1.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n", Pin{Eco: "python", Name: "zz", Version: "1.0"}},
+	"requirements.txt": {"\nzz==1.0\n", Pin{Eco: "python", Name: "zz", Version: "1.0", Direct: true}},
+}
+
+// swallows checks that nothing in a file that is read hides the package after it: with one more at its end it has one more pin (#969).
+func swallows(t *testing.T, k kind, b []byte, ps []Pin) {
+	t.Helper()
+	m, ok := oneMore[k.name]
+	if !ok || len(ps) == MaxPins {
+		return
+	}
+	got, err := k.read(slices.Concat(b, []byte(m.text)))
+	if n := len(got) - 1; err == nil && n == len(ps) {
+		m.pin.Direct = m.pin.Direct || got[n].Direct // a project in the file can ask for it
+		if slices.Equal(got[:n], ps) && got[n] == m.pin {
+			return
+		}
+	}
+	if !slices.ContainsFunc(ps, func(p Pin) bool { return p.Name == "zz" && p.Version == m.pin.Version && p.Hash == "" }) || !slices.Equal(got, ps) {
+		t.Fatalf("one more package at the end of a %s gives %v, %v and not one more pin than %v", k.name, got, err, ps)
+	}
+}
+
+// FuzzLockfile reads a go.mod, a go.work, a package.json, a requirements file or a lockfile of npm, cargo or uv twice and wants one answer. That of the first
 // two is modfile's, and so is the Go version of a go.mod. NPMRest reads every npm lockfile that has pins, but for one with a long path below a link (#35).
 func FuzzLockfile(f *testing.F) {
-	kinds := []kind{{"go.mod", "go", GoMod}, {"go.work", "go", GoWork}, {"package.json", "npm", PackageJSON}, {"package-lock.json", "npm", NPMLock}}
+	kinds := []kind{{"go.mod", "go", GoMod}, {"go.work", "go", GoWork}, {"package.json", "npm", PackageJSON}, {"package-lock.json", "npm", NPMLock},
+		{"Cargo.lock", "cargo", CargoLock}, {"uv.lock", "python", UVLock}, {"requirements.txt", "python", Requirements}}
 	add(f, kinds, []seed{
 		{"go.mod", "module m\n\ngo 1.26\n\nrequire (\n\ta.b/c v1.2.3 // indirect\n\td.e/f v0.0.0-20260102030405-0123456789ab\n)\n\nreplace a.b/c v1.2.3 => ../c\n\nreplace d.e/f => g.h/i v1.0.0\n",
 			"a.b/c|v1.2.3\nd.e/f|v0.0.0-20260102030405-0123456789ab\na.b/c|v1.2.3 => ../c\nd.e/f|=> g.h/i v1.0.0\n"},
@@ -201,6 +231,18 @@ func FuzzLockfile(f *testing.F) {
 			"l|=> file:lib||node_modules/l/\na|1.0.0 => https://github.com/x/a||lib/node_modules/a/\n"},
 		{"package-lock.json", `{"lockfileVersion":3,"packages":{"node_modules/a":{"version":"1.0.0","integrity":"{sha512}","hasShrinkwrap":true},"node_modules/a/node_modules/b":{"version":"1.0.0","integrity":"{sha512}"}}}`,
 			"a|1.0.0|{sha512}|node_modules/a/\nb|1.0.0||node_modules/a/node_modules/b/\n"},
+		{"Cargo.lock", "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"a 1.0.0\",\n \"b\",\n]\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsource = \"" + cratesIO + "\"\nchecksum = \"{x1}\"\n\n" +
+			"[[package]]\nname = \"a\"\nversion = \"0.9.0-rc.1+x.2\"\nsource = \"" + cratesIO + "\"\nchecksum = \"{x2}\"\nreplace = \"a 1.0.0\"\n\n[[package]]\nname = \"b\"\nversion = \"2.0.0\"\nsource = \"git+https://e.example/b?rev=1#01\"\n\n[[patch.unused]]\nname = \"c\"\nversion = \"1.0.0\"\n",
+			"app|=> path\na|1.0.0|{x1}||direct\na|0.9.0-rc.1+x.2 => a 1.0.0|{x2}||direct\nb|2.0.0 => git+https://e.example/b?rev=1#01|||direct\n"},
+		{"uv.lock", "version = 1\nrevision = 3\nrequires-python = \">=3.12\"\nconflicts = [[{ package = \"app\", extra = 'x' }, { package = \"app\" }]]\n\n[options]\nexclude-newer = \"2026-01-01T00:00:00Z\"\n\n[manifest.dependency-groups]\ndev = [{ name = \"b\" }]\n\n" +
+			"[[package]]\nname = \"app\"\nsource = { virtual = \".\" }\ndependencies = [\n    { name = \"A_a\", marker = \"sys_platform == 'linux'\" },\n]\n\n" +
+			"[[package]]\nname = \"A_a\"\nversion = \"1.0rc1\"\nsource = { registry = \"https://pypi.org/simple\" }\nsdist = { url = \"https://files.pythonhosted.org/x/a-a-1.0rc1.tar.gz\", hash = \"sha256:{x2}\", size = 1 }\n" +
+			"wheels = [\n    { url = \"https://e.example/x/a_a-1.0rc1-py3-none-any.whl\", hash = \"sha256:{x1}\", size = 2 },\n]\n\n[package.metadata]\nx = true\n\n" +
+			"[[package]]\nname = \"b\"\nversion = \"2\"\nsource = { url = \"https://e.example/b.zip\", subdirectory = \"s\" }\nsdist = { hash = \"md5:0123456789abcdef0123456789abcdef\" }\n",
+			"app|=> file:.\na-a|1.0rc1 => https://e.example|sha256:{x1} sha256:{x2}||direct\nb|2 => https://e.example/b.zip s|||direct\n"},
+		{"requirements.txt", "# x\n--index-url https://pypi.org/simple  # y\n-rother.txt\n-e ./lib#egg=l\nA_a[x, y]==1.0 ; python_version > \"3\" \\\n    --hash=sha256:{x2} \\\n    --hash sha256:{x1}\nb >=2, <3\r\nc\nd @ https://e.example/d.zip\n./e.whl\n--pre",
+			"--index-url|=> https://pypi.org/simple|||direct\n--requirement|=> other.txt|||direct\n--editable|=> ./lib#egg=l|||direct\na-a|1.0|sha256:{x1} sha256:{x2}||direct\nb|=> >=2,<3|||direct\nc|=> *|||direct\n" +
+				"d|=> https://e.example/d.zip|||direct\n./e.whl|=> ./e.whl|||direct\n--pre||||direct\n"},
 	})
 	f.Fuzz(func(t *testing.T, i uint8, b []byte) {
 		k := kinds[int(i)%len(kinds)]
@@ -214,6 +256,7 @@ func FuzzLockfile(f *testing.F) {
 		}
 		if held(t, k.eco, ps, err) {
 			turns(t, ps)
+			swallows(t, k, b, ps)
 			if k.eco == "go" && len(b) < 1<<16 { // modfile can take gigabytes for a large file with comments
 				modfiles(t, k.name, b, ps)
 			}
@@ -466,4 +509,60 @@ func rows(t *testing.T, b []byte) (out [][]string) {
 		out = append(out, row)
 	}
 	return out
+}
+
+// FuzzTOML reads a file of TOML. It gives its tables, or a named reason and the line. What was read, written back plainly, reads the same, and a
+// [[package]] at the end of the file is one more package and changes nothing else (#969).
+func FuzzTOML(f *testing.F) {
+	for _, s := range []struct{ text, plain string }{
+		{everyForm, everyPlain},
+		{"version = 1\n[[package]]\nname = \"a\"\nsource = { registry = 'x' }\nwheels = [\n    { url = \"u\", size = 1 },\n]\n[package.metadata]\nb = [[], [\"\\t\"]] # c\n[[package]]\n",
+			"version = 1\n[[package]]\nname = \"a\"\nsource = {registry = \"x\"}\nwheels = [{size = 1, url = \"u\"}]\n[package.metadata]\nb = [[], [\"\\t\"]]\n[[package]]\n"},
+		{"[a.b]\n[[a.c]]\n[a.c.d]\r\ne = true\n[a]\nf = {}\n", "[a]\nf = {}\n[a.b]\n[[a.c]]\n[a.c.d]\ne = true\n"},
+	} {
+		if got := tomlOf(s.text); got != s.plain {
+			f.Fatalf("a seed gives\n%s\nwant\n%s", got, s.plain)
+		}
+		f.Add([]byte(s.text))
+	}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		root, err := readTOML(b)
+		if err != nil {
+			var e *Error
+			if root != nil || !errors.As(err, &e) || e.Reason != syntax && e.Reason != tooMany || e.Line < 1 || e.Line > 1+bytes.Count(b, []byte("\n")) {
+				t.Fatalf("%v and %#v", root, err)
+			}
+			return
+		}
+		plain := written(root)
+		if got := tomlOf(plain); got != plain {
+			t.Fatalf("written back it is\n%s\nand that reads as\n%s", plain, got)
+		}
+		was, many := get[*tables](root, "package")
+		more, err := readTOML(slices.Concat(b, []byte("\n[[package]]\nname = \"z\"\n")))
+		var e *Error
+		if !many || errors.As(err, &e) && e.Reason == tooMany {
+			if err == nil {
+				t.Fatal("a value and a list of tables have one name")
+			}
+			return
+		}
+		n := 0
+		if was != nil {
+			n = len(*was)
+		}
+		if err != nil {
+			t.Fatalf("with one more package: %v", err)
+		}
+		now, _ := get[*tables](more, "package")
+		if len(*now) != n+1 || written((*now)[n]) != "name = \"z\"\n" {
+			t.Fatalf("%d packages and one more are %d", n, len(*now))
+		}
+		if *now = (*now)[:n]; n == 0 {
+			delete(more.values, "package")
+		}
+		if got := written(more); got != plain {
+			t.Fatalf("one more package changes\n%s\nto\n%s", plain, got)
+		}
+	})
 }

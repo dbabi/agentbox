@@ -18,7 +18,7 @@
 #          proxy env; a broker down 3 s is reconnected, down for good gives 503 BROKER_UNAVAILABLE within 6 s, which
 #          agentbox why prints; the 64-entry log, gone in the next task; the task's result carries the newest 20, and
 #          its witness END is the sha256 of the result agentboxd got (#223); why --errno EOPNOTSUPP; a rootd crash mid-task
-#          restarts rootd alone, so the task completes (#218); the eight fixed lines,
+#          restarts rootd alone, so the task completes (#218); the nine fixed lines,
 #          the same for two agents and in the CLIs' HOME files; the witness FIFO from task.start to task.stop
 #          (write-only for the task, closed to uid agentbox, 1 MiB kept at 64 KiB, and 1 MiB of END lines or with no
 #          newline counted the same (#222), removed at stop, incomplete after a rootd restart, with no alert).
@@ -61,9 +61,9 @@ install)
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 checks)
   up
-  # the image's Containerfile and its build context, and the eight fixed lines as ARCHITECTURE.md §8 states them
+  # the image's Containerfile and its build context, and the nine fixed lines as ARCHITECTURE.md §8 states them
   tar -cf - -C "$ROOT/image" task -C "$ROOT/hack" gate-image | hack/vm.sh ssh 'rm -rf /tmp/gate-image && mkdir /tmp/gate-image && tar -C /tmp/gate-image -xf -'
-  sed -n 's/^  [1-8]\. `\(.*\)`$/\1/p' docs/design/ARCHITECTURE.md | hack/vm.sh ssh 'cat > /tmp/gate-fixed'
+  sed -n 's/^  [1-9]\. `\(.*\)`$/\1/p' docs/design/ARCHITECTURE.md | hack/vm.sh ssh 'cat > /tmp/gate-fixed'
   guest <<'EOF'
 fails=0
 cd / # runuser keeps the working dir, and the agent can't enter the admin's home
@@ -296,8 +296,8 @@ check "  ... and the next task starts with no log" 'task ga "[ ! -e ~/.agentbox/
 
 # --- C-G2: the fixed lines ---
 check "C-G2 task.start gives ga and gb the same CLAUDE.md and AGENTS.md" 'cmp $X/ga/CLAUDE.md $X/gb/CLAUDE.md && cmp $X/ga/AGENTS.md $X/gb/AGENTS.md'
-check "  ... each carries exactly the eight fixed lines of §8, verbatim" '[ "$(wc -l < /tmp/gate-fixed)" = 8 ] && tail -8 $X/ga/AGENTS.md | cmp - /tmp/gate-fixed && tail -8 $X/ga/CLAUDE.md | cmp - /tmp/gate-fixed &&
-  [ "$(grep -cxFf /tmp/gate-fixed $X/ga/AGENTS.md)" = 8 ] && [ "$(grep -cxFf /tmp/gate-fixed $X/ga/CLAUDE.md)" = 8 ]'
+check "  ... each carries exactly the nine fixed lines of §8, verbatim" '[ "$(wc -l < /tmp/gate-fixed)" = 9 ] && tail -9 $X/ga/AGENTS.md | cmp - /tmp/gate-fixed && tail -9 $X/ga/CLAUDE.md | cmp - /tmp/gate-fixed &&
+  [ "$(grep -cxFf /tmp/gate-fixed $X/ga/AGENTS.md)" = 9 ] && [ "$(grep -cxFf /tmp/gate-fixed $X/ga/CLAUDE.md)" = 9 ]'
 check "  ... and taskrun puts them where Claude and Codex read them" '
   task ga "cat ~/.claude/CLAUDE.md; echo ===; cat ~/.codex/AGENTS.md" > $G/home-md &&
   sed "/^===\$/,\$d" $G/home-md | cmp - $X/ga/CLAUDE.md && sed "1,/^===\$/d" $G/home-md | cmp - $X/ga/AGENTS.md'
