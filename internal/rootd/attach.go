@@ -372,8 +372,9 @@ func (s *server) sweepSessions() {
 }
 
 // sessionWait bounds the wait for an attach session's unit cgroup to empty once its Stop returned, as §4.2 Stop step 2
-// bounds a task's.
-var sessionWait = 10 * time.Second
+// bounds a task's. removedWait bounds it for a removed agent, for which nobody says when the stop has returned: so the
+// unit's own two limits come on top. Tests shorten both.
+var sessionWait, removedWait = 10 * time.Second, 10*time.Second + 2*task.StopTimeout
 
 // AttachClean is rootd's end line for an attach whose session exited 0 and whose token scan lifted the block (#213),
 // up to AttachEnd. rootd writes its end line once the output relay has stopped, so no session byte comes after it, and
@@ -384,20 +385,19 @@ const AttachClean = "[agentbox] session ended; token scan: clean, tasks may star
 // of the line that the session prints last, before a rootd that stops, can't pass for rootd's (#508).
 func AttachEnd(nonce string) string { return "; nonce " + nonce + "\r\n" }
 
-// stopSession stops attach session id of agent, whose user has uid, and confirms that the session's unit cgroup is
-// empty or gone (#210): neither systemd-run's exit nor Stop's error says that, since stopping a unit that is gone
-// fails too. A cgroup that still has processes after sessionWait, or that can't be read, is the error, and the caller
+// sessionGone confirms that the unit cgroup of attach session id, whose user has uid, is empty or gone after its stop
+// (#210): neither systemd-run's exit nor Stop's error says that, since stopping a unit that is gone
+// fails too. A cgroup that still has processes after wait, or that can't be read, is the error, and the caller
 // keeps the agent's block: a session that still runs can write a token after the scan.
-func (s *server) stopSession(agent, id string, uid int) error {
-	s.cfg.Attach.Stop(agent, id)
+func (s *server) sessionGone(id string, uid int, wait time.Duration) error {
 	cg := filepath.Join(s.cfg.Tasks.Cgroup, attach.CgroupDir(uid, id))
-	if waitEmpty(cg, time.Now().Add(sessionWait)) == "" {
+	if waitEmpty(cg, time.Now().Add(wait)) == "" {
 		return nil
 	}
 	if _, err := populated(cg); err != nil {
 		return fmt.Errorf("attach session %s: %v", id, err)
 	}
-	return fmt.Errorf("attach session %s still has processes in its unit cgroup %s, %v after its stop", id, cg, sessionWait)
+	return fmt.Errorf("attach session %s still has processes in its unit cgroup %s, %v after its stop", id, cg, wait)
 }
 
 // endSession ends attach session id of agent, which no attach of this rootd holds: an earlier rootd's, or one whose end
@@ -420,7 +420,8 @@ func (s *server) endSession(agent, id string) error {
 			return fmt.Errorf("attach session %s: no user ag-%s: %v", id, agent, err)
 		}
 	}
-	if err := s.stopSession(agent, id, uid); err != nil {
+	s.cfg.Attach.Stop(agent, id)
+	if err := s.sessionGone(id, uid, sessionWait); err != nil {
 		return err
 	}
 	// not once a rescan lifted this session's block: the agent's next attach has its CODEX_HOME in the same place (#954)

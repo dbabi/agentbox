@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -377,7 +378,9 @@ func (s *server) endAttach(name string) error {
 		return err
 	}
 	if id, live := s.live.Load(name); live {
-		s.cfg.Attach.Stop(name, id.(string)) // as the OS half did, unless it failed
+		if end, runs := s.ends.Load(id); runs {
+			end.(context.CancelFunc)() // stops its unit, as the OS half did unless it failed, and the wait for it
+		}
 	}
 	for end := time.Now().Add(attachEnd); ; time.Sleep(50 * time.Millisecond) {
 		b, open, err := attach.Blocked(s.db, name)

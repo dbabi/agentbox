@@ -870,6 +870,57 @@ func TestPodmanRunImage(t *testing.T) {
 	}
 }
 
+// #1115: rootd can end a session whatever the agent's systemd does. The stop has a limit, and so has the wait for a systemd-run that never sees
+// the unit's end, as when the agent's user is gone. A child of systemd-run that outlives it changes nothing.
+func TestPodmanRunEnds(t *testing.T) {
+	s, e := stopWait, exitWait
+	stopWait, exitWait = 300*time.Millisecond, 300*time.Millisecond
+	t.Cleanup(func() { stopWait, exitWait = s, e })
+	const asks = "--user -M ag-at@ stop agentbox-attach-ses_1.service\n"
+	fake := func(t *testing.T, run, ctl string) (asked func() string) {
+		dir := t.TempDir()
+		for name, sh := range map[string]string{"systemd-run": run, "systemctl": `echo "$@" > "$D/asked"; ` + ctl} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+sh+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("D", dir)
+		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+		return func() string { b, _ := os.ReadFile(filepath.Join(dir, "asked")); return string(b) }
+	}
+	for _, c := range []struct{ name, run, ctl, want string }{
+		{"the stop ends the unit", `until [ -e "$D/asked" ]; do sleep 0.02; done; exit 143`, "", "session exited 143"},
+		{"systemd-run waits on", "exec sleep 30", "exit 1", "session stopped"},
+		{"the stop gets no answer either", "exec sleep 30", "exec sleep 30", "session stopped"},
+		{"the session ended, and a child waits on", "sleep 30 & exit 0", "", ""},
+		{"the session failed, and a child waits on", "sleep 30 & echo why >&2; exit 3", "", "session exited 3: why"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			asked, want := fake(t, c.run, c.ctl), ""
+			ctx, end := context.WithCancel(t.Context())
+			defer end()
+			if !strings.Contains(c.name, "a child") {
+				want = asks
+				time.AfterFunc(50*time.Millisecond, end)
+			}
+			start, got := time.Now(), ""
+			if err := (Podman{Image: "img"}).Run(ctx, Session{ID: "ses_1", Agent: "at", Argv: []string{"bash"}}); err != nil {
+				got = err.Error()
+			}
+			if d := time.Since(start); got != c.want || d > 10*time.Second {
+				t.Errorf("%q after %v, want %q", got, d, c.want)
+			}
+			if got := asked(); got != want {
+				t.Errorf("systemctl was asked for %q, want %q", got, want)
+			}
+		})
+	}
+	asked, start := fake(t, "", "exec sleep 30"), time.Now()
+	if err := (Podman{}).Stop("at", "ses_1"); err == nil || asked() != asks || time.Since(start) > 10*time.Second {
+		t.Errorf("a stop with no answer: %v after %v, asked for %q", err, time.Since(start), asked())
+	}
+}
+
 // #153: the instruction files a session leaves in session-home need an ack before the next attach, like the
 // workspace's control paths; the rest of session-home (credentials, history, shell files) does not.
 // Controls is the paths of ControlTree alone.
