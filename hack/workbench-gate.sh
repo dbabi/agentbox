@@ -13,7 +13,8 @@
 #          0x7E000000 up with no network device but lo, and wb's disk limit counts no more for it than rootd made sure
 #          was free. wb's next task and its attach session have hello; another agent's task doesn't. sudo and ssh are
 #          FLOOR_NEVER{protected_package}. Two signed asks on one base, the first one's build held: the second ends
-#          refused STALE{stale_base} with no INTENT and no build. rootd killed while a build runs: its next start fails
+#          refused STALE{stale_base} with no INTENT and no build. The first one brought postgresql: a task starts it and
+#          reaches it on 127.0.0.1, and it ends with the task. rootd killed while a build runs: its next start fails
 #          the row, nothing builds again, and wb keeps its image. workbench rollback brings back the image before.
 # rebase   Needs checks' wb. The release's image/task becomes a smaller one, of the same Ubuntu snapshot, so the box builds
 #          a new task image, as after an upgrade: it takes wb's workbench away, rows, archives and images, and an ask
@@ -219,8 +220,8 @@ EOF
   vcheck "libjack0, which would remove ffmpeg's libjack-jackd2-0, and a package the snapshot lacks: INVALID_ARGS at /packages" <<'EOF'
 for p in libjack0 no-such-package; do ask never $p && exit 1; cat $N/ask.out; grep -q '"code":"INVALID_ARGS"' $N/ask.out && grep -q '"pointer":"/packages"' $N/ask.out || exit 1; done
 EOF
-  vcheck "two asks on one base: a task's for tree, whose build is held" <<'EOF'
-touch $N/hold/workbench; ask tree tree
+  vcheck "two asks on one base: a task's for tree and postgresql, whose build is held" <<'EOF'
+touch $N/hold/workbench; ask tree tree postgresql
 EOF
   approve tree
   vcheck "  ... and, while it is, a human's for sl, by workbench plan" <<'EOF'
@@ -236,6 +237,10 @@ rm $N/hold/workbench; built tree 1800 && ends sl 60 "refused STALE:stale_base " 
 EOF
   vcheck "  ... wb's next task has hello and tree, and wb's podman no image but the current one and the task image" <<'EOF'
 has wb "hello tree" && images wb && [ "$(images wb)" = "$(name task "$(cat $N/task.img)") $(name workbench "$(cat $N/tree.img)")" ]
+EOF
+  vcheck "  ... a task of wb's starts a PostgreSQL of its own and reaches it on 127.0.0.1, and once the task has ended nothing of it runs" <<'EOF'
+rm -f $W/wb/pg; runs wb 'p=$(echo /usr/lib/postgresql/*/bin); $p/initdb -D /tmp/pg -U postgres -A trust && $p/pg_ctl -D /tmp/pg -l /tmp/pg.log -o "-c listen_addresses=127.0.0.1 -c unix_socket_directories=/tmp" -w start &&
+  $p/psql -h 127.0.0.1 -U postgres -Atc "select 6*7" > /workspace/pg' && cat $W/wb/pg && [ "$(cat $W/wb/pg)" = 42 ] && ! pgrep -a postgres
 EOF
   vcheck "rootd dies while a build runs: a task of wb's asks for figlet" <<'EOF'
 ask crash figlet
