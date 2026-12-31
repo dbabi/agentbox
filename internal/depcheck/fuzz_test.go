@@ -227,8 +227,9 @@ func swallows(t *testing.T, k kind, b []byte, ps []Pin) {
 	}
 }
 
-// rePackages are the packages of a pnpm-lock.yaml, from the line with their name to the next part of the file.
-var rePackages = regexp.MustCompile(`(?m)^packages:\r?\n(?:(?: .*)?\r?\n)*`)
+// rePackages are the packages of a pnpm-lock.yaml, from the line with their name to the next part of the file, or to its end, which can have no
+// line end.
+var rePackages = regexp.MustCompile(`(?m)^packages:\r?\n(?:(?: .*)?\r?\n)*(?: .*\z)?`)
 
 // FuzzLockfile reads a go.mod, a go.work, a package.json, a requirements file or a lockfile of npm, yarn, pnpm, bun, cargo or uv twice and wants one answer.
 // That of the first two is modfile's, and so is the Go version of a go.mod. NPMRest reads every npm lockfile that has pins, but for one with a long path below
@@ -276,6 +277,7 @@ func FuzzLockfile(f *testing.F) {
 			"  d@https://codeload.github.com/x/d/tar.gz/0a1b:\n    resolution: {gitHosted: true, integrity: {sha256}, path: s, tarball: https://codeload.github.com/x/d/tar.gz/0a1b}\n    version: 1.5.0\n\n" +
 			"snapshots:\n\n  '@s/a@1.0.0(p@2.0.0)':\n    dependencies:\n      d: https://codeload.github.com/x/d/tar.gz/0a1b\n    transitivePeerDependencies:\n      - p\n",
 			"@s/a|1.0.0|{sha512}\nd|1.5.0 => https://codeload.github.com/x/d/tar.gz/0a1b&path:s|{sha256}\n"},
+		{"pnpm-lock.yaml", "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: {sha512}}", "a|1.0.0|{sha512}\n"},
 		{"bun.lock", "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"r\",\n      \"dependencies\": {\n        \"a\": \"^1.0.0\",\n      },\n    },\n  },\n  \"packages\": {\n" +
 			"    \"a\": [\"a@1.0.0\", \"\", { \"dependencies\": { \"b\": \"^1.0.0\" } }, \"{sha512}\"],\n\n    \"a/b\": [\"c@1.9.0\", \"https://npm.example/c/-/c-1.9.0.tgz\", {}, \"{sha256}\"],\n\n" +
 			"    \"g\": [\"g@github:x/g#0a1b\", {}, \"x-y-0a1b\", \"{sha512}\"],\n\n    \"w\": [\"w@workspace:w\"],\n  }\n}\n",
