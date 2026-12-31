@@ -683,17 +683,33 @@ func jsSpace(r rune) bool { return r == '\ufeff' || r != '\u0085' && unicode.IsS
 // PackageJSON reads the names that a package.json depends on. An alias has the name of its folder in node_modules.
 func PackageJSON(b []byte) ([]Pin, error) { return read("npm", b, (*list).packageJSON) }
 
-// Installed reads the version and the commands of an installed package from its package.json: the file of each command, as a path from the package's
-// folder. It reads the file as node does, so a name that stands there twice counts as the last one says. ok is false if node can't read it.
-func Installed(b []byte) (version string, commands map[string]string, ok bool) {
+// Manifest is what the package.json of an installed package says of it.
+type Manifest struct {
+	Name, Version string
+	Commands      map[string]string // the file of each, as a path from the package's folder
+	binDir        string            // if it names none: the directory whose files are commands
+}
+
+// Has is whether the package has this command for its file at the path file from its folder.
+func (m Manifest) Has(command, file string) bool {
+	if m.binDir != "" {
+		return command == path.Base(file) && strings.HasPrefix(file, m.binDir+"/")
+	}
+	return file != "" && m.Commands[command] == file
+}
+
+// Installed reads the package.json of an installed package as node does, so a name that stands there twice counts as the last one says. ok is false if
+// node can't read it.
+func Installed(b []byte) (m Manifest, ok bool) {
 	var in struct {
-		Name    jsontext.Value `json:"name"`
-		Version jsontext.Value `json:"version"`
-		Bin     jsontext.Value `json:"bin"`
+		Name        jsontext.Value `json:"name"`
+		Version     jsontext.Value `json:"version"`
+		Bin         jsontext.Value `json:"bin"`
+		Directories jsontext.Value `json:"directories"`
 	}
 	lenient := jsonv2.JoinOptions(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 	if jsonv2.Unmarshal(bytes.TrimPrefix(b, []byte("\ufeff")), &in, lenient) != nil {
-		return "", nil, false
+		return m, false
 	}
 	text := func(v jsontext.Value) (s string) {
 		if v.Kind() == '"' {
@@ -701,18 +717,23 @@ func Installed(b []byte) (version string, commands map[string]string, ok bool) {
 		}
 		return s
 	}
-	commands = map[string]string{}
-	if one := text(in.Bin); one != "" {
-		commands[path.Base(text(in.Name))] = path.Clean(one)
-	}
-	if in.Bin.Kind() == '{' {
-		var bin map[string]jsontext.Value
-		jsonv2.Unmarshal(in.Bin, &bin, lenient)
-		for name, v := range bin {
-			commands[path.Base(name)] = path.Clean(text(v))
+	m = Manifest{Name: text(in.Name), Version: text(in.Version), Commands: map[string]string{}}
+	parts := func(v jsontext.Value) (of map[string]jsontext.Value) {
+		if v.Kind() == '{' {
+			jsonv2.Unmarshal(v, &of, lenient)
 		}
+		return of
 	}
-	return text(in.Version), commands, true
+	if one := text(in.Bin); one != "" {
+		m.Commands[path.Base(m.Name)] = path.Clean(one)
+	}
+	for name, v := range parts(in.Bin) {
+		m.Commands[path.Base(name)] = path.Clean(text(v))
+	}
+	if dir := text(parts(in.Directories)["bin"]); dir != "" && len(m.Commands) == 0 {
+		m.binDir = path.Clean(dir)
+	}
+	return m, true
 }
 
 func (l *list) packageJSON(b []byte) error {

@@ -69,7 +69,7 @@ type pkg struct {
 
 	// of one that goes by its name and version (js.go)
 	tied bool // no file of it changed: these are links and scripts that lead to it
-	odd  bool // one of these says more than the lists do
+	odd  bool // a link or a script of it says more than the lists and the package.json files do
 }
 
 // diff is one comparison. Index 0 is the base and 1 is S.
@@ -187,7 +187,7 @@ func (d *diff) see(t int) func(wsfs.Entry) error {
 		}
 		p, tree, in := d.venvs.Of(d.roots[t], e.Rel, false, link)
 		if in {
-			if isTie(p, e.Rel, link) && d.byName(p.Dir) {
+			if isTie(p, tree, e.Rel, link) && d.byName(p.Dir) {
 				switch {
 				case link && e.Rel == p.Dir:
 					d.js.links[t][e.Rel] = to
@@ -350,7 +350,7 @@ func (d *diff) differs(a, b *treediff.Node) error {
 		d.above[dir] = true
 	}
 	to, _ := n.Target()
-	if isTie(p, n.Rel, isLink(n)) && d.byName(p.Dir) {
+	if isTie(p, tree, n.Rel, isLink(n)) && d.byName(p.Dir) {
 		if _, ok := d.listed(t, p.Eco, tree, n.Rel); !ok {
 			c.to = to
 			d.js.ties = append(d.js.ties, c)

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"agentbox/internal/depcheck"
 )
 
 // #969: a file can have any number of pins of one package. If each of these were compared with all others, it would take minutes. The
@@ -102,7 +104,7 @@ func TestManyJSPackages(t *testing.T) {
 				at += "/node_modules/a"
 				all = append(all, at)
 				for k := range d.js.manifests {
-					d.js.manifests[k][at] = manifest{version: "1.0.0", ok: true}
+					d.js.manifests[k][at] = manifest{Manifest: depcheck.Manifest{Version: "1.0.0"}, ok: true}
 				}
 			}
 		}
@@ -140,7 +142,7 @@ func TestManyJSPackages(t *testing.T) {
 		for i := range n {
 			at := fmt.Sprintf("p%d/node_modules/a", i)
 			d.js.folders["a"] = append(d.js.folders["a"], at)
-			d.js.manifests[0][at] = manifest{version: fmt.Sprintf("1.0.%d", i), ok: true}
+			d.js.manifests[0][at] = manifest{Manifest: depcheck.Manifest{Version: fmt.Sprintf("1.0.%d", i)}, ok: true}
 		}
 		start := time.Now()
 		for range n {

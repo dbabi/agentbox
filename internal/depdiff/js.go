@@ -5,9 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"path"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"agentbox/internal/depcheck"
@@ -47,11 +45,12 @@ type js struct {
 	in    map[string]bool      // of a node_modules/: whether its packages go by one
 	links [2]map[string]string // the links in the place of a package, and where they lead
 	ties  []change             // the links and the scripts of a .bin/ that changed
+	put   map[string]bool      // the places where S has a new link to the package of that name
 
-	scripts []string        // the files in a .bin/ of the base, but for those that isKnown has read
-	texts   map[string]bool // and what script says of these
+	scripts []string        // the files in a .bin/ of the base, but for those that knows has read
+	known   map[string]bool // and what script says of these
 
-	pins      [2]map[[3]string][]pin // of a lockfile, by its path, the name of a package and its version
+	pins      [2]map[[3]string][]pin // of a lockfile, by its path, the name of a package and its version (jsKey, aliasKey)
 	fresh     map[pin]*pin           // each pin of S that the same lockfile of the base lacks, and what it was there, or nil
 	told      [2]map[pin]bool        // of the base those of a package that is gone, and of S those that an item of a package is for
 	manifests [2]map[string]manifest // of the package in a folder
@@ -63,16 +62,15 @@ type js struct {
 	err       error                  // the first one of all these files
 }
 
-// manifest is what the package.json of an installed package says. ok is false if nobody can read it.
+// manifest is what the package.json of a package says. ok is false if nobody can read it, and unread is whether that is because of a limit.
 type manifest struct {
-	version  string
-	commands map[string]string // the file of each, as a path from the package's folder
-	ok       bool
+	depcheck.Manifest
+	ok, unread bool
 }
 
 // jsDirs finds the directories with such a lockfile.
 func (d *diff) jsDirs() {
-	d.js = js{dirs: map[string]bool{}, in: map[string]bool{}, links: [2]map[string]string{{}, {}}, texts: map[string]bool{}}
+	d.js = js{dirs: map[string]bool{}, in: map[string]bool{}, links: [2]map[string]string{{}, {}}, put: map[string]bool{}, known: map[string]bool{}}
 	for t := range 2 {
 		for _, f := range d.sortedFiles(t, jsLocks...) {
 			if len(f.pins) > 0 {
@@ -100,9 +98,10 @@ func (d *diff) byName(rel string) bool {
 	return in
 }
 
-// isTie is whether the path rel, which p has in a node_modules/, only ties packages: a link in the place of one, or a link or a file right in a .bin/.
-func isTie(p depreport.Package, rel string, link bool) bool {
-	return p.Eco == "npm" && (link && rel == p.Dir || path.Base(p.Dir) == ".bin" && path.Dir(rel) == p.Dir)
+// isTie is whether the path rel, which p has in the node_modules/ at tree, only ties packages: a link in the place of one, or a link or a file right in a
+// .bin/.
+func isTie(p depreport.Package, tree, rel string, link bool) bool {
+	return p.Eco == "npm" && p.Dir != tree && (link && rel == p.Dir || path.Base(p.Dir) == ".bin" && path.Dir(rel) == p.Dir)
 }
 
 // jsPins takes the pins of these lockfiles, and pairs those of S with those of the base.
@@ -111,10 +110,15 @@ func (d *diff) jsPins() {
 	d.js.left, d.js.copied = maxManifests, maxCopied
 	for t := range 2 {
 		d.js.pins[t], d.js.manifests[t] = map[[3]string][]pin{}, map[string]manifest{}
+		put := func(key [3]string, p pin) {
+			if pins := d.js.pins[t][key]; len(pins) < maxSources {
+				d.js.pins[t][key] = append(pins, p)
+			}
+		}
 		for _, f := range d.sortedFiles(t, jsLocks...) {
 			for _, p := range d.pinned(t, f.path) {
-				if pins := d.js.pins[t][jsKey(p)]; len(pins) < maxSources {
-					d.js.pins[t][jsKey(p)] = append(pins, p)
+				if put(jsKey(p), p); aliasOf(p) != "" {
+					put(aliasKey(p), p)
 				}
 			}
 			if t == 1 && d.locks[f.path] {
@@ -137,66 +141,88 @@ func jsKey(p pin) [3]string {
 	return [3]string{p.at, p.name, version}
 }
 
+// aliasOf is the own name of the package that the pin p gives another one, or "" if it gives it none.
+func aliasOf(p pin) string {
+	_, source := p.split()
+	own, ok := strings.CutPrefix(source, "npm:")
+	if !ok {
+		return ""
+	}
+	return own
+}
+
+// aliasKey is where all aliases of the package of p in its version stand too. In a store the folder of a package has its own name.
+func aliasKey(p pin) [3]string {
+	key := jsKey(p)
+	key[1] = "npm:" + cmp.Or(aliasOf(p), p.name)
+	return key
+}
+
 // plainVersion is the version of a package.json as npm's registry has it, which takes v1.0.0+x for 1.0.0. yarn writes 0.0.0 for none.
 func plainVersion(v string) string {
 	v, _, _ = strings.Cut(strings.TrimLeft(v, "=v "), "+")
 	return cmp.Or(v, "0.0.0")
 }
 
-// readJS reads a small file of tree t. It is nil if that is no such file, or if the run has read too much of them.
-func (d *diff) readJS(t int, rel string) []byte {
+// readJS reads a small file of tree t. It is nil if that is no such file, and unread if it is one that is too much for the limits.
+func (d *diff) readJS(t int, rel string) (b []byte, unread bool) {
 	f, err := wsfs.Open(d.trees[t], rel)
 	if err != nil {
 		if !isMissing(err) && !errors.Is(err, wsfs.ErrNotRegular) {
 			d.js.err = cmp.Or(d.js.err, err)
 		}
-		return nil
+		return nil, false
 	}
 	defer f.Close()
 	if d.js.left -= f.Size + 1024; f.Size > maxManifest || d.js.left < 0 {
-		return nil
+		return nil, true
 	}
-	b, err := f.ReadAll(maxManifest)
-	if err != nil {
+	if b, err = f.ReadAll(maxManifest); err != nil {
 		d.js.err = cmp.Or(d.js.err, err)
-		return nil
+		return nil, true
 	}
-	return b
+	return b, false
 }
 
-// manifest is the package.json in the folder at of tree t.
+// manifest is the package.json in the directory at of tree t.
 func (d *diff) manifest(t int, at string) manifest {
 	m, known := d.js.manifests[t][at]
 	if !known {
-		if b := d.readJS(t, path.Join(at, "package.json")); b != nil {
-			m.version, m.commands, m.ok = depcheck.Installed(b)
-			d.js.left -= 128 * int64(len(m.commands)) // they take more memory than the file
+		var b []byte
+		if b, m.unread = d.readJS(t, path.Join(at, "package.json")); b != nil {
+			m.Manifest, m.ok = depcheck.Installed(b)
+			d.js.left -= 128 * int64(len(m.Commands)) // they take more memory than the file
 		}
 		d.js.manifests[t][at] = m
 	}
 	return m
 }
 
-// allPins are the pins of the package in the folder at of tree t: those of npm's lockfiles, which name the folder, and those of the others that have its
-// name and its version, in the nearest directory above it with such a pin. A pin without a version, as one from git can be, needs only the name.
-func (d *diff) allPins(t int, at string) []pin {
-	pins := slices.Clip(d.pins[t][id{eco: "npm", dir: at}])
-	m := d.manifest(t, at)
-	if !m.ok {
-		return pins
-	}
+// allPins are the pins of the package in the folder at of tree t, from the nearest directory above it that has one: those of npm's lockfile, which names
+// the folder, and those of the others that have its name and its version. A pin without a version, as one from git can be, needs only the name. An alias
+// counts if the package has no pin of its own. A .bin/ is no package.
+func (d *diff) allPins(t int, at string) (pins []pin) {
 	_, name := folder(at)
+	m, npms := d.manifest(t, at), d.pins[t][id{eco: "npm", dir: at}]
+	version := plainVersion(m.Version)
 	for dir := range parents(at) {
-		if !d.js.dirs[dir] {
-			continue
+		for _, p := range npms {
+			if path.Dir(p.at) == dir {
+				pins = append(pins, p)
+			}
 		}
-		n := len(pins)
-		for _, lock := range jsLocks {
-			for _, version := range []string{plainVersion(m.version), ""} {
+		add := func(name, version string) {
+			for _, lock := range jsLocks {
 				pins = append(pins, d.js.pins[t][[3]string{path.Join(dir, lock), name, version}]...)
 			}
 		}
-		if len(pins) > n {
+		if m.ok && d.js.dirs[dir] && !strings.HasPrefix(name, ".") {
+			add(name, version)
+			if add(name, ""); len(pins) == 0 {
+				add("npm:"+name, version)
+			}
+		}
+		if len(pins) > 0 {
 			break
 		}
 	}
@@ -204,7 +230,7 @@ func (d *diff) allPins(t int, at string) []pin {
 }
 
 // home is the folder of the package that the one at is part of: itself if a list of either tree has a pin for it, or else the nearest one around it that
-// has one, since it came in the archive of that one. It is itself if none has.
+// has one, since it came in the archive of that one. It is itself if none has, or if its package.json is too much for the limits.
 func (d *diff) home(at string) string { return cmp.Or(d.pinnedHome(at), at) }
 
 // pinnedHome is home, or "" if no list has a pin for the package at or for one around it.
@@ -214,7 +240,7 @@ func (d *diff) pinnedHome(at string) string {
 	}
 	home, known := d.js.homes[at]
 	if !known {
-		if home = at; len(d.allPins(0, at))+len(d.allPins(1, at)) == 0 {
+		if home = at; len(d.allPins(0, at))+len(d.allPins(1, at)) == 0 && !d.manifest(0, at).unread && !d.manifest(1, at).unread {
 			home = d.pinnedHome(around(at))
 		}
 		d.js.homes[at] = home
@@ -262,96 +288,85 @@ func leads(rel, to string) string {
 	return at
 }
 
-// target is the folder of the package that a link at rel in tree t leads to, and the rest of the way from there. in is false if that is none that goes by
-// such a lockfile. The folder can be a link itself: in a store, all links to a package but those of its own .bin/ go through one.
-func (d *diff) target(t int, rel, to string) (at, rest string, in bool) {
+// place is where a link or a script leads. at is the folder of a package in a node_modules/, or the link there to one of the project. dir is the directory
+// that has its files, and file is the rest of the way.
+type place struct{ at, dir, file string }
+
+// target is where the way to of a link or a script at rel in tree t leads. ok is false if that is no package that goes by such a lockfile. A way can go by
+// other links: in a store, each link to a package but those of its own .bin/ does.
+func (d *diff) target(t int, rel, to string) (p place, ok bool) {
 	to = leads(rel, to)
 	for n := 0; n < 4 && to != ""; n++ {
-		p, _, _ := d.venvs.Of(d.roots[t], to, false, true)
-		i := id{eco: p.Eco, dir: p.Dir}
+		in, _, _ := d.venvs.Of(d.roots[t], to, false, true)
+		i := id{eco: in.Eco, dir: in.Dir}
 		if !d.isJS(i) {
 			break
 		}
-		rest = strings.TrimPrefix(to[len(p.Dir):], "/")
-		next, isLink := d.js.links[t][p.Dir]
+		p = place{i.dir, i.dir, strings.TrimPrefix(to[len(i.dir):], "/")}
+		next, isLink := d.js.links[t][i.dir]
 		if !isLink {
-			return p.Dir, rest, d.code[t][i] > 0
+			return p, d.code[t][i] > 0
 		}
-		if to = leads(p.Dir, next); to != "" {
-			to = path.Join(to, rest)
+		if p.dir = leads(i.dir, next); d.toProject(t, i.dir) {
+			return p, true
+		}
+		if to = p.dir; to != "" {
+			to = path.Join(to, p.file)
 		}
 	}
-	return "", "", false
+	if to == "" {
+		return place{}, false
+	}
+	for dir := range parents(to) { // yarn and pnpm name a file of the project itself, and not the link to its package
+		name := d.manifest(t, dir).Name
+		if name == "" {
+			continue
+		}
+		for above := range parents(rel) {
+			at := path.Join(above, "node_modules", name)
+			if leads(at, d.js.links[t][at]) == dir {
+				return place{at, dir, below(dir, to)}, d.toProject(t, at)
+			}
+		}
+		break
+	}
+	return place{}, false
 }
 
-// toProject is whether a link in the place of a package leads to a directory of the project itself, as it does for a package of a workspace.
+// toProject is whether at has a link to a package of the project in tree t, as those of a workspace have it: a directory with a package.json of that name.
 func (d *diff) toProject(t int, at string) bool {
 	to := leads(at, d.js.links[t][at])
+	_, name := folder(at)
+	if to == "" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "@") != strings.Contains(name, "/") {
+		return false
+	}
 	_, _, in := d.venvs.Of(d.roots[t], to, true, false)
-	return to != "" && !in
+	return !in && d.manifest(t, to).Name == name
 }
 
-// rePath is each path that a script of pnpm's in a .bin/ can have: from its own directory as pnpm 10 writes it, the same as pnpm 11 and 12 do, and one from
-// the root. None of them has a character that means something to a shell in its quotes. reRun is the one of the file that it runs.
-var rePath, reRun = func() (all, run *regexp.Regexp) {
-	const (
-		word = "([^\n\"'$\\\\`:]+)"
-		own  = `"\$basedir(?:/` + word + `"|_(?:abs|win)"/'` + word + `')`
-	)
-	return regexp.MustCompile(own + "|/" + word), regexp.MustCompile(own + ` +"\$@"`)
-}()
-
-// script is where the script of pnpm's at rel leads, a file in a .bin/ of tree t that stands in the place of a link, and its text without what depends on
-// that: the path of the file, and those of the three directories where node looks for what the file needs. Both are "" if it is no such script.
-//
-// pnpm writes these scripts in another way with many a release. So there is no list of known texts: one that the base has is as good as a link.
-func (d *diff) script(t int, rel string) (to, text string) {
-	b := string(d.readJS(t, rel))
-	if m := reRun.FindStringSubmatch(b); m != nil {
-		to = m[1] + m[2]
+// isPlain is whether the link or the script at rel, which leads to p in tree t, says no more than the lists and the package.json files do: that the
+// package has a command of this name, or that it is the one that others look for by this name.
+func (d *diff) isPlain(t int, rel string, p place) bool {
+	_, name := folder(rel)
+	if command, ok := strings.CutPrefix(name, ".bin/"); ok {
+		return d.manifest(t, p.dir).Has(command, p.file)
 	}
-	at, rest, in := d.target(t, rel, to)
-	if !in || strings.Contains(b, "\x00") {
-		return "", ""
+	_, its := folder(p.at)
+	if p.file != "" || d.home(p.at) != p.at {
+		return false
 	}
-	entry, _ := folder(at)
-	file, places := path.Join(at, rest), []string{path.Join(at, "node_modules"), path.Join(entry, "node_modules"), path.Join(path.Dir(entry), "node_modules")}
-	text = rePath.ReplaceAllStringFunc(b, func(s string) string {
-		m := rePath.FindStringSubmatch(s)
-		if own := m[1] + m[2]; own != "" {
-			before, after := strings.TrimSuffix(s[:len(s)-1], own), s[len(s)-1:]
-			if own == to {
-				return before + "\x00file" + after
-			}
-			if n := slices.Index(places, leads(rel, own)); n >= 0 {
-				return before + "\x00" + strconv.Itoa(n) + after
-			}
-			return s
-		}
-		for n, place := range append(places, file) {
-			if root, ok := strings.CutSuffix(s, "/"+place); ok {
-				return root + "\x00/" + strconv.Itoa(n)
-			}
-		}
-		return s
+	return name == its || slices.ContainsFunc(d.allPins(t, p.at), func(x pin) bool {
+		key := jsKey(x)
+		key[1] = name
+		return slices.ContainsFunc(d.js.pins[t][key], func(y pin) bool { return aliasOf(y) == its })
 	})
-	return to, strings.Replace(text, "\n# cmd-shim-target="+to+"\n", "\n# cmd-shim-target=\x00file\n", 1)
 }
 
-// isKnown is whether the base has a script with this text (script). some is whether it has one at all.
-func (d *diff) isKnown(text string) (known, some bool) {
-	for !d.js.texts[text] && len(d.js.scripts) > 0 {
-		if _, text := d.script(0, d.js.scripts[0]); text != "" {
-			d.js.texts[text] = true
-		}
-		d.js.scripts = d.js.scripts[1:]
-	}
-	return d.js.texts[text], len(d.js.texts) > 0
-}
-
-// jsPackages sorts what changed in the trees that go by such a lockfile. A package that came in the archive of another one is part of that one. A link, or
-// a script of pnpm's, goes with the package that it leads to if that one changed, or else with the one that needs it if that one did. If neither did,
-// it is all that changed of what it leads to. Any other file of a .bin/ is code of its own, and so is a script unlike all that the base has.
+// jsPackages sorts what changed in the trees that go by such a lockfile. A package that came in the archive of another one is part of that one.
+//
+// A link, or a script of pnpm's, that says no more than the lists and the package.json files do goes with the package that it leads to if that one changed,
+// or else with the one that needs it if that one did. If neither did, it is all that changed of what it leads to. Any other link has an item of its own,
+// and so has any other file of a .bin/, unless the package that it is part of is new.
 func (d *diff) jsPackages() {
 	give := func(at string, c change) *pkg {
 		i := id{eco: "npm", dir: at}
@@ -375,60 +390,45 @@ func (d *diff) jsPackages() {
 	}
 	type tie struct {
 		change
-		own, to, asker string // the folders of the packages: the one that has it, and the two that it ties
-		plain          bool   // it says no more than the lists and the package.json files do
+		to, asker string // the folders of the two packages that it ties
 	}
 	var ties []tie
 	for _, c := range d.js.ties {
-		t := 1
+		t, to, known := 1, c.to, true
 		if c.verb == deleted {
 			t = 0
 		}
-		p, _, _ := d.venvs.Of(d.roots[t], c.path, false, true)
-		q, plain := tie{change: c, own: d.home(p.Dir)}, true
-		if q.change.to == "" {
-			to, text := d.script(t, c.path)
-			known, some := d.isKnown(text)
-			if plain = known; known || !some {
-				q.change.to = to
+		if to == "" {
+			var says string
+			to, says = d.script(t, c.path)
+			known = c.verb == deleted || d.knows(says)
+		}
+		p, ok := d.target(t, c.path, to)
+		switch in, _, _ := d.venvs.Of(d.roots[t], c.path, false, true); {
+		case ok && (c.verb == deleted || known && d.isPlain(t, c.path, p)):
+			q := tie{change: c, to: d.home(p.at), asker: asker(c.path)}
+			if q.asker != "" {
+				q.asker = d.home(q.asker)
 			}
-		}
-		at, rest, in := d.target(t, c.path, q.change.to)
-		_, name := folder(c.path)
-		_, its := folder(at)
-		command, ofBin := strings.CutPrefix(name, ".bin/")
-		switch {
-		case !in:
-			g := give(q.own, c)
+			ties = append(ties, q)
+			d.js.put[c.path] = c.verb != deleted
+		case c.verb != deleted && d.code[0][id{eco: "npm", dir: d.home(in.Dir)}] > 0:
+			give(in.Dir, c)
+		default:
+			g := give(d.home(in.Dir), c)
 			g.odd = g.odd || c.verb != deleted
-			continue
-		case ofBin:
-			q.to, q.plain = d.home(at), plain && rest != "" && d.manifest(t, at).commands[command] == rest
-		case name == its && rest == "":
-			q.to, q.plain = d.home(at), true
-		} // else it gives a package another name, or leads to a part of one
-		if q.asker = asker(c.path); q.asker != "" {
-			q.asker = d.home(q.asker)
 		}
-		ties = append(ties, q)
 	}
 	changed := map[string]bool{}
 	for i := range d.pkgs {
 		changed[i.dir] = true
 	}
 	for _, q := range ties {
-		at, tied := q.to, false
-		switch {
-		case changed[q.to]:
-		case changed[q.asker]:
+		at := q.to
+		if !changed[at] && changed[q.asker] {
 			at = q.asker
-		case q.to == "":
-			at = q.own
-		default:
-			tied = true
 		}
-		g := give(at, q.change)
-		g.tied, g.odd = tied, g.odd || !q.plain && q.verb != deleted
+		give(at, q.change).tied = !changed[at]
 	}
 }
 
@@ -446,9 +446,15 @@ func (d *diff) packJS(g *pkg) error {
 	base, now := d.allPins(0, g.dir), d.allPins(1, g.dir)
 	was, is := d.manifest(0, g.dir), d.manifest(1, g.dir)
 	had, gone := d.code[0][g.id] > 0, !slices.ContainsFunc(g.files, func(c change) bool { return c.verb != deleted })
+	built := !had && isOutput(g.dir)
 	for _, x := range base {
-		if !slices.ContainsFunc(now, func(y pin) bool { return y.at == x.at }) {
-			now = append(now, d.js.pins[1][jsKey(x)]...)
+		in := func(y pin) bool { return y.at == x.at }
+		if slices.ContainsFunc(now, in) {
+			continue
+		}
+		now = append(now, d.js.pins[1][jsKey(x)]...)
+		if i := slices.IndexFunc(d.pins[1][g.id], in); i >= 0 {
+			now = append(now, d.pins[1][g.id][i])
 		}
 	}
 	first := func(pins []pin) *pin {
@@ -459,10 +465,10 @@ func (d *diff) packJS(g *pkg) error {
 	}
 	x, y := first(base), first(now)
 	d.said[g.id] = true
-	if gone && (g.tied || d.code[1][g.id] == 0) {
+	if gone && (g.tied || d.code[1][g.id] == 0 || d.js.put[g.dir]) {
 		why := depreport.Removed
-		if g.tied && y != nil {
-			x, why = y, depreport.Linked
+		if g.tied {
+			x, why = cmp.Or(y, x), depreport.Linked
 		} else {
 			for _, p := range base {
 				d.js.told[0][p] = true
@@ -471,7 +477,7 @@ func (d *diff) packJS(g *pkg) error {
 		d.item("", why, g.id, x, nil, g.files)
 		return nil
 	}
-	same := had && !g.tied && was.version == is.version && len(base)*len(now) == 0
+	same := had && !g.tied && was.Version == is.Version && len(base)*len(now) == 0
 	for i := 0; i < len(now) && !same && had && !g.tied; i++ {
 		if at := slices.IndexFunc(base, func(p pin) bool { return equal(p, now[i]) }); at >= 0 {
 			x, y, same = &base[at], &now[i], true
@@ -484,12 +490,11 @@ func (d *diff) packJS(g *pkg) error {
 		return nil
 	case y == nil:
 		class, why := depreport.Drift, depreport.NoLockfile
-		if d.toProject(1, g.dir) {
-			if d.toProject(0, g.dir) {
-				class, why = depreport.NewPin, depreport.Linked
-			} else if !had {
-				class, why = depreport.NewCode, depreport.Installed
-			}
+		switch isLink := d.toProject(1, g.dir); {
+		case isLink && d.toProject(0, g.dir):
+			class, why = depreport.NewPin, depreport.Linked
+		case isLink && !had, built:
+			class, why = depreport.NewCode, depreport.Installed
 		}
 		d.item(class, why, g.id, x, nil, g.files)
 		return nil
@@ -509,6 +514,13 @@ func (d *diff) packJS(g *pkg) error {
 			d.js.told[1][p] = true
 		}
 	}
+	own, all := jsKey(*y), aliasKey(*y) // and one can have one for each name of the package
+	own[1] = strings.TrimPrefix(all[1], "npm:")
+	for _, p := range slices.Concat(d.js.pins[1][own], d.js.pins[1][all]) {
+		if p.hash != "" && p.hash == y.hash && fault(d.js.fresh[p], p, false) == "" {
+			d.js.told[1][p] = true
+		}
+	}
 	class, why := depreport.NewCode, depreport.Installed
 	if had || before != nil {
 		class, why = depreport.NewPin, depreport.Upgraded
@@ -516,18 +528,16 @@ func (d *diff) packJS(g *pkg) error {
 	switch {
 	case odd != "":
 		class, why, x = depreport.Anomaly, odd, before
-	case g.tied && g.odd:
-		class, why = depreport.Drift, depreport.SameVersion
 	case g.tied:
 		class, why = depreport.NewPin, depreport.Linked
 	case moved:
-		some, same, err := d.copies(g.dir, is.version)
+		some, same, err := d.copies(g.dir, is.Version)
 		if err != nil {
 			return err
 		}
 		if same && !g.odd {
 			class, why = depreport.NewPin, depreport.Copied
-		} else if had || some {
+		} else if had || some && !built {
 			class, why = depreport.Drift, depreport.SameVersion
 		}
 	}
@@ -536,10 +546,16 @@ func (d *diff) packJS(g *pkg) error {
 	return nil
 }
 
+// isOutput is whether the folder at is in a tree that a build made: one below a directory with a dot before its name, such as .next/standalone/.
+func isOutput(at string) bool {
+	above, _, _ := strings.Cut("/"+at, "/node_modules/")
+	return strings.Contains(above, "/.")
+}
+
 // wasJS is what y, one of the pins now of a package in S, was in the base, which has the pins base for its folder. isNew is whether the base lacks it.
 //
 // That is what the same lockfile says. The folder can have had a higher version, and that is no downgrade: these tools give each package a new place
-// when one comes or goes, and npm doesn't.
+// when one comes or goes, and npm doesn't. But if that lockfile didn't have the package, another one can have had this very version.
 func (d *diff) wasJS(base, now []pin, y pin) (x *pin, isNew bool) {
 	x, isNew = d.js.fresh[y]
 	switch {
@@ -547,8 +563,12 @@ func (d *diff) wasJS(base, now []pin, y pin) (x *pin, isNew bool) {
 		return before(base, now, y), !slices.ContainsFunc(base, func(x pin) bool { return equal(x, y) })
 	case isNew && d.files[0][y.at] == nil: // the project has another tool now
 		x = before(base, now, y)
+	case isNew && x == nil:
+		if i := slices.IndexFunc(base, func(x pin) bool { return x.name == y.name && jsKey(x)[2] == jsKey(y)[2] }); i >= 0 {
+			x = &base[i]
+		}
 	}
-	return x, isNew
+	return x, isNew && (x == nil || !equal(*x, y))
 }
 
 // errOther ends the comparison with a copy at the first file that isn't the same.
@@ -571,8 +591,10 @@ func (d *diff) copies(at, version string) (some, same bool, err error) {
 	}
 	_, name := folder(at)
 	for _, from := range d.js.folders[name] {
-		is := [2]string{name, d.manifest(0, from).version}
-		d.js.versions[is] = append(d.js.versions[is], from)
+		if m := d.manifest(0, from); m.ok { // else it can be a link
+			is := [2]string{name, m.Version}
+			d.js.versions[is] = append(d.js.versions[is], from)
+		}
 	}
 	delete(d.js.folders, name)
 	dirs := d.js.versions[[2]string{name, version}]
@@ -607,7 +629,7 @@ func (d *diff) isCopy(from, at string) error {
 			return nil
 		}
 		rel, link := path.Join(in, n.Rel), isLink(n)
-		if p, _, _ := d.venvs.Of(d.roots[t], rel, false, link); isTie(p, rel, link) || d.home(p.Dir) != in {
+		if p, tree, _ := d.venvs.Of(d.roots[t], rel, false, link); isTie(p, tree, rel, link) || d.home(p.Dir) != in {
 			return nil // the tool made it (jsPackages), or it is of another package, in a node_modules/ of this one
 		}
 		if a == nil || b == nil {
