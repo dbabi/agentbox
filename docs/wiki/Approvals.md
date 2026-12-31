@@ -430,7 +430,7 @@ The box looks for packages in three kinds of folder: `node_modules`, `vendor`, a
 - The project patches a package. Its files aren't those of its version then.
 - The install script of a package ran later than the install, as with `pnpm approve-builds`. It changed the files of a version that was there already.
 - A package comes from a folder of the project, and somebody changed the files there.
-- The project uses pnpm in a version from after December 2026, and that one writes its scripts in `node_modules/.bin` in another way. Each of them shows once.
+- pnpm is newer than your version of agentbox, and writes its scripts in `node_modules/.bin` in another way. Each of them shows once.
 
 ### Limits
 

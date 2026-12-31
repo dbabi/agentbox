@@ -511,6 +511,8 @@ snapshots: {}
 		{"two blanks before a value", more, "    deprecated:  text\n", "", "syntax at line 7"},
 		{"a blank behind a name", more, "    deprecated : text\n", "", "syntax at line 7"},
 		{"no blank before a value", more, "    deprecated:text\n", "", "syntax at line 7"},
+		{"a name with no colon", more, "    deprecated\n      a: b\n", "", "syntax at line 7"},
+		{"a name in quotes with no colon", more, "    'deprecated' text\n", "", "syntax at line 7"},
 		{"a tab", more, "    deprecated:\ttext\n", "", "syntax at line 7"},
 		{"a tab in a text of more lines", more, "    deprecated: |-\n      a\tb\n", "", "syntax at line 8"},
 		{"a line end that only YAML 1.1 has", more, "    deprecated: a\u2028b\n", "", "syntax at line 7"},
