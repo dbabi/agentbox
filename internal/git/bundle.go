@@ -29,8 +29,8 @@ const (
 	incomingRepo = "repo.git"
 )
 
-// bundleTime is how long a check may take: git's look at a large history, and the scan for canaries.
-const bundleTime = 30 * time.Minute
+// bundleTime is how long a check may take: git's look at a large history, and the scan for canaries. A var, so a test can shorten it.
+var bundleTime = 30 * time.Minute
 
 // bundleConfig is what git checks in a bundle: every object, as at a push. Three things pass that a push is refused for. The commits of
 // five of twelve well-known projects have one of them, from an old git or a tool, and nobody can mend them without a new history.

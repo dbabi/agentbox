@@ -292,7 +292,7 @@ Each service runs as its own Linux user, with only the access it needs.
 | `agentbox-auditd` | `agentbox-audit` | Writes the hash-chained audit log and the taint ledger. Has no network. | Built (milestones 2 and 3), including the per-field audit classes. |
 | `agentbox-proxy` | `agentbox-proxy` | Tunnels tasks' and apps' traffic to allowlisted hosts, and keeps each agent's read-only Go module cache. Holds no secrets. | Built (milestone 5; apps, milestone 7) |
 | `agentbox-keys` | `agentbox-keys` | Holds the LLM API keys and budgets. Checks every model request, then adds the key. | Built (milestone 5). The local model behind it is built (milestone 7). |
-| `agentbox-git` | `agentbox-git` | Hosts local git repos. Holds the GitHub token and runs the remote writes a human approved. | Built (milestone 5): local repos, the push hook, the remotes registry, `repo.push`, `gh.*` writes and `repo.merge`, taint and the canary. Each write waits for an approver's signature from the laptop (milestone 6). [Git and GitHub](Git-and-GitHub.md) |
+| `agentbox-git` | `agentbox-git` | Hosts local git repos. Holds the GitHub token and runs the remote writes a human approved. | Built (milestone 5): local repos, the push hook, the remotes registry, `repo.push`, `gh.*` writes and `repo.merge`, taint and the canary. Each write waits for an approver's signature from the laptop (milestone 6). It also takes in a project from your own clone (milestone 9). [Git and GitHub](Git-and-GitHub.md) |
 | `agentbox-approvald` | `agentbox-approve` | Serves the phone approval page. Holds no keys. Has no network: it gets its one listener, `127.0.0.1:43100`, from systemd. | Built (milestone 6): the page and its relay of three calls to rootd, tested in headless Chrome, not yet on a phone. [Phone](Phone.md) |
 | `agentbox-llm@task`, `agentbox-llm@decide` | `agentbox-llm`, `agentbox-llm-decide` | Local models (llama-server) for tasks and for decide. Have no network. | Built (milestone 7): both instances, on the CPU only, with one pinned model the box fetches. decide, in `agentboxd`, calls the second instance. |
 | ntfy, tailscaled | `_ntfy`, root | Phone notifications. Tailnet access to the approval page. | ntfy: built (milestone 2). tailscaled: you install it; rootd writes and checks its serve config (milestone 6). [Phone](Phone.md) |
@@ -988,7 +988,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 | Coordination | `bus.task.send`, `bus.message.send` | Checked for the caller only. Taint carries forward. |
 | Live | `file.write`, `repo.push`, `repo.merge`, `gh.pr.create`, `net.allow_domain` | Needs a signature if the task is tainted. Many need one anyway: `repo.merge`, `net.allow_domain` and `gh.*` writes always need a laptop signature. |
 | OS | `os.pkg.install`, `os.unit.disable`, `os.rollback`, `workbench.add_package`, `os.update` | Needs a laptop signature. No agent can request `os.update`, and it runs unsigned only inside the signed update policy. Root's own OS change runs at once, with an alert. |
-| Admin | `agent.add`, `policy.set`, `secret.set`, `taint.clear` | Humans only, through rootd's admin socket. `taint.clear`, `memory.purge` and a release with `memory.review` also need a laptop signature. |
+| Admin | `agent.add`, `policy.set`, `secret.set`, `taint.clear` | Humans only, through rootd's admin socket. `taint.clear`, `repo.import`, `memory.purge` and a release with `memory.review` also need a laptop signature. |
 
 ### The request flow
 
@@ -1037,7 +1037,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
   Text that an agent wrote is quoted and escaped, so control characters and bidi tricks can't hide anything.
 - It signs H with an SSH signature (SSHSIG) in the namespace `agentbox-approve-v1`.
   A hardware-backed `sk-ssh-ed25519@openssh.com` key is recommended, so each approval needs a touch.
-- For `net.allow_domain`, `repo.merge` and OS operations, you type the critical value before the key signs.
+- For `net.allow_domain`, `repo.merge`, `repo.import` and OS operations, you type the critical value before the key signs.
   That is the host and port, or the first 8 hex digits of the commit ID or the package-set hash.
 - The first approver is the admin SSH key from the seed.
   You can add a hardware key, then remove the first one.
@@ -1350,6 +1350,9 @@ For Claude Code in a session, you can save [your own Claude login](#your-own-cla
   The read taints the task before the git service asks GitHub, and the audit keeps only a hash of the text.
 - Each comment and pull request body ends with a hidden marker. After a restart, rootd finds an interrupted write on GitHub by that marker and never sends it twice.
   So does a write whose answer leaves it unclear whether GitHub stored it, such as a timeout or a `502`.
+- A person can send a branch from their own clone with `agentbox repo import` (milestone 9). It comes as a git bundle, over SSH.
+  The git service unpacks the bundle in a directory of its own and checks each object. An approver then signs for the branch's commit, and only after that `main` moves.
+  Such a branch taints nothing. [Git and GitHub](Git-and-GitHub.md#bring-in-a-project-you-have) has the steps.
 - By default, a push is capped at 512 MiB and 4096 branches, and each agent at 4 GiB of pushes per day (`git.push_bytes_day` in the box's budgets).
 - Each task socket has the keys broker's caps: 16 open connections, and a size and time limit on the request header.
   A request body must keep arriving at 256 KiB/s after its first 2 s.

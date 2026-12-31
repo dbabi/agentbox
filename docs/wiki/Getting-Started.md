@@ -396,6 +396,7 @@ To unlock the disk by hand, see [Encryption and Recovery](Encryption-and-Recover
 
 ## Next steps
 
+- [Git and GitHub](Git-and-GitHub.md#bring-in-a-project-you-have): give an agent a project from your own clone, then connect GitHub.
 - [Testing and Gates](Testing-and-Gates.md): the encrypted gates, the `os apply` gates, power-cut tests, and several VMs at once.
 - [Encryption and Recovery](Encryption-and-Recovery.md): the three modes, Tang, and the recovery key.
 - [Generations and Updates](Generations-and-Updates.md): package changes, trial boots and automatic fallback.

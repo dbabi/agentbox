@@ -3,6 +3,7 @@ package git
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -109,7 +110,7 @@ func TestBundleCheck(t *testing.T) {
 		"no such row": {"agent": "claude", "project": "app", "id": ids.New(ids.Pending)},
 	} {
 		m["call"] = "bundle.check"
-		if r := execLine(b.s, m); r["ok"] != false {
+		if r := execLine(b.s, m); r["ok"] != false || (r["error"] == "bad bundle.check") != (label != "no such row") {
 			t.Errorf("%s: %v", label, r)
 		}
 	}
@@ -181,6 +182,12 @@ func TestBundleRefused(t *testing.T) {
 		{"HEAD only", "one_branch", "git bundle create - main", from("HEAD")},
 		{"a tag", "one_branch", "refs/tags/v1", from("v1")},
 		{"a branch with an odd name", "one_branch", "refs/heads/fix#2", from("fix#2")},
+		{"all the branches of a large project", "one_branch", "refs/heads/behind", func(t *testing.T) string {
+			for i := range 40 {
+				gitIn(t, w, "branch", "-f", fmt.Sprint("n", i), c1)
+			}
+			return sent(t, b.s, w, "--branches")
+		}},
 		{"behind main", "not_ahead", "main of claude/app is at " + c2, from("behind")},
 		{"beside main", "not_ahead", "main of claude/app is at " + c2, aside("-b", "beside", c1)},
 		{"another project's", "not_ahead", "main of claude/app is at " + c2, aside("--orphan", "another")},
@@ -213,7 +220,7 @@ func TestBundleRefused(t *testing.T) {
 			if got["ok"] != false || got["refused"] != c.word || !strings.Contains(text, c.text) {
 				t.Errorf("%v, want %s with %q", got, c.word, c.text)
 			}
-			if strings.Contains(text, b.c) || strings.Contains(text, "tsk_") || strings.Contains(text, b.s.Root) {
+			if strings.Contains(text, b.c) || strings.Contains(text, "tsk_") || strings.Contains(text, b.s.Root) || len(text) > 800 {
 				t.Errorf("the answer says too much: %s", text)
 			}
 			if after := holds(t, app); after != before {
@@ -396,7 +403,8 @@ func TestBundleOldHistory(t *testing.T) {
 	b := newHTTPBox(t)
 	w := t.TempDir()
 	gitIn(t, w, "init", "-q", "-b", "main")
-	sub := putObject(t, w, "tree", treeEntry("100644", "a.txt", putObject(t, w, "blob", "a\n")))
+	a := putObject(t, w, "blob", "a\n")
+	sub := putObject(t, w, "tree", treeEntry("100644", "a.txt", a)+treeEntry("100644", "b.txt", a))
 	tree := putObject(t, w, "tree", treeEntry("040000", "dir", sub)) // git itself writes 40000
 	one := putObject(t, w, "commit", "tree "+tree+"\nauthor A <a@b.c> 1000000000 +51800\ncommitter A <a@b.c> 1000000000 +0000\n\none\n")
 	two := putObject(t, w, "commit", "tree "+tree+"\nparent "+one+"\nauthor A <a@b.c>1000000001 +0000\ncommitter A <a@b.c> 1000000001 +0000\n\ntwo\n")
@@ -406,7 +414,7 @@ func TestBundleOldHistory(t *testing.T) {
 		t.Errorf("a push of it: %v\n%s", err, out)
 	}
 	id := sent(t, b.s, w, "main")
-	if r := looked(b.s, id, "app"); r["oid"] != two || r["commits"] != 2 || r["files"] != 1 {
+	if r := looked(b.s, id, "app"); r["oid"] != two || r["commits"] != 2 || r["files"] != 2 {
 		t.Fatalf("the check: %v", r)
 	}
 	if r := takes(b.s, id, "app", two, ""); r["ok"] != true {
@@ -423,10 +431,92 @@ func TestBundleOldHistory(t *testing.T) {
 	}
 	for from, status := range map[string]string{two: "changed", "": "added"} { // the second is a review of all that came
 		r := call(map[string]any{"call": "ref.files", "agent": "claude", "project": "app", "from": from, "to": next})
-		if !r.OK || len(r.Files) != 1 || r.Files[0].Path != "dir/a.txt" || r.Files[0].Status != status {
+		if !r.OK || len(r.Files) == 0 || r.Files[0].Path != "dir/a.txt" || r.Files[0].Status != status || (len(r.Files) == 1) != (from == two) {
 			t.Errorf("its files since %q: %+v", from, r)
 		}
 	}
+}
+
+// The commits are on disk before main names them, and so is main before rootd hears of it. If the disk fails before that move, main stays.
+// If it fails after, nobody knows whether main outlives a power cut: a reconcile finds the import, and brings it to its end.
+func TestBundleSynced(t *testing.T) {
+	b := newHTTPBox(t)
+	app := Repo(b.s.Root, "claude", "app")
+	w := work(t, "a.txt", "a\n")
+	c1 := gitIn(t, w, "rev-parse", "HEAD")
+	c2 := commit(t, w, "b.txt", "b\n")
+	gitIn(t, w, "push", "-q", app, c1+":refs/heads/main", c2+":refs/heads/agent/claude/x")
+	orig := syncDir
+	t.Cleanup(func() { syncDir = orig })
+	var at []string // each directory that is synced, with main then
+	fails := ""
+	syncDir = func(dir string) error {
+		rel, err := filepath.Rel(b.s.Root, dir)
+		if err != nil {
+			return err
+		}
+		tip, err := Tip(app, "refs/heads/main")
+		if at = append(at, rel+" "+tip); rel == fails {
+			return errors.New("input/output error")
+		}
+		return err
+	}
+	run := func(how string) (r map[string]any, id string) {
+		t.Helper()
+		taint(t, b.s, "claude/app", []string{"refs/heads/agent/claude/x"}, []string{c2})
+		id = sent(t, b.s, w, "main")
+		if r := looked(b.s, id, "app"); r["ok"] != true {
+			t.Fatalf("%s: the check: %v", how, r)
+		}
+		at = nil
+		return takes(b.s, id, "app", c2, c1), id
+	}
+	dirs := []string{"claude/app.git/objects/pack", "claude/app.git", "claude", "."}
+	for _, d := range dirs {
+		fails = d
+		if r, _ := run(d); r["failed"] != true || !strings.Contains(fmt.Sprint(r["detail"]), "input/output error") || at[len(at)-1] != d+" "+c1 {
+			t.Errorf("%s fails: %v, synced %q", d, r, at)
+		}
+		if tip, _ := Tip(app, "refs/heads/main"); tip != c1 {
+			t.Fatalf("%s fails: main is at %s", d, tip)
+		}
+	}
+	reviewed := func(how, id string) {
+		t.Helper()
+		if n := len(unread(t, b.s, "claude/app")); n != 1 {
+			t.Errorf("%s: %d commits are unread before the reconcile", how, n)
+		}
+		m := takeCall(id, "app", c2, c1)
+		m["call"] = "reconcile"
+		if r := execLine(b.s, m); r["ok"] != true || r["found"] != true && r["done"] != true || len(unread(t, b.s, "claude/app")) > 0 {
+			t.Errorf("%s: reconcile: %v, unread are %v", how, r, unread(t, b.s, "claude/app"))
+		}
+		gitIn(t, app, "update-ref", "refs/heads/main", c1)
+	}
+	fails = "claude/app.git/refs/heads"
+	r, id := run(fails)
+	want := append([]string{}, dirs...)
+	for i := range want {
+		want[i] += " " + c1
+	}
+	if want = append(want, fails+" "+c2); r["unknown"] != true || fmt.Sprint(at) != fmt.Sprint(want) {
+		t.Errorf("%s fails: %v, synced\n%q, want\n%q", fails, r, at, want)
+	}
+	fails = ""
+	reviewed("refs/heads fails", id)
+
+	exec := func(q string) {
+		if _, err := b.s.store.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`CREATE TRIGGER full BEFORE DELETE ON tainted_commits BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	r, id = run("the store fails")
+	if r["unknown"] != true || !strings.Contains(fmt.Sprint(r["detail"]), "its commits still count as unreviewed: ") {
+		t.Errorf("the store fails: %v", r)
+	}
+	exec(`DROP TRIGGER full`)
+	reviewed("the store fails", id)
 }
 
 // oneCall is agentbox-git in a process of its own, which a test can kill: TestMain answers one call from stdin, for the repos at root.
@@ -509,8 +599,8 @@ func TestBundleCrash(t *testing.T) {
 
 			s = start()
 			defer s.Close()
-			reconcile := func(id string) map[string]any {
-				m := takeCall(id, "app", c3, c1)
+			reconcile := func(id, project, oid string) map[string]any {
+				m := takeCall(id, project, oid, c1)
 				m["call"] = "reconcile"
 				return execLine(s, m)
 			}
@@ -518,7 +608,7 @@ func TestBundleCrash(t *testing.T) {
 			if c.moved {
 				main, rows = c3, "[]"
 			}
-			r := reconcile(id)
+			r := reconcile(id, "app", c3)
 			if r["ok"] != true || (r["found"] == true || r["done"] == true) != c.moved || c.moved && fmt.Sprint(r["outputs"]) != fmt.Sprint(map[string]any{"oid": c3}) {
 				t.Errorf("reconcile: %v", r)
 			}
@@ -528,8 +618,14 @@ func TestBundleCrash(t *testing.T) {
 			if c.moved {
 				return
 			}
-			if r := reconcile(never); r["ok"] != true || r["found"] != false {
+			if r := reconcile(never, "app", c3); r["ok"] != true || r["found"] != false {
 				t.Errorf("reconcile of a row that never ran: %v", r)
+			}
+			if r := reconcile(ids.New(ids.Pending), "app", c2); r["ok"] != true || r["found"] != false {
+				t.Errorf("reconcile of a row for the commit of another branch: %v", r)
+			}
+			if r := reconcile(ids.New(ids.Pending), "web", c3); r["ok"] != true || r["found"] != false {
+				t.Errorf("reconcile of a row for a repo that isn't there: %v", r)
 			}
 			for _, id := range []string{id, never} {
 				if r := takes(s, id, "app", c3, c1); r["ok"] != false || r["error"] != errOpSeen.Error() {
@@ -547,7 +643,8 @@ func TestBundleCrash(t *testing.T) {
 	}
 }
 
-// rootd that hangs up ends the git of its check, so the next one gets its turn.
+// Two checks run one after the other. rootd that hangs up ends the git of its check, so the next one gets its turn. A check that takes too
+// long ends by itself.
 func TestBundleHungUp(t *testing.T) {
 	b := newHTTPBox(t)
 	w := work(t, "a.txt", "a\n")
@@ -555,25 +652,30 @@ func TestBundleHungUp(t *testing.T) {
 	first, next := sent(t, b.s, w, "main"), sent(t, b.s, w, "main")
 	conn := refConns(t, b.s)
 	pids := slowGitAt(t, "*"+first+"*list-heads*) echo $$ >>\"$0.pids\"; exec sleep 60;;")
-	line := func(id string) map[string]any {
-		return map[string]any{"call": "bundle.check", "agent": "claude", "project": "app", "id": id}
-	}
 	c := conn()
-	l, _ := json.Marshal(line(first))
+	l, _ := json.Marshal(map[string]any{"call": "bundle.check", "agent": "claude", "project": "app", "id": first})
 	c.Write(append(l, '\n'))
 	for end := time.Now().Add(20 * time.Second); len(pids()) == 0; time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("no git hangs")
 		}
 	}
-	start := time.Now()
+	done := make(chan map[string]any, 1)
+	go func() { done <- looked(b.s, next, "app") }()
+	notYet(t, done, "a check beside another one")
 	c.Close()
-	c = conn()
-	defer c.Close()
-	if r := refAsk(t, c, line(next)); !r.OK || time.Since(start) > 20*time.Second {
-		t.Errorf("the next check: %+v after %v", r, time.Since(start))
+	if r := within(t, done, "the next check"); r["ok"] != true {
+		t.Errorf("the next check: %v", r)
 	}
 	if syscall.Kill(pids()[0], 0) == nil {
 		t.Error("the git of the call whose rootd hung up still runs")
+	}
+
+	defer func(d time.Duration) { bundleTime = d }(bundleTime)
+	bundleTime = time.Second
+	last := sent(t, b.s, w, "main")
+	slowGitAt(t, "*"+last+"*list-heads*) exec sleep 60;;")
+	if r := looked(b.s, last, "app"); r["ok"] != false || r["error"] != "the check of the bundle ended: context deadline exceeded" {
+		t.Errorf("a check that never ends: %v", r)
 	}
 }

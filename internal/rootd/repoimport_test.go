@@ -3,6 +3,8 @@ package rootd
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/user"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"agentbox/internal/approval"
@@ -134,7 +137,8 @@ func TestRepoImport(t *testing.T) {
 		}
 		page := r.shownFor(t, id)
 		if !slices.Equal(page.Header[1:], []string{"requested by human:" + me.Username, "agent claude"}) || len(page.Prompts) != 1 || page.Prompts[0].Want != oid ||
-			!slices.Contains(page.Fields, "git rev-parse refs/heads/main in your own clone must print the same id") {
+			!slices.Contains(page.Fields, "git rev-parse refs/heads/main in your own clone must print the same id") ||
+			!slices.Contains(page.Fields, fmt.Sprint("bound commits: ", c.commits)) || !slices.Contains(page.Fields, fmt.Sprint("bound files: ", c.files)) {
 			t.Errorf("the page: %q, %q, %q", page.Header, page.Fields, page.Prompts)
 		}
 		r.s.sweep()
@@ -179,6 +183,8 @@ func TestRepoImportRefused(t *testing.T) {
 		}
 	}
 	then := func(do func()) func([]byte) []byte { return func(answer []byte) []byte { do(); return answer } }
+	answers := func(line string) func([]byte) []byte { return func([]byte) []byte { return []byte(line + "\n") } }
+	const shown = `\x1b[2J/(a name holding a github-pat)`
 	retire := func() {
 		_, err := accounts.Retire(r.s.db, "claude", time.Now(), retireRows("claude"))
 		must(t, err)
@@ -215,6 +221,8 @@ func TestRepoImportRefused(t *testing.T) {
 		{name: "an answer with an odd main", sent: good, check: says(`"main":""`, `"main":"x"`), word: "git_unavailable", detail: "its answer has no right commit"},
 		{name: "an answer with no commits", sent: good, check: says(`"commits":2`, `"commits":-2`), word: "git_unavailable", detail: "its answer has no right commits"},
 		{name: "an answer with no files", sent: good, check: says(`"files":2`, `"file":2`), word: "git_unavailable", detail: "its answer has no right files"},
+		{name: "an odd error", sent: good, check: answers(`{"error":` + jsonOf(hostileNames) + `,"ok":false}`), word: "git_unavailable", detail: shown},
+		{name: "an odd refusal", sent: good, check: answers(`{"detail":` + jsonOf(hostileNames) + `,"ok":false,"refused":"bad_bundle"}`), word: "bad_bundle", detail: shown},
 		{name: "the agent goes meanwhile", sent: good, check: then(retire), word: "no_agent"},
 		{name: "another agent gets its name", sent: good, check: then(func() { retire(); back() }), word: "no_agent"},
 		{name: "the fence comes meanwhile", sent: good, check: then(fence), word: "quota_fence"},
@@ -246,7 +254,19 @@ func TestRepoImportRefused(t *testing.T) {
 		}
 	}
 
-	v := r.send(t, "claude", "website", nil)
+	v := keepsConn(t, peer{uid: 4_000_000_000}, func(c net.Conn, p peer) {
+		r.s.importRepo(c, p, request{Op: opRepoImport, Agent: "claude", Repo: "website"}, good)
+	})
+	if last := v.last(); !strings.Contains(last, "uid 4000000000 names no user on this box") || r.rows(t) > 0 {
+		t.Errorf("a uid with no user: %s, %d rows", last, r.rows(t))
+	}
+	full := errors.New("no space left on device")
+	id := ids.New(ids.Pending)
+	if err := r.s.putBundle(id, io.MultiReader(bytes.NewReader(good[:100]), iotest.ErrReader(full))); err != full {
+		t.Errorf("half a bundle: %v", err)
+	}
+	must(t, r.s.dropBundle(id))
+	v = r.send(t, "claude", "website", nil)
 	<-v.ended
 	v = keepsConn(t, peer{uid: uint32(os.Getuid())}, func(c net.Conn, p peer) {
 		r.s.importRepo(c, p, request{Op: opRepoImport, Agent: "claude", Repo: "website"}, good[:100])
@@ -269,11 +289,27 @@ func TestRepoImportRefused(t *testing.T) {
 	if r.rows(t) > 0 || len(r.incoming(t)) > 0 {
 		t.Errorf("a client that goes while agentbox-git looks: %d rows, the bundles of %q", r.rows(t), r.incoming(t))
 	}
+	stops := func([]byte) []byte {
+		r.s.reviews.mu.Lock()
+		defer r.s.reviews.mu.Unlock()
+		for v := range r.s.reviews.open {
+			v.end(errStopping)
+		}
+		return nil
+	}
+	r.check.Store(&stops)
+	if last := r.send(t, "claude", "website", good).last(); last != jsonOf(cutOff) || len(r.incoming(t)) > 0 {
+		t.Errorf("rootd stops while agentbox-git looks: %s, the bundles of %q", last, r.incoming(t))
+	}
+	r.check.Store(nil)
 	r.s.stopping.Store(true)
 	if last := r.send(t, "claude", "website", good).last(); !strings.Contains(last, `"reason":"stopping"`) || len(r.incoming(t)) > 0 {
 		t.Errorf("while rootd stops: %s, the bundles of %q", last, r.incoming(t))
 	}
 	r.s.stopping.Store(false)
+	if _, rep := (gitOp{opRepoImport}).Bind(r.s, nil, nil); !strings.Contains(jsonOf(rep), "never_available") {
+		t.Errorf("an agent that asks for it: %v", rep)
+	}
 
 	if rep := r.approve(t, r.imports(t, "website")); rep["state"] != "executed" || r.main(t, "website") != oid {
 		t.Errorf("the good one: %v, main is at %q", rep, r.main(t, "website"))
