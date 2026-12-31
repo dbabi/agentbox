@@ -58,7 +58,7 @@ var (
 	labels = []string{"Type yes to approve", "Type the host:port to allow", "Type the number of workspace credentials that work against this host",
 		"Type the first 8 hex digits of the source OID", "Type the last 8 characters of the new key's fingerprint", "Type the remote id",
 		countPrompt, numberPrompt, closurePrompt, unitPrompt, genPrompt, casPrompt, egressPrompt, secretsPrompt, exposePrompt, servicePrompt,
-		appPrompt, imagePrompt, policyPrompt, highRiskPrompt, mismatchPrompt, exportPrompt}
+		appPrompt, imagePrompt, policyPrompt, highRiskPrompt, mismatchPrompt, exportPrompt, clonePrompt}
 	// fixedLines are the fixed lines a template adds before a field (§5.4 step 2)
 	fixedLines = []string{deputyLine, actionsLine, rebootLine, rollbackLine, exposedLine, reusedLine, dontMatch, oneReads, allRead, taintsMain, exportLine}
 )
@@ -279,6 +279,12 @@ func m8Fixtures() []fixture {
 		return p
 	}
 	fact := map[string]string{"title": title, "body": body}
+	imported := func(name, dstOid string) fixture { // #974
+		p := humanP("repo.import", map[string]any{"agent": "claude", "repo": "app", "oid": srcOid},
+			map[string]any{"project": "app", "branch": "refs/heads/release/1.x", "oid": srcOid, "dstOid": dstOid, "commits": num(3), "files": num(12)})
+		p.Agent = "claude"
+		return fixture{name: name, p: p}
+	}
 	return []fixture{
 		{name: "taint.clear of a workspace", p: clearing("workspace:claude#2", snap, diff, "base", preSnap, "treeDigest", hexOf("7"),
 			"controlPaths", num(1), "controlDigest", hexOf("8"), "report", hexOf("9"), "highRisk", num(51), "mismatch", num(1)),
@@ -293,6 +299,7 @@ func m8Fixtures() []fixture {
 			map[string]any{"project": "app", "srcOid": srcOid, "dstOid": oidA, "taintsMain": true})},
 		{name: "box.export", p: humanP("box.export", map[string]any{"recoveryPub": hexOf("b")}, // #117
 			map[string]any{"recoveryPub": hexOf("b"), "manifest": hexOf("c"), "agents": num(2), "bytes": num(5368709120)})},
+		imported("repo.import", oidA), imported("repo.import into a new repo", ""),
 	}
 }
 
@@ -538,6 +545,8 @@ func TestPrompts(t *testing.T) {
 		"repo.merge that taints main":    {{labels[3], "01234567"}},
 		"taint.clear of a workspace":     {{highRiskPrompt, "51"}, {mismatchPrompt, "1"}},
 		"box.export":                     {{exportPrompt, "bbbbbbbb"}},
+		"repo.import":                    {{clonePrompt, srcOid}},
+		"repo.import into a new repo":    {{clonePrompt, srcOid}},
 	}
 	for _, f := range fs {
 		w, ok := want[f.name]
@@ -695,6 +704,7 @@ func TestFixedLines(t *testing.T) {
 		{by("memory.review of a project's fact"), []string{allRead}, "bound scope: project/app", "bound scope: project/app"},
 		{by("repo.merge that taints main"), []string{taintsMain}, "bound taintsMain: true", "bound taintsMain: true"},
 		{by("box.export"), []string{exportLine}, "recoveryPub: " + hexOf("b"), "bound recoveryPub: " + hexOf("b")},
+		{by("repo.import"), []string{"git rev-parse refs/heads/release/1.x in your own clone must print the same id"}, "oid: " + srcOid, "bound oid: " + srcOid},
 	} {
 		d := render(t, c.f)
 		// the fixed lines, then the field's, once each
