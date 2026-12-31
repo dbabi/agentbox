@@ -56,7 +56,7 @@ agentbox does not run single commands for an agent that lives somewhere else, an
 
 ### Can agents use remote MCP servers?
 
-No. An MCP server gives an agent extra tools, such as access to a ticket system. The only one in a task is agentbox's own, `agentbox mcp`. Policy files in the task's image turn off all others, even on a host that you allowed.
+No. An MCP server gives an agent extra tools, such as access to a ticket system. The only one in a task is agentbox's own, `agentbox mcp`. Policy files in the task's image turn off all others, even on a host that you allowed. Each agent reads that at the start of its task, so it doesn't ask you for such a host.
 
 Many remote MCP servers also need a sign-in in a browser. A run without a person can't do that: Claude Code's docs say to [sign in from an interactive session first](https://code.claude.com/docs/en/mcp). Each task starts with a fresh home directory, so it has no saved sign-in to use.
 
