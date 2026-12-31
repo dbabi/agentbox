@@ -107,9 +107,9 @@ type bunPackage struct {
 }
 
 // isFetched is whether bun gets the package from elsewhere: it isn't the project, nor one of its workspaces. bun looks for "bundled" only at what such
-// a package needs.
+// a package needs. pin has to take p first.
 func (p *bunPackage) isFetched() bool {
-	if p == nil || len(p.texts) == 0 {
+	if p == nil {
 		return false
 	}
 	_, what := nameAndRest(p.texts[0])

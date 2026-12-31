@@ -96,14 +96,10 @@ func (l *list) pnpmLock(b []byte, before int) error {
 		}
 		isNeed := part == "importers" && y.depth == 4 && y.name == "version" || part == "snapshots" && y.depth == 3 && y.name != ""
 		if isNeed && slices.Contains(pnpmNeeds, above[2]) {
-			key, isAlias := aliasIn(above[3], y.value)
-			switch {
-			case !isAlias:
-			case !npmName(above[3]):
-				return &Error{syntax, y.number}
-			case len(aliases) == MaxPins:
-				return &Error{tooMany, y.number}
-			default:
+			if key, isAlias := aliasIn(above[3], y.value); isAlias {
+				if !npmName(above[3]) {
+					return &Error{syntax, y.number}
+				}
 				aliases = append(aliases, pnpmAlias{y.number, above[3], key})
 			}
 		}
@@ -195,10 +191,7 @@ func (e *pnpmEntry) runtimePin(version string) (source, hash string, ok bool) {
 	var sources, sums []string
 	for _, f := range e.files {
 		text := func(name string) string {
-			s, rest, ok := yamlText(f[name], false)
-			if !ok || rest != "" {
-				return ""
-			}
+			s, _, _ := yamlText(f[name], false)
 			return s
 		}
 		address, sum := text("url"), text("integrity")
@@ -216,7 +209,7 @@ func (e *pnpmEntry) runtimePin(version string) (source, hash string, ok bool) {
 	}
 	slices.Sort(sources)
 	slices.Sort(sums)
-	return strings.Join(slices.Compact(sources), " "), strings.Join(slices.Compact(sums), " "), true
+	return strings.Join(slices.Compact(sources), " "), strings.Join(sums, " "), true
 }
 
 // pin is the pin of e. ok is false if pnpm writes no such entry.

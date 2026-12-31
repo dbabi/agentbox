@@ -99,6 +99,7 @@ g|3.0.0 => git+https://e.example/g.git#` + ones + `
 		{"two kinds of integrity", "integrity {sha512}", `integrity "{sha1} {sha512}"`, "", ""},
 		{"an integrity that is none", "integrity {sha512}", "integrity x", "|{sha512}", ""},
 		{"an empty integrity", "integrity {sha512}", `integrity ""`, "{sha512}", "{sha1}"},
+		{"an integrity of more than 1,024 bytes", "integrity {sha512}", `integrity "` + strings.Repeat("{sha512} ", 10) + `{sha512}"`, "", "syntax at line 5"},
 
 		// the format
 		{"no format", "# yarn lockfile v1\n", "", "", "version"}, // yarn 2 writes none
@@ -267,6 +268,7 @@ f|=> file:f
 
 		// other names of a package
 		{"an alias that the project has", link, "      x:\n        specifier: npm:b@^2.0.0\n        version: b@2.0.0\n", "f|=> file:f\n", "f|=> file:f\nx|2.0.0 => npm:b|{sha256}\n"},
+		{"an alias that the project has for its tests", link, link + "    devDependencies:\n      x:\n        specifier: npm:b@^2.0.0\n        version: b@2.0.0\n", "f|=> file:f\n", "f|=> file:f\nx|2.0.0 => npm:b|{sha256}\n"},
 		{"an alias of a package with a scope and peers", link, "      x:\n        specifier: npm:@s/a\n        version: '@s/a@1.0.0(p@1.0.0)'\n", "f|=> file:f\n", "f|=> file:f\nx|1.0.0 => npm:@s/a|{sha512}\n"},
 		{"an alias that a package has", need, need + "      '@t/x': b@2.0.0\n", "f|=> file:f\n", "f|=> file:f\n@t/x|2.0.0 => npm:b|{sha256}\n"},
 		{"an alias of a tarball", "      d: https://codeload", "      x: d@https://codeload", "f|=> file:f\n", "f|=> file:f\nx|1.5.0 => npm:d|{sha512}\n"},
@@ -390,6 +392,22 @@ func TestPnpmRuntime(t *testing.T) {
 	const file = "        - resolution:\n            archive: tarball\n"
 	const targets = "          targets:\n            - cpu: x64\n              os: linux\n"
 	const address = "https://nodejs.org/download/release/v24.4.0/node-v24.4.0-linux-x64.tar.gz"
+	const linux = file + `            bin:
+              node: bin/node
+            integrity: {sha256}
+            type: binary
+            url: ` + address + "\n" + targets
+	const windows = `        - resolution:
+            archive: zip
+            bin: node.exe
+            integrity: {sha512}
+            prefix: node-v24.4.0-win-x64
+            type: binary
+            url: https://unofficial-builds.nodejs.org/download/release/v24.4.0/node-v24.4.0-win-x64.zip
+          targets:
+            - cpu: x64
+              os: win32
+`
 	const all = "https://nodejs.org/download/release/v* https://unofficial-builds.nodejs.org/download/release/v*"
 	sample{"npm", PnpmLock, `lockfileVersion: '9.0'
 
@@ -406,22 +424,7 @@ packages:
   node@runtime:24.4.0:
     resolution:
 ` + kind + `      variants:
-` + file + `            bin:
-              node: bin/node
-            integrity: {sha256}
-            type: binary
-            url: ` + address + `
-` + targets + `        - resolution:
-            archive: zip
-            bin: node.exe
-            integrity: {sha512}
-            prefix: node-v24.4.0-win-x64
-            type: binary
-            url: https://unofficial-builds.nodejs.org/download/release/v24.4.0/node-v24.4.0-win-x64.zip
-          targets:
-            - cpu: x64
-              os: win32
-    version: 24.4.0
+` + linux + windows + `    version: 24.4.0
     hasBin: true
 
   p@1.0.0:
@@ -436,6 +439,7 @@ snapshots:
 		{"a file from elsewhere", "https://nodejs.org", "https://e.example", all, "https://e.example/download/release/v* https://unofficial-builds.nodejs.org/download/release/v*"},
 		{"a file of another version", "v24.4.0/node-v24.4.0-linux", "v18.0.0/node-v18.0.0-linux", all, "https://nodejs.org/download/release/v18.0.0 https://unofficial-builds.nodejs.org/download/release/v*"},
 		{"both from one folder", "https://unofficial-builds.", "https://", all, "https://nodejs.org/download/release/v*"},
+		{"another order of the files", linux + windows, windows + linux, "", ""},
 		{"another order of the hashes", "{sha256}", "{sha384}", "|{sha256} {sha512}", "|{sha384} {sha512}"},
 		{"a file with no hash", "            integrity: {sha256}\n", "", "|{sha256} {sha512}", ""},
 		{"a hash of two", "{sha256}", "{sha1} {sha256}", "", "syntax at line 13"},
@@ -447,7 +451,11 @@ snapshots:
 		{"a file that is no map", file, "        - x\n" + file, "", "syntax at line 17"},
 		{"a file with an unknown name", "            archive: tarball\n", "            x: y\n", "", "syntax at line 18"},
 		{"a file with an unknown part", targets, "          x:\n            - y\n", "", "syntax at line 24"},
+		{"a file with a text for its systems", targets, "          targets: x\n", "", "syntax at line 24"},
 		{"a file with no systems", targets, "", "", ""},
+		{"no files", "      variants:\n" + linux + windows, "", "", "syntax at line 13"},
+		{"files with another name", "      variants:\n", "      files:\n", "", "syntax at line 16"},
+		{"a text in the place of the files", "      variants:\n", "      variants: x\n", "", "syntax at line 16"},
 		{"files that are no list", "      variants:\n" + file, "      variants:\n        x: y\n        z:\n" + file[len("        - resolution:\n"):], "", "syntax at line 17"},
 		{"another type", kind, "      type: binary\n", "", "syntax at line 15"},
 		{"no type", kind, "", "", "syntax at line 13"},
@@ -523,6 +531,7 @@ snapshots: {}
 		{"a name of more parts", more, "    ? deprecated\n    : text\n", "", "syntax at line 7"},
 		{"a name with a tag", more, "    !!str deprecated: text\n", "", "syntax at line 7"},
 		{"a name in double quotes", more, "    \"deprecated\": text\n", "", "syntax at line 7"},
+		{"a name in double quotes, of which the reader knows none", "\npackages:\n", "\nsettings:\n  \"a\": b\n\npackages:\n", "", "syntax at line 4"},
 		{"a name in single quotes", more, "    'deprecated': text\n", "", ""},
 		{"a second document", "\nsnapshots: {}\n", "\n---\nsnapshots: {}\n", "", "syntax at line 17"},
 		{"the end of the document", "\nsnapshots: {}\n", "\n...\nsnapshots: {}\n", "", "syntax at line 17"},
