@@ -260,6 +260,12 @@ func FuzzLockfile(f *testing.F) {
 			"l|=> file:lib||node_modules/l/\na|1.0.0 => https://github.com/x/a||lib/node_modules/a/\n"},
 		{"package-lock.json", `{"lockfileVersion":3,"packages":{"node_modules/a":{"version":"1.0.0","integrity":"{sha512}","hasShrinkwrap":true},"node_modules/a/node_modules/b":{"version":"1.0.0","integrity":"{sha512}"}}}`,
 			"a|1.0.0|{sha512}|node_modules/a/\nb|1.0.0||node_modules/a/node_modules/b/\n"},
+		{"package-lock.json", `{"lockfileVersion":3,"packages":{"":{},"node_modules/@s/a":{"version":"1.0.0","resolved":"https://gitlab.com/api/v4/projects/7/packages/npm/@s/a/-/@s/a-1.0.0.tgz","integrity":"{sha512}"},` +
+			`"node_modules/@s/b":{"version":"1.0.0","resolved":"https://codeberg.org/api/packages/o/npm/%40s%2Fb/-/1.0.0/b-1.0.0.tgz","integrity":"{sha512}"},` +
+			`"node_modules/@s/c":{"version":"1.0.0","resolved":"https://npm.pkg.github.com/download/@s/c/1.0.0/` + ones + `","integrity":"{sha512}"},` +
+			`"node_modules/@s/d":{"name":"@jsr/s__d","version":"1.0.0","resolved":"https://npm.jsr.io/~/11/@jsr/s__d/1.0.0.tgz","integrity":"{sha512}"}}}`,
+			"@s/a|1.0.0 => https://gitlab.com/api/v4/projects/7/packages/npm|{sha512}|node_modules/@s/a/\n@s/b|1.0.0 => https://codeberg.org/api/packages/o/npm|{sha512}|node_modules/@s/b/\n" +
+				"@s/c|1.0.0 => https://npm.pkg.github.com/download|{sha512}|node_modules/@s/c/\n@jsr/s__d|1.0.0 => https://npm.jsr.io|{sha512}|node_modules/@s/d/\n"},
 		{"Cargo.lock", "version = 4\n\n[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [\n \"a 1.0.0\",\n \"b\",\n]\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsource = \"" + cratesIO + "\"\nchecksum = \"{x1}\"\n\n" +
 			"[[package]]\nname = \"a\"\nversion = \"0.9.0-rc.1+x.2\"\nsource = \"" + cratesIO + "\"\nchecksum = \"{x2}\"\nreplace = \"a 1.0.0\"\n\n[[package]]\nname = \"b\"\nversion = \"2.0.0\"\nsource = \"git+https://e.example/b?rev=1#01\"\n\n[[patch.unused]]\nname = \"c\"\nversion = \"1.0.0\"\n",
 			"app|=> path\na|1.0.0|{x1}||direct\na|0.9.0-rc.1+x.2 => a 1.0.0|{x2}||direct\nb|2.0.0 => git+https://e.example/b?rev=1#01|||direct\n"},
@@ -275,6 +281,8 @@ func FuzzLockfile(f *testing.F) {
 		{"yarn.lock", "# yarn lockfile v1\n\n\n\"@s/a@^1.0.0\", \"@s/a@~1.0.0\":\n  version \"1.0.0\"\n  resolved \"https://registry.yarnpkg.com/@s/a/-/a-1.0.0.tgz#" + ones + "\"\n  integrity {sha512}\n" +
 			"  dependencies:\n    b \"^2.0.0\"\n    c \"npm:d@1.x\"\n\nb@^2.0.0:\n  version \"2.0.0\"\n  resolved \"https://npm.example/b/-/b-2.0.0.tgz#" + ones + "\"\n",
 			"@s/a|1.0.0|{sha512}\nb|2.0.0 => https://npm.example|{sha1}\nc|=> npm:d@1.x for @s/a\n"},
+		{"yarn.lock", "# yarn lockfile v1\n\n\n\"@s/d@npm:@jsr/s__d@^1.0.0\":\n  version \"1.0.0\"\n  resolved \"https://npm.jsr.io/~/11/@jsr/s__d/1.0.0.tgz#" + ones + "\"\n  integrity {sha512}\n",
+			"@s/d|1.0.0 => https://npm.jsr.io/@jsr/s__d|{sha512}\n"},
 		{"pnpm-lock.yaml", "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n\nimporters:\n\n  .:\n    dependencies:\n      '@s/a':\n        specifier: ^1.0.0\n        version: 1.0.0(p@2.0.0)\n\npackages:\n\n" +
 			"  '@s/a@1.0.0':\n    resolution: {integrity: {sha512}}\n    engines: {node: '>=6'}\n    cpu: [x64, '!arm']\n    deprecated: |-\n      no\n      more\n\n" +
 			"  d@https://codeload.github.com/x/d/tar.gz/0a1b:\n    resolution: {gitHosted: true, integrity: {sha256}, path: s, tarball: https://codeload.github.com/x/d/tar.gz/0a1b}\n    version: 1.5.0\n\n" +
@@ -291,7 +299,7 @@ func FuzzLockfile(f *testing.F) {
 		{"bun.lock", "{\n  \"lockfileVersion\": 3,\n  \"overrides\": { \"a\": { \"b\": \"1.9.0\" } },\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"r\",\n      \"dependencies\": {\n        \"a\": \"^1.0.0\",\n      },\n    },\n  },\n  \"packages\": {\n" +
 			"    \"a\": [\"a@1.0.0\", \"\", { \"dependencies\": { \"b\": \"^1.0.0\" } }, \"{sha512}\"],\n\n    \"a/b\": [\"c@1.9.0\", \"https://npm.example/c/-/c-1.9.0.tgz\", {}, \"{sha256}\"],\n\n" +
 			"    \"g\": [\"g@github:x/g#0a1b\", {}, \"x-y-0a1b\", \"{sha512}\"],\n\n    \"h\": [\"h@git+https://e.example/h#0a1b\", {}, \"0a1b\", \"{sha384}\"],\n\n    \"w\": [\"w@workspace:w\"],\n  }\n}\n",
-			"a|1.0.0|{sha512}\nb|1.9.0 => https://npm.example/c/-/c-1.9.0.tgz|{sha256}\ng|=> github:x/g#0a1b@x-y-0a1b|{sha512}\nh|=> git+https://e.example/h#0a1b|{sha384}\nw|=> file:w\n"},
+			"a|1.0.0|{sha512}\nb|1.9.0 => https://npm.example/c|{sha256}\ng|=> github:x/g#0a1b@x-y-0a1b|{sha512}\nh|=> git+https://e.example/h#0a1b|{sha384}\nw|=> file:w\n"},
 	})
 	f.Fuzz(func(t *testing.T, i uint8, b []byte) {
 		k := kinds[int(i)%len(kinds)]

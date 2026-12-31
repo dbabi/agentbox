@@ -1,6 +1,7 @@
 package depcheck
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/hex"
 	"regexp"
@@ -220,7 +221,7 @@ func yarnSource(name, request, version, resolved, integrity string) (source, has
 		digest, _ := hex.DecodeString(end)
 		integrity = "sha1-" + base64.StdEncoding.EncodeToString(digest)
 	}
-	own := name // the package's own name
+	own := cmp.Or(ranged(name, request), name) // the package's own name
 	if path, isNPM := strings.CutPrefix(address, npmRegistry); isNPM {
 		if s, _, isForm := strings.Cut(path, "/-/"); isForm && npmName(s) {
 			own = s
@@ -236,8 +237,8 @@ func lockedAs(name, own, address, integrity, version string) (source, hash strin
 	case name == own:
 	case source == "":
 		source = "npm:" + own
-	default:
-		source = address // and not only its registry
+	case source != address:
+		source += "/" + own
 	}
 	return source, hash, ok
 }
