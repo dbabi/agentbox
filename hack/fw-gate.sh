@@ -14,7 +14,8 @@
 #            dst set or port_allow, ntfy under another uid, the reserved-ports sysctl, nftables.service unmasked) keeps
 #            the stand-in from starting; a hooked extra chain fails the firewall load itself and stops rootd,
 #            auditd, agentboxd and ntfy, and once it is gone `fwcheck --repair` restarts the firewall and starts all four,
-#            and approvald's and the ntfy front's TCP sockets (#354)
+#            and approvald's and the ntfy front's TCP sockets (#354), also when something else has started the firewall
+#            again since (#1109)
 #          - with reconcile failing, a firewall restart still loads the table, input chain included, and rootd stays down,
 #            and ntfy with it (Requires=), so its fwcheck never runs against sets rootd didn't refill
 #          - with a service user that the output chain names missing, a firewall restart on a deleted table fails, yet
@@ -282,6 +283,11 @@ check "a table with an extra hooked chain fails the firewall load itself (fail c
 # the failed firewall itself and starts what the failed load stopped
 check "  ... which stops rootd, auditd, agentboxd and ntfy; with the chain deleted, fwcheck --repair restarts the failed firewall and starts all four, and the TCP sockets" '! systemctl is-active agentbox-rootd.service agentbox-auditd.service agentboxd.service ntfy.service && nft delete chain inet agentbox evil &&
   $A fwcheck --repair && for u in agentbox-firewall.service agentbox-rootd.service agentbox-auditd.service agentboxd.service ntfy.service $TCPS; do systemctl is-active -q $u || exit 1; done && $A fwcheck'
+# #1109: what starts one of these units starts the firewall too (Requires=), and then its unit isn't failed any more. A call
+# on a socket can bring rootd back by itself, but nothing else than the repair starts the TCP sockets
+check "  ... the same when something else has started the firewall again after its failed load" 'nft add chain inet agentbox evil "{ type filter hook output priority -10; policy accept; }" && ! systemctl restart agentbox-firewall.service &&
+  nft delete chain inet agentbox evil && systemctl start agentbox-firewall.service && ! systemctl is-active $TCPS &&
+  $A fwcheck --repair && for u in agentbox-firewall.service agentbox-rootd.service agentbox-auditd.service agentboxd.service ntfy.service $TCPS; do systemctl is-active -q $u || exit 1; done && $A fwcheck'
 # #218: the firewall needs nothing reconcile writes. A foreign sub-id entry in the agentbox span fails reconcile; a
 # firewall restart then loads the deleted table again, while rootd, auditd and agentboxd (Requires= reconcile) stay down
 cp /etc/subuid /run/subuid.ok; echo "evil:$((0x70000000)):65536" >> /etc/subuid
@@ -497,7 +503,7 @@ sc_checks() {
   echo 'systemctl reboot' | root >/dev/null 2>&1 || :
   wait_boot "$old" 900 || die "no SSH after the reboot"
   { prelude; phase2; } | vmrun | tee -a "$OUT"
-  u="-u agentbox-firewall.service -u agentbox-health.service -u agentbox-agent-stub.service -u agentbox-rootd.service"
+  u="-u agentbox-firewall.service -u agentbox-health.service -u agentbox-agent-stub.service -u agentbox-rootd.service -u agentbox-auditd.service -u agentboxd.service -u ntfy.service"
   echo "cat /var/tmp/fw-gate.log; for b in -1 0; do journalctl -b \$b --no-pager -o short-iso $u; done" | root >>"$LOG" 2>&1 || :
   # the stand-in goes back off at boot, as shipped: a gate run next on this disk crashes rootd on purpose
   echo 'rm -f /etc/systemd/system/multi-user.target.wants/agentbox-agent-stub.service; systemctl poweroff' | root >/dev/null 2>&1 || :

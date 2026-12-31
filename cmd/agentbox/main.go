@@ -7,6 +7,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"errors"
 	"flag"
@@ -30,12 +31,17 @@ import (
 
 var version = "dev"
 
+// hack/release sets these too, in the laptop CLI of a published release: that release, for a seed without release flags.
+var releaseURL, releaseSHA256, releaseKey string
+
 const usage = `usage:
-  agentbox seed [--disk-serial S] --ssh-key KEY --password-hash H --minisign-pubkey K --release-url URL --release-sha256 HEX --out DIR
+  agentbox seed [--disk-serial S] --ssh-key KEY --password-hash H --out DIR
+                [--minisign-pubkey K --release-url URL --release-sha256 HEX]   (only the laptop CLI of a published release can go without: it takes that release)
                 --encryption tpm2+tang --tang-url U --tang-thp T --recovery-pub recovery.pub   (default mode)
                 --encryption tpm2 --recovery-pub recovery.pub | --encryption none
                 --encryption auto --recovery-pub recovery.pub   (tpm2 if the PC has a TPM, else none; only without --disk-serial, which has the installer ask on the PC's screen which disk to erase)
-                [--boot uefi|bios] [--hostname agentbox] [--admin boxadmin] [--ssh-from CIDR ...] [--iso seed.iso] [--dev]
+                [--boot uefi|bios] [--hostname agentbox] [--admin boxadmin] [--ssh-from CIDR ...] [--dev]
+                [--usb agentbox.iso [--arch amd64|arm64] [--console ttyS0 ...]]
   agentbox recovery keygen --out DIR
   agentbox recovery decrypt --key recovery.key --in recovery.bin --out -   (or --out FILE: a new 0600 file)
   agentbox export --to recovery.pub|-   (admin, on the box: once an approver signs it with agentbox approve, the agents' workspaces, repos, facts and messages and the audit log, encrypted to that key, on stdout)
@@ -357,8 +363,8 @@ func run(args []string) error {
 func cmdSeed(args []string) error {
 	fs := flag.NewFlagSet("seed", flag.ContinueOnError)
 	var c seed.Config
-	var keys, sshFrom multi
-	var recPub, out, iso string
+	var keys, sshFrom, consoles multi
+	var recPub, out, usb, arch string
 	fs.StringVar(&c.Hostname, "hostname", "agentbox", "box hostname")
 	fs.StringVar(&c.AdminUser, "admin", "boxadmin", "admin user name (installer-reserved names such as admin are refused)")
 	fs.StringVar(&c.AdminPasswordHash, "password-hash", "", "yescrypt hash (mkpasswd -m yescrypt), or sha512-crypt with rounds=100000 or more; console and sudo only")
@@ -370,17 +376,26 @@ func cmdSeed(args []string) error {
 	fs.StringVar(&c.TangURL, "tang-url", "", "Tang server URL, http://<LAN IPv4>[:port] (tpm2+tang)")
 	fs.StringVar(&c.TangThp, "tang-thp", "", "Tang signing-key thumbprint (tpm2+tang)")
 	fs.StringVar(&recPub, "recovery-pub", "", "recovery.pub from `agentbox recovery keygen` (required unless --encryption=none)")
-	fs.StringVar(&c.MinisignPubKey, "minisign-pubkey", "", "release signing public key")
+	fs.StringVar(&c.MinisignPubKey, "minisign-pubkey", "", "release signing public key. The laptop CLI of a published release takes that release if you give none of the three release flags")
 	fs.StringVar(&c.ReleaseURL, "release-url", "", "https URL of the agentbox release tarball")
 	fs.StringVar(&c.ReleaseSHA256, "release-sha256", "", "SHA-256 of that tarball (make release prints it): firstboot installs only this release")
 	fs.BoolVar(&c.Dev, "dev", false, "QEMU VM only: also accept http://10.0.2.2:PORT release URLs (sha256 and minisign are still checked)")
 	fs.StringVar(&out, "out", "", "output directory for user-data and meta-data")
-	fs.StringVar(&iso, "iso", "", "also write a NoCloud cidata ISO here (needs xorriso)")
+	fs.StringVar(&usb, "usb", "", "also write the image for one USB stick here: Ubuntu's installer with this seed in it (needs xorriso). curl downloads the installer, about 3 GB, to the same directory, unless it is there already")
+	fs.StringVar(&arch, "arch", "", "with --usb, the PC's CPU: amd64 (default) or arm64")
+	fs.Var(&consoles, "console", "with --usb, a console for a PC with no screen, such as ttyS0; the installer asks on the last one (repeatable)")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if out == "" {
 		return errors.New("seed: --out is required")
+	}
+	if usb == "" && (arch != "" || consoles != nil) {
+		return errors.New("seed: --arch and --console only apply with --usb")
+	}
+	own := c.ReleaseURL == "" && c.ReleaseSHA256 == "" && c.MinisignPubKey == ""
+	if own {
+		c.ReleaseURL, c.ReleaseSHA256, c.MinisignPubKey = releaseURL, releaseSHA256, releaseKey
 	}
 	c.SSHKeys, c.SSHFrom = keys, sshFrom
 	if c.Boot == "" && c.DiskSerial != "" {
@@ -397,17 +412,20 @@ func cmdSeed(args []string) error {
 		return err
 	}
 	fmt.Printf("wrote %s/user-data and %s/meta-data (0600: user-data holds the admin password hash, keep it private)\n", out, out)
+	if own {
+		fmt.Printf("release: agentbox %s, as this laptop CLI, from %s\n", version, releaseURL)
+	}
 	line, fp := c.Approver()
 	typ, _, _ := strings.Cut(line, " ")
 	fmt.Printf("approver #1: %s, %s %s (check that ssh-keygen -lf on that key's .pub file prints the same SHA256:)\n", c.AdminUser, typ, fp)
 	if len(c.RecoveryPubPEM) > 0 { // the bytes just validated and embedded, never a second read of the file
 		fmt.Printf("recovery.pub SHA-256: %x (check that it matches what recovery keygen printed)\n", sha256.Sum256(c.RecoveryPubPEM))
 	}
-	if iso != "" {
-		if err := seed.BuildCidataISO(out, iso); err != nil {
+	if usb != "" {
+		if err := (seed.USB{Seed: out, Out: usb, Arch: cmp.Or(arch, "amd64"), Consoles: consoles}).Build(); err != nil {
 			return err
 		}
-		fmt.Printf("wrote %s (volume label cidata)\n", iso)
+		fmt.Printf("wrote %s (0600: it holds the password hash too): copy it to a whole USB stick\n", usb)
 	}
 	if c.DiskSerial == "" {
 		fmt.Println("no --disk-serial: the installer lists the PC's disks on its screen and erases the one whose serial number you type there")

@@ -61,8 +61,8 @@ git -C "$W/src" checkout -q --detach "$commit"
 # password), or runs on your terminal (it could read the password as you type it). It gets the clone on stdin and
 # writes the release's files to stdout, as a tar.
 rebuild='set -eu
-key=$1 ver=$2 gover=$3 sdk=$4 tty=$5 me=$(id -un)
-shift 5
+key=$1 ver=$2 gover=$3 sdk=$4 tty=$5 repo=$6 me=$(id -un)
+shift 6
 refuse() { echo "sign-release: $me $*; not building" >&2; exit 1; }
 # a toolchain in ~/sdk/<goversion> (from dl.google.com) wins; otherwise Go downloads it through its module proxy
 if [ -x "$sdk/bin/go" ]; then PATH=$sdk/bin:$PATH GOTOOLCHAIN=local; else GOTOOLCHAIN=$gover; fi
@@ -75,14 +75,14 @@ case $(ps -o tty= -p $$ | tr -d " ") in "" | "?" | "??") ;; "$tty") refuse "runs
 d=$(mktemp -d /tmp/agentbox-build.XXXXXX)
 trap "chmod -R u+w \"$d\"; rm -rf \"$d\"" EXIT
 mkdir "$d/src" && tar -C "$d/src" -xf - && cd "$d/src"
-HOME=$d go run ./hack/release -unsigned -version "$ver" -out "$d/out" >&2
+HOME=$d go run ./hack/release -unsigned -version "$ver" -repo "$repo" -out "$d/out" >&2
 tar -C "$d/out" -cf - "$@"'
 tty=$(ps -o tty= -p $$ | tr -d ' ')
 # no macOS ._ files or extended attributes in the stream: git in the rebuild would count them as changes
 # shellcheck disable=SC2024,SC2086 # you write the files the rebuild sends, not $BUILD; files holds plain names
 COPYFILE_DISABLE=1 tar --no-xattrs -C "$W/src" -cf - . |
   sudo -u "$BUILD" env -i PATH="$PATH" ${GOPROXY+"GOPROXY=$GOPROXY"} ${GOSUMDB+"GOSUMDB=$GOSUMDB"} \
-    /bin/sh -c "$rebuild" sh "$KEY" "$ver" "$gover" "$HOME/sdk/$gover" "$tty" $files >"$W/local.tar" ||
+    /bin/sh -c "$rebuild" sh "$KEY" "$ver" "$gover" "$HOME/sdk/$gover" "$tty" "$REPO" $files >"$W/local.tar" ||
   die "the rebuild as $BUILD failed; not signing"
 # only the release's files, each a regular file: the rebuild's tar is the tagged code's
 mkdir "$W/local"
@@ -113,4 +113,4 @@ for t in $targets; do sign "agentbox-cli-$ver-$(echo "$t" | tr / -).tar.gz" "age
 for f in $files; do gh release upload "$TAG" -R "$REPO" "$W/ci/$f.minisig" --clobber; done
 gh release edit "$TAG" -R "$REPO" --draft=false
 echo "published $TAG"
-echo "seed flags: --release-url https://github.com/$REPO/releases/download/$TAG/$tgz --release-sha256 $(sed -n "s/  $tgz\$//p" "$W/ci.sums")"
+echo "its laptop CLI makes a seed for it with no release flags. For an agentbox built from the tag: --release-url https://github.com/$REPO/releases/download/$TAG/$tgz --release-sha256 $(sed -n "s/  $tgz\$//p" "$W/ci.sums")"

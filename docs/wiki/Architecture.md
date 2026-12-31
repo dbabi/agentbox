@@ -20,7 +20,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Unattended install, disk encryption, recovery key | Built | 1 |
 | btrfs A/B OS generations: offline builds, a one-time trial boot, a commit only once healthy, unattended fallback | Built | 1 |
 | Signed release pipeline and firstboot install | Built | 1 |
-| Zero-touch install ISO, QEMU test harness, power-cut tests | Built | 1 |
+| The image for the install stick, QEMU test harness, power-cut tests | Built | 1 |
 | Firewall, disk quotas, audit daemon, rootd skeleton and resolver, ntfy | Built | 2 |
 | Operation registry, the agentboxd request gate, denial codes, the socket layout as code | Built | 3 |
 | Agent accounts, task containers, interactive sessions | Built | 4 |
@@ -138,8 +138,8 @@ Real hardware has not run yet.
   The encrypted modes use LUKS2, unlocked by clevis in the initramfs.
 - The LUKS key is 48 random digits.
   The installer encrypts it to your offline RSA-4096 recovery key and writes the result to `/bootpart/agentbox/recovery.bin`.
-- `hack/remaster-iso.sh` copies the pinned stock ISO and adds `autoinstall` to the installer's kernel command line.
-  With that zero-touch ISO and a disk serial in the seed, the install needs no keyboard input.
+- `agentbox seed --usb` makes one image for one USB stick. It copies Ubuntu's pinned installer, puts the seed in it, and adds `autoinstall` to the installer's kernel command line.
+  With a disk serial in the seed, the install needs no keyboard input.
   With the plain stock ISO, you add `autoinstall` at its GRUB menu.
 
 More: [Encryption and Recovery](Encryption-and-Recovery.md) and [Installing on Real Hardware](Installing-on-Real-Hardware.md).
@@ -1091,7 +1091,8 @@ Each one leaves an alert in the audit log and sends one ntfy alert.
 Built today (milestone 2): `agentbox fw load` adds the table in two add-only transactions, so a reload keeps every element rootd added.
 `fwcheck` runs from the health timer every 50 s, and from each agent-side unit's `ExecStartPre=`.
 On a mismatch it prints `agentbox: ALERT: firewall altered`, sends an ntfy alert, and restarts the firewall unit, which restarts every unit that `Requires=` it.
-A failed firewall unit counts as a mismatch too. After the restart, `fwcheck` starts rootd, auditd, agentboxd and ntfy, so the ones a failed load stopped come back.
+A failed start of the firewall unit counts as a mismatch too, also when something else has started the unit again since.
+After the restart, `fwcheck` starts rootd, auditd, agentboxd and ntfy, so the ones a failed load stopped come back.
 rootd starts the user managers of the agents and apps itself.
 An input chain drops inbound traffic by default.
 It accepts loopback, replies to the box's own connections, the `tailscale0` interface, Tailscale's direct UDP port 41641, IPv6 neighbor discovery and DHCP replies.
@@ -1880,7 +1881,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/proxy/gocache`, `internal/taskrun/gomodfilter` | The Go module cache and its in-task filter | Built (milestone 5) |
 | `sysusers.d/`, `tmpfiles.d/` | The service users, the runtime directories and the limit on data that waits for the disk | Built (milestones 2, 3 and 7) |
 | `install/`, `systemd/` | The release's `install.sh` and its systemd units | Built |
-| `hack/` | The release builder, the ISO remaster script, the QEMU harness and the test gates | Built |
+| `hack/` | The release builder, the QEMU harness and the test gates | Built |
 | `internal/approvald` | The phone approval page, and the relay of its three calls to rootd | Built (milestone 6) |
 | `internal/approval`, `internal/jcs`, `internal/render`, `internal/escape`, `internal/sshsig`, `internal/webauthn`, `internal/mcp` | What an approval signs and its canonical JSON, the renderer and escaper that show it, the checks of SSH signatures and passkeys, and `agentbox mcp` | Built (milestone 6) |
 | `internal/{decide,dispatch,reconcile}`, the rest of `internal/rootd` | The rest of the agent runtime | Designed |

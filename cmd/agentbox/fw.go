@@ -70,7 +70,7 @@ func cmdFWCheck(args []string) error {
 	if *repair {
 		checkResolveHooks()
 		// a failed load stopped every unit that Requires= the firewall; a table that checks out would leave them down (#218)
-		if _, e := systemctl("is-failed", "--quiet", "agentbox-firewall.service"); e == nil {
+		if _, e := os.Stat(fwFailed); e == nil {
 			bad = append(bad, "agentbox-firewall.service failed")
 		}
 	}
@@ -96,6 +96,7 @@ func cmdFWCheck(args []string) error {
 	if out, err := systemctl("restart", "agentbox-firewall.service"); err != nil {
 		return fmt.Errorf("fwcheck: restart agentbox-firewall.service: %v: %s", err, strings.TrimSpace(string(out)))
 	}
+	os.Remove(fwFailed) // before the starts: one that fails must not have each run restart the firewall, which ends every task
 	// The restart restarts only the units that run: start the ones an earlier failed load or start left down (#218),
 	// the TCP sockets that Require= the firewall among them: approvald's and the ntfy front's (#354). rootd first: its
 	// READY=1 waits for its refill, which ntfy's own fwcheck compares. It starts the user managers of agents and apps
@@ -174,6 +175,11 @@ func firstbootOver() bool {
 
 // fwRepaired is what fwcheck --repair leaves when it repairs. On tmpfs, so it lasts for the boot; a var for tests.
 var fwRepaired = "/run/agentbox-firewall-repaired"
+
+// fwFailed is what agentbox-firewall.service leaves when its start fails (ExecStopPost=). The unit's own state doesn't last:
+// what starts a unit that Requires= the firewall, a call on its socket for one, starts the firewall too, and then it isn't
+// failed any more (#1109). On tmpfs; a var for tests.
+var fwFailed = "/run/agentbox-firewall-failed"
 
 var systemctl = func(args ...string) ([]byte, error) { return exec.Command("systemctl", args...).CombinedOutput() }
 

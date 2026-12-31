@@ -1,7 +1,6 @@
 package hack
 
 import (
-	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -145,8 +144,8 @@ func TestVMArgv(t *testing.T) {
 
 // TestVMInstallPin runs vm.sh install on a stock ISO that does not match hack/SHA256SUMS: with and without DIRECT_KERNEL
 // it refuses before it writes any VM state, and once the ISO is pinned it gets past the check. The seed is encrypted, so
-// a check moved below tpm.on is caught, and BIOS, so a regression never fetches the UEFI firmware. xorriso, qemu-img and
-// QEMU are fakes that fail.
+// a check moved below tpm.on is caught, and BIOS, so a regression never fetches the UEFI firmware. go, qemu-img and QEMU
+// are fakes that fail.
 func TestVMInstallPin(t *testing.T) {
 	dash, err := exec.LookPath("dash")
 	if err != nil {
@@ -165,7 +164,7 @@ func TestVMInstallPin(t *testing.T) {
 	os.WriteFile(filepath.Join(vm, iso), junk, 0o644)
 	os.WriteFile(filepath.Join(seed, "user-data"), []byte("#cloud-config\n#\n# encryption=tpm2 boot=bios\nserial: \"QEMU_HARDDISK_QM00001\"\n"), 0o644)
 	os.WriteFile(filepath.Join(seed, "meta-data"), nil, 0o644)
-	for _, b := range []string{"xorriso", "qemu-img", "qemu-system-x86_64"} {
+	for _, b := range []string{"go", "qemu-img", "qemu-system-x86_64"} {
 		os.WriteFile(filepath.Join(bin, b), []byte("#!/bin/sh\necho fake "+b+" >&2; exit 1\n"), 0o755)
 	}
 	h := sha256.Sum256(junk)
@@ -184,7 +183,7 @@ func TestVMInstallPin(t *testing.T) {
 				if left, _ := os.ReadDir(vm); len(left) != 1 {
 					t.Errorf("DIRECT_KERNEL=%s: the refusal left VM state in .vm: %v", dk, left)
 				}
-			} else if !strings.Contains(string(out), "fake xorriso") { // the seed ISO comes next
+			} else if !strings.Contains(string(out), "fake go") { // the build of hack/usb comes next
 				t.Errorf("DIRECT_KERNEL=%s: pinned ISO did not get past the check: %v\n%s", dk, err, out)
 			}
 		}
@@ -193,7 +192,7 @@ func TestVMInstallPin(t *testing.T) {
 
 // TestVMFirmwareFallback runs vm.sh install for a UEFI seed, on an arm64 and on an amd64 host, with a fake curl for which
 // launchpad.net does not answer: fw fetches the host's firmware .deb from the Ubuntu archive pool instead, after
-// launchpad.net, and the install goes on to the seed ISO with the three firmware files in .vm/fw. A .deb that fails its
+// launchpad.net, and the install goes on to its stick's image with the three firmware files in .vm/fw. A .deb that fails its
 // pin is refused, and nothing reaches .vm/fw (#307).
 func TestVMFirmwareFallback(t *testing.T) {
 	dash, err := exec.LookPath("dash")
@@ -238,7 +237,7 @@ func TestVMFirmwareFallback(t *testing.T) {
 				"ar": "#!/bin/sh\n: > data.tar.zst\n",
 				"tar": "#!/bin/sh\nmkdir -p usr/share/" + h.dir + " && cd usr/share/" + h.dir + " && printf 'code\\n' > " + h.code +
 					" && printf 'vars-ms\\n' > " + h.sb + " && printf 'vars\\n' > " + h.none + "\n",
-				"xorriso": "#!/bin/sh\necho fake xorriso >&2; exit 1\n",
+				"go": "#!/bin/sh\necho fake go >&2; exit 1\n",
 			}
 			for b, s := range fakes {
 				os.WriteFile(filepath.Join(bin, b), []byte(s), 0o755)
@@ -259,8 +258,8 @@ func TestVMFirmwareFallback(t *testing.T) {
 			}
 			got, _ := os.ReadDir(filepath.Join(vm, "fw"))
 			if pinned {
-				if !strings.Contains(string(out), "fake xorriso") || len(got) != len(fw) {
-					t.Errorf("%s: the archive's pinned .deb did not get the install to the seed ISO with %d firmware files (%d):\n%s", h.machine, len(fw), len(got), out)
+				if !strings.Contains(string(out), "fake go") || len(got) != len(fw) {
+					t.Errorf("%s: the archive's pinned .deb did not get the install to the stick's image with %d firmware files (%d):\n%s", h.machine, len(fw), len(got), out)
 				}
 				for f, want := range fw {
 					if b, _ := os.ReadFile(filepath.Join(vm, "fw", f)); string(b) != want {
@@ -302,7 +301,7 @@ func vmInstall(t *testing.T) (vm, bin string, run func() (string, error)) {
 	os.WriteFile(filepath.Join(hack, "SHA256SUMS"), []byte(hex.EncodeToString(h[:])+"  "+iso+"\n"), 0o644)
 	os.WriteFile(filepath.Join(seed, "user-data"), []byte("#cloud-config\n#\n# encryption=none boot=bios\nserial: \"QEMU_HARDDISK_QM00001\"\n"), 0o644)
 	os.WriteFile(filepath.Join(seed, "meta-data"), nil, 0o644)
-	for name, body := range map[string]string{"xorriso": "exit 0", "qemu-img": `for f; do case $f in *.qcow2) : > "$f" ;; esac; done`, "sleep": "exit 0"} {
+	for name, body := range map[string]string{"xorriso": "exit 0", "go": `ln -sf /usr/bin/true "$5"`, "qemu-img": `for f; do case $f in *.qcow2) : > "$f" ;; esac; done`, "sleep": "exit 0"} {
 		os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755)
 	}
 	return vm, bin, func() (string, error) {
@@ -408,74 +407,5 @@ cat "console-$n" >> "`+vm+`/install.log"
 		if want := tc.consoles[0]; tc.runs == 2 && string(b) != want || tc.runs == 1 && b != nil {
 			t.Errorf("%s: gate-first-install.log holds %q", tc.name, b)
 		}
-	}
-}
-
-// TestRemasterISO runs remaster-iso.sh on a small ISO with the stock grub.cfg shapes (arm64's `$cmdline  ---  console=tty0`,
-// amd64's trailing `--- `, a tab, a non-casper line): every casper linux line gets `autoinstall ds=nocloud` before ` ---`
-// and the extra args at the end, /md5sum.txt follows, and an unpinned ISO or unsafe extra args are refused.
-func TestRemasterISO(t *testing.T) {
-	dash, err := exec.LookPath("dash")
-	if err != nil {
-		t.Skip("dash not installed")
-	}
-	if _, err := exec.LookPath("xorriso"); err != nil {
-		t.Skip("xorriso not installed")
-	}
-	src, err := os.ReadFile("remaster-iso.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	hack, tree := filepath.Join(dir, "hack"), filepath.Join(dir, "tree")
-	os.MkdirAll(hack, 0o755)
-	os.MkdirAll(filepath.Join(tree, "boot", "grub"), 0o755)
-	os.WriteFile(filepath.Join(hack, "remaster-iso.sh"), src, 0o755)
-	stock := "set timeout=30\nmenuentry \"Try or Install Ubuntu Server\" {\n" +
-		"    linux  /casper/vmlinuz $cmdline  ---  console=tty0\n    initrd /casper/initrd\n}\n" +
-		"menuentry \"HWE\" {\n\tlinux\t/casper/hwe-vmlinuz  --- \n}\nmenuentry 'Test memory' {\n    linux16 /boot/memtest86+x64.bin\n}\n"
-	want := "set timeout=30\nmenuentry \"Try or Install Ubuntu Server\" {\n" +
-		"    linux  /casper/vmlinuz $cmdline  autoinstall ds=nocloud ---  console=tty0 console=ttyS0\n    initrd /casper/initrd\n}\n" +
-		"menuentry \"HWE\" {\n\tlinux\t/casper/hwe-vmlinuz  autoinstall ds=nocloud --- console=ttyS0\n}\nmenuentry 'Test memory' {\n    linux16 /boot/memtest86+x64.bin\n}\n"
-	sum := func(b []byte) string { s := md5.Sum(b); return hex.EncodeToString(s[:]) }
-	md5txt := func(cfg string) string {
-		return sum([]byte("x")) + "  ./casper/x\n" + sum([]byte(cfg)) + "  ./boot/grub/grub.cfg\n"
-	}
-	os.WriteFile(filepath.Join(tree, "boot", "grub", "grub.cfg"), []byte(stock), 0o644)
-	os.WriteFile(filepath.Join(tree, "md5sum.txt"), []byte(md5txt(stock)), 0o644)
-	iso := filepath.Join(dir, "stock.iso")
-	if out, err := exec.Command("xorriso", "-as", "mkisofs", "-quiet", "-o", iso, "-V", "stock", "-J", "-r", tree).CombinedOutput(); err != nil {
-		t.Fatalf("xorriso: %v\n%s", err, out)
-	}
-	b, _ := os.ReadFile(iso)
-	h := sha256.Sum256(b)
-	pin := func(name string) {
-		os.WriteFile(filepath.Join(hack, "SHA256SUMS"), []byte(hex.EncodeToString(h[:])+"  "+name+"\n"), 0o644)
-	}
-	run := func(args ...string) ([]byte, error) {
-		return exec.Command(dash, append([]string{filepath.Join(hack, "remaster-iso.sh")}, args...)...).CombinedOutput()
-	}
-	out := filepath.Join(dir, "out.iso")
-	pin("other.iso")
-	if o, err := run(iso, out); err == nil || !strings.Contains(string(o), "no pin for stock.iso") {
-		t.Errorf("unpinned ISO accepted: %v\n%s", err, o)
-	}
-	pin("stock.iso")
-	if o, err := run(iso, out, "console=ttyS0;reboot"); err == nil || !strings.Contains(string(o), "extra kernel args may use only") {
-		t.Errorf("unsafe extra args accepted: %v\n%s", err, o)
-	}
-	if o, err := run(iso, out, "console=ttyS0"); err != nil {
-		t.Fatalf("remaster-iso.sh: %v\n%s", err, o)
-	}
-	cfg, md := filepath.Join(dir, "grub.cfg"), filepath.Join(dir, "md5sum.txt") // flat: the ISO's directories are read-only
-	if o, err := exec.Command("xorriso", "-osirrox", "on", "-indev", out, "-extract", "/boot/grub/grub.cfg", cfg,
-		"-extract", "/md5sum.txt", md).CombinedOutput(); err != nil {
-		t.Fatalf("xorriso extract: %v\n%s", err, o)
-	}
-	if got, _ := os.ReadFile(cfg); string(got) != want {
-		t.Errorf("grub.cfg:\n%s\nwant:\n%s", got, want)
-	}
-	if got, _ := os.ReadFile(md); string(got) != md5txt(want) {
-		t.Errorf("md5sum.txt:\n%s\nwant:\n%s", got, md5txt(want))
 	}
 }
