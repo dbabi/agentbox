@@ -95,8 +95,8 @@ func fault(x *pin, y pin, files bool) string {
 		return depreport.NoHash
 	}
 	// without a version there is no order. But if a line that takes more than one has a hash now, that can be the hash of an older one. A venv's
-	// own version has no order either: it can have another form than a package's
-	if x == nil || v == "" || version == "" && y.hash == "" || ofVenv && source != "" {
+	// own version has no order either: it can have another form than a package's. bun.lock has no version of a package from an address of its own
+	if x == nil || v == "" || version == "" && (y.hash == "" || y.eco == "npm" && !isNPMs(y.at)) || ofVenv && source != "" {
 		return ""
 	}
 	switch order, ok := depcheck.Compare(y.eco, v, version); {

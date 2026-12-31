@@ -53,19 +53,20 @@ type js struct {
 	scripts []string        // the files in a .bin/ of the base, but for those that knows has read
 	known   map[string]bool // and what script says of these
 
-	pins      [3]map[[3]string][]pin // of a lockfile, by its path, the name of a package and its version (jsKey, aliasKey); at lost those that one of S had before
-	fresh     map[[3]string]*pin     // each pin of a changed lockfile of S (freshKey) that the one before it (from) lacks, and what it was there, or nil
-	told      [2]map[pin]bool        // of the base those of a package that is gone, and of S those that an item of a package is for
-	manifests [2]map[string]manifest // of the package in a folder
-	homes     map[string]string      // of a folder: that of the package with a pin that it is part of, or ""
-	aliases   map[string][]string    // by the own name of a package: the other names that the lockfiles of the base give it
-	folders   map[string][]string    // of the packages of the base, by the name: those that versions doesn't have yet
-	versions  map[[3]string][]string // and by their own name, their version and their source (copyKey)
-	unread    map[string]bool        // the names of those whose package.json is too much for the limits
-	linked    map[string]bool        // where the links of the base in the place of a package lead
-	left      int64                  // what the run can still read of manifests
-	copied    int64                  // and of copies
-	err       error                  // the first one of all these files
+	pins      [3]map[[3]string][]pin        // of a lockfile, by its path, the name of a package and its version (jsKey, aliasKey); at lost those that one of S had before
+	fresh     map[[3]string]*pin            // each pin of a changed lockfile of S (freshKey) that the one before it (from) lacks, and what it was there, or nil
+	told      [2]map[pin]bool               // of the base those of a package that is gone, and of S those that an item of a package is for
+	manifests [2]map[string]manifest        // of the package in a folder
+	homes     map[string]string             // of a folder: that of the package with a pin that it is part of, or ""
+	archives  [2]map[string]map[string]bool // of a folder: the names of the packages that came in the archive of the one there (archive)
+	aliases   map[string][]string           // by the own name of a package: the other names that the lockfiles of the base give it
+	folders   map[string][]string           // of the packages of the base, by the name: those that versions doesn't have yet
+	versions  map[[3]string][]string        // and by their own name, with their version and their source or with their hash (noteCopy)
+	unread    map[string]bool               // the names of those whose package.json is too much for the limits
+	linked    map[string]bool               // where the links of the base in the place of a package lead
+	left      int64                         // what the run can still read of manifests
+	copied    int64                         // and of copies
+	err       error                         // the first one of all these files
 }
 
 // lost is where js.pins has the pins of the lockfile before one of S (from) that this one doesn't have.
@@ -116,7 +117,7 @@ func isTie(p depreport.Package, tree, rel string, link bool) bool {
 func (d *diff) jsPins() {
 	d.js.fresh, d.js.told, d.js.homes, d.js.aliases = map[[3]string]*pin{}, [2]map[pin]bool{{}, {}}, map[string]string{}, map[string][]string{}
 	d.js.left, d.js.copied = maxManifests, maxCopied
-	d.js.manifests = [2]map[string]manifest{{}, {}}
+	d.js.manifests, d.js.archives = [2]map[string]manifest{{}, {}}, [2]map[string]map[string]bool{{}, {}}
 	for t := range d.js.pins {
 		d.js.pins[t] = map[[3]string][]pin{}
 	}
@@ -238,6 +239,7 @@ func (d *diff) manifest(t int, at string) manifest {
 			for _, files := range m.Commands {
 				d.js.left -= 128 * int64(len(files)) // they take more memory than the file
 			}
+			d.js.left -= 32 * int64(len(m.Needs)+len(m.Bundled))
 		}
 		d.js.manifests[t][at] = m
 	}
@@ -246,9 +248,9 @@ func (d *diff) manifest(t int, at string) manifest {
 
 // allPins are the pins of the package in the folder at of tree t, from the nearest directory above it that has one: those of npm's lockfile, which names
 // the folder (byFolder), and those of the others that have its name and its version. A pin without a version, as one from git can be, needs only the name. In the
-// base it counts if there is none with the version, and in S always: a task can have added that one. One of what comes in an archive counts only inside
-// another package. In a store an alias counts if the package has no pin of its own, because its folder has its own name. And for a while a store keeps what
-// nobody needs any more: a package that is new there in S, and has no pin, goes by those of before (lost).
+// base it counts if there is none with the version, and in S always: a task can have added that one. One of what comes in an archive counts only for a
+// package that came in one. In a store an alias counts if the package has no pin of its own, because its folder has its own name. And for a while a store
+// keeps what nobody needs any more: a package that is new there in S, and has no pin, goes by those of before (lost).
 func (d *diff) allPins(t int, at string) (pins []pin) {
 	_, name := folder(at)
 	tree := min(t, 1)
@@ -263,7 +265,7 @@ func (d *diff) allPins(t int, at string) (pins []pin) {
 		add := func(name, version string) {
 			for _, lock := range jsLocks {
 				for _, p := range d.js.pins[t][[3]string{path.Join(dir, lock), name, version}] {
-					if !inArchive(p) || around(at) != "" {
+					if !inArchive(p) || d.isBrought(tree, at) {
 						pins = append(pins, p)
 					}
 				}
@@ -289,7 +291,7 @@ func (d *diff) allPins(t int, at string) (pins []pin) {
 
 // home is the folder of the package that the one at is part of: itself if a list of either tree has a pin for it, or else the nearest one around it that
 // has one, since it came in the archive of that one. It is itself if none has, or if its package.json is too much for the limits. But a pin can be for
-// another copy, so it doesn't count if the one around it is new and brings others with it, or if no tool puts a package into this folder.
+// another copy, so it doesn't count if the one around it is new and brought it (brings), or if that one is itself part of another one.
 func (d *diff) home(at string) string { return cmp.Or(d.pinnedHome(at), at) }
 
 // pinnedHome is home, or "" if no list has a pin for the package at or for one around it.
@@ -300,8 +302,10 @@ func (d *diff) pinnedHome(at string) string {
 	home, known := d.js.homes[at]
 	if !known {
 		up := around(at)
-		if home = at; isDeep(at, up) || d.brings(up) || len(d.allPins(0, at))+len(d.allPins(1, at)) == 0 && !d.manifest(0, at).unread && !d.manifest(1, at).unread {
-			home = d.pinnedHome(up)
+		of := d.pinnedHome(up)
+		if home = at; of != "" && of != up || d.brings(up, at) ||
+			len(d.allPins(0, at))+len(d.allPins(1, at)) == 0 && !d.manifest(0, at).unread && !d.manifest(1, at).unread {
+			home = of
 		}
 		d.js.homes[at] = home
 	}
@@ -312,13 +316,42 @@ func (d *diff) pinnedHome(at string) string {
 // can only have come in the archive of that one.
 func isDeep(at, up string) bool { return up != "" && !strings.HasPrefix(at, up+"/node_modules/") }
 
-// brings is whether the package in the folder at of S is one that the base doesn't have there in this version, and has others in its archive.
-func (d *diff) brings(at string) bool {
-	if at == "" {
-		return false
+// brings is whether the package in the folder at is a part of the one around it, in the folder up: no tool puts one there, or S has another version of the
+// one around it than the base, and it came in the archive of one of these two.
+func (d *diff) brings(up, at string) bool {
+	if up == "" || isDeep(at, up) {
+		return up != ""
 	}
-	was, is := d.manifest(0, at), d.manifest(1, at)
-	return is.ok && (was.Bundles || is.Bundles) && (!was.ok || plainVersion(was.Version) != plainVersion(is.Version))
+	was, is := d.manifest(0, up), d.manifest(1, up)
+	return is.ok && (!was.ok || plainVersion(was.Version) != plainVersion(is.Version)) && (d.comesWith(0, up, at) || d.comesWith(1, up, at))
+}
+
+// comesWith is whether the package in the folder at of tree t came in the archive of the one around it, in the folder up.
+func (d *diff) comesWith(t int, up, at string) bool {
+	return isDeep(at, up) || d.archive(t, up)[strings.TrimPrefix(at, up+"/node_modules/")]
+}
+
+// isBrought is whether it came in the archive of any one around it.
+func (d *diff) isBrought(t int, at string) bool {
+	up := around(at)
+	return up != "" && (d.comesWith(t, up, at) || d.isBrought(t, up))
+}
+
+// archive are the names of the packages in the node_modules/ of the one in the folder up of tree t that came in its archive: those that its package.json
+// says so of, and what these need. A tool can put others beside them.
+func (d *diff) archive(t int, up string) map[string]bool {
+	names, known := d.js.archives[t][up]
+	if !known {
+		names = map[string]bool{}
+		for next := slices.Clip(d.manifest(t, up).Bundled); len(next) > 0; next = next[1:] {
+			if name := next[0]; !names[name] {
+				names[name] = true
+				next = append(next, d.manifest(t, path.Join(up, "node_modules", name)).Needs...)
+			}
+		}
+		d.js.archives[t][up] = names
+	}
+	return names
 }
 
 // around is the folder of the package whose own node_modules/ has the path rel, or "" if that one is the project's or a store's.
@@ -608,9 +641,12 @@ func (d *diff) packJS(g *pkg) error {
 		return nil
 	}
 	d.said[g.id] = true
-	same := had && !g.tied && plainVersion(was.Version) == plainVersion(is.Version) && len(base)*len(now) == 0
+	version := plainVersion(is.Version)
+	kept := was.ok == is.ok && plainVersion(was.Version) == version // the version. The place of a link has no package.json
+	same := had && !g.tied && kept && len(base)*len(now) == 0
+	other := !kept && slices.ContainsFunc(now, func(p pin) bool { return jsKey(p)[2] == version }) // so a pin that has none is for another folder
 	for i := 0; i < len(now) && !same && had && !g.tied; i++ {
-		if at := slices.IndexFunc(base, func(p pin) bool { return equal(p, now[i]) }); at >= 0 {
+		if at := slices.IndexFunc(base, func(p pin) bool { return equal(p, now[i]) }); at >= 0 && (!other || jsKey(now[i])[2] != "") {
 			x, y, same = &base[at], &now[i], true
 		}
 	}
@@ -756,8 +792,7 @@ func (d *diff) copies(at, version string, y pin) (copyState, error) {
 			d.js.linked[leads(from, to)] = true
 		}
 	}
-	key := copyKey(y, version)
-	own := key[0]
+	own, v, source := ownOf(y)
 	names := append(d.js.aliases[own], own)
 	slices.Sort(names)
 	for _, name := range slices.Compact(names) {
@@ -768,8 +803,13 @@ func (d *diff) copies(at, version string, y pin) (copyState, error) {
 	}
 	delete(d.js.aliases, own)
 
-	state, dirs := noCopy, d.js.versions[key]
-	if dir, ok := strings.CutPrefix(key[2], "file:"); ok && d.js.linked[path.Join(path.Dir(y.at), dir)] {
+	if v != "" {
+		v = plainVersion(version)
+	}
+	state, dirs := noCopy, slices.Concat(d.js.versions[[3]string{own, v, source}], d.js.versions[[3]string{own, sameHash, y.hash}])
+	slices.Sort(dirs)
+	dirs = slices.Compact(dirs)
+	if dir, ok := strings.CutPrefix(source, "file:"); ok && d.js.linked[path.Join(path.Dir(y.at), dir)] {
 		state = unsureCopy
 	}
 	for _, from := range dirs[:min(len(dirs), maxCopies)] {
@@ -788,38 +828,48 @@ func (d *diff) copies(at, version string, y pin) (copyState, error) {
 	return state, nil
 }
 
-// copyKey is where js.versions has the packages of the base that one with the pin p can be a copy of: by its own name, the version of its package.json and
-// its source. If the pin has no version, they are those that went by the same one.
-func copyKey(p pin, version string) [3]string {
-	v, source := p.split()
-	own := aliasOf(p)
-	if own != "" {
-		source = ""
+// sameHash stands in js.versions where another key has the version.
+const sameHash = "hash"
+
+// ownOf is what a package that goes by the pin p can be a copy by: its own name, and the version and the source of the pin. That of an alias is only its name.
+func ownOf(p pin) (own, version, source string) {
+	if version, source = p.split(); aliasOf(p) != "" {
+		return aliasOf(p), version, ""
 	}
-	if v != "" {
-		v = plainVersion(version)
-	}
-	return [3]string{cmp.Or(own, p.name), v, source}
+	return p.name, version, source
 }
 
-// noteCopy puts the package in the folder from of the base into js.versions. own is a name that it can have. One that can have come in the archive of another
-// package doesn't count, because it can have less files there than in its own.
+// noteCopy puts the package in the folder from of the base into js.versions. own is a name that it can have. One that came in the archive of another package
+// or that a build made doesn't count, because it can have less files there than in its own.
+//
+// It stands there by the version of its package.json and its source. A pin of S that has no version finds it by the source alone, and one from another address
+// by the hash. But npm's pin for the folder can have a version that isn't installed yet.
 func (d *diff) noteCopy(own, from string) {
-	m, pins, up := d.manifest(0, from), d.allPins(0, from), around(from)
+	m, pins := d.manifest(0, from), d.allPins(0, from)
 	switch {
 	case m.unread:
 		d.js.unread[own] = true
 		return
-	case up != "" && (len(pins) == 0 || isDeep(from, up) || d.manifest(0, up).Bundles):
+	case len(pins) == 0 && around(from) != "" || d.isBrought(0, from) || d.isOutput(from):
 		return
 	case len(pins) == 0:
 		_, name := folder(from)
 		pins = []pin{{name: name, version: plainVersion(m.Version)}}
 	}
+	version := plainVersion(m.Version)
 	for _, p := range pins {
-		key := copyKey(p, m.Version)
-		if dirs := d.js.versions[key]; len(dirs) == 0 || dirs[len(dirs)-1] != from {
-			d.js.versions[key] = append(dirs, from)
+		own, v, source := ownOf(p)
+		keys := [][3]string{{own, version, source}}
+		if v == "" || source != "" {
+			keys = append(keys, [3]string{own, "", source})
+		}
+		if p.hash != "" && (v == "" || plainVersion(v) == version) {
+			keys = append(keys, [3]string{own, sameHash, p.hash})
+		}
+		for _, key := range keys {
+			if dirs := d.js.versions[key]; len(dirs) == 0 || dirs[len(dirs)-1] != from {
+				d.js.versions[key] = append(dirs, from)
+			}
 		}
 	}
 }

@@ -687,7 +687,8 @@ func PackageJSON(b []byte) ([]Pin, error) { return read("npm", b, (*list).packag
 type Manifest struct {
 	Name, Version string
 	Commands      map[string][]string // the files of each, sorted, as paths from the package's folder. A name such as x/a stands for a too
-	Bundles       bool                // other packages came in its archive
+	Bundled       []string            // the packages that it says are in its archive
+	Needs         []string            // and those that it needs
 	binDir        string              // if it names no command: the directory whose files are some
 }
 
@@ -708,6 +709,8 @@ func Installed(b []byte) (m Manifest, ok bool) {
 		Version     jsontext.Value `json:"version"`
 		Bin         jsontext.Value `json:"bin"`
 		Directories jsontext.Value `json:"directories"`
+		Needs       jsontext.Value `json:"dependencies"`
+		Optional    jsontext.Value `json:"optionalDependencies"`
 		Bundle      jsontext.Value `json:"bundleDependencies"`
 		Bundled     jsontext.Value `json:"bundledDependencies"`
 	}
@@ -744,9 +747,21 @@ func Installed(b []byte) (m Manifest, ok bool) {
 	if len(m.Commands) == 0 {
 		m.binDir = file(parts(in.Directories)["bin"])
 	}
+	needs := slices.Concat(slices.Sorted(maps.Keys(parts(in.Needs))), slices.Sorted(maps.Keys(parts(in.Optional))))
+	m.Needs = slices.DeleteFunc(needs, func(name string) bool { return !npmName(name) })
 	for _, v := range []jsontext.Value{in.Bundle, in.Bundled} {
 		var names []jsontext.Value
-		m.Bundles = m.Bundles || v.Kind() == 't' || jsonv2.Unmarshal(v, &names, lenient) == nil && len(names) > 0
+		switch v.Kind() {
+		case 't':
+			m.Bundled = append(m.Bundled, m.Needs...) // all of them
+		case '[':
+			jsonv2.Unmarshal(v, &names, lenient)
+		}
+		for _, v := range names {
+			if name := text(v); npmName(name) {
+				m.Bundled = append(m.Bundled, name)
+			}
+		}
 	}
 	return m, true
 }

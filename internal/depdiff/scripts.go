@@ -60,12 +60,16 @@ var (
 // ofDir is the text of a script with one name for all three variables that have its directory. A variable counts only if a line of the script sets it,
 // since the older first parts have less of them.
 func ofDir(text string) string {
+	set := map[string]bool{}
 	for _, name := range []string{"basedir_abs", "basedir_win"} {
-		if strings.Contains(text, "\n"+name+"=") {
-			text = strings.ReplaceAll(text, "$"+name, "$basedir")
-		}
+		set["$"+name] = strings.Contains(text, "\n"+name+"=")
 	}
-	return text
+	return reVar.ReplaceAllStringFunc(text, func(name string) string {
+		if set[name] {
+			return "$basedir"
+		}
+		return name
+	})
 }
 
 // words are those of a line, or nil if it has more than words. The name of a variable in them stands between two NUL bytes.

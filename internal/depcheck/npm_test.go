@@ -653,23 +653,30 @@ func TestHas(t *testing.T) {
 	}
 }
 
-// TestBundles: whether other packages came in the archive of an installed one (#1068). npm takes both names, and true for all that it depends on.
-func TestBundles(t *testing.T) {
-	for text, want := range map[string]bool{
-		`{"bundleDependencies": ["b"]}`:                              true,
-		`{"bundledDependencies": ["b"]}`:                             true,
-		`{"bundleDependencies": true}`:                               true,
-		`{"bundleDependencies": [], "bundledDependencies": ["b"]}`:   true,
-		`{"bundleDependencies": false, "bundledDependencies": true}`: true,
-		`{"bundleDependencies": []}`:                                 false,
-		`{"bundleDependencies": false}`:                              false,
-		`{"bundleDependencies": {"b": "1"}}`:                         false,
-		`{"bundleDependencies": "b"}`:                                false,
-		`{"bundleDependencies": null}`:                               false,
-		`{"dependencies": {"b": "1"}}`:                               false,
+// TestBundled: which other packages an installed one says are in its archive, and which it needs (#1068). npm takes both names, and true for all that it needs.
+func TestBundled(t *testing.T) {
+	const needs = `"dependencies": {"d": "1", "@s/c": "npm:x@1"}, "optionalDependencies": {"a": "1"}, "devDependencies": {"v": "1"}, "peerDependencies": {"p": "1"}`
+	for _, c := range []struct{ text, bundled, needs string }{
+		{`{"bundleDependencies": ["b"]}`, "b", ""},
+		{`{"bundledDependencies": ["b", "@s/c"]}`, "b @s/c", ""},
+		{`{"bundleDependencies": true, ` + needs + `}`, "@s/c d a", "@s/c d a"},
+		{`{"bundledDependencies": true, ` + needs + `}`, "@s/c d a", "@s/c d a"},
+		{`{"bundleDependencies": ["d"], ` + needs + `}`, "d", "@s/c d a"},
+		{`{"bundleDependencies": true}`, "", ""},
+		{`{"bundleDependencies": [], "bundledDependencies": ["b"]}`, "b", ""},
+		{`{"bundleDependencies": false, "bundledDependencies": ["b"]}`, "b", ""},
+		{`{"bundleDependencies": ["b", 1, null, ["c"], "../c", ".c", ""]}`, "b", ""},
+		{`{"bundleDependencies": []}`, "", ""},
+		{`{"bundleDependencies": false, ` + needs + `}`, "", "@s/c d a"},
+		{`{"bundleDependencies": {"b": "1"}}`, "", ""},
+		{`{"bundleDependencies": "b"}`, "", ""},
+		{`{"bundleDependencies": null}`, "", ""},
+		{`{"dependencies": {"b": "1", "../c": "1", ".c": "1", "": "1", "b": "2"}}`, "", "b"},
+		{`{"dependencies": ["b"], "optionalDependencies": "b"}`, "", ""},
 	} {
-		if m, ok := Installed([]byte(text)); !ok || m.Bundles != want {
-			t.Errorf("%s: %v, %v", text, m.Bundles, ok)
+		m, ok := Installed([]byte(c.text))
+		if bundled, needs := strings.Join(m.Bundled, " "), strings.Join(m.Needs, " "); !ok || bundled != c.bundled || needs != c.needs {
+			t.Errorf("%s: it has %q in its archive and needs %q, %v", c.text, bundled, needs, ok)
 		}
 	}
 }
