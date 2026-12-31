@@ -11,9 +11,9 @@ In the design, each task runs in a disposable container with no network and no c
 Anything that touches the host, secrets, the network, other agents or shared memory goes through typed operations.
 Policy checks each operation, and an audit log records it.
 Risky operations wait for a human to sign them.
-Most of the agent layer is built: the firewall, the audit log, the root daemon's resolver, the checks for agent requests, agent accounts, the task containers, the brokers, policy and signed approvals. Of the agent bus, a task can send work to another agent and the two can send each other messages about it, and the box tests cover that. Of shared memory, an agent can keep notes for its later tasks, and you decide about the ones in quarantine. The box tests cover that too.
+Most of the agent layer is built: the firewall, the audit log, the root daemon's resolver, the checks for agent requests, agent accounts, the task containers, the brokers, policy and signed approvals, the agent bus and shared memory. Over the bus, a task sends work to another agent, and the two send each other messages about it. In shared memory, an agent keeps notes for its later tasks, and you decide about the ones in quarantine.
 
-Today agentbox is an installer, an OS layer, those host services, sealed task containers, three brokers, and policy with signed approvals.
+Today agentbox is an installer, an OS layer, those host services, sealed task containers, three brokers, policy with signed approvals, the agent bus and shared memory.
 A task reaches the internet only through the egress proxy, a model only through the LLM keys broker, and GitHub only through the git service.
 None of them has used a real API key or GitHub token yet: their tests use stand-ins for the model vendors and GitHub.
 It installs Ubuntu unattended. Disk encryption is on by default, and `--encryption none` turns it off.
@@ -36,10 +36,11 @@ Two words mark the state of each part:
 
 ## Status
 
-At the time of writing (2026-12-24), milestones 1 to 4 of 9 are built, and their tests passed in VMs.
+At the time of writing (2026-12-31), milestones 1 to 4 and 8 of 9 are built, and their tests passed in VMs.
 Milestone 5, the brokers, is in progress: the egress proxy with its Go module cache, the LLM keys broker and the git service are built, and their VM tests passed against stand-ins. Its 24-hour fuzz run passed. The runs with a real API key, a real GitHub token and the real Go module proxy need the owner (issues #336 and #309). The proxy has fetched from the real npm and PyPI registries on a test box.
 Milestone 6, policy and signed approvals, is in progress: it is built, and its VM tests passed against stand-ins for Tailscale and the phone. Its parsers passed their 24-hour fuzz run. The runs with a real tailnet, phones and a hardware security key need the owner (issue #661).
 Milestone 7, apps and OS updates by agents, is in progress: it is built, and its VM tests passed against stand-ins for Tailscale, GitHub and the LLM vendors. Its parsers passed their 24-hour fuzz run. The runs with an app on a real tailnet and with a new boot loader on a real PC need the owner (issue #1039). An agent can deploy an app, which runs in a pod with no network. It reaches the internet only through the egress proxy, and only the hosts its approved deploy lists. With your signature it is served on your tailnet, which has run against a stand-in for Tailscale only. An agent reads its app's logs, and can ask you to roll the app back or remove it. You or an agent can ask to change packages, to enable or disable a unit, or to roll back to an older generation. Once you sign that, the box tries it in one boot. With a policy that you signed, the box also updates its own packages at night. Each box also builds the image its tasks run in, with Claude Code, Codex and opencode.
+Milestone 8, the agent bus and shared memory, is built, and its tests passed in VMs. Its parsers passed their 24-hour fuzz run. A shell script plays the agent in most of these tests, so no real model has worked with the bus or the notes yet.
 The real-hardware test has not run yet.
 
 Built:
@@ -67,18 +68,20 @@ Built:
 - Apps (milestone 7). An agent deploys an app from its workspace once you sign. The box builds it offline and runs it in a pod of its own with no network. It reaches only the hosts that its approved deploy lists. [Architecture](Architecture.md#apps) explains it.
 - OS changes by agents, and nightly updates (milestone 7). An agent asks for packages, for a unit to be enabled or disabled, or for a rollback, and you sign. With a policy that you sign once, the box updates itself at night. [Generations and Updates](Generations-and-Updates.md) explains both.
 - Local models (milestone 7). A small model on the box answers tasks through the keys broker. A second instance of it, decide, can turn a risky request into one that needs your signature.
+- The agent bus (milestone 8). A task sends work to another agent, waits for the answer and reads it. The other agent does the work in a task of its own, in its own workspace. While it runs, the two can send each other messages. [Architecture](Architecture.md#the-agent-bus) explains it.
+- Shared memory (milestone 8). An agent keeps notes for its later tasks. A note for a project or for another agent waits in quarantine until you release it. [Architecture](Architecture.md#shared-memory) explains it, and [Approvals](Approvals.md#review-the-facts-in-shared-memory) shows how you decide.
 - Policy and signed approvals (milestone 6). Cedar policies decide each request. A request that needs you, an ask, waits for your SSH signature, which `agentbox approve` makes on your laptop, and the box runs exactly what you signed. A phone passkey can approve reversible requests. You also review what untrusted content has tainted, and [clear it with a signature](Clearing-Taint.md) (milestone 8). [Approvals](Approvals.md) explains it.
 
 Not built yet:
 
-- A board for work that any agent with a certain skill may take. A task can send work to one agent and exchange messages with it, but only Go tests have run that.
+- A board for work that any agent with a certain skill may take (issue #971), and leases, with which tasks agree on who works on a repo's `main` branch (issue #972).
 - A run with a real API key, a real GitHub token, the real Go module proxy, a real tailnet with a phone, or a hardware security key. The tests use stand-ins for them.
 - Updating agentbox itself on an installed box. This is out of scope for the first release. A new release means a reinstall. [An export](Encryption-and-Recovery.md#export-the-agents-work) carries the agents' work over.
 
 Where it has run: QEMU VMs on an Apple Silicon Mac, and under KVM on GitHub's amd64 Linux runners.
 Every gate ran on an amd64 UEFI VM with Secure Boot on.
 Most gates also ran on an arm64 UEFI VM with Secure Boot on, and some on an amd64 legacy BIOS VM.
-The milestone 2 to 7 gates ran in `none` mode only, except the keys broker's and the rollback's, which also ran in `tpm2` mode.
+The milestone 2 to 8 gates ran in `none` mode only, except the keys broker's and the rollback's, which also ran in `tpm2` mode.
 No real machine has run agentbox yet.
 
 ## Pages
@@ -93,13 +96,13 @@ No real machine has run agentbox yet.
 | [Encryption and Recovery](Encryption-and-Recovery.md) | The three encryption modes, what each protects against, the recovery key, and what happens when Tang is down. | Built |
 | [Generations and Updates](Generations-and-Updates.md) | btrfs A/B generations, package and unit changes that you sign, rollbacks, trial boots, health checks, fallback and retention. | Built |
 | [Release Pipeline](Release-Pipeline.md) | `make release`, the signed tarball, the SHA-256 pin in the seed, and firstboot. | Built |
-| [Architecture](Architecture.md) | The target design: the services, task containers, approvals, network and secrets, the agent bus, memory and audit. | Mostly built; the agent bus and memory are built in part |
+| [Architecture](Architecture.md) | The target design: the services, task containers, approvals, network and secrets, the agent bus, memory and audit. | Mostly built |
 | [Approvals](Approvals.md) | How a request becomes an ask, and how you approve it on the laptop or the phone: policies, approver keys, ask budgets, quotes and batches. | Built, not yet run on a real tailnet or phone |
 | [Git and GitHub](Git-and-GitHub.md) | How agents use git: their repos on the box, GitHub access, approvals, taint and the canary. | Built, not yet run against GitHub itself |
 | [Clearing Taint](Clearing-Taint.md) | When to clear an agent's taint, in which order, and how long a clear lasts. | Built |
 | [Phone](Phone.md) | Alerts and approvals on your phone over Tailscale: `agentbox phone setup`, the check of the Tailscale serve config, the alert when a task ends, passkeys and the approval page. | Built, not yet run on a real tailnet or phone |
 | [Security Model](Security-Model.md) | The threat model: what agentbox defends against, trust boundaries, accepted risks, and how to report a vulnerability. | Mostly built |
-| [Roadmap](Roadmap.md) | The milestones in order, with the state of each. | Milestones 1 to 4 built; milestones 5 to 8 in progress |
+| [Roadmap](Roadmap.md) | The milestones in order, with the state of each. | Milestones 1 to 4 and 8 built; milestones 5 to 7 in progress |
 | [Testing and Gates](Testing-and-Gates.md) | Unit tests, fuzz tests, the VM gates (milestones 1-7), power-cut tests, what each gate proves, and the results. | Built |
 | [Contributing](Contributing.md) | Dev setup, repo layout, code style, tests and commit style. | n/a |
 

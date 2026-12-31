@@ -26,7 +26,7 @@ Recorded live on a QEMU VM. A recording script types the commands. A shell scrip
 
 - **No credentials in tasks (built).** The LLM API keys stay in the keys broker, and the GitHub token in the git service. A task holds only a fake key, its canary. A task that sends its canary in a model request or a push raises an alert.
 - **No network for tasks (built).** Each task runs in a disposable container with no network. Its traffic leaves only through the brokers: the egress proxy, the keys broker and the git service.
-- **You sign risky actions (built in part).** A write to GitHub, a new egress host or an agent's change to the OS waits for your signature, made with an SSH key on your laptop. The one exception is a clean task's push to a private repo under a push policy you signed. The box then runs exactly what you signed.
+- **You sign risky actions (built).** A write to GitHub, a new egress host or an agent's change to the OS waits for your signature, made with an SSH key on your laptop. The one exception is a clean task's push to a private repo under a push policy you signed. The box then runs exactly what you signed.
 - **OS changes fall back on failure (built).** An OS change builds offline into a new generation. The box keeps it only if it boots healthy.
 
 ## Status
@@ -45,15 +45,15 @@ Where it has run, all in QEMU:
 
 - An unattended install of Ubuntu Server 26.04.1 from one seed (the autoinstall config), with disk encryption and a recovery key.
 - OS changes as A/B generations. A package change builds offline, boots once, and stays only if healthy. You can roll back to an older generation. With a policy you sign once, the box also updates itself at night.
-- Agent accounts, sealed tasks and apps. The box builds the image tasks run in, with Claude Code, Codex and opencode. An agent can deploy a web app once you sign. The HTTPS of tasks and apps goes only through the egress proxy, to the hosts each one may reach.
+- Agent accounts, sealed tasks and apps. The box builds the image tasks run in, with Claude Code, Codex and opencode. An agent can deploy a web app once you sign. It can also send work to another agent, and keep notes for its later tasks. The HTTPS of tasks and apps goes only through the egress proxy, to the hosts each one may reach.
 - Brokers that keep secrets out of tasks. The keys broker adds the API key to model requests. The git service holds the GitHub token.
-- Signed approvals. `agentbox approve` signs on your laptop. [Cedar](https://www.cedarpolicy.com) policies decide which requests need your signature.
+- Signed approvals. `agentbox approve` signs on your laptop. [Cedar](https://www.cedarpolicy.com) policies decide which requests need your signature. Untrusted content marks a workspace or a branch. You review what changed there, and your signature clears the mark.
 
 **Not yet:**
 
-- Runs with real services: a real LLM API key, a push to GitHub itself, a real Tailscale network with a phone or an app, and a hardware security key (issues #336, #661 and #1039). The tests use stand-ins for them.
+- Runs with real services: a real LLM API key, a push to GitHub itself, a real Tailscale network with a phone or an app, and a hardware security key (issues #336, #661 and #1039). The tests use stand-ins for them. In most tests a shell script plays the agent.
 - A release to install. Do not install v0.1.0, the only published one: its firewall leaves every listening port, SSH included, open to the network. Build and sign your own, as below.
-- The rest of the agent bus and of shared memory. A task can send work to another agent, the two can send each other messages about it, an agent can keep notes for its later tasks, and you decide about the notes in quarantine. The box tests cover all of this, with a shell in place of an agent CLI.
+- A board where an agent posts work for any agent with a certain skill (#971), and a way for tasks to agree on who works on a repo's `main` branch (#972). Both are planned.
 
 ## Why
 
@@ -153,7 +153,9 @@ The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang serv
 
 | Feature | Plan |
 |---|---|
-| Rest of the agent bus | A board for work that any agent with a certain skill may take. |
+| Board for open work | An agent posts work, and one agent with the right skill takes it (#971). |
+| Leases | Tasks agree on who works on a repo's `main` branch. A lease is only advice: the box still checks each merge (#972). |
+| An agent's own history | A task can read what its agent did last on the box (#973). |
 
 ## Architecture
 
@@ -190,7 +192,7 @@ The design treats prompt injection as the most likely attack. It also plans for 
 | 2. No credential exists inside a task. | Built and tested for the LLM API keys and the GitHub token. |
 | 3. Agents never change the running OS. Changes build offline into a new generation, which commits only after a health check. | Built and tested for package changes. |
 | 4. Privileged operations run only with the exact inputs a human signed. | Built and tested for GitHub writes, merges, new egress hosts, approver keys, passkeys, push policies, workspace restores, the clear of a tainted workspace or branch, OS package changes and packages added to an agent's image. Root on the box can change the OS's packages at once, with no signature. Each such change sends an alert. |
-| 5. Taint is sticky. Work that touched untrusted content stays marked until a human clears it. | Partly built. Untrusted reads mark the task, and the mark follows its workspace, its pushes and their merges. You can clear a workspace or a branch. |
+| 5. Taint is sticky. Work that touched untrusted content stays marked until a human clears it. | Built and tested. Untrusted reads mark the task. The mark follows its workspace, its pushes and their merges, its notes, and what it sends to other agents. Only your signature clears a workspace or a branch. |
 | 6. Nothing persists between tasks except the tainted workspace. | Built and tested. Each agent's git repos, its read-only Go module cache and its notes in shared memory also outlive a task. Taint follows the repos' branches, and a read of the cache taints the task. Only tasks in the same tainted workspace can read a tainted task's note, until you clear or restore that workspace. After that, no task can read it unless you release it, and it then taints each task that reads it. |
 | 7. The seed and logs hold no plaintext secrets. | Built and tested. The seed holds the password hash, so keep it private. |
 
@@ -222,7 +224,7 @@ agentbox is built in milestones. Each ends with a gate, a set of tests that must
 5. **Brokers: in progress.** Built and tested in VMs, against stand-ins. Left: runs with a real LLM API key, a real GitHub token and the real Go module proxy (#336).
 6. **Signed approvals: in progress.** Built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed. Left: runs with a real Tailscale network, phones and a hardware security key (#661).
 7. **Apps and OS updates by agents: in progress.** Built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed. Left: an app on a real Tailscale network, and a new boot loader on a real PC (#1039).
-8. **Agent bus and shared memory: in progress.** Built: a task that sends work to another agent, messages between the two, notes that an agent keeps for its later tasks, your decisions about the notes in quarantine, and the review and clear of a tainted workspace or branch. A review puts installed packages first that don't match their lockfile. The box tests cover all of that. Left: the final gate (#968).
+8. **Agent bus and shared memory: done in VMs.** Agents send each other work and messages, and keep notes for later tasks. You decide about the notes in quarantine. You also review a tainted workspace or branch, and clear it with a signature. Its 24-hour fuzz run passed.
 9. **Benchmark and first supported release: in progress.** Built: a benchmark with attacks and normal tasks, in which a script plays the agent. An export also moves the agents' work to a new box. Left: a run with real models (#36), an external security review (#37) and the release.
 
 ## Contributing
