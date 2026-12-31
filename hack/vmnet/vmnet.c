@@ -8,7 +8,8 @@
 //     on the host. The gateway 10.0.2.1, 255.255.255.255 and fec0::/64 never reach the host's loopback; any other
 //     10.0.2.2 port is an outside address like any other. A frame to the host's own loopback or unspecified address
 //     never reaches libslirp (to_host). It then execs QEMU, which must take the network as
-//     `-netdev stream,id=ID,addr.type=fd,addr.str=3`. A child process runs the network until QEMU exits.
+//     `-netdev stream,id=ID,addr.type=fd,addr.str=3`. A child process runs the network until QEMU exits. On Linux QEMU runs
+//     without io_uring (no_io_uring).
 //   vmnet relay PORT
 //     internal: libslirp runs this for each guest connection to a FWD_PORT, with the connection on stdin and stdout.
 // Build: cc -O2 -Wall -o vmnet vmnet.c $(pkg-config --cflags --libs slirp) (hack/vm.sh does it).
@@ -24,6 +25,13 @@
 #include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <stddef.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#endif
 
 static _Noreturn void die(const char *m) { fprintf(stderr, "vmnet: %s: %s\n", m, strerror(errno)); exit(1); }
 
@@ -170,6 +178,22 @@ static _Noreturn void run(Slirp *s) {
   }
 }
 
+// no_io_uring makes io_uring_setup fail with ENOSYS from here on, so QEMU waits with epoll. While QEMU 10.2.0 and 10.2.1
+// (Ubuntu 26.04's) wait with io_uring, they can miss the end of a disk read and sleep until their next timer fires. The
+// firmware then gave up on the installer's USB stick, or refused it, in about 1 of 8 starts (#1113). QEMU 10.2.2 has the fix.
+static void no_io_uring(void) {
+#ifdef __linux__
+  struct sock_filter f[] = {
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_io_uring_setup, 0, 1),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+  };
+  struct sock_fprog p = {sizeof f / sizeof f[0], f};
+  if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 || prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &p) < 0) die("seccomp");
+#endif
+}
+
 int main(int argc, char **argv) {
   if (argc == 3 && strcmp(argv[1], "relay") == 0) return relay(port(argv[2]));
   int sep = 1;
@@ -218,6 +242,7 @@ int main(int argc, char **argv) {
   // QEMU gets fd 3 only: the hostfwd listener and the child's end stay out of it
   if (dup2(sv[1], 3) < 0) die("dup2");
   for (int fd = 4; fd < 1024; fd++) close(fd);
+  no_io_uring();
   execvp(argv[sep + 1], argv + sep + 1);
   die(argv[sep + 1]);
 }
