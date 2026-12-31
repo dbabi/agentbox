@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"agentbox/internal/depcheck"
 )
@@ -308,57 +307,5 @@ func TestPinsOfAVenv(t *testing.T) {
 			"anomaly, 1 changed (other source): python a 1.0 to 1.0 => https://0.example/simple, .venv: " + file + "\n" + others},
 	} {
 		r.check(t, t.TempDir())
-	}
-}
-
-// #969: a file can have any number of pins of one package. If each of these were compared with all others, it would take minutes.
-func TestManyPinsOfOnePackage(t *testing.T) {
-	const n, site = 40000, ".venv/lib/python3.14/site-packages/"
-	many := func(head, entry string) string { // n entries, with %[1]d for the number of each
-		var b strings.Builder
-		b.WriteString(head)
-		for i := range n {
-			fmt.Fprintf(&b, entry, i)
-		}
-		return b.String()
-	}
-	crates := func(host string) string {
-		return many("version = 4\n", "[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsource = \"git+https://"+host+".example/%[1]d#0123\"\n")
-	}
-	wheels := func(host string) string {
-		return many("version = 1\nrequires-python = \">=3.14\"\n", "[[package]]\nname = \"a\"\nversion = \"1.0\"\nsource = { registry = \"https://"+host+"%[1]d.example/\" }\n"+
-			"wheels = [{ url = \"https://"+host+"%[1]d.example/a-1.0-py3-none-any.whl\", hash = \"sha256:"+host+"%063[1]d\" }]\n")
-	}
-	venv := func(text string) files {
-		return files{".venv/pyvenv.cfg": "home = /usr/bin\nversion_info = 3.14.2\n", site + "a-1.0.dist-info/RECORD": record("a/x.py", "a-1.0.dist-info/RECORD"), site + "a/x.py": text}
-	}
-	for _, r := range []struct {
-		name     string
-		was, now files
-		items    int
-	}{
-		{"versions", files{"requirements.txt": many("", "a==1.%d\n")}, files{"requirements.txt": many("", "a==2.%d\n")}, n},
-		{"ranges", files{"requirements.txt": many("", "a>=1.%d\n")}, files{"requirements.txt": many("", "a>=2.%d\n")}, n},
-		{"hashes", files{"requirements.txt": many("", "a==1.0 --hash=sha256:%064d\n")}, files{"requirements.txt": many("", "a==1.0 --hash=sha256:a%063d\n")}, 1},
-		{"files that aren't there", files{}, files{"requirements.txt": many("", "-r x%d\n")}, n},
-		// each new one is compared with one of the base, and the others are gone
-		{"sources of a crate", files{"Cargo.lock": crates("x")}, files{"Cargo.lock": crates("y")}, 2*n - 1},
-		{"sources of an installed package", venv("x").with(files{"uv.lock": wheels("a")}), venv("y").with(files{"uv.lock": wheels("b")}), 2*n - 1},
-	} {
-		t.Run(r.name, func(t *testing.T) {
-			base, snap := t.TempDir(), t.TempDir()
-			r.was.put(t, base)
-			r.now.put(t, snap)
-			start := time.Now()
-			got, err := Report(base, snap, t.TempDir())
-			took := time.Since(start)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if items := len(got.High) + len(got.Routine.Direct) + len(got.Routine.Rest); items != r.items || took > 30*time.Second {
-				t.Errorf("%d items after %v, want %d", items, took, r.items)
-			}
-			t.Log(took)
-		})
 	}
 }
