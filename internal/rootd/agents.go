@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -361,8 +362,9 @@ func (s *server) stopRemoved(a accounts.Agent) error {
 	}
 }
 
-// attachEnd bounds endAttach's wait: the end of an attach can take sessionWait, drainWait and codexWait. Tests shorten it.
-var attachEnd = time.Minute
+// attachEnd bounds endAttach's wait for an attach's end: a stop with no answer and the wait for systemd-run take up to 55 s (attach's stopWait
+// and exitWait), the brokers 5 s each, then come drainWait and codexWait. The CLI waits for 5 minutes. Tests shorten it.
+var attachEnd = 2 * time.Minute
 
 // endAttach ends the attach of a removed agent, then drops what else rootd keeps under its name: a task block and the token versions. The
 // next agent of the name would get those, and a session that is left or about to start would run in its workspace (#1084). An attach whose
@@ -376,9 +378,6 @@ func (s *server) endAttach(name string) error {
 	if err := attach.Clear(s.db, name); err != nil {
 		return err
 	}
-	if id, live := s.live.Load(name); live {
-		s.cfg.Attach.Stop(name, id.(string)) // as the OS half did, unless it failed
-	}
 	for end := time.Now().Add(attachEnd); ; time.Sleep(50 * time.Millisecond) {
 		b, open, err := attach.Blocked(s.db, name)
 		if err != nil || !open {
@@ -386,6 +385,9 @@ func (s *server) endAttach(name string) error {
 		}
 		if id, _ := s.live.Load(name); id != b.Session {
 			return s.endSession(name, b.Session)
+		}
+		if stop, runs := s.ends.Load(b.Session); runs { // each time, since the session can begin only now
+			stop.(context.CancelFunc)() // stops its unit, as the OS half did unless it failed, and the wait for it
 		}
 		if time.Now().After(end) {
 			return fmt.Errorf("attach session %s has not ended, %v after its stop", b.Session, attachEnd)

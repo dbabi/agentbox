@@ -252,6 +252,8 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	log.Printf("agent.attach %s: session %s on %s, cli %s", r.Name, id, slave.Name(), r.CLI)
 	ctx, end := context.WithCancel(context.Background())
 	defer end()
+	s.ends.Store(id, end)
+	defer s.ends.Delete(id)
 	c.SetReadDeadline(time.Time{})
 	nonce := rand.Text() // for the end line: only agentbox attach gets it (#508)
 	rep = reply{"ok": true, "session": id, "nonce": nonce}
@@ -304,9 +306,16 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		}
 	}()
 	runErr := s.cfg.Attach.Run(ctx, sess)
-	s.tasks.closeSession(id)               // its network ends with it, before the token scan (#90)
-	gone := s.stopSession(r.Name, id, uid) // systemd-run's exit doesn't prove that the session ended (#210)
-	slave.Close()                          // with the session's processes gone, the master now drains to EIO
+	s.tasks.closeSession(id) // its network ends with it, before the token scan (#90)
+	// systemd-run's exit doesn't prove that the session ended (#210). A removal ends all that the agent's user runs, and a call to that user's
+	// systemd can wait for minutes meanwhile (#1115)
+	wait := removedWait
+	if !errors.Is(s.tasks.stillThere(acct), accounts.ErrNotFound) {
+		s.cfg.Attach.Stop(r.Name, id)
+		wait = sessionWait
+	}
+	gone := s.sessionGone(id, uid, wait)
+	slave.Close() // with the session's processes gone, the master now drains to EIO
 	select {
 	case <-out:
 	case <-time.After(drainWait):
@@ -382,7 +391,9 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	result("executed", detail)
 	log.Printf("agent.attach %s: session %s ended (%v); %s", r.Name, id, runErr, status)
 	s.dropAttach(acct, loose...)
-	// one line with both results, the last the admin reads: agentbox attach exits 0 only on AttachClean (#213)
+	// one line with both results, the last the admin reads: agentbox attach exits 0 only on AttachClean (#213). An admin who stopped the CLI
+	// doesn't read it, and s.live would keep the agent
+	c.SetWriteDeadline(time.Now().Add(replyTimeout))
 	c.Write([]byte("\r\n[agentbox] session ended; " + status + "; " + exit + AttachEnd(nonce)))
 	c.CloseWrite()
 	c.SetReadDeadline(time.Now().Add(5 * time.Second)) // the admin's side closes once it has read the end

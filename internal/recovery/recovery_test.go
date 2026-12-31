@@ -19,7 +19,7 @@ import (
 
 func TestKeygenEncryptDecryptRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	privPath, pubPath, sum, err := GenerateKey(dir)
+	privPath, pubPath, sum, err := GenerateKey(dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestKeygenEncryptDecryptRoundTrip(t *testing.T) {
 	if !bytes.Equal(got, secret) {
 		t.Fatal("round trip mismatch")
 	}
-	if _, _, _, err := GenerateKey(dir); err == nil {
+	if _, _, _, err := GenerateKey(dir, ""); err == nil {
 		t.Fatal("GenerateKey overwrote an existing key")
 	}
 }
@@ -94,7 +94,7 @@ func TestOpenSSLInterop(t *testing.T) {
 		t.Skip("openssl not installed")
 	}
 	dir := t.TempDir()
-	privPath, pubPath, _, err := GenerateKey(dir)
+	privPath, pubPath, _, err := GenerateKey(dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,13 +154,13 @@ func TestParsePublicRejectsInvertibleKeys(t *testing.T) {
 
 func TestGenerateKeyKeepsPublicKey(t *testing.T) {
 	dir := t.TempDir()
-	priv, pub, _, err := GenerateKey(dir)
+	priv, pub, _, err := GenerateKey(dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	before, _ := os.ReadFile(pub)
 	os.Remove(priv) // the operator moved recovery.key offline
-	if _, _, _, err := GenerateKey(dir); err == nil {
+	if _, _, _, err := GenerateKey(dir, ""); err == nil {
 		t.Fatal("GenerateKey replaced recovery.pub")
 	}
 	if after, _ := os.ReadFile(pub); !bytes.Equal(before, after) {
@@ -176,7 +176,7 @@ func TestGenerateKeyKeepsPublicKey(t *testing.T) {
 func TestGenerateKeyRefusesSharedDir(t *testing.T) {
 	gen := func(t *testing.T, dir, why string) {
 		t.Helper()
-		_, _, _, err := GenerateKey(dir)
+		_, _, _, err := GenerateKey(dir, "")
 		if why == "" && err != nil {
 			t.Errorf("GenerateKey(%s): %v", dir, err)
 		}
@@ -275,7 +275,7 @@ func TestGenerateKeySyncs(t *testing.T) {
 		got = append(got, fmt.Sprintf("%s pub=%v", filepath.Base(f.Name()), err == nil))
 		return f.Sync()
 	}
-	if _, _, _, err := GenerateKey(dir); err != nil {
+	if _, _, _, err := GenerateKey(dir, ""); err != nil {
 		t.Fatal(err)
 	}
 	d := filepath.Base(dir)
@@ -291,7 +291,7 @@ func TestGenerateKeySyncs(t *testing.T) {
 			}
 			return f.Sync()
 		}
-		if _, _, _, err := GenerateKey(dir); err == nil || !strings.Contains(err.Error(), "injected sync failure") {
+		if _, _, _, err := GenerateKey(dir, ""); err == nil || !strings.Contains(err.Error(), "injected sync failure") {
 			t.Errorf("sync %d failing: GenerateKey returned %v", i+1, err)
 		}
 		if entries, _ := os.ReadDir(dir); len(entries) != 0 {

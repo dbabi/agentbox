@@ -26,10 +26,11 @@ const MinBits = 4096
 // syncFile is (*os.File).Sync; tests record the order of the syncs and fail one.
 var syncFile = (*os.File).Sync
 
-// GenerateKey writes recovery.key (PKCS#8, mode 0600) and recovery.pub (PKIX) into dir, each synced to disk with its
-// directory entry, and returns recovery.pub's SHA-256 in hex, as `shasum -a 256` prints it. It refuses a dir another
-// local user could change (PrivateDir) and an existing key file, and removes what it wrote if it fails.
-func GenerateKey(dir string) (privPath, pubPath, pubSHA256 string, err error) {
+// GenerateKey writes recovery.key (PKCS#8, mode 0600, encrypted with the passphrase unless that is "") and recovery.pub
+// (PKIX) into dir, each synced to disk with its directory entry, and returns recovery.pub's SHA-256 in hex, as
+// `shasum -a 256` prints it. It refuses a dir another local user could change (PrivateDir) and an existing key file, and
+// removes what it wrote if it fails.
+func GenerateKey(dir, passphrase string) (privPath, pubPath, pubSHA256 string, err error) {
 	privPath = filepath.Join(dir, "recovery.key")
 	pubPath = filepath.Join(dir, "recovery.pub")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -53,6 +54,14 @@ func GenerateKey(dir string) (privPath, pubPath, pubSHA256 string, err error) {
 		return "", "", "", err
 	}
 	defer clear(privDER) // shortcut: the key's big.Int limbs and pem.Encode's buffers can't be scrubbed
+	priv := &pem.Block{Type: "PRIVATE KEY", Bytes: privDER}
+	if passphrase != "" {
+		b, err := lock(privDER, passphrase)
+		if err != nil {
+			return "", "", "", err
+		}
+		priv = &pem.Block{Type: "ENCRYPTED PRIVATE KEY", Bytes: b}
+	}
 	pub, err := encodePublic(&key.PublicKey)
 	if err != nil {
 		return "", "", "", err
@@ -60,7 +69,7 @@ func GenerateKey(dir string) (privPath, pubPath, pubSHA256 string, err error) {
 	// recovery.key and its entry are on disk before recovery.pub exists: a crash can't leave a recovery.pub for seed
 	// to embed without the key that opens its recovery.bin
 	if err := writeSynced(privPath, 0o600, func(f *os.File) error {
-		return pem.Encode(f, &pem.Block{Type: "PRIVATE KEY", Bytes: privDER})
+		return pem.Encode(f, priv)
 	}); err != nil {
 		return "", "", "", err
 	}
@@ -256,7 +265,7 @@ func Encrypt(pub *rsa.PublicKey, plaintext []byte) ([]byte, error) {
 	return rsa.EncryptOAEP(sha256.New(), rand.Reader, pub, plaintext, nil)
 }
 
-// Decrypt recovers the LUKS keyfile from recovery.bin.
+// Decrypt recovers the LUKS keyfile from recovery.bin. A key with a passphrase goes through Unlock first.
 func Decrypt(privPEM, ciphertext []byte) ([]byte, error) {
 	block, _ := pem.Decode(privPEM)
 	if block == nil || block.Type != "PRIVATE KEY" {

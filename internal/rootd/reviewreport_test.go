@@ -108,7 +108,7 @@ func eachClass(t *testing.T) (base, snap string) {
 	now := maps.Clone(was)
 	delete(now, "node_modules/old/index.js")
 	maps.Copy(now, map[string]string{
-		"notes.txt": "two\n", "uv.lock": "x\n", "vendor/modules.txt": was["vendor/modules.txt"] + "example.com/two/two\n",
+		"notes.txt": "two\n", "yarn.lock": "x\n", "vendor/modules.txt": was["vendor/modules.txt"] + "example.com/two/two\n",
 		"vendor/example.com/two/two/two.go": two.Files["two/two.go"], "vendor/example.com/two/two/more.go": two.Files["two/more.go"],
 		"package-lock.json":               npmLock("node_modules/fresh 1.0.0", "node_modules/left-pad 1.2.0", "node_modules/lodash 4.17.21", "node_modules/quiet 1.0.0", "node_modules/tar 6.0.0"),
 		"node_modules/.package-lock.json": "{ }\n", "node_modules/lodash/index.js": "two\n", "node_modules/tar/index.js": "planted\n",
@@ -201,7 +201,7 @@ drift, 1 changed (files changed, same version): tar 6.0.0, node_modules/tar
 anomaly, direct (downgrade): left-pad 1.3.0 to 1.2.0, package-lock.json
 new, 5 added (new code): fresh 1.0.0, node_modules/fresh
 changed, direct, 1 changed (new version, changed code): lodash 4.17.20 to 4.17.21, node_modules/lodash
-changed (no reader for it yet): uv.lock, uv.lock
+changed (no reader for it yet): yarn.lock, yarn.lock
 drift, 1 changed (files changed, same version): tar 6.0.0, node_modules/tar
 change: node_modules/tar/index.js
     @@ -1,1 +1,1 @@
@@ -221,7 +221,7 @@ change: package-lock.json
 ` + lock("-", "node_modules/left-pad 1.3.0") + lock("-", "node_modules/lodash 4.17.20") + lock("-", "node_modules/old 1.0.0") +
 		lock("+", "node_modules/fresh 1.0.0") + lock("+", "node_modules/left-pad 1.2.0") + lock("+", "node_modules/lodash 4.17.21") + lock("+", "node_modules/quiet 1.0.0") +
 		strings.Replace(lock(" ", "node_modules/tar 6.0.0"), ",\n", "\n", 1) + `     }}
-add mode 0644, 2 bytes: uv.lock
+add mode 0644, 2 bytes: yarn.lock
     @@ -0,0 +1,1 @@
     +x
 == files of new and changed packages ==
@@ -738,11 +738,11 @@ func TestReviewLargeInstall(t *testing.T) {
 	}
 }
 
-// #35: the seven kinds of lockfile that nothing here reads show as any other file of the project's. A changed uv.lock and a changed
-// requirements.txt are an item each, and no sign of an attack, and their text is in the same place.
+// #35: the seven kinds of lockfile that nothing here reads show as any other file of the project's. A requirements.txt with no hashes has an
+// item for each changed line, which is no sign of an attack, and its text is in the same place (#969).
 func TestReviewUnreadLockfiles(t *testing.T) {
-	files, want := map[string]string{}, "== dependency packages: 2 high-risk; 0 routine ==\nreport REPORT\nchanged (no reader for it yet): requirements.txt, requirements.txt\nchanged (no reader for it yet): uv.lock, uv.lock\n== files ==\n"
-	names := []string{"Gemfile.lock", "Pipfile.lock", "bun.lockb", "composer.lock", "pnpm-lock.yaml", "poetry.lock", "requirements.txt", "uv.lock", "yarn.lock"}
+	files, want := map[string]string{}, "== dependency packages: 1 high-risk; 1 routine ==\nreport REPORT\nchanged, direct (the file has no hashes): two => *, requirements.txt\nroutine: 1 more, listed at the end\n== files ==\n"
+	names := []string{"Gemfile.lock", "Pipfile.lock", "bun.lockb", "composer.lock", "pnpm-lock.yaml", "poetry.lock", "requirements.txt", "yarn.lock"}
 	for _, name := range names {
 		files[name] = "one\n"
 	}
@@ -752,7 +752,8 @@ func TestReviewUnreadLockfiles(t *testing.T) {
 		want += "change: " + name + "\n    @@ -1,1 +1,1 @@\n    -one\n    +two\n"
 	}
 	p, page, err := reportOf(t, reviewLimit(t), base, treeOf(t, files))
-	if must(t, err); page != want || p.highRisk != 2 || p.mismatch != 0 {
+	want += "== the rest of the dependency trees ==\nroutine (removed): one => *, requirements.txt\n"
+	if must(t, err); page != want || p.highRisk != 1 || p.mismatch != 0 {
 		t.Errorf("%d high-risk items, %d of them don't match\n%s\nwant\n%s", p.highRisk, p.mismatch, page, want)
 	}
 }

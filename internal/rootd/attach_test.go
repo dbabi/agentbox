@@ -233,10 +233,10 @@ func populate(t *testing.T, cg, p string) {
 
 // quickStop makes every agent's user uid and gid for the test, and the check after a session's stop give up at once.
 func quickStop(t *testing.T, uid, gid int) {
-	look, wait := lookupAgent, sessionWait
+	look, wait, removed := lookupAgent, sessionWait, removedWait
 	lookupAgent = func(string) (int, int, error) { return uid, gid, nil }
-	sessionWait = 0
-	t.Cleanup(func() { lookupAgent, sessionWait = look, wait })
+	sessionWait, removedWait = 0, 0
+	t.Cleanup(func() { lookupAgent, sessionWait, removedWait = look, wait, removed })
 }
 
 // writerDels is the holders of the WRITER_DEL records r's audit got, once n of them came or 5 s passed.
