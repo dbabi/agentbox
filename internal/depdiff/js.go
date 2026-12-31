@@ -53,7 +53,7 @@ type js struct {
 	scripts []string        // the files in a .bin/ of the base, but for those that knows has read
 	known   map[string]bool // and what script says of these
 
-	pins      [2]map[[3]string][]pin // of a lockfile, by its path, the name of a package and its version (jsKey, aliasKey)
+	pins      [3]map[[3]string][]pin // of a lockfile, by its path, the name of a package and its version (jsKey, aliasKey); at lost those that one of S had before
 	fresh     map[[3]string]*pin     // each pin of a changed lockfile of S (freshKey) that the one before it (from) lacks, and what it was there, or nil
 	told      [2]map[pin]bool        // of the base those of a package that is gone, and of S those that an item of a package is for
 	manifests [2]map[string]manifest // of the package in a folder
@@ -67,6 +67,9 @@ type js struct {
 	copied    int64                  // and of copies
 	err       error                  // the first one of all these files
 }
+
+// lost is where js.pins has the pins of the lockfile before one of S (from) that this one doesn't have.
+const lost = 2
 
 // manifest is what the package.json of a package says. ok is false if nobody can read it, and unread is whether that is because of a limit.
 type manifest struct {
@@ -113,21 +116,15 @@ func isTie(p depreport.Package, tree, rel string, link bool) bool {
 func (d *diff) jsPins() {
 	d.js.fresh, d.js.told, d.js.homes, d.js.aliases = map[[3]string]*pin{}, [2]map[pin]bool{{}, {}}, map[string]string{}, map[string][]string{}
 	d.js.left, d.js.copied = maxManifests, maxCopied
+	d.js.manifests = [2]map[string]manifest{{}, {}}
+	for t := range d.js.pins {
+		d.js.pins[t] = map[[3]string][]pin{}
+	}
 	for t := range 2 {
-		d.js.pins[t], d.js.manifests[t] = map[[3]string][]pin{}, map[string]manifest{}
-		put := func(key [3]string, p pin) {
-			if pins := d.js.pins[t][key]; len(pins) < maxSources {
-				d.js.pins[t][key] = append(pins, p)
-			}
-		}
 		for _, f := range d.sortedFiles(t, jsLocks...) {
 			for _, p := range d.pinned(t, f.path) {
-				if isAsked(p) {
-					continue // it is of no folder
-				}
-				if put(jsKey(p), p); aliasOf(p) != "" {
-					put(aliasKey(p), p)
-					d.js.alias(t, aliasOf(p), p.name)
+				if !isAsked(p) { // else it is of no folder
+					d.js.note(t, p)
 				}
 			}
 		}
@@ -135,7 +132,7 @@ func (d *diff) jsPins() {
 	for i, pins := range d.pins[0] {
 		for _, p := range pins {
 			if _, name := folder(i.dir); i.eco == "npm" && p.name != name {
-				d.js.alias(0, p.name, name)
+				d.js.aliases[p.name] = append(d.js.aliases[p.name], name)
 			}
 		}
 	}
@@ -145,15 +142,28 @@ func (d *diff) jsPins() {
 				if q.now != nil {
 					d.js.fresh[freshKey(*q.now)] = q.was
 				}
+				if q.was != nil {
+					p := *q.was
+					p.at = f.path
+					d.js.note(lost, p)
+				}
 			}
 		}
 	}
 }
 
-// alias notes that a lockfile of tree t gives this name to the package own.
-func (j *js) alias(t int, own, name string) {
-	if t == 0 {
-		j.aliases[own] = append(j.aliases[own], name)
+// note puts the pin p into the pins at t: by its name, and an alias by the own name of the package too.
+func (j *js) note(t int, p pin) {
+	keys := [][3]string{jsKey(p)}
+	if own := aliasOf(p); own != "" {
+		if keys = append(keys, aliasKey(p)); t == 0 {
+			j.aliases[own] = append(j.aliases[own], p.name)
+		}
+	}
+	for _, key := range keys {
+		if pins := j.pins[t][key]; len(pins) < maxSources {
+			j.pins[t][key] = append(pins, p)
+		}
 	}
 }
 
@@ -236,11 +246,13 @@ func (d *diff) manifest(t int, at string) manifest {
 
 // allPins are the pins of the package in the folder at of tree t, from the nearest directory above it that has one: those of npm's lockfile, which names
 // the folder (byFolder), and those of the others that have its name and its version. A pin without a version, as one from git can be, needs only the name. In the
-// base it counts if there is none with the version, and in S always: a task can have added that one. In a store an alias counts if the package has no pin
-// of its own, because its folder has its own name.
+// base it counts if there is none with the version, and in S always: a task can have added that one. One of what comes in an archive counts only inside
+// another package. In a store an alias counts if the package has no pin of its own, because its folder has its own name. And for a while a store keeps what
+// nobody needs any more: a package that is new there in S, and has no pin, goes by those of before (lost).
 func (d *diff) allPins(t int, at string) (pins []pin) {
 	_, name := folder(at)
-	m, npms := d.manifest(t, at), d.pins[t][id{eco: "npm", dir: at}]
+	tree := min(t, 1)
+	m, npms := d.manifest(tree, at), d.pins[tree][id{eco: "npm", dir: at}]
 	version := plainVersion(m.Version)
 	for dir := range parents(at) {
 		for _, p := range npms {
@@ -250,11 +262,15 @@ func (d *diff) allPins(t int, at string) (pins []pin) {
 		}
 		add := func(name, version string) {
 			for _, lock := range jsLocks {
-				pins = append(pins, d.js.pins[t][[3]string{path.Join(dir, lock), name, version}]...)
+				for _, p := range d.js.pins[t][[3]string{path.Join(dir, lock), name, version}] {
+					if !inArchive(p) || around(at) != "" {
+						pins = append(pins, p)
+					}
+				}
 			}
 		}
 		if npms := len(pins); m.ok && d.js.dirs[dir] {
-			if add(name, version); t == 1 || len(pins) == npms {
+			if add(name, version); tree == 1 || len(pins) == npms {
 				add(name, "")
 			}
 			if len(pins) == 0 && isStored(at) {
@@ -262,10 +278,13 @@ func (d *diff) allPins(t int, at string) (pins []pin) {
 			}
 		}
 		if len(pins) > 0 {
-			break
+			return pins
 		}
 	}
-	return pins
+	if t == 1 && isStored(at) && d.code[0][id{eco: "npm", dir: at}] == 0 {
+		return d.allPins(lost, at)
+	}
+	return nil
 }
 
 // home is the folder of the package that the one at is part of: itself if a list of either tree has a pin for it, or else the nearest one around it that
@@ -299,7 +318,7 @@ func (d *diff) brings(at string) bool {
 		return false
 	}
 	was, is := d.manifest(0, at), d.manifest(1, at)
-	return is.ok && !was.unread && (was.Bundles || is.Bundles) && (!was.ok || plainVersion(was.Version) != plainVersion(is.Version))
+	return is.ok && (was.Bundles || is.Bundles) && (!was.ok || plainVersion(was.Version) != plainVersion(is.Version))
 }
 
 // around is the folder of the package whose own node_modules/ has the path rel, or "" if that one is the project's or a store's.
@@ -432,6 +451,24 @@ func (d *diff) isPlain(t int, rel string, p place) bool {
 	})
 }
 
+// isNPMsOwn is whether only npm makes what is at rel: in both trees the nearest lockfile above it is one of npm's, and none of these is beside it.
+func (d *diff) isNPMsOwn(rel string) bool {
+	own := func(t int) bool {
+		for dir := range parents(rel) {
+			for _, name := range jsLocks {
+				if f := d.files[t][path.Join(dir, name)]; f != nil && len(f.pins) > 0 {
+					return false
+				}
+			}
+			if d.npmLock(t, dir) != nil {
+				return true
+			}
+		}
+		return false
+	}
+	return own(0) && own(1)
+}
+
 // isBuns is whether bun made what is at rel in tree t: the nearest directory with such a lockfile has one of bun's.
 func (d *diff) isBuns(t int, rel string) bool {
 	for dir := range parents(rel) {
@@ -502,8 +539,7 @@ func (d *diff) jsPackages() {
 		case d.code[0][of] > 0 && (c.verb != deleted || d.code[1][of] > 0):
 			give(in.Dir, c)
 		default:
-			g := give(of.dir, c)
-			g.odd = g.odd || c.verb != deleted
+			give(of.dir, c).odd = true
 		}
 	}
 	changed := map[string]bool{}
@@ -629,9 +665,6 @@ func (d *diff) packJS(g *pkg) error {
 		if err != nil {
 			return err
 		}
-		if found == noCopy && had && was.unread {
-			found = unsureCopy
-		}
 		switch {
 		case found == sameCopy && !g.odd:
 			class, why = depreport.NewPin, depreport.Copied
@@ -639,7 +672,7 @@ func (d *diff) packJS(g *pkg) error {
 			class, why = depreport.Drift, depreport.SameVersion
 		}
 	}
-	if x = cmp.Or(x, before); x == nil && had { // no list of the base has what was in the folder
+	if x = cmp.Or(x, before); x == nil { // no list of the base has what was in the folder
 		v := plainVersion(was.Version)
 		if _, ok := depcheck.Compare("npm", v, v); ok && was.Version != "" {
 			x = &pin{eco: "npm", name: y.name, version: v}
@@ -659,7 +692,7 @@ func (d *diff) isOutput(at string) bool {
 				return false
 			}
 		}
-		if dir != "." && strings.HasPrefix(path.Base(dir), ".") {
+		if strings.HasPrefix(path.Base(dir), ".") {
 			return true
 		}
 	}
@@ -669,8 +702,8 @@ func (d *diff) isOutput(at string) bool {
 // wasJS is what y, one of the pins now of a package in S, was in the base, which has the pins base for its folder. isNew is whether the base lacks it.
 //
 // That is what the lockfile says that the one of y goes on from. The folder can have had a higher version, and that is no downgrade: these tools give each
-// package a new place when one comes or goes, and npm doesn't. But if that lockfile didn't have the package, another one can have had this very version.
-// And if there was none in its directory, the project was part of another one.
+// package a new place when one comes or goes, and npm doesn't. But another one can have had this very version for the folder. And if there was none in its
+// directory, the project was part of another one. By one tool a package can come in the archive of another one, and by the next from the registry.
 func (d *diff) wasJS(base, now []pin, y pin) (x *pin, isNew bool) {
 	from := d.from(y.at)
 	if isNPMs(y.at) && from == y.at {
@@ -680,8 +713,11 @@ func (d *diff) wasJS(base, now []pin, y pin) (x *pin, isNew bool) {
 	switch {
 	case isNew && d.files[0][from] == nil:
 		x = before(base, now, y)
-	case isNew && x == nil:
-		if i := slices.IndexFunc(base, func(x pin) bool { return x.name == y.name && jsKey(x)[2] == jsKey(y)[2] }); i >= 0 {
+	case isNew:
+		is := func(x pin) bool {
+			return x.name == y.name && jsKey(x)[2] == jsKey(y)[2] && (from == y.at || group(&x) == group(&y))
+		}
+		if i := slices.IndexFunc(base, is); i >= 0 {
 			x = &base[i]
 		}
 	}
@@ -733,7 +769,7 @@ func (d *diff) copies(at, version string, y pin) (copyState, error) {
 	delete(d.js.aliases, own)
 
 	state, dirs := noCopy, d.js.versions[key]
-	if dir, ok := strings.CutPrefix(key[2], "file:"); ok && key[1] == "" && d.js.linked[path.Join(path.Dir(y.at), dir)] {
+	if dir, ok := strings.CutPrefix(key[2], "file:"); ok && d.js.linked[path.Join(path.Dir(y.at), dir)] {
 		state = unsureCopy
 	}
 	for _, from := range dirs[:min(len(dirs), maxCopies)] {
@@ -774,7 +810,7 @@ func (d *diff) noteCopy(own, from string) {
 	case m.unread:
 		d.js.unread[own] = true
 		return
-	case !m.ok || up != "" && (len(pins) == 0 || isDeep(from, up) || d.manifest(0, up).Bundles):
+	case up != "" && (len(pins) == 0 || isDeep(from, up) || d.manifest(0, up).Bundles):
 		return
 	case len(pins) == 0:
 		_, name := folder(from)

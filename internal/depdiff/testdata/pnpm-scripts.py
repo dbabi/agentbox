@@ -5,7 +5,7 @@
 # NPM is the command that runs npm. The script gets each release of pnpm from 9.0.0 on, and lets it install a project with a few made-up packages. They
 # come from a registry that it runs itself, on 127.0.0.1, but for w, which is in the project. OUT gets the first part of the scripts (heads), the second
 # part of eight of them (ends), and for each of these releases which ones it has. The project is at /workspace there. The script also prints the table
-# heads for ../scripts.go.
+# heads for ../scripts.go. It leaves out releases with a "-" in their version, so 13.0.0-alpha.1 there was added by hand.
 #
 # It needs the network, and it runs 14 installs at once.
 import base64, concurrent.futures, gzip, hashlib, http.server, io, json, os, re, shlex, subprocess, sys, tarfile, tempfile, threading, urllib.request

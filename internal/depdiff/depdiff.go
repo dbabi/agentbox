@@ -351,7 +351,7 @@ func (d *diff) differs(a, b *treediff.Node) error {
 	}
 	to, _ := n.Target()
 	if isTie(p, tree, n.Rel, isLink(n)) && d.byName(p.Dir) {
-		if _, ok := d.listed(t, p.Eco, tree, n.Rel); !ok {
+		if i, ok := d.listed(t, p.Eco, tree, n.Rel); !ok || i.eco == "npm" && !d.isNPMsOwn(n.Rel) { // else npm made it, or pip
 			c.to = to
 			d.js.ties = append(d.js.ties, c)
 			return nil

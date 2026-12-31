@@ -176,6 +176,9 @@ var edits = []struct{ old, new string }{
 	{`node_modules`, `';x;'`},
 }
 
+// reRun is the way to the file in a line that runs it.
+var reRun = regexp.MustCompile(`"\$basedir(?:_abs|_win)?(/[^"]*" +"\$@")`)
+
 // TestPnpmScriptEdits: a script with a change in any part of any line has an item of its own, but for one in the comment at its end.
 func TestPnpmScriptEdits(t *testing.T) {
 	const bin = "node_modules/.bin/"
@@ -214,13 +217,17 @@ func TestPnpmScriptEdits(t *testing.T) {
 				for i := 1; i < len(lines); i++ {
 					texts = append(texts, strings.Join(slices.Insert(slices.Clone(lines), i, "x\n"), "")+text)
 				}
-				for _, name := range []string{"basedir_abs", "basedir_win"} { // a variable that this first part doesn't set can lead anywhere
+				check(t, "cnode", "cli.js", texts)
+				if i := strings.LastIndex(text, "\n#"); i >= 0 {
+					text = text[:i+1]
+				}
+				for _, name := range []string{"basedir_abs", "basedir_win"} { // a variable that this first part doesn't set can lead anywhere, whatever a comment says
 					if !strings.Contains(head, "\n"+name+"=") {
-						texts = append(texts, head+regexp.MustCompile(`"\$basedir(_abs|_win)?/`).ReplaceAllString(text, `"$$`+name+"/"))
+						comment := "# " + name + "=\n"
+						check(t, "cnode", "cli.js", []string{head + text + comment, head + reRun.ReplaceAllString(text, `"$$`+name+`$1`) + comment})
 						unset++
 					}
 				}
-				check(t, "cnode", "cli.js", texts)
 			})
 		}
 		done["head "+parts[0]] = true

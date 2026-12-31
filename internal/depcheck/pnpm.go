@@ -105,7 +105,7 @@ func (l *list) pnpmLock(b []byte, before int) error {
 			part, ok = y.name, slices.Contains(pnpmParts, y.name)
 			ok = ok && !(y.isText && (part == "importers" || part == "packages" || part == "snapshots"))
 		case part == "packages" && y.depth == 1:
-			e, ok = &pnpmEntry{line: y.number, key: y.name, values: map[string]string{}, resolution: map[string]string{}}, !y.isText
+			e = &pnpmEntry{line: y.number, key: y.name, values: map[string]string{}, resolution: map[string]string{}}
 		case part == "packages":
 			ok = e.read(y, above[2])
 		case part == "snapshots" && y.depth == 1:
@@ -164,7 +164,7 @@ func (e *pnpmEntry) read(y yamlLine, in string) (ok bool) {
 	case in != "resolution":
 	case y.depth == 3:
 		e.resolution[y.name] = y.value
-		return y.value != "" || y.name == "variants" && !y.isText
+		return y.value != "" || y.name == "variants"
 	case y.depth == 4: // only a runtime has more: its files
 		e.files = append(e.files, map[string]string{})
 		return y.name == "" && !y.isText

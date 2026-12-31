@@ -29,7 +29,7 @@ var yarnNames = map[string]bool{
 // file counts for nothing. So only what yarn writes is taken here. The hash is the integrity, or else the sha1 at the end of the address.
 // yarn checks neither for a git source, and it reads no hash of an entry with no address: then it asks the registry again.
 //
-// What a package asks for and no entry answers is a pin of its own, as in NPMLock, because yarn fetches it.
+// What a package asks for and no entry answers is a pin of its own, as in NPMLock, because yarn fetches it, unless it is one of the project's own.
 func YarnLock(b []byte) ([]Pin, error) { return read("npm", b, (*list).yarnLock) }
 
 // yarnEntry is an entry of a yarn.lock so far.

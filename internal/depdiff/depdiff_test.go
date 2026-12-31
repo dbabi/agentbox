@@ -546,6 +546,8 @@ func TestNPMPins(t *testing.T) {
 		{"new", lock(a), lock(a, b), "routine (no code changed): npm b 1.0.0, package-lock.json\n"},
 		{"new, in a new lockfile", files{}, lock(a), "routine (no code changed): npm a 1.2.0, package-lock.json\n"},
 		{"changed", lock(a), lock("node_modules/a 1.3.0 3"), "routine (no code changed): npm a 1.2.0 to 1.3.0, package-lock.json\n"},
+		{"changed, in npm's other lockfile", lock(a), files{"package-lock.json": gone, "npm-shrinkwrap.json": npm("node_modules/a 1.3.0 3")},
+			"routine (no code changed): npm a 1.2.0 to 1.3.0, npm-shrinkwrap.json\n"},
 		{"gone", lock(a, b), lock(a), "routine (removed): npm b 1.0.0, package-lock.json\n"},
 		{"gone with the lockfile", lock(a), files{"package-lock.json": gone}, "routine (removed): npm a 1.2.0, package-lock.json\n"},
 		{"of a direct package", lock(a).with(files{"package.json": `{"dependencies": {"b": "1"}}`}), lock(a, b, "node_modules/c 1.0.0 3"),

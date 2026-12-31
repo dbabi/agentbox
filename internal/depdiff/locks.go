@@ -145,7 +145,7 @@ func (d *diff) pinned(t int, p string) []pin {
 	for _, l := range f.pins {
 		hashes = hashes || l.Hash != ""
 		q := pin{eco: l.Eco, name: l.Name, version: l.Version, hash: l.Hash, at: p, direct: l.Direct, pip: f.pip}
-		if isNPMs(p) && !f.pip {
+		if isNPMs(p) {
 			if l.File == "" {
 				continue // what a package asks for by a source of its own
 			}
@@ -171,7 +171,7 @@ func (d *diff) pinned(t int, p string) []pin {
 		}
 	}
 	for i := range pins {
-		pins[i].hashes = f.pip && hashes
+		pins[i].hashes = hashes
 	}
 	return pins
 }
@@ -182,7 +182,7 @@ func isNPMs(p string) bool { return slices.Contains(npmLocks, path.Base(p)) }
 // byFolder is p, a pin of npm's for the package in the folder at, as the other lockfiles have it: an alias goes by the name of its folder there.
 func byFolder(p pin, at string) pin {
 	_, name := folder(at)
-	if version, source := p.split(); name != p.name && version != "" && source == "" {
+	if version, source := p.split(); name != p.name && source == "" {
 		p.name, p.version = name, version+" => npm:"+p.name
 	}
 	return p
@@ -443,10 +443,16 @@ func (d *diff) pairs(from, p, eco string) (pairs []pair) {
 	return pairs
 }
 
-// group is the name of the package, and whether it came in the archive of another one.
+// inArchive is whether p says that the package comes in the archive of another one.
+func inArchive(p pin) bool {
+	_, source := p.split()
+	return source == "bundled"
+}
+
+// group is the name of the package, and whether it comes in the archive of another one.
 func group(p *pin) string {
-	if _, source := p.split(); source == "bundled" {
-		return p.name + " " + source
+	if inArchive(*p) {
+		return p.name + " bundled"
 	}
 	return p.name
 }

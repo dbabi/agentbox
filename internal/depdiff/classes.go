@@ -102,7 +102,7 @@ func fault(x *pin, y pin, files bool) string {
 	switch order, ok := depcheck.Compare(y.eco, v, version); {
 	case !ok:
 		return depreport.NoOrder
-	case order > 0:
+	case order > 0 && (source != "bundled" || isNPMs(x.at) == isNPMs(y.at)): // npm has the version in the archive, and bun the one that it would fetch
 		return depreport.Downgrade
 	}
 	return ""
@@ -608,7 +608,7 @@ func (d *diff) pinsAlone() {
 				if !isNew {
 					continue
 				}
-				if was = nil; x != nil {
+				if x != nil {
 					was = []pin{*byOwn(x)}
 				}
 			}

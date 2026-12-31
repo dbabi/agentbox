@@ -147,6 +147,7 @@ func TestJS(t *testing.T) {
 		two := lock("a 1.0.0 1", "b 1.0.0 2", "a 0.9.0 3").with(unpacked(a, "1.0.0", "a"), unpacked(b, "1.0.0", "b"), unpacked(d, "0.9.0", "old"))
 		inside := base.with(unpacked(a+"/node_modules/z", "1.0.0", "z"))
 		hidden := under(".github/x", base)
+		npms := files{"package-lock.json": npm(a + " 1.0.0 49")}.with(unpacked(a, "1.0.0", "a"))
 		return []row{
 			{"nothing changed", base, files{}, ""},
 			{"an upgrade", base, lock("a 2.0.0 3", "b 1.0.0 2").with(unpacked(a, "2.0.0", "a2")),
@@ -276,6 +277,13 @@ func TestJS(t *testing.T) {
 				"drift, 1 added (files changed, in no lockfile): npm .bin, .github/x/node_modules/.bin: .github/x/node_modules/.bin/ls\n"},
 			{"a package that no lockfile has, in a folder of such a project", hidden, under(".github/x/w", unpacked("node_modules/q", "1.0.0", "q")),
 				"drift, 2 added (files changed, in no lockfile): npm q, .github/x/w/node_modules/q: FILES(.github/x/w/node_modules/q)\n"},
+			{"a package that no lockfile has, there, whose lockfile goes", hidden, under(".github/x", unpacked("node_modules/q", "1.0.0", "q").with(lock("a 1.0.0 1").removed())),
+				"drift, 2 added (files changed, in no lockfile): npm q, .github/x/node_modules/q: FILES(.github/x/node_modules/q)\n"},
+			{"a package that no lockfile has, there, whose lockfile is new", base, under(".github/x", lock("a 1.0.0 1").with(unpacked(a, "1.0.0", "a"), unpacked("node_modules/q", "1.0.0", "q"))),
+				"drift, 2 added (files changed, in no lockfile): npm q, .github/x/node_modules/q: FILES(.github/x/node_modules/q)\n" +
+					"changed, 2 added (same files as another copy of it): npm a 1.0.0, .github/x/node_modules/a: FILES(.github/x/node_modules/a)\n"},
+			{"a package that no lockfile has, there, with a lockfile of npm's", base.with(under(".github/x", npms)), under(".github/x", unpacked("node_modules/q", "1.0.0", "q")),
+				"drift, 2 added (files changed, in no lockfile): npm q, .github/x/node_modules/q: FILES(.github/x/node_modules/q)\n"},
 			{"a package in what a build of such a project made", hidden, under(".github/x/.next/y", unpacked("node_modules/q", "1.0.0", "q")),
 				"new, 2 added (new code): npm q, .github/x/.next/y/node_modules/q: FILES(.github/x/.next/y/node_modules/q)\n"},
 			{"a part of a package in another folder", base, files{"dist/node_modules/a/package.json": base[a+"/package.json"]},
@@ -318,6 +326,8 @@ func TestJSNames(t *testing.T) {
 			{"another build of the same version", lock("a 2.0.0 1").with(unpacked(a, "2.0.0+x", "a")), unpacked(a, "2.0.0+y", "edited"),
 				"drift, 2 changed (files changed, same version): npm a 2.0.0, node_modules/a: FILES(node_modules/a)\n"},
 			{"no version", lock(), lock("a 0.0.0 1").with(unpacked(a, "", "a")), "new, 2 added (new code): npm a 0.0.0, node_modules/a: FILES(node_modules/a)\n"},
+			{"a version after one that is none", lock().with(unpacked(a, "banana", "a")), lock("a 1.0.0 1").with(unpacked(a, "1.0.0", "a1")),
+				"changed, 2 changed (new version, changed code): npm a 1.0.0, node_modules/a: FILES(node_modules/a)\n"},
 			{"a version that is no text", lock(), lock("a 0.0.0 1").with(files{a + "/package.json": `{"version": 1}`}), "new, 1 added (new code): npm a 0.0.0, node_modules/a: node_modules/a/package.json\n"},
 
 			{"one from git, in another commit", fromGit, lock(gitG[tool](two)).with(unpacked(g, "1.0.0", "g2")),
@@ -328,6 +338,8 @@ func TestJSNames(t *testing.T) {
 				"drift, 1 changed (files changed, same version): " + was + ", node_modules/g: node_modules/g/index.js\n"},
 			{"one from git, and an edit that says another version", fromGit, unpacked(g, "3.0.0", "edited"),
 				"drift, 2 changed (files changed, same version): " + was + ", node_modules/g: FILES(node_modules/g)\n"},
+			{"one from git, and an edit, and npm's lockfile goes", fromGit.with(files{"package-lock.json": npm(`"node_modules/g": {"version": "1.0.0", "resolved": "git+https://e.example/g.git#` + one + `"}`)}), files{"package-lock.json": gone, g + "/index.js": "edited"},
+				"drift, 1 changed (files changed, same version): " + was + ", node_modules/g: node_modules/g/index.js\n"},
 			{"a second source for the same version, and an edit", lock("a 1.0.0 1").with(unpacked(a, "1.0.0", "a")), lock(otherA[tool], "a 1.0.0 1").with(files{a + "/index.js": "edited"}),
 				"drift, 1 changed (files changed, same version): npm a 1.0.0, node_modules/a: node_modules/a/index.js\n" + second},
 			{"a new package with two sources", lock("b 1.0.0 2"), lock("a 1.0.0 1", otherA[tool], "b 1.0.0 2").with(unpacked(a, "1.0.0", "a")),
@@ -579,6 +591,14 @@ func TestJSLocks(t *testing.T) {
 				"routine (same pins): npm OTHER, OTHER\n"},
 			{"another tool and an edit", base, files{name: gone}.with(beside("a 1.0.0 1", "b 1.0.0 2"), edit),
 				"drift, 1 changed (files changed, same version): npm a 1.0.0, node_modules/a: node_modules/a/index.js\nroutine (same pins): npm OTHER, OTHER\n"},
+			{"another tool with a weaker hash", base, files{name: gone, other.lock: strings.Replace(other.write("a 1.0.0 1", "b 1.0.0 2"), sha512, "sha1-"+digest('1', 20), 1)},
+				"anomaly (same version, other hash): npm a 1.0.0, OTHER\n"},
+			{"another tool, beside one without a pin", files{"package-lock.json": npm()}.with(beside("a 1.0.0 1", "b 1.0.0 2"), both), files{other.lock: gone}.with(lock("a 1.0.0 1", "b 1.0.0 2")),
+				"routine (same pins): npm LOCK, LOCK\n"},
+			{"another tool, beside two", npms(a+" 1.0.0 49", b+" 1.0.0 50").with(beside("a 2.0.0 3", "b 1.0.0 2"), unpacked(a, "2.0.0", "a2"), unpacked(b, "1.0.0", "b")), files{other.lock: gone}.with(lock("a 2.0.0 3", "b 1.0.0 2")),
+				"routine (no code changed): npm a 1.0.0 to 2.0.0, LOCK\n"},
+			{"another tool, and the one before had what the folder has now", base.with(beside("a 2.0.0 3", "b 1.0.0 2")), files{name: gone}.with(beside("a 1.0.0 9", "b 1.0.0 2"), edit),
+				"anomaly, 1 changed (same version, other hash): npm a 1.0.0, node_modules/a: node_modules/a/index.js\n"},
 			{"another tool and an upgrade", base, files{name: gone}.with(beside("a 2.0.0 3", "b 1.0.0 2"), unpacked(a, "2.0.0", "a2")),
 				upgraded},
 			{"another tool and an older version", base, files{name: gone}.with(beside("a 0.9.0 3", "b 1.0.0 2"), unpacked(a, "0.9.0", "old")),
@@ -595,6 +615,11 @@ func TestJSLocks(t *testing.T) {
 			{"from npm, with two versions in other places", npms(a+" 2.0.0 49", b+" 1.0.0 50", b+"/"+a+" 1.0.0 51").with(two), files{"package-lock.json": gone}.with(lock("a 2.0.0 1", "b 1.0.0 2", "a 1.0.0 3"), moved),
 				swapped + "routine (same pins): npm LOCK, LOCK\n"},
 			{"from npm, with an upgrade", npms(a+" 1.0.0 49", b+" 1.0.0 50").with(both), files{"package-lock.json": gone}.with(upgrade), upgraded},
+			{"from npm, whose lockfile stays, with a link of its own", withB.with(files{name: gone}), lock("a 1.0.0 1", "b 1.0.0 2").with(files{a + "/node_modules/.bin/b": link + "../../../b/index.js"}),
+				"changed, 1 added (only links to it changed): npm b 1.0.0, node_modules/b: node_modules/a/node_modules/.bin/b\nroutine (same pins): npm LOCK, LOCK\n"},
+			{"a package that only the lockfile before had", base.with(unpacked(a, "1.0.0", "a").removed()), lock("b 1.0.0 2").with(unpacked(a, "1.0.0", "a")),
+				"drift, 2 added (files changed, in no lockfile): npm a, node_modules/a: FILES(node_modules/a)\n" +
+					"routine (removed): npm a 1.0.0, LOCK\n"},
 			{"from npm, with an older version", npms(a+" 1.0.0 49", b+" 1.0.0 50").with(both), files{"package-lock.json": gone}.with(lock("a 0.9.0 3", "b 1.0.0 2"), unpacked(a, "0.9.0", "old")),
 				"anomaly, 2 changed (downgrade): npm a 1.0.0 to 0.9.0, node_modules/a: FILES(node_modules/a)\n"},
 			{"from npm, with another hash", npms(a+" 1.0.0 49", b+" 1.0.0 50").with(both), files{"package-lock.json": gone}.with(lock("a 1.0.0 9", "b 1.0.0 2")),
@@ -602,6 +627,8 @@ func TestJSLocks(t *testing.T) {
 			{"from npm, which had a weaker hash", files{"package-lock.json": npm(old, b+" 1.0.0 50")}.with(both), files{"package-lock.json": gone}.with(lock("a 1.0.0 1", "b 1.0.0 2")),
 				"routine (same pins): npm LOCK, LOCK\n"},
 			{"from npm, with another name for a", npms(npmsMyA).with(asA("node_modules/my-a", "1.0.0", "a")), files{"package-lock.json": gone}.with(lock(myA(name, "1.0.0", '1'))), renamed},
+			{"from npm, without what another one asks for", npms(`"node_modules/c": {"version": "1.0.0", "integrity": "sha512-` + digest('3', 64) + `", "optionalDependencies": {"w": "https://e.example/w.tgz"}}`).with(unpacked("node_modules/c", "1.0.0", "c")), files{"package-lock.json": gone}.with(lock("c 1.0.0 3", "w 1.0.0 4")),
+				"routine (no code changed): npm w 1.0.0, LOCK\n"},
 			{"to npm", base, files{name: gone}.with(npms(a+" 1.0.0 49", b+" 1.0.0 50")),
 				"routine (same pins): npm package-lock.json, package-lock.json\n"},
 			{"to npm, and an edit", base, files{name: gone}.with(npms(a+" 1.0.0 49", b+" 1.0.0 50"), edit),
@@ -623,6 +650,11 @@ func TestJSLocks(t *testing.T) {
 				"routine (same pins): npm package-lock.json, package-lock.json\n"},
 			{"to npm, with another name for a, and an upgrade", lock(myA(name, "1.0.0", '1')).with(asA("node_modules/my-a", "1.0.0", "a")), files{name: gone}.with(npms(strings.NewReplacer("1.0.0", "2.0.0", digest('1', 64), digest('3', 64)).Replace(npmsMyA)), asA("node_modules/my-a", "2.0.0", "a2")),
 				"changed, 2 changed (new version, changed code): npm a 1.0.0 to 2.0.0, node_modules/my-a: FILES(node_modules/my-a)\n"},
+			{"to npm, with another name for a, and an upgrade in the lockfile alone", lock(myA(name, "1.0.0", '1')).with(asA("node_modules/my-a", "1.0.0", "a")), files{name: gone}.with(npms(strings.NewReplacer("1.0.0", "2.0.0", digest('1', 64), digest('3', 64)).Replace(npmsMyA))),
+				"routine (no code changed): npm a 1.0.0 to 2.0.0, package-lock.json\n"},
+
+			{"a third tool, with another hash than the one in use", npms(a+" 0.9.0 51", b+" 1.0.0 50").with(beside("a 1.0.0 1", "b 1.0.0 2"), both), lock("a 1.0.0 9", "b 1.0.0 2").with(files{"package-lock.json": gone, other.lock: gone}, edit),
+				"anomaly, 1 changed (same version, other hash): npm a 1.0.0, node_modules/a: node_modules/a/index.js\n"},
 
 			{"a broken one", base, broken,
 				noParse},
@@ -659,6 +691,9 @@ func TestJSLocks(t *testing.T) {
 				"drift, direct, 2 changed (files changed, same version): npm a 1.0.0, app/node_modules/a: FILES(app/node_modules/a)\nroutine, direct (no code changed): npm a 9.9.9, app/LOCK\n"},
 			{"a new one nearer than npm's that has it", npms("app/"+a+" 1.0.0 49", "app/"+b+" 1.0.0 50").with(app), in("app", lock("a 9.9.9 7").with(unpacked(a, "9.9.9", "edited"))),
 				"drift, direct, 2 changed (files changed, same version): npm a 1.0.0, app/node_modules/a: FILES(app/node_modules/a)\nroutine, direct (no code changed): npm a 9.9.9, app/LOCK\n"},
+			{"a new one nearer than the one that had it, with an older version", lock("a 1.0.0 1", "b 1.0.0 2").with(app), lock("b 1.0.0 2").with(in("app", lock("a 0.9.0 7").with(unpacked(a, "0.9.0", "old")))),
+				"anomaly, direct, 2 changed (downgrade): npm a 1.0.0 to 0.9.0, app/node_modules/a: FILES(app/node_modules/a)\n" +
+					"routine (removed): npm a 1.0.0, LOCK\n"},
 			{"an upgrade of what one above has too", in("app", base).with(lock("a 1.0.0 1")), in("app", upgrade),
 				"changed, 2 changed (new version, changed code): npm a 1.0.0 to 2.0.0, app/node_modules/a: FILES(app/node_modules/a)\n"},
 			{"an upgrade of what one above has too, in that one", in("app", base).with(lock("a 1.0.0 1")), lock("a 2.0.0 3").with(in("app", unpacked(a, "2.0.0", "a2"))),
@@ -671,8 +706,16 @@ func TestJSLocks(t *testing.T) {
 				"changed, 2 changed (new version, changed code): npm a 1.0.0 to 2.0.0, app/node_modules/a: FILES(app/node_modules/a)\n"},
 			{"none above", in("app", base).with(in("lib", both)), in("lib", edit),
 				"drift, 1 changed (files changed, in no lockfile): npm a, lib/node_modules/a: lib/node_modules/a/index.js\n"},
+			{"a first requirements.txt beside it, with a package of the same name", base, files{"requirements.txt": "a==0.9.0\n"},
+				"changed, direct (the file has no hashes): python a 0.9.0, requirements.txt\n"},
+			{"a first go.mod beside it", base, files{"go.mod": gomod("require example.com/x v1.0.0")},
+				"anomaly (no hash): go example.com/x v1.0.0, go.mod\n"},
 		}
-		if name == "yarn.lock" { // it has no entry for what is a package of the project, only what asks for it
+		if name == "yarn.lock" {
+			rows = append(rows, row{"from npm, with another name for one from another source", npms(entry("node_modules/my-a", `"name": "a", `, "https://e.example/a.tgz", sha512)), files{"package-lock.json": gone}.with(lock("\n\"my-a@https://e.example/a.tgz\":\n  version \"1.0.0\"\n  resolved \"https://e.example/a.tgz\"\n  integrity " + sha512 + "\n")),
+				"routine (removed): npm a 1.0.0 => https://e.example/a.tgz, package-lock.json\nroutine (no code changed): npm my-a 1.0.0 => https://e.example/a.tgz, LOCK\n"})
+
+			// it has no entry for what is a package of the project, only what asks for it
 			project := files{"packages/w/package.json": `{"name": "w", "version": "2.0.0"}`, "node_modules/w": link + "../packages/w"}
 			c, d := asksForW("c", "1.0.0", '3', "^2.0.0"), asksForW("d", "1.0.0", '4', "^1.0.0")
 			w := func(version, hash string) string {
@@ -774,6 +817,18 @@ func TestJSLimits(t *testing.T) {
 	both := 2 * (1024 + size(a+"/package.json", base) + size(a+"/index.js", base)) // 1,024 for each entry, also for the folder
 	check("a copy", &maxCopied, both, row{"", base, copied, "changed, 2 added (same files as another copy of it): npm a 1.0.0, node_modules/b/node_modules/a: FILES(node_modules/b/node_modules/a)\n"})
 	check("a large copy", &maxCopied, both-1, row{"", base, copied, "drift, 2 added (files changed, same version): npm a 1.0.0, node_modules/b/node_modules/a: FILES(node_modules/b/node_modules/a)\n"})
+	fresh := files{"yarn.lock": yarnLock("b 1.0.0 2")}.with(files{a + "/index.js": base[a+"/index.js"], a + "/package.json": base[a+"/package.json"]}, unpacked(b, "1.0.0", "b"))
+	check("a large copy for a new pin", &maxCopied, both-1, row{"", fresh, copied.with(files{"yarn.lock": base["yarn.lock"]}), "new, 2 added (new code): npm a 1.0.0, node_modules/b/node_modules/a: FILES(node_modules/b/node_modules/a)\n"})
+
+	const c, x = "node_modules/c", "app/node_modules/a"
+	huge := files{a + "/package.json": `{"version": "1.0.0", "x": "` + strings.Repeat("x", maxManifest) + `"}`}
+	check("a copy of one whose package.json is too large", &maxManifests, maxManifests, row{"", base.with(huge), copied, "drift, 2 added (files changed, same version): npm a 1.0.0, node_modules/b/node_modules/a: FILES(node_modules/b/node_modules/a)\n"})
+	withC := base.with(huge, files{"yarn.lock": yarnLock("a 1.0.0 1", "b 1.0.0 2", "c 1.0.0 3")})
+	const newC = "new, 2 added (new code): npm c 1.0.0, node_modules/c: FILES(node_modules/c)\n"
+	check("another package beside such a copy", &maxManifests, maxManifests, row{"", withC, copied.with(unpacked(c, "1.0.0", "c")), "drift, 2 added (files changed, same version): npm a 1.0.0, node_modules/b/node_modules/a: FILES(node_modules/b/node_modules/a)\n" + newC})
+	check("another package that gets the name of such a one", &maxManifests, maxManifests, row{"", withC, unpacked(c, "1.0.0", "c").with(files{"yarn.lock": withC["yarn.lock"] + "\n\"a@npm:c@1.0.0\":\n  version \"1.0.0\"\n  resolved \"https://registry.yarnpkg.com/c/-/c-1.0.0.tgz\"\n  integrity sha512-" + digest('3', 64) + "\n"}), "anomaly (other source): npm a 1.0.0 to 1.0.0 => npm:c, LOCK\n" + newC})
+	check("a copy of another one than such a one", &maxManifests, maxManifests, row{"", fresh.with(huge, unpacked(x, "1.0.0", "x")), copied.with(files{"yarn.lock": base["yarn.lock"]}), "drift, 2 added (files changed, same version): npm a 1.0.0, node_modules/b/node_modules/a: FILES(node_modules/b/node_modules/a)\n"})
+
 	many := base
 	for i := range maxCopies + 1 {
 		many = many.with(unpacked(fmt.Sprintf("node_modules/b/node_modules/x%d/node_modules/a", i), "1.0.0", fmt.Sprint("copy ", i)))
@@ -836,6 +891,18 @@ func TestStores(t *testing.T) {
 		// the project has b, and b needs a
 		base := lock("a 1.0.0 1", "b 1.0.0 2").with(files{"package.json": `{"dependencies": {"b": "1"}}`}, pack("a@1.0.0", "a"), pack("b@1.0.0", "b"), needs("b@1.0.0", "a", "a@1.0.0"), direct("b", "b@1.0.0"), ties(tool.store+"node_modules/a", "../a@1.0.0/node_modules/a"))
 		two := base.with(lock("a 1.0.0 1", "a 2.0.0 3", "b 1.0.0 2"), pack("a@2.0.0", "a2"))
+		first := lock("a 1.0.0 1", "b 1.0.0 2").with(files{"package.json": base["package.json"]}) // nothing is installed yet
+		npms := files{"package.json": `{"dependencies": {"a": "1", "b": "1"}}`, "package-lock.json": npm("node_modules/a 1.0.0 49", "node_modules/b 1.0.0 50")}.with(unpacked("node_modules/a", "1.0.0", "a"), unpacked("node_modules/b", "1.0.0", "b"))
+		fromNPM := npms.removed().with(base, files{"package.json": npms["package.json"]})
+		one := func(at, version, text string) files { // a b with a z in its archive
+			return unpacked(at+"/node_modules/z", "1.0.0", "z").with(files{at + "/index.js": text, at + "/package.json": fmt.Sprintf(`{"name": "b", "version": %q, "bundleDependencies": ["z"]}`, version)})
+		}
+		brought := one("node_modules/b", "1.0.0", "b").with(files{"package-lock.json": npm("node_modules/b 1.0.0 50", `"node_modules/b/node_modules/z": {"version": "1.0.0", "inBundle": true}`)})
+		const (
+			kept = "npm b 1.0.0, STORE/b@1.0.0/node_modules/b: STORE/b@1.0.0/node_modules/b/index.js FILES(STORE/b@1.0.0/node_modules/b/node_modules/z) STORE/b@1.0.0/node_modules/b/package.json\n"
+			went = "routine, 2 deleted (removed): npm b 1.0.0, node_modules/b\nroutine, 2 deleted (removed): npm z 1.0.0 => bundled, node_modules/b/node_modules/z\n"
+		)
+		fromOne := brought.removed().with(lock("b 2.0.0 3"), one(in("b@1.0.0"), "1.0.0", "b"), one(in("b@2.0.0"), "2.0.0", "b2"), direct("b", "b@2.0.0"))
 		upgrade := lock("a 2.0.0 3", "b 1.0.0 2").with(pack("a@2.0.0", "a2"), needs("b@1.0.0", "a", "a@2.0.0"), ties(tool.store+"node_modules/a", "../a@2.0.0/node_modules/a"))
 		t.Run(tool.lock, func(t *testing.T) {
 			for _, r := range []row{
@@ -853,6 +920,56 @@ func TestStores(t *testing.T) {
 				{"all is gone", base, lock().with(base.removed()),
 					"routine, 4 deleted (removed): npm a 1.0.0, STORE/a@1.0.0/node_modules/a\n" +
 						"routine, 3 deleted (removed): npm b 1.0.0, STORE/b@1.0.0/node_modules/b\n"},
+
+				{"an upgrade after the first install", first, base.with(upgrade),
+					"new, direct, 3 added (new code): npm b 1.0.0, STORE/b@1.0.0/node_modules/b: FILES(STORE/b@1.0.0/node_modules/b) node_modules/b\n" +
+						"new, 2 added (new code): npm a 1.0.0, STORE/a@1.0.0/node_modules/a: FILES(STORE/a@1.0.0/node_modules/a)\n" +
+						"changed, 4 added (new version, changed code): npm a 1.0.0 to 2.0.0, STORE/a@2.0.0/node_modules/a: FILES(STORE/a@2.0.0/node_modules/a) STORE/b@1.0.0/node_modules/a STORE/node_modules/a\n"},
+				{"an edit that says a version which the lockfile had before", base.with(lock("a 1.0.0 1", "a 2.0.0 3", "b 1.0.0 2")), lock("a 3.0.0 7", "b 1.0.0 2").with(unpacked(in("a@1.0.0"), "2.0.0", "edited")),
+					"drift, 2 changed (files changed, in no lockfile): npm a 1.0.0, STORE/a@1.0.0/node_modules/a: FILES(STORE/a@1.0.0/node_modules/a)\n" +
+						"routine (removed): npm a 1.0.0, LOCK\n" +
+						"routine (no code changed): npm a 2.0.0 to 3.0.0, LOCK\n"},
+				{"from npm", npms, fromNPM,
+					"changed, direct, 3 added (same files as another copy of it): npm b 1.0.0, STORE/b@1.0.0/node_modules/b: FILES(STORE/b@1.0.0/node_modules/b) node_modules/b\n" +
+						"changed, 4 added (same files as another copy of it): npm a 1.0.0, STORE/a@1.0.0/node_modules/a: FILES(STORE/a@1.0.0/node_modules/a) STORE/b@1.0.0/node_modules/a STORE/node_modules/a\n" +
+						"routine, direct, 2 deleted (removed): npm a 1.0.0, node_modules/a\n" +
+						"routine, direct, 2 deleted (removed): npm b 1.0.0, node_modules/b\n" +
+						"routine (same pins): npm LOCK, LOCK\n"},
+				{"from npm, whose lockfile stays", npms, fromNPM.with(files{"package-lock.json": npms["package-lock.json"]}),
+					"changed, direct, 3 added (same files as another copy of it): npm b 1.0.0, STORE/b@1.0.0/node_modules/b: FILES(STORE/b@1.0.0/node_modules/b) node_modules/b\n" +
+						"changed, 4 added (same files as another copy of it): npm a 1.0.0, STORE/a@1.0.0/node_modules/a: FILES(STORE/a@1.0.0/node_modules/a) STORE/b@1.0.0/node_modules/a STORE/node_modules/a\n" +
+						"routine, direct, 2 deleted (removed): npm a 1.0.0, node_modules/a\n" +
+						"routine, direct, 2 deleted (removed): npm b 1.0.0, node_modules/b\n" +
+						"routine (same pins): npm LOCK, LOCK\n"},
+				{"from npm, with an upgrade", npms, fromNPM.with(upgrade),
+					"changed, direct, 3 added (same files as another copy of it): npm b 1.0.0, STORE/b@1.0.0/node_modules/b: FILES(STORE/b@1.0.0/node_modules/b) node_modules/b\n" +
+						"changed, 2 added (same files as another copy of it): npm a 1.0.0, STORE/a@1.0.0/node_modules/a: FILES(STORE/a@1.0.0/node_modules/a)\n" +
+						"changed, 4 added (new version, changed code): npm a 1.0.0 to 2.0.0, STORE/a@2.0.0/node_modules/a: FILES(STORE/a@2.0.0/node_modules/a) STORE/b@1.0.0/node_modules/a STORE/node_modules/a\n" +
+						"routine, direct, 2 deleted (removed): npm a 1.0.0, node_modules/a\n" +
+						"routine, direct, 2 deleted (removed): npm b 1.0.0, node_modules/b\n"},
+				{"from npm, with an upgrade, and an edit in the old version", npms, fromNPM.with(upgrade, files{in("a@1.0.0") + "/index.js": "edited"}),
+					"drift, 2 added (files changed, same version): npm a 1.0.0, STORE/a@1.0.0/node_modules/a: FILES(STORE/a@1.0.0/node_modules/a)\n" +
+						"changed, direct, 3 added (same files as another copy of it): npm b 1.0.0, STORE/b@1.0.0/node_modules/b: FILES(STORE/b@1.0.0/node_modules/b) node_modules/b\n" +
+						"changed, 4 added (new version, changed code): npm a 1.0.0 to 2.0.0, STORE/a@2.0.0/node_modules/a: FILES(STORE/a@2.0.0/node_modules/a) STORE/b@1.0.0/node_modules/a STORE/node_modules/a\n" +
+						"routine, direct, 2 deleted (removed): npm a 1.0.0, node_modules/a\n" +
+						"routine, direct, 2 deleted (removed): npm b 1.0.0, node_modules/b\n"},
+				{"from npm, with an upgrade of one that has another in its archive", brought, fromOne,
+					"changed, 4 added (same files as another copy of it): " + kept +
+						"changed, 5 added (new version, changed code): npm b 1.0.0 to 2.0.0, STORE/b@2.0.0/node_modules/b: STORE/b@2.0.0/node_modules/b/index.js FILES(STORE/b@2.0.0/node_modules/b/node_modules/z) STORE/b@2.0.0/node_modules/b/package.json node_modules/b\n" + went},
+				{"from npm, with such an upgrade, and an edit in what the old version has", brought, fromOne.with(files{in("b@1.0.0") + "/node_modules/z/index.js": "edited"}),
+					"drift, 4 added (files changed, same version): " + kept +
+						"changed, 5 added (new version, changed code): npm b 1.0.0 to 2.0.0, STORE/b@2.0.0/node_modules/b: STORE/b@2.0.0/node_modules/b/index.js FILES(STORE/b@2.0.0/node_modules/b/node_modules/z) STORE/b@2.0.0/node_modules/b/package.json node_modules/b\n" + went},
+				{"an install, and then the project drops one", first.with(lock("a 1.0.0 1", "b 1.0.0 2", "c 1.0.0 3")), base.with(pack("c@1.0.0", "c")),
+					"new, direct, 3 added (new code): npm b 1.0.0, STORE/b@1.0.0/node_modules/b: FILES(STORE/b@1.0.0/node_modules/b) node_modules/b\n" +
+						"new, 4 added (new code): npm a 1.0.0, STORE/a@1.0.0/node_modules/a: FILES(STORE/a@1.0.0/node_modules/a) STORE/b@1.0.0/node_modules/a STORE/node_modules/a\n" +
+						"new, 2 added (new code): npm c 1.0.0, STORE/c@1.0.0/node_modules/c: FILES(STORE/c@1.0.0/node_modules/c)\n" +
+						"routine (removed): npm c 1.0.0, LOCK\n"},
+				{"an upgrade of what the project has, beside an old lockfile of npm's", base.with(files{"package-lock.json": npms["package-lock.json"]}), lock("a 1.0.0 1", "b 2.0.0 3").with(pack("b@2.0.0", "b2"), needs("b@2.0.0", "a", "a@1.0.0"), direct("b", "b@2.0.0")),
+					"changed, direct, 3 added, 1 changed (new version, changed code): npm b 1.0.0 to 2.0.0, STORE/b@2.0.0/node_modules/b: STORE/b@2.0.0/node_modules/a FILES(STORE/b@2.0.0/node_modules/b) node_modules/b\n"},
+				{"a link in a project of npm's below it", base.with(under("app", npms)), under("app", unpacked("node_modules/a", "1.0.0", "a").removed()).with(ties("app/node_modules/a", "../../"+in("a@1.0.0"))),
+					"drift, direct, 1 added, 2 deleted (files changed, same version): npm a 1.0.0, app/node_modules/a: app/node_modules/a FILES(app/node_modules/a)\n"},
+				{"such a link, beside an empty lockfile", base.with(under("app", npms.with(lock()))), under("app", unpacked("node_modules/a", "1.0.0", "a").removed()).with(ties("app/node_modules/a", "../../"+in("a@1.0.0"))),
+					"drift, direct, 1 added, 2 deleted (files changed, same version): npm a 1.0.0, app/node_modules/a: app/node_modules/a FILES(app/node_modules/a)\n"},
 
 				{"an edit", base, files{in("a@1.0.0") + "/index.js": "edited"},
 					"drift, 1 changed (files changed, same version): npm a 1.0.0, STORE/a@1.0.0/node_modules/a: STORE/a@1.0.0/node_modules/a/index.js\n"},
@@ -941,6 +1058,16 @@ func TestStores(t *testing.T) {
 			if tool.lock == "bun.lock" { // in the others such a package has a pin with its own name too
 				row{"a new package that only has another name", lock("b 1.0.0 2"), lock("b 1.0.0 2", other("1.0.0")).with(pack("a@1.0.0", "a"), ties("node_modules/other", ".bun/a@1.0.0/node_modules/a")),
 					inFull("new, 3 added (new code): npm other 1.0.0 => npm:a, node_modules/.bun/a@1.0.0/node_modules/a: FILES(node_modules/.bun/a@1.0.0/node_modules/a) node_modules/other\n", "")}.check(t, "")
+
+				const at = "node_modules/.bun/a@1.0.0/node_modules/a"
+				mine := lock(myA(tool.lock, "1.0.0", '1')).with(asA(at, "1.0.0", "a"), direct("my-a", "a@1.0.0"))
+				old := files{"package-lock.json": npm(`"node_modules/my-a": {"name": "a", "version": "1.0.0", "integrity": "sha512-` + digest('1', 64) + `"}`)}.with(asA("node_modules/my-a", "1.0.0", "a"))
+				row{"from npm, with another name for it", old, old.removed().with(mine),
+					inFull("changed, 3 added (same files as another copy of it): npm my-a 1.0.0 => npm:a, "+at+": FILES("+at+") node_modules/my-a\n"+
+						"routine (same pins): npm LOCK, LOCK\nroutine, 2 deleted (removed): npm a 1.0.0, node_modules/my-a\n", tool.lock)}.check(t, "")
+				row{"its own name for one that had another, with another hash and an edit", mine, lock("a 1.0.0 9").with(files{"node_modules/my-a": gone, at + "/index.js": "edited"}, direct("a", "a@1.0.0")),
+					inFull("drift, 1 added, 1 changed, 1 deleted (files changed, same version): npm a 1.0.0 => npm:a to 1.0.0, "+at+": "+at+"/index.js node_modules/a node_modules/my-a\n"+
+						"routine (removed): npm my-a 1.0.0 => npm:a, LOCK\n", tool.lock)}.check(t, "")
 			}
 		})
 	}
