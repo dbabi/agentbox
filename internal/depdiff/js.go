@@ -359,10 +359,11 @@ func (d *diff) jsPackages() {
 		g.files = append(g.files, c)
 		return g
 	}
-	for i, g := range d.pkgs {
+	for _, i := range d.inOrder() {
 		if !d.isJS(i) || d.home(i.dir) == i.dir {
 			continue
 		}
+		g := d.pkgs[i]
 		delete(d.pkgs, i)
 		for _, c := range g.files {
 			give(d.home(i.dir), c)
@@ -591,7 +592,11 @@ func (d *diff) copies(at, version string) (some, same bool, err error) {
 // isCopy is errOther if the package in the folder at of S has other files than the one in the folder from of the base.
 func (d *diff) isCopy(from, at string) error {
 	see := func(e wsfs.Entry) error {
-		if d.js.copied -= e.Size + 1024; d.js.copied < 0 {
+		d.js.copied -= 1024
+		if !e.IsDir() { // the size of a directory depends on the file system
+			d.js.copied -= e.Size
+		}
+		if d.js.copied < 0 {
 			return errOther
 		}
 		return nil

@@ -200,7 +200,7 @@ func TestIncludes(t *testing.T) {
 		{"one with the name of a go.sum", base, files{"requirements.txt": base["requirements.txt"] + "-r x.sum\n", "x.sum": lines("s==1.0")},
 			noHashes + "s 1.0, x.sum\n" + followed + "--requirement => x.sum, requirements.txt\n"},
 		{"one with the name of a venv's list", base.with(files{"requirements.txt": lines("-r RECORD"), "RECORD": lines("r==1.0")}), files{"node_modules/n/x.js": "x"}, "new, 1 added (new code): npm n, node_modules/n: node_modules/n/x.js\n"},
-		{"a yarn.lock from which npm takes something", base, files{"requirements.txt": base["requirements.txt"] + "-r yarn.lock\n", "package-lock.json": npm("node_modules/n 1.0.0 1"), "yarn.lock": lines("y==1.0")},
+		{"a yarn.lock, which is another tool's", base, files{"requirements.txt": base["requirements.txt"] + "-r yarn.lock\n", "package-lock.json": npm("node_modules/n 1.0.0 1"), "yarn.lock": lines("y==1.0")},
 			noHashes + "--requirement => yarn.lock, requirements.txt\nchanged (no reader for it yet): npm yarn.lock, yarn.lock\nroutine (no code changed): npm n 1.0.0, package-lock.json\n"},
 		{"names that no file can have", base, files{"requirements.txt": base["requirements.txt"] + "-r requirements.txt/x\n-r " + strings.Repeat("x", 300) + "\n"},
 			noHashes + "--requirement => requirements.txt/x, requirements.txt\n" + noHashes + "--requirement => " + strings.Repeat("x", 300) + ", requirements.txt\n"},

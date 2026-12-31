@@ -1382,8 +1382,10 @@ func TestLockfiles(t *testing.T) {
 		{"a yarn.lock beside one that is gone", base, files{"yarn.lock": "x", "package-lock.json": gone},
 			"changed (no reader for it yet): npm yarn.lock, yarn.lock\n" +
 				"routine (removed): npm a 1.2.0, package-lock.json\n"},
-		{"one that is gone", base.with(files{"yarn.lock": "x"}), files{"yarn.lock": gone}, "changed (no reader for it yet): npm yarn.lock, yarn.lock\n"},
-		{"kinds that nothing here reads", base, files{"y/yarn.lock": "x", "pnpm-lock.yaml": "x", "poetry.lock": "x", "Pipfile.lock": "x", "Gemfile.lock": "x", "composer.lock": "x", "bun.lockb": "x", "requirements.in": "x", "notes.txt": "x"}, ""},
+		{"one with no reader, and it is gone", base.with(files{"yarn.lock": "x"}), files{"yarn.lock": gone}, ""},
+		{"files that are none of bun, pnpm and yarn 1", base, files{"bun.lock": "x", "pnpm-lock.yaml": "x", "y/yarn.lock": "x"},
+			"anomaly (doesn't parse): npm bun.lock, bun.lock\nchanged (no reader for it yet): npm pnpm-lock.yaml, pnpm-lock.yaml\nchanged (no reader for it yet): npm yarn.lock, y/yarn.lock\n"},
+		{"kinds that nothing here reads", base, files{"poetry.lock": "x", "Pipfile.lock": "x", "Gemfile.lock": "x", "composer.lock": "x", "bun.lockb": "x", "requirements.in": "x", "notes.txt": "x"}, ""},
 		{"a project that is a venv", base.with(files{"pyvenv.cfg": "home = /usr/bin\nversion_info = 3.14.2\n"}), files{"package-lock.json": "{", "uv.lock": "x"},
 			"drift, 1 added, 1 changed (files changed, same version): python . 3.14.2 => /usr/bin, .: package-lock.json uv.lock\n" +
 				"anomaly (doesn't parse): npm package-lock.json, package-lock.json\n" +

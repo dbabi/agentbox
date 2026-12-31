@@ -121,6 +121,9 @@ func TestParse(t *testing.T) {
 		"a routine npm package with files": func(r *Report) { r.Routine.Direct[0].Eco = "npm" },
 		"removed, and added":               func(r *Report) { r.Routine.Rest[1].Added++; r.Routine.Rest[1].Files++ },
 		"no code changed, and a file":      func(r *Report) { r.Routine.Rest[2].Deleted++; r.Routine.Rest[2].Files++ },
+		"links that are gone, and one new": func(r *Report) { r.Routine.Rest[1].Why = Linked; r.Routine.Rest[1].Added++; r.Routine.Rest[1].Files++ },
+		"no link that changed":             func(r *Report) { r.High[6].Why = Linked },
+		"a copy without a file":            func(r *Report) { r.High[6].Why = Copied },
 		"the same of a new module":         func(r *Report) { r.High[4].Why = NoCode },
 		"the same of a new version":        func(r *Report) { r.High[5].Why = NoCode },
 		"numbers that no int64 holds":      func(r *Report) { r.Routine.Rest[1].Deleted, r.Routine.Rest[1].Files = math.MaxInt64, math.MaxInt64 },
@@ -152,6 +155,8 @@ func TestParse(t *testing.T) {
 		},
 		"as many files as there can be":          func(r *Report) { r.Routine.Rest[1].Deleted, r.Routine.Rest[1].Files = math.MaxInt32, math.MaxInt32 },
 		"a venv that is the workspace":           func(r *Report) { r.High[1].Dir = "." },
+		"changed links, and some that are gone":  func(r *Report) { r.High[5].Why, r.Routine.Rest[1].Why = Linked, Linked },
+		"another copy of a package":              func(r *Report) { r.High[5].Why = Copied },
 		"names that start with an escape's sign": func(r *Report) { r.High[4].Name, r.High[4].Dir, r.High[4].Paths[0] = "!a", "!a", "!../a" },
 		"two entries that are alike":             func(r *Report) { r.Routine.Rest = append(r.Routine.Rest, r.Routine.Rest[2]); r.Routine.Count++ },
 		"a new module and a new version with no changed file": func(r *Report) {

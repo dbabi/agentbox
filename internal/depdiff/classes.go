@@ -158,12 +158,17 @@ func (d *diff) goNames() error {
 
 // packages puts each package with changed files into the first class that fits.
 func (d *diff) packages() error {
-	for _, g := range d.pkgs {
-		if err := d.pack(g); err != nil {
+	for _, i := range d.inOrder() {
+		if err := d.pack(d.pkgs[i]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// inOrder are the packages with changed files, by their folders. What one run reads of them has limits (js.go), and each run has to spend it on the same.
+func (d *diff) inOrder() []id {
+	return slices.SortedFunc(maps.Keys(d.pkgs), func(a, b id) int { return strings.Compare(a.dir, b.dir) })
 }
 
 // toolLists adds each list of a tool that says what no item of a package does.

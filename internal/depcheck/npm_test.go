@@ -587,6 +587,40 @@ func TestNPMSources(t *testing.T) {
 	}
 }
 
+// TestInstalled: what the package.json of an installed package says of itself (#1068). npm, yarn and pnpm take a file with much that is wrong in it.
+func TestInstalled(t *testing.T) {
+	for _, r := range []struct{ name, text, version, commands string }{
+		{"one command", `{"name": "a", "version": "1.0.0", "bin": "./bin/a.js", "scripts": {"x": 1}}`, "1.0.0", "a=bin/a.js"},
+		{"one command of a package with a scope", `{"name": "@s/a", "version": "1.0.0", "bin": "a.js"}`, "1.0.0", "a=a.js"},
+		{"more", `{"name": "a", "version": "1.0.0", "bin": {"x": "x.js", "@s/y": "./lib/../y.js"}}`, "1.0.0", "x=x.js y=y.js"},
+		{"none", `{"name": "a", "version": "1.0.0"}`, "1.0.0", ""},
+		{"no version", `{"name": "a"}`, "", ""},
+		{"a version that is no text", `{"version": {"x": "1.0.0"}}`, "", ""},
+		{"commands that are no text", `{"version": "1", "bin": {"x": 1, "y": "y.js"}}`, "1", "x=. y=y.js"},
+		{"commands in a list", `{"version": "1", "bin": ["x.js"]}`, "1", ""},
+		{"a name twice", `{"version": "1", "version": "2"}`, "2", ""},
+		{"a byte order mark", "\ufeff" + `{"version": "1"}`, "1", ""},
+		{"a byte that is no UTF-8", "{\"version\": \"1\", \"x\": \"\xff\"}", "1", ""},
+		{"no JSON", `{"version": "1"`, "", "not read"},
+		{"a list", `["1"]`, "", "not read"},
+		{"nothing", "", "", "not read"},
+	} {
+		version, commands, ok := Installed([]byte(r.text))
+		var all []string
+		for name, file := range commands {
+			all = append(all, name+"="+file)
+		}
+		slices.Sort(all)
+		got := strings.Join(all, " ")
+		if !ok {
+			got = "not read"
+		}
+		if version != r.version || got != r.commands {
+			t.Errorf("%s: %q, %q; want %q, %q", r.name, version, got, r.version, r.commands)
+		}
+	}
+}
+
 // TestPackageJSON: the names that a package.json depends on, each once (#952).
 func TestPackageJSON(t *testing.T) {
 	sample{"npm", PackageJSON, `{
