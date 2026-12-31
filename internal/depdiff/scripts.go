@@ -142,9 +142,6 @@ func (d *diff) script(t int, rel string) (to, says string) {
 
 // program is what the first line of the file at rel in tree t says to run it with, or nil.
 func (d *diff) program(t int, rel string) []string {
-	if d.js.left -= 1024; d.js.left < 0 {
-		return nil
-	}
 	f, err := wsfs.Open(d.trees[t], rel)
 	if err != nil {
 		return nil

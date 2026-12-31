@@ -156,6 +156,7 @@ routine, 2 deleted (removed): npm par 1.0.0, STORE/par@1.0.0/node_modules/par
 // edits are what a script by hand can have in the place of a part of pnpm's.
 var edits = []struct{ old, new string }{
 	{` "\$@"`, ` -x "$$@"`}, // one more argument
+	{`"\$@"`, `-x`},
 	{`exec (\S+) `, `exec $1 -x `},
 	{`--no-warnings`, `--require=x`},
 	{`(exec \S*?)(?:node|sh)([".]|\s)`, `${1}x$2`},   // another program
@@ -165,6 +166,10 @@ var edits = []struct{ old, new string }{
 	{`/workspace/`, `/x/`},
 	{`\$basedir(?:_abs|_win)?`, `$$HOME`},
 	{`NODE_PATH=`, `NODE_OPTIONS=`},
+	{`NODE_PATH=`, `NODE_PATH=/workspace/node/node_modules:`}, // node_modules/ starts like this
+	{`export`, `x`},
+	{`command -v \S+ `, `x; command -v x `},
+	{`-x "\$basedir/`, `-x "$$basedir/$$(x)`},
 	{`node_modules`, `$$(x)`}, // a command in a path
 	{`node_modules`, "`x`"},
 	{`node_modules`, `";x;"`},
@@ -268,6 +273,8 @@ func TestStoreScripts(t *testing.T) {
 		head := s.Heads[s.Releases[release][0]]
 		newer := func(text string) string { return strings.Replace(text, head, head+"# of a newer pnpm\n", 1) }
 		byHand := func(text string) string { return as(text, `exec node `, "exec node -y ") }
+		withSh := func(text string) string { return as(text, `\bnode\b`, "sh") }
+		const sh, js = store + "csh@1.0.0/node_modules/csh/bin/run.sh", store + "cnode@1.0.0/node_modules/cnode/cli.js"
 		entry := store + "cnode@2.0.0/node_modules/cnode"
 		upgrade := files{"pnpm-lock.yaml": strings.Replace(one["pnpm-lock.yaml"], "cnode@1.0.0':\n    resolution: {integrity: sha512-"+digest('1', 64), "cnode@2.0.0':\n    resolution: {integrity: sha512-"+digest('2', 64), 1)}.
 			with(withBin(entry, "2.0.0", `"cli.js"`), files{entry + "/cli.js": "2", "node_modules/cnode": link + ".pnpm/cnode@2.0.0/node_modules/cnode"})
@@ -277,6 +284,10 @@ func TestStoreScripts(t *testing.T) {
 				{"they are gone", base, has.removed(), regexp.MustCompile(`(?m)^changed, (\d+) added (.*): .*$`).ReplaceAllString(firstScripts, "routine, $1 deleted $2")},
 				{"a link in its place", base, files{bin + "cnode": link + "../.pnpm/cnode@1.0.0/node_modules/cnode/cli.js"}, linked("changed", "cnode", "cnode")},
 				{"with its places to look in another order", base, files{bin + "cnode": as(cnode, `(cnode@1\.0\.0/node_modules/cnode/node_modules)(.*?)(cnode@1\.0\.0/node_modules)`, "$3$2$1")}, linked("changed", "cnode", "cnode")},
+				{"without its places to look, as pnpm can write it", base, files{bin + "cnode": as(cnode, `(?s)if \[ -z "\$NODE_PATH".*?\nfi\n`, "")}, linked("changed", "cnode", "cnode")},
+				{"for a shell script that doesn't say what runs it", base.with(files{sh: run + "x\n"}), files{bin + "csh": withSh(as(as(cnode, "cnode", "csh"), `cli\.js`, "bin/run.sh"))}, linked("changed", "csh", "csh")},
+				{"with sh for another file", base, files{bin + "cnode": withSh(cnode)}, odd("changed", "cnode")},
+				{"with a variable for a program, as the file has it", base.with(files{js: run + "#!\x00X\x00\n"}), files{bin + "cnode": as(cnode, `exec \S+ `, `exec "$$X" `)}, odd("changed", "cnode")},
 
 				{"for a command that the package doesn't have", base, files{bin + "ls": cnode}, odd("added", "ls")},
 				{"for another file", base, files{bin + "cnode": as(cnode, `cli\.js`, "package.json")}, odd("changed", "cnode")},
@@ -290,10 +301,30 @@ func TestStoreScripts(t *testing.T) {
 				{"with a first part that another one has", base.with(files{bin + "cnode": newer(cnode)}), files{bin + "carg": newer(carg)}, linked("changed", "carg", "carg")},
 				{"by hand, as another one is", base.with(files{bin + "cnode": byHand(cnode)}), files{bin + "carg": byHand(as(carg, "--no-warnings ", ""))}, linked("changed", "carg", "carg")},
 				{"by hand, as another one looks for the report", base.with(files{bin + "cnode": byHand(cnode)}), files{bin + "carg": as(byHand(as(carg, "--no-warnings ", "")), `  exec (node -y)  \S+ "\$@"\nfi\n`, "$1\x00file\nfi\n")}, odd("changed", "carg")},
+				{"without a first part, beside a file that is no script", base.with(files{bin + "x": "x"}), files{bin + "cnode": run + s.Ends[s.Releases[release][1]][bin+"cnode"]}, odd("changed", "cnode")},
 			} {
 				r.want = inStore(r.want)
 				r.check(t, "")
 			}
 		})
+	}
+}
+
+// TestWords: a line has nothing but words if a shell takes each of them as it stands, but for the variables.
+func TestWords(t *testing.T) {
+	for line, want := range map[string][]string{
+		`exec node  "$basedir/../a/cli.js" "$@"`:        {"exec", "node", "\x00basedir\x00/../a/cli.js", "\x00@\x00"},
+		`  "$basedir_abs"/'../@s/a+b/cli.js'   "$@"`:    {"\x00basedir_abs\x00/../@s/a+b/cli.js", "\x00@\x00"},
+		`export NODE_PATH="/a/node_modules:$NODE_PATH"`: {"export", "NODE_PATH=/a/node_modules:\x00NODE_PATH\x00"},
+	} {
+		if got := words(line); !slices.Equal(got, want) {
+			t.Errorf("words(%q) = %q, not %q", line, got, want)
+		}
+	}
+	for _, line := range []string{"", `x "$(y)"`, "x \"`y`\"", "x `y`", `x $(y)`, `x $y`, `x "${y}"`, `x "y" ; z`, `x;y`, `x & y`, `x | y`, `x > y`, `x < y`, `x "y`, `x 'y`, `x "y z"`, `x "\y"`, `x \y`, `x *`, `x ?`, `x [y]`, `x ~`, `x #y`,
+		`(x)`, `{ x`, `! x`, "x\ty", "x\ry", "x\ny", "x \"\n\"", "x \x00y\x00", "x \"\x00y\x00\"", `x "é"`} {
+		if got := words(line); got != nil {
+			t.Errorf("words(%q) = %q", line, got)
+		}
 	}
 }

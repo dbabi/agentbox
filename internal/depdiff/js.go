@@ -33,6 +33,9 @@ const (
 	maxCopies   = 8       // how many copies of a package in the base one of S is compared with
 )
 
+// natives are the packages whose commands bun links straight to a program that a package for this platform has. The names of those begin like this.
+var natives = map[string]string{"esbuild": "@esbuild/", "@anthropic-ai/claude-code": "@anthropic-ai/claude-code-"}
+
 // maxManifests is what one run reads of all these files, and maxCopied how large all the copies are that it compares. Vars: a test lowers them.
 var (
 	maxManifests int64 = 64 << 20
@@ -45,7 +48,7 @@ type js struct {
 	in    map[string]bool      // of a node_modules/: whether its packages go by one
 	links [2]map[string]string // the links in the place of a package, and where they lead
 	ties  []change             // the links and the scripts of a .bin/ that changed
-	put   map[string]bool      // the places where S has a new link to the package of that name
+	put   map[string]bool      // the places of the links to a package that changed
 
 	scripts []string        // the files in a .bin/ of the base, but for those that knows has read
 	known   map[string]bool // and what script says of these
@@ -98,10 +101,9 @@ func (d *diff) byName(rel string) bool {
 	return in
 }
 
-// isTie is whether the path rel, which p has in the node_modules/ at tree, only ties packages: a link in the place of one, or a link or a file right in a
-// .bin/.
+// isTie is whether the path rel, which p has in the node_modules/ at tree, only ties packages: a link in the place of one, or anything in a .bin/.
 func isTie(p depreport.Package, tree, rel string, link bool) bool {
-	return p.Eco == "npm" && p.Dir != tree && (link && rel == p.Dir || path.Base(p.Dir) == ".bin" && path.Dir(rel) == p.Dir)
+	return p.Eco == "npm" && p.Dir != tree && (link && rel == p.Dir || path.Base(p.Dir) == ".bin")
 }
 
 // jsPins takes the pins of these lockfiles, and pairs those of S with those of the base.
@@ -200,7 +202,7 @@ func (d *diff) manifest(t int, at string) manifest {
 
 // allPins are the pins of the package in the folder at of tree t, from the nearest directory above it that has one: those of npm's lockfile, which names
 // the folder, and those of the others that have its name and its version. A pin without a version, as one from git can be, needs only the name. An alias
-// counts if the package has no pin of its own. A .bin/ is no package.
+// counts if the package has no pin of its own.
 func (d *diff) allPins(t int, at string) (pins []pin) {
 	_, name := folder(at)
 	m, npms := d.manifest(t, at), d.pins[t][id{eco: "npm", dir: at}]
@@ -216,7 +218,7 @@ func (d *diff) allPins(t int, at string) (pins []pin) {
 				pins = append(pins, d.js.pins[t][[3]string{path.Join(dir, lock), name, version}]...)
 			}
 		}
-		if m.ok && d.js.dirs[dir] && !strings.HasPrefix(name, ".") {
+		if m.ok && d.js.dirs[dir] {
 			add(name, version)
 			if add(name, ""); len(pins) == 0 {
 				add("npm:"+name, version)
@@ -348,10 +350,20 @@ func (d *diff) toProject(t int, at string) bool {
 // package has a command of this name, or that it is the one that others look for by this name.
 func (d *diff) isPlain(t int, rel string, p place) bool {
 	_, name := folder(rel)
-	if command, ok := strings.CutPrefix(name, ".bin/"); ok {
-		return d.manifest(t, p.dir).Has(command, p.file)
-	}
 	_, its := folder(p.at)
+	if command, ok := strings.CutPrefix(name, ".bin/"); ok {
+		has := d.manifest(t, p.dir).Has(command, p.file)
+		for of, begins := range natives {
+			if has || !strings.HasPrefix(its, begins) {
+				continue
+			}
+			if q, ok := d.target(t, rel, "../"+of); ok { // the program has the path of the command's file there, or the name of the command
+				m := d.manifest(t, q.dir)
+				has = m.Has(command, p.file) || p.file == command && m.Commands[command] != ""
+			}
+		}
+		return has
+	}
 	if p.file != "" || d.home(p.at) != p.at {
 		return false
 	}
@@ -401,7 +413,7 @@ func (d *diff) jsPackages() {
 		if to == "" {
 			var says string
 			to, says = d.script(t, c.path)
-			known = c.verb == deleted || d.knows(says)
+			known = d.knows(says)
 		}
 		p, ok := d.target(t, c.path, to)
 		switch in, _, _ := d.venvs.Of(d.roots[t], c.path, false, true); {
@@ -411,7 +423,7 @@ func (d *diff) jsPackages() {
 				q.asker = d.home(q.asker)
 			}
 			ties = append(ties, q)
-			d.js.put[c.path] = c.verb != deleted
+			d.js.put[c.path] = true
 		case c.verb != deleted && d.code[0][id{eco: "npm", dir: d.home(in.Dir)}] > 0:
 			give(in.Dir, c)
 		default:
@@ -468,7 +480,7 @@ func (d *diff) packJS(g *pkg) error {
 	if gone && (g.tied || d.code[1][g.id] == 0 || d.js.put[g.dir]) {
 		why := depreport.Removed
 		if g.tied {
-			x, why = cmp.Or(y, x), depreport.Linked
+			why = depreport.Linked
 		} else {
 			for _, p := range base {
 				d.js.told[0][p] = true
