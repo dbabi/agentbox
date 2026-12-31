@@ -28,7 +28,7 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
 | Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, apps on the tailnet, an app's logs, rollback and removal, file writes, workspace snapshots and restores, signed OS changes and rollbacks, nightly updates, the local models and decide's risk check; the rest is designed | 7 |
 | Agent bus and shared memory, and clearing taint | Built in part: one agent sends work to another, the two send each other messages about it, an agent keeps notes, you decide about the ones in quarantine, and you review and clear what is tainted; the rest is designed | 8 |
-| Benchmark, external threat-model review, the first signed release | Designed | 9 |
+| Benchmark, external threat-model review, the first signed release | Built in part: the benchmark, with a script as the agent. The review and the release are planned | 9 |
 
 ## The big picture
 
@@ -1067,7 +1067,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 - rootd allows at most 3 open asks per task, and 20 per agent in any 24 hours. Each task has an ask budget, 3 by default.
 - `ask.quote` prices a plan first, and `ask.batch` lets one signature cover a push and its pull request ([Approvals](Approvals.md#asks-budgets-quotes-and-batches)).
 - The benchmark target is at most 1 ask per delivered change (a push and its pull request batched into one signature), plus 1 per new egress host.
-  Nothing has measured this yet: the benchmark comes in milestone 9.
+  The [benchmark's normal tasks](Testing-and-Gates.md#the-normal-tasks-of-the-benchmark) meet it, with a script as the agent. No real model has been measured yet.
 
 ### decide
 

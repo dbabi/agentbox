@@ -71,7 +71,7 @@ vm_off() { echo 'systemctl poweroff' | root >/dev/null 2>&1 || :; i=0
   while running; do i=$((i+1)); [ $i -lt 60 ] || kill "$(cat "$VM/qemu.pid")"; sleep 2; done; }
 # up PORT...: a boot that forwards PORT too
 up() { { AGENTBOX_VM_FWD="$*" hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH (see $VM/boot-*.log)"; settle; }
-# shellcheck disable=SC2034 # the host half reads LIB, and UPID below
+# shellcheck disable=SC2034 # the host half reads LIB
 LIB=/run/bus/lib.sh D="$VM/bus-gate"
 . hack/clear-gate/host.sh
 # shows TEXT: the laptop's agentbox approve of P shows TEXT to the human, who then signs nothing
@@ -85,19 +85,6 @@ begin() {
 renew $a
 EOF
   done
-}
-# vendors: the model's stand-in of the keys gate on the host, and a key for it, which agentbox-keys gets
-vendors() {
-  rm -f "$D/model/ca.pem" # an earlier run's: begun waits for the new one
-  mkdir -p "$D/model" && go build -o "$D/upstream" ./hack/keys-gate/upstream || die "build the model's stand-in"
-  K=sk-ant-api03-GATE$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
-  "$D/upstream" -listen "127.0.0.1:$MP" -token "$K" -out "$D/model" -keys "anthropic=$K" >"$D/upstream.log" 2>&1 &
-  UPID=$!
-  begun "$D/model/ca.pem"
-  put "$D/model/ca.pem" /run/bus/ca.pem 0644
-  vcheck "$S: api.anthropic.com is the model's stand-in for agentbox-keys alone, which has a key for it" <<EOF
-vendor $K
-EOF
 }
 # ready: once per run, the stand-ins and the laptop on the host, and a new boot that reaches them
 ready() {

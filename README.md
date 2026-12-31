@@ -223,7 +223,7 @@ agentbox is built in milestones. Each ends with a gate, a set of tests that must
 6. **Signed approvals: in progress.** Built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed. Left: runs with a real Tailscale network, phones and a hardware security key (#661).
 7. **Apps and OS updates by agents: in progress.** Built and tested in VMs, against stand-ins. Its 24-hour fuzz run passed. Left: an app on a real Tailscale network, and a new boot loader on a real PC (#1039).
 8. **Agent bus and shared memory: in progress.** Built: a task that sends work to another agent, messages between the two, notes that an agent keeps for its later tasks, your decisions about the notes in quarantine, and the review and clear of a tainted workspace or branch. A review puts installed packages first that don't match their lockfile. The box tests cover all of that. Left: the final gate (#968).
-9. **Benchmark and first supported release: planned.** It adds an external security review.
+9. **Benchmark and first supported release: in progress.** Built: a benchmark with attacks and normal tasks, in which a script plays the agent. An export also moves the agents' work to a new box. Left: a run with real models (#36), an external security review (#37) and the release.
 
 ## Contributing
 

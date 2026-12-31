@@ -421,6 +421,7 @@ Then run the gate that covers what you changed:
 | `internal/export/`, and `export.go` or `import.go` in `internal/rootd/` and `cmd/agentbox/` | `hack/export-gate.sh` |
 | `internal/memory/`, `memory.go` in `internal/gate/`, `internal/rootd/` and `cmd/agentbox/`, `review.go` in `internal/gate/`, `notes.go` in `internal/rootd/` | `hack/memory-gate.sh`, then `hack/accounts-gate.sh install fence` and `hack/phone-gate.sh install serve memory` |
 | `import.go` in `internal/git/`, `internal/bus/`, `internal/memory/` and `internal/gate/`, and `internal/audit/prior.go` | `AGENTBOX_EXPORT_MODE=tpm2 hack/export-gate.sh install import` |
+| `hack/bench-gate.sh`, `hack/bench-gate/` | `hack/bench-gate.sh`, and `hack/bench-gate.sh install mix` for `mix.txt`, `mix.py`, `mix.sh` and `work.sh` |
 | `internal/rootd/rmtree/` | `hack/attach-gate.sh`, then `hack/app-gate.sh`, `hack/osplan-gate.sh`, `hack/image-gate.sh`, `hack/taskimage-gate.sh` and `hack/workbench-gate.sh`: each deletes trees with it |
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | `hack/taskenv-gate.sh` |
 | `internal/taskrun/clifloor.go`, `internal/rootd/clifloor.go` | `hack/cli-gate.sh install floor` |
