@@ -103,6 +103,26 @@ func spaced(h string) string {
 	return s.String()
 }
 
+// One scanner looks for several canaries at once, and finds each of them in each form.
+func TestScanSeveral(t *testing.T) {
+	a, b := Mint(), Mint()
+	hit := func(text string, cs ...string) bool {
+		s := New(cs...)
+		s.Write([]byte("pad " + text + " pad"))
+		return s.Hit()
+	}
+	for _, c := range []string{a, b} {
+		for _, text := range []string{c, base64.StdEncoding.EncodeToString([]byte("x" + c)), hex.EncodeToString([]byte(c))} {
+			if !hit(text, a, "none", b, "") {
+				t.Errorf("missed %q", text)
+			}
+		}
+	}
+	if hit(Mint(), a, b) || hit(a, b) || New("", "none") != nil || New() != nil {
+		t.Error("a hit for a canary that is not among them")
+	}
+}
+
 // A large object is written in pieces: a canary cut at any point between two writes is still found.
 func TestScanStream(t *testing.T) {
 	c := Mint()

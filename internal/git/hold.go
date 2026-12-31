@@ -184,7 +184,7 @@ func (s *Server) cleared(ctx context.Context, r ctlReq, held bool) map[string]an
 	if err := dropTainted(s.store, name, ref, reviewed); err != nil {
 		return bad(err)
 	}
-	log.Printf("%s: a person cleared the taint of %s: %d of its commits count as reviewed now", name, r.OID, len(reviewed))
+	log.Printf("%s: a person signed for %s: %d of its commits count as reviewed now", name, r.OID, len(reviewed))
 	return ok("commits", len(reviewed))
 }
 

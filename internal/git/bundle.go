@@ -91,7 +91,7 @@ func (s *Server) lookInto(ctx context.Context, r ctlReq) (map[string]any, error)
 	}
 	if _, err := run(ctx, from, configEnv(slices.Concat(bundleConfig, gitConfig)), "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance",
 		file, branch+":refs/heads/main"); err != nil {
-		says := gitSays(err)
+		says := gitSays(err, dir)
 		// the first for a bundle of a few commits, the second for one of a shallow clone
 		if strings.Contains(says, "prerequisite commits") || strings.Contains(says, "did not send all necessary objects") {
 			return nil, &notTaken{"needs_commits", "the bundle lacks older commits that it needs. Send the whole branch, as git bundle create - main does. " +
@@ -147,7 +147,7 @@ func (s *Server) lookInto(ctx context.Context, r ctlReq) (map[string]any, error)
 func bundleBranch(ctx context.Context, dir, file string) (string, error) {
 	out, err := run(ctx, dir, nil, "bundle", "list-heads", file)
 	if err != nil {
-		return "", &notTaken{"bad_bundle", "what came is no git bundle: " + gitSays(err)}
+		return "", &notTaken{"bad_bundle", "what came is no git bundle: " + gitSays(err, dir)}
 	}
 	heads := strings.Split(strings.TrimSpace(string(out)), "\n")
 	oid, ref, _ := strings.Cut(heads[0], " ")
@@ -161,10 +161,11 @@ func bundleBranch(ctx context.Context, dir, file string) (string, error) {
 	return ref, nil
 }
 
-// gitSays is what a git that failed says is wrong, without its warnings: a history can bring thousands.
-func gitSays(err error) string {
+// gitSays is what a git that failed says is wrong, without the path of dir and without its warnings: a history can bring thousands.
+func gitSays(err error, dir string) string {
 	var said []string
-	for l := range strings.Lines(err.Error()) {
+	text := strings.ReplaceAll(err.Error(), dir+"/", "")
+	for l := range strings.Lines(text) {
 		if _, l, is := strings.Cut(l, "error: "); is {
 			said = append(said, strings.TrimSpace(l))
 		} else if _, l, is := strings.Cut(l, "fatal: "); is {
@@ -172,7 +173,7 @@ func gitSays(err error) string {
 		}
 	}
 	if said == nil {
-		return trunc(err.Error(), 400)
+		return trunc(text, 400)
 	}
 	return trunc(strings.Join(said, "; "), 400)
 }
