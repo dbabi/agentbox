@@ -377,11 +377,6 @@ func (s *server) endAttach(name string) error {
 	if err := attach.Clear(s.db, name); err != nil {
 		return err
 	}
-	if id, live := s.live.Load(name); live {
-		if end, runs := s.ends.Load(id); runs {
-			end.(context.CancelFunc)() // stops its unit, as the OS half did unless it failed, and the wait for it
-		}
-	}
 	for end := time.Now().Add(attachEnd); ; time.Sleep(50 * time.Millisecond) {
 		b, open, err := attach.Blocked(s.db, name)
 		if err != nil || !open {
@@ -389,6 +384,9 @@ func (s *server) endAttach(name string) error {
 		}
 		if id, _ := s.live.Load(name); id != b.Session {
 			return s.endSession(name, b.Session)
+		}
+		if stop, runs := s.ends.Load(b.Session); runs { // each time, since the session can begin only now
+			stop.(context.CancelFunc)() // stops its unit, as the OS half did unless it failed, and the wait for it
 		}
 		if time.Now().After(end) {
 			return fmt.Errorf("attach session %s has not ended, %v after its stop", b.Session, attachEnd)
