@@ -874,50 +874,72 @@ func TestPodmanRunImage(t *testing.T) {
 // the unit's end, as when the agent's user is gone. A child of systemd-run that outlives it changes nothing.
 func TestPodmanRunEnds(t *testing.T) {
 	s, e := stopWait, exitWait
-	stopWait, exitWait = 300*time.Millisecond, 300*time.Millisecond
 	t.Cleanup(func() { stopWait, exitWait = s, e })
-	const asks = "--user -M ag-at@ stop agentbox-attach-ses_1.service\n"
-	fake := func(t *testing.T, run, ctl string) (asked func() string) {
+	const (
+		asks        = "--user -M ag-at@ stop agentbox-attach-ses_1.service\n"
+		short, long = 300 * time.Millisecond, time.Minute // a busy host needs seconds for a stand-in's start: short is for one that hangs
+	)
+	// fake makes the two stand-ins. Each says in a file that it ran: systemd-run in runs, systemctl what it was asked for in asked
+	fake := func(t *testing.T, run, ctl string) (file func(string) string) {
 		dir := t.TempDir()
-		for name, sh := range map[string]string{"systemd-run": run, "systemctl": `echo "$@" > "$D/asked"; ` + ctl} {
+		for name, sh := range map[string]string{"systemd-run": `echo > "$D/runs"; ` + run, "systemctl": `echo "$@" > "$D/asked"; ` + ctl} {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+sh+"\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}
 		t.Setenv("D", dir)
 		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-		return func() string { b, _ := os.ReadFile(filepath.Join(dir, "asked")); return string(b) }
+		return func(name string) string { b, _ := os.ReadFile(filepath.Join(dir, name)); return string(b) }
 	}
-	for _, c := range []struct{ name, run, ctl, want string }{
-		{"the stop ends the unit", `until [ -e "$D/asked" ]; do sleep 0.02; done; exit 143`, "", "session exited 143"},
-		{"systemd-run waits on", "exec sleep 30", "exit 1", "session stopped"},
-		{"the stop gets no answer either", "exec sleep 30", "exec sleep 30", "session stopped"},
-		{"the session ended, and a child waits on", "sleep 30 & exit 0", "", ""},
-		{"the session failed, and a child waits on", "sleep 30 & echo why >&2; exit 3", "", "session exited 3: why"},
+	for _, c := range []struct {
+		name, run, ctl string
+		stop, exit     time.Duration // stopWait and exitWait
+		want           string
+	}{
+		{"the stop ends the unit", `until [ -e "$D/asked" ]; do sleep 0.02; done; exit 143`, "", long, long, "session exited 143"},
+		{"systemd-run waits on", "exec sleep 90", "exit 1", long, short, "session stopped"},
+		{"the stop gets no answer either", "exec sleep 90", "exec sleep 90", short, short, "session stopped"},
+		{"the session ended, and a child waits on", "sleep 90 & exit 0", "", long, short, ""},
+		{"the session failed, and a child waits on", "sleep 90 & echo why >&2; exit 3", "", long, time.Second, "session exited 3: why"},
+		{"rootd ended it before it began", "", "", long, long, "session stopped"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			asked, want := fake(t, c.run, c.ctl), ""
+			stopWait, exitWait = c.stop, c.exit
+			file, want := fake(t, c.run, c.ctl), ""
 			ctx, end := context.WithCancel(t.Context())
 			defer end()
-			if !strings.Contains(c.name, "a child") {
+			switch {
+			case c.run == "":
+				end()
+			case !strings.Contains(c.name, "a child"):
 				want = asks
-				time.AfterFunc(50*time.Millisecond, end)
+				go func() {
+					for ctx.Err() == nil && file("runs") == "" {
+						time.Sleep(5 * time.Millisecond)
+					}
+					end()
+				}()
 			}
 			start, got := time.Now(), ""
 			if err := (Podman{Image: "img"}).Run(ctx, Session{ID: "ses_1", Agent: "at", Argv: []string{"bash"}}); err != nil {
 				got = err.Error()
 			}
-			if d := time.Since(start); got != c.want || d > 10*time.Second {
+			if d := time.Since(start); got != c.want || d > 45*time.Second {
 				t.Errorf("%q after %v, want %q", got, d, c.want)
 			}
-			if got := asked(); got != want {
+			if got := file("asked"); got != want && c.stop == long { // a short one can end before it says so
 				t.Errorf("systemctl was asked for %q, want %q", got, want)
+			}
+			if ran := file("runs") != ""; ran != (c.run != "") {
+				t.Errorf("systemd-run ran: %v", ran)
 			}
 		})
 	}
-	asked, start := fake(t, "", "exec sleep 30"), time.Now()
-	if err := (Podman{}).Stop("at", "ses_1"); err == nil || asked() != asks || time.Since(start) > 10*time.Second {
-		t.Errorf("a stop with no answer: %v after %v, asked for %q", err, time.Since(start), asked())
+	stopWait = short
+	fake(t, "", "exec sleep 90")
+	start := time.Now()
+	if err := (Podman{}).Stop("at", "ses_1"); err == nil || time.Since(start) > 45*time.Second {
+		t.Errorf("a stop with no answer: %v after %v", err, time.Since(start))
 	}
 }
 

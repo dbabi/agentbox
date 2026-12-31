@@ -486,10 +486,14 @@ func (p Podman) Run(ctx context.Context, s Session) error {
 	return run(ctx, s.Agent, unit(s.ID), p.Argv(s))
 }
 
-// run runs systemd-run until it exits, which the unit's end or a killed client makes it do. After a lost bus it tries to connect again, every
-// 2 s and without end, also to that of a user who is gone (#1115). A canceled ctx stops the unit, for killing systemd-run alone would leave
-// it, and then ends a systemd-run that doesn't see that.
+// run runs systemd-run until it exits, which the unit's end, a killed client or a lost user bus makes it do. After a lost bus it can also try
+// to connect again, every 2 s and without end, even to that of a user who is gone (#1115). A canceled ctx stops the unit, for killing
+// systemd-run alone would leave it, and then ends a systemd-run that doesn't see that.
 func run(ctx context.Context, agent, unit string, argv []string) error {
+	stopped := errors.New("session stopped")
+	if ctx.Err() != nil { // since before its image was ready: a stop now would come before the unit, and leave it
+		return stopped
+	}
 	c := exec.Command(argv[0], argv[1:]...)
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
@@ -510,7 +514,7 @@ func run(ctx context.Context, agent, unit string, argv []string) error {
 		case <-time.After(exitWait):
 			c.Process.Kill()
 			<-done
-			return errors.New("session stopped")
+			return stopped
 		}
 	}
 }

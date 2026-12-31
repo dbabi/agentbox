@@ -391,7 +391,9 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	result("executed", detail)
 	log.Printf("agent.attach %s: session %s ended (%v); %s", r.Name, id, runErr, status)
 	s.dropAttach(acct, loose...)
-	// one line with both results, the last the admin reads: agentbox attach exits 0 only on AttachClean (#213)
+	// one line with both results, the last the admin reads: agentbox attach exits 0 only on AttachClean (#213). An admin who stopped the CLI
+	// doesn't read it, and s.live would keep the agent
+	c.SetWriteDeadline(time.Now().Add(replyTimeout))
 	c.Write([]byte("\r\n[agentbox] session ended; " + status + "; " + exit + AttachEnd(nonce)))
 	c.CloseWrite()
 	c.SetReadDeadline(time.Now().Add(5 * time.Second)) // the admin's side closes once it has read the end
