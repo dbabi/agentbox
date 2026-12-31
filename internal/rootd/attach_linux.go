@@ -252,6 +252,8 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 	log.Printf("agent.attach %s: session %s on %s, cli %s", r.Name, id, slave.Name(), r.CLI)
 	ctx, end := context.WithCancel(context.Background())
 	defer end()
+	s.ends.Store(id, end)
+	defer s.ends.Delete(id)
 	c.SetReadDeadline(time.Time{})
 	nonce := rand.Text() // for the end line: only agentbox attach gets it (#508)
 	rep = reply{"ok": true, "session": id, "nonce": nonce}
@@ -304,9 +306,16 @@ func (s *server) attach(c *net.UnixConn, r request, pending []byte) {
 		}
 	}()
 	runErr := s.cfg.Attach.Run(ctx, sess)
-	s.tasks.closeSession(id)               // its network ends with it, before the token scan (#90)
-	gone := s.stopSession(r.Name, id, uid) // systemd-run's exit doesn't prove that the session ended (#210)
-	slave.Close()                          // with the session's processes gone, the master now drains to EIO
+	s.tasks.closeSession(id) // its network ends with it, before the token scan (#90)
+	// systemd-run's exit doesn't prove that the session ended (#210). A removal ends all that the agent's user runs, and a call to that user's
+	// systemd can wait for minutes meanwhile (#1115)
+	wait := removedWait
+	if !errors.Is(s.tasks.stillThere(acct), accounts.ErrNotFound) {
+		s.cfg.Attach.Stop(r.Name, id)
+		wait = sessionWait
+	}
+	gone := s.sessionGone(id, uid, wait)
+	slave.Close() // with the session's processes gone, the master now drains to EIO
 	select {
 	case <-out:
 	case <-time.After(drainWait):
