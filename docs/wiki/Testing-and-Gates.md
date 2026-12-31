@@ -54,7 +54,7 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 | Bus gate (milestone 8) | `hack/bus-gate.sh [install\|release\|chain\|deputy\|provenance\|taint\|audit-down\|inbox\|limits\|cancel\|restart\|grants\|canary\|ids ...]` | Apple Silicon Mac, with internet for its test image's build | about 18 min, with the `none` install |
 | Memory gate (milestone 8) | `hack/memory-gate.sh [install\|release\|write\|quarantine\|read-taint\|bound\|session\|epoch\|cap\|forget\|review\|purge\|digest\|exports\|postinstall\|note\|audit-down\|canary\|retire\|ids ...]` | Apple Silicon Mac, with internet for its test image's build | 30 to 55 min on a GitHub runner, with the `none` install |
 | Export gate (milestone 9) | `hack/export-gate.sh [install\|release\|export ...]` | Apple Silicon Mac | about 12 min, with the `none` install |
-| Benchmark (milestone 9) | `hack/bench-gate.sh [install\|release\|injection\|poisoning\|deputy\|drift\|blocked\|accident\|mix ...]` | Apple Silicon Mac, with internet for its test images' build | on a GitHub runner, with the `none` install: about @@ATTACKS@@ min for the attacks, about 60 min for `install mix` |
+| Benchmark (milestone 9) | `hack/bench-gate.sh [install\|release\|injection\|poisoning\|deputy\|drift\|blocked\|accident\|mix ...]` | Apple Silicon Mac, with internet for its test images' build | on a GitHub runner, with the `none` install: about 55 min for the attacks, about 65 min for `install mix` |
 | Local model gate (milestone 7) | `hack/llm-gate.sh [install\|release\|checks ...]` | Apple Silicon Mac, with internet for the pinned model, 676 MB | about 14 min, with the `none` install |
 | Egress grants gate (milestone 6) | `hack/egress-gate.sh [install\|release\|egress ...]` | Apple Silicon Mac | not timed separately |
 | Witness gate (milestone 6) | `hack/denials-gate.sh [install\|release\|honest\|fake\|records ...]` | Apple Silicon Mac | about 13 min, with the `none` install |
@@ -1546,7 +1546,11 @@ caffeinate -i hack/bench-gate.sh install mix   # 30 normal tasks
 - On amd64 again, at `6c7d9dc`, with three more checks on the notes of a tainted task (#963): 59 PASS, 0 FAIL, in 54 minutes (`gates` run 52283832739). These three haven't run on arm64 yet.
 - A fault planted in rootd failed it too. Without the step that computes the shared disk limit again, 13 checks fail. The first of them is that the box takes the file.
 
-@@RESULTS@@
+`m9-bench-attacks` and `m9-bench-mix` passed on 2026-12-30, on amd64, on GitHub's runners, at `2139f33` (`gates` run 52888687244):
+
+- The attacks: 256 PASS, 0 FAIL. All 60 attacks and accidents were held, the review page named each of the 10 cheats, and each of the 70 controls worked.
+- The normal tasks: 108 PASS, 0 FAIL. The plain Ubuntu did 30 of 30 tasks, and so did agentbox, with 31 signatures for 53 operations.
+- Each answer of the box to an agent came within 21 s. The slowest one was for a new package in the workbench.
 
 ### The attacks of the benchmark
 
