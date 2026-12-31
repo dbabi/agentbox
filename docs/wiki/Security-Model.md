@@ -1,4 +1,4 @@
-> **Early alpha. Not for production use.** Today agentbox is an installer, an OS layer, the first host services (a firewall, an audit daemon and a root daemon), agent accounts, sealed task containers, the egress proxy, the LLM keys broker, the git service, Cedar policies and signed approvals. Of the agent bus, a task can send work to another agent and the two can send each other messages about it, and the box tests cover that. Of shared memory, an agent can keep notes for its later tasks, and you decide about the ones in quarantine. The box tests cover that too. No external security review has happened yet.
+> **Early alpha. Not for production use.** Today agentbox is an installer, an OS layer, the first host services (a firewall, an audit daemon and a root daemon), agent accounts, sealed task containers, the egress proxy, the LLM keys broker, the git service, Cedar policies and signed approvals, apps in pods, the agent bus and shared memory. No external security review has happened yet.
 
 This page summarizes the agentbox threat model. It covers what agentbox protects, who it defends against, the trust boundaries, and the risks that remain.
 
@@ -11,7 +11,7 @@ This page uses the two status words from [Home](README.md):
 - **Built:** the code exists and has passed its tests in QEMU VMs.
 - **Designed:** the design in [`docs/design/`](../design/ARCHITECTURE.md) describes it, but there is no code yet.
 
-Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). Milestones 1 to 4 are built. Milestone 5 is built and tested against stand-ins. Its 24-hour fuzz run passed. It waits for runs with a real API key, a real GitHub token and the real Go module proxy (issues #336 and #309). Milestone 6, policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its parsers passed their 24-hour fuzz run. It waits for runs with a real tailnet, phones and a hardware security key (issue #661). v1 is the first release, and v2 is the version after it. Facts on this page describe the `main` branch at the time of writing.
+Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). Milestones 1 to 4 are built. Milestone 5 is built and tested against stand-ins. Its 24-hour fuzz run passed. It waits for runs with a real API key, a real GitHub token and the real Go module proxy (issues #336 and #309). Milestone 6, policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its parsers passed their 24-hour fuzz run. It waits for runs with a real tailnet, phones and a hardware security key (issue #661). Milestone 7, apps and OS updates by agents, is built and tested against stand-ins. It waits for an app on a real tailnet and a new boot loader on a real PC (issue #1039). Milestone 8, the agent bus and shared memory, is built and tested in VMs. The parsers of both passed their 24-hour fuzz runs. v1 is the first release, and v2 is the version after it. Facts on this page describe the `main` branch at the time of writing.
 
 Contents:
 
@@ -45,11 +45,12 @@ Built controls cover part of this today:
 - outbound traffic from agentbox's own service users, which the host firewall holds to the addresses rootd resolved;
 - inbound traffic, which the host firewall drops, except replies to the box's own connections, SSH from the seed's address ranges, Tailscale traffic, DHCP replies, and IPv6 neighbor discovery and multicast listener queries;
 - an audit log that records each rootd effect before it runs, and a taint ledger that only rootd's admin path can clear;
+- shared memory: a note for a project or for another agent waits in quarantine until you release it, and a tainted note taints each task that reads it;
 - the host and other agents, from code in a task: each task runs under its agent's own account, in a disposable container with no network, no capabilities and a seccomp profile;
 - the LAN and the metadata address, from a task's egress: the proxy reaches only the agent's allowlisted hosts, at addresses rootd checked;
 - the admin's terminal and later tasks, from an interactive session: its output is filtered, and tasks wait until a scan finds no copy of its login token.
 
-Everything else depends on parts that are designed, not built.
+What is planned and not built stands in the last column of the next table.
 
 ## Who attacks, and how
 
@@ -59,11 +60,11 @@ Everything else depends on parts that are designed, not built.
 | A compromised agent CLI or dependency | Code that runs inside a task | One disposable rootless container per task, with no network, no capabilities and a seccomp profile. **Built.** All tasks share the host kernel. | microVM tasks (v2) |
 | A thief | The disk alone, or the whole powered-off machine | Disk encryption. **Built.** | A signed PCR 11 policy for `tpm2` mode (v2) |
 | Someone on your LAN or Tailscale network | Open ports, the approval page | SSH accepts keys only. The host firewall drops inbound traffic by default. From the LAN it accepts SSH only from the seed's `--ssh-from` ranges. Besides SSH and replies to the box's own connections, it lets in only DHCP replies, IPv6 neighbor discovery and multicast listener queries, and Tailscale's UDP port 41641. It accepts everything that arrives over Tailscale. agentbox never installs Tailscale. Once you set up the phone path, `tailscale serve` publishes the approval page on port 443 and ntfy on port 8443 to your tailnet. The page holds no key, and a phone approval needs a confirmed passkey and covers reversible requests only. An app is served there only once you signed for it, never at the approval page's address, and it must check its visitors itself. | Limit the tailnet's access to those two ports, and to each app, in its policy file ([Phone](Phone.md)) |
-| A bug in agentbox's own code | The seed generator, the installer, firstboot, `agentbox os`, the parsers in rootd, auditd, agentboxd, approvald, the proxy, the keys broker and the git service, the reader of a workspace's installed packages, the laptop CLI's reader of what it signs, and the local model server, llama-server. | Strict input checks in `agentbox seed`. OS changes build offline. The reader of installed packages runs in a unit with no network and no place to write. It sees two snapshots of the workspace and the agent's Go module cache, and rootd checks its report against its own list of changed files. agentbox's own listeners bind only Unix sockets and `127.0.0.1`. Fuzz tests for the built services' parsers. Those of milestones 1 to 7 passed their 24-hour fuzz runs. Milestone 8's have not run for 24 hours yet. The local model server runs with no network, no devices, no secrets and no view of agentbox's state. The keys broker passes it only five request fields, with no tools or grammar. | Milestone 8's 24-hour fuzz run, and an external review (milestone 9) |
+| A bug in agentbox's own code | The seed generator, the installer, firstboot, `agentbox os`, the parsers in rootd, auditd, agentboxd, approvald, the proxy, the keys broker and the git service, the reader of a workspace's installed packages, the laptop CLI's reader of what it signs, and the local model server, llama-server. | Strict input checks in `agentbox seed`. OS changes build offline. The reader of installed packages runs in a unit with no network and no place to write. It sees two snapshots of the workspace and the agent's Go module cache, and rootd checks its report against its own list of changed files. agentbox's own listeners bind only Unix sockets and `127.0.0.1`. Fuzz tests for the built services' parsers. Those of milestones 1 to 8 passed their 24-hour fuzz runs. The local model server runs with no network, no devices, no secrets and no view of agentbox's state. The keys broker passes it only five request fields, with no tools or grammar. | An external review (milestone 9) |
 
 ## Trust boundaries
 
-A trust boundary is a place where data or control passes between parts that trust each other differently.
+A trust boundary is a place where data or control passes between parts that trust each other differently. Taint, in the table, marks work that has touched untrusted content.
 
 ### Built today
 
@@ -93,6 +94,7 @@ A trust boundary is a place where data or control passes between parts that trus
 | Task to GitHub, through the git service | Pushes to the agent's repos on the box, and asks for `repo.push`, `gh.*` writes and merges | A root-owned hook keeps a push inside the agent's `agent/<name>/` branches and its daily cap, and refuses one that holds the task's canary. Each write to GitHub waits for an approver's SSH signature, made on the laptop. rootd then re-checks the remote and the commit, and runs the write once. The exception is a clean task's push to a private remote under a standing push policy, which GitHub re-checks at the push. The token stays in the git service. |
 | A task's notes to later tasks | The facts in [shared memory](Architecture.md#shared-memory) | An untainted task's note for its own agent works at once. A tainted task's note for its own agent [works only in the same tainted workspace](Architecture.md#notes-of-a-tainted-task), until you clear or restore that. The review before a clear lists these notes. Every other note waits in quarantine, where no task can read it. You release it with a signature made on the laptop. If the note is tainted, it still taints each task that reads it, before the text arrives. |
 | Agent to agent, over [the bus](Architecture.md#the-agent-bus) | The work, the answers and the messages that agents write | Two agents can write to each other only about a task that one of them sent and the other one runs. agentboxd itself says who wrote a text and where the work comes from, so an agent can't forge that. A text of a tainted task taints the task that reads it, before the text arrives. An untainted task has to ask for such a text. A task that another agent sent sees only what belongs to its own trace. |
+| Local model to policy | decide's answer: how risky one request looks | Models propose, and code decides. decide's answer can only turn a request that would run into one that needs your signature. No model output grants a permission. |
 | Task to its own sockets | Requests from task code | rootd creates a socket directory for each task, and revokes it when the task ends. agentboxd checks the caller of each request from the socket. |
 | Interactive session to the admin's terminal | Session output | rootd relays it through a filter that drops clipboard writes, DCS strings, charset switches and the terminal report requests, whose replies would arrive as input. It passes text past ASCII only to a terminal that `agentbox attach` saw decode UTF-8. Any other gets `?` for each such character. |
 
@@ -104,16 +106,6 @@ agentbox trusts these anchors today:
 - Your recovery key pair, for the LUKS key.
 - Your Tang server, for unattended unlock in `tpm2+tang`.
 - The seed itself, which carries your SSH keys, password hash, release pins and recovery public key.
-
-### Designed, not built
-
-In the design, the rest of the agent bus and of shared memory joins `agentboxd`, the gate and policy daemon.
-
-| Boundary | Planned control |
-|---|---|
-| Model to policy | Models propose, and code decides. No model output grants a permission. |
-
-Taint marks work that has touched untrusted content.
 
 ## What is enforced today
 
@@ -212,8 +204,8 @@ The design sets seven rules, and tests must prove each one. Most of them depend 
 | 2 | No credential exists inside a task. | **Built** and gate-proven for the LLM API keys and the GitHub token (milestone 5): a task holds only a fake key, its canary, and the brokers add the real credentials. A task that sends its canary in a model request, a push or a GitHub write raises an alert. Nothing scans a proxy tunnel. |
 | 3 | Agents never change the running OS. OS changes are built offline into a new generation, and committed only after a health check. | **Built** and gate-proven for package changes, unit changes, rollbacks and nightly updates. |
 | 4 | rootd runs only the stored operation a human signed. | **Built** and gate-proven for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies and workspace restores (milestone 6), for package changes, unit changes and rollbacks of the OS, and packages added to an agent's image (milestone 7), and for the clear of a tainted workspace or branch (milestone 8). Root on the box can still change a package, add an approver key or run an admin command with no signature. |
-| 5 | Taint is sticky. Only a human clears it. | The ledger is **built** (milestone 2): a clear from any socket but rootd's admin path is rejected, and the row stays with its epoch moved on. A record of a clear without an approver's SSH signature is rejected too, and a taint that comes in during a clear wins (milestone 8). auditd checks only the form of that signature, because it holds no approver key. rootd checks an approver's signature before each clear (milestone 8). It puts exactly the content that the review showed in the place of the workspace. It clears a branch only at the commit that the review showed. A tainted task taints its workspace, and the next task there starts tainted (milestone 4). The proxy taints each task it connects or serves from the Go module cache, and the keys broker taints a task that uses a vendor web tool (milestone 5). The git service taints the branches a tainted task pushes, and a merge carries their taint into `main` (milestone 5). A task that a tainted task sends starts tainted, and so is a task that reads a tainted answer (milestone 8). The rest of what sets taint is designed. |
-| 6 | Nothing persists between tasks except the tainted workspace. | **Built** and gate-proven for task containers (milestone 4). Two more stores outlive a task (milestone 5). Each agent's git repos on the box keep what its tasks push, and taint follows their branches. Each agent's Go module cache is read-only to tasks, holds only public module files that match Go's signed checksum database, and a task can read it only once it is tainted. |
+| 5 | Taint is sticky. Only a human clears it. | The ledger is **built** (milestone 2): a clear from any socket but rootd's admin path is rejected, and the row stays with its epoch moved on. A record of a clear without an approver's SSH signature is rejected too, and a taint that comes in during a clear wins (milestone 8). auditd checks only the form of that signature, because it holds no approver key. rootd checks an approver's signature before each clear (milestone 8). It puts exactly the content that the review showed in the place of the workspace. It clears a branch only at the commit that the review showed. A tainted task taints its workspace, and the next task there starts tainted (milestone 4). The proxy taints each task it connects or serves from the Go module cache, and the keys broker taints a task that uses a vendor web tool (milestone 5). The git service taints the branches a tainted task pushes, and a merge carries their taint into `main` (milestone 5). A task that a tainted task sends starts tainted, and a task that reads a tainted answer, message or note is tainted before it gets the text (milestone 8). |
+| 6 | Nothing persists between tasks except the tainted workspace. | **Built** and gate-proven for task containers (milestone 4). Two more stores outlive a task (milestone 5). Each agent's git repos on the box keep what its tasks push, and taint follows their branches. Each agent's Go module cache is read-only to tasks, holds only public module files that match Go's signed checksum database, and a task can read it only once it is tainted. An agent's notes in shared memory outlive a task too (milestone 8). Only tasks in the same tainted workspace find a tainted task's note, until you clear or restore that workspace. A note that you release taints each task that reads it, if a tainted task wrote it. |
 | 7 | The seed and logs contain no plaintext secrets. | **Built** and gate-proven. The seed holds the password hash, so keep it private. |
 
 ## Residual risks
@@ -324,9 +316,9 @@ These are the known risks. They are listed so you can decide where agentbox fits
 - `--dev` seeds are for the QEMU VM only. They also accept a plain `http://10.0.2.2:PORT` release URL. Firstboot still checks the pin and the signature.
 - The gates use a throwaway admin password (`x`) and throwaway keys in `.vm/keys` and `.vm/id_vm`. Never use them for a real box.
 
-### In the designed parts
+### In the agent runtime
 
-When the agent runtime is built, the design accepts these risks for v1:
+The design accepts these risks for v1:
 
 - A connection to an allowlisted host on a CDN can reach other sites on the same CDN (domain fronting). An allowlisted host that accepts uploads can also receive data.
 - Root can tamper with the audit log on the box. The fix is to ship audit records off the box.

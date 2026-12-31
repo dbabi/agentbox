@@ -1,6 +1,6 @@
 Short answers to common questions. For an overview, start at [Home](README.md).
 
-agentbox is early alpha. The agent bus and shared memory are built in part: a task can send work to another agent, the two can send each other messages about it, an agent can keep notes for its later tasks, and you decide about the notes in quarantine. The box tests cover all of that. The egress proxy, the LLM keys broker, the git service, policy and signed approvals are built.
+agentbox is early alpha. The egress proxy, the LLM keys broker, the git service, policy and signed approvals, the agent bus and shared memory are built. Their tests ran in VMs, against stand-ins for real services.
 
 ## The basics
 
@@ -14,6 +14,7 @@ At the time of writing:
 - Milestone 5, the brokers, is built and its VM tests passed against stand-ins. Its 24-hour fuzz run passed. It waits for runs with a real API key, a real GitHub token and the real Go module proxy (issues #336 and #309).
 - Milestone 6, policy and signed approvals, is built and its VM tests passed against stand-ins for Tailscale and the phone. Its parsers passed their 24-hour fuzz run. It waits for runs with a real tailnet, phones and a hardware security key.
 - Milestone 7, apps and OS updates by agents, is built and its VM tests passed against stand-ins. Its parsers passed their 24-hour fuzz run. It waits for an app on a real tailnet and a new boot loader on a real PC (issue #1039).
+- Milestone 8, the agent bus and shared memory, is built and its VM tests passed. Its parsers passed their 24-hour fuzz run.
 - No AI agent can do useful work on it yet: a task reaches a model only through the keys broker, which has never run with a real API key.
 - It has run only in QEMU virtual machines. No real hardware has run it.
 - Inbound, the host firewall drops new connections, except SSH from the address ranges in the seed and Tailscale traffic (everything on `tailscale0`, and UDP port 41641 from any address). By default the SSH ranges are the private IPv4 ranges and IPv6 local and link-local addresses. [Security Model](Security-Model.md) lists the other exceptions.
@@ -30,7 +31,7 @@ Tasks run three agent CLIs: Claude Code, Codex and opencode. Interactive session
 - No credential exists inside a task. Broker services outside the container hold the LLM API keys and the GitHub token. This part is built.
 - Each write to GitHub is a typed operation, and the audit log records it. It waits for your SSH signature, made on your laptop, unless a [push policy](Git-and-GitHub.md#standing-push-policy) you signed covers it. Policy checks each operation. This part is built. In the design, every action that touches the host, secrets, the network, other agents or shared memory is such an operation.
 
-Policy and signed approvals were built in milestone 6, and the agent bus and shared memory come in milestone 8 (see [Roadmap](Roadmap.md)). Milestones 2 to 5 built what they rely on: the firewall, the audit daemon, the root daemon's resolver, the request checks, the task containers and the brokers. [Approvals](Approvals.md) explains how you approve a request.
+Policy and signed approvals were built in milestone 6, and the agent bus and shared memory in milestone 8 (see [Roadmap](Roadmap.md)). Milestones 2 to 5 built what they rely on: the firewall, the audit daemon, the root daemon's resolver, the request checks, the task containers and the brokers. [Approvals](Approvals.md) explains how you approve a request.
 
 ### Can tasks use my Claude or ChatGPT subscription?
 

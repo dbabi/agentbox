@@ -1,6 +1,6 @@
 # Architecture
 
-> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Milestones 1 to 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and a skeleton of the root daemon), the operation registry and the request checks, agent accounts, task containers and interactive sessions. Milestone 5's brokers are built and tested against stand-ins; the runs with real credentials are pending. Milestone 6, Cedar policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its runs with a real tailnet, phones and a hardware security key are pending. Milestone 7, apps and OS updates by agents, is built and tested against stand-ins too. Its runs with an app on a real tailnet and on a real PC are pending. The rest of the agent runtime on this page is designed, not built.
+> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Milestones 1 to 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and a skeleton of the root daemon), the operation registry and the request checks, agent accounts, task containers and interactive sessions. Milestone 5's brokers are built and tested against stand-ins; the runs with real credentials are pending. Milestone 6, Cedar policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its runs with a real tailnet, phones and a hardware security key are pending. Milestone 7, apps and OS updates by agents, is built and tested against stand-ins too. Its runs with an app on a real tailnet and on a real PC are pending. Milestone 8, the agent bus and shared memory, is built and tested in VMs. What this page marks as designed or planned is not built yet.
 
 This page explains the target design of agentbox for newcomers.
 The full design is in [`docs/design/`](../design/).
@@ -26,8 +26,8 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | Agent accounts, task containers, interactive sessions | Built | 4 |
 | Brokers: proxy and its Go module cache, keys, git | Built (not yet run with a real API key or GitHub token) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
-| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built in part: the content store, app deploys, app pods with no network, apps on the tailnet, an app's logs, rollback and removal, file writes, workspace snapshots and restores, signed OS changes and rollbacks, nightly updates, the local models and decide's risk check; the rest is designed | 7 |
-| Agent bus and shared memory, and clearing taint | Built in part: one agent sends work to another, the two send each other messages about it, an agent keeps notes, you decide about the ones in quarantine, and you review and clear what is tainted; the rest is designed | 8 |
+| Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built, except [decide](#decide)'s other uses: the content store, app deploys, app pods with no network, apps on the tailnet, an app's logs, rollback and removal, file writes, workspace snapshots and restores, signed OS changes and rollbacks, nightly updates, the local models and decide's risk check | 7 |
+| Agent bus and shared memory, and clearing taint | Built. A board for open work, leases, and an agent's list of its own operations are planned | 8 |
 | Benchmark, external threat-model review, the first signed release | Built in part: the benchmark, with a script as the agent. The review and the release are planned | 9 |
 
 ## The big picture
@@ -66,13 +66,8 @@ The design has two layers:
 1. **The OS layer (Built).** It installs Ubuntu, encrypts the disk and keeps the OS in btrfs A/B generations.
 2. **The agent runtime (Mostly built).** It runs each task in its own container. A few small services decide what the task may do outside that container.
 
-In the diagram, everything above the OS layer is designed, with these exceptions:
-`agentbox-auditd`, the host firewall, and a skeleton of `agentbox-rootd` (its name resolver, the brokers' firewall sets and audit-segment sealing), built in milestone 2;
-the task gate in `agentboxd`, built in milestone 3;
-the task container, with rootd's agent accounts, task start and stop, and attach sessions, built in milestone 4;
-the proxy, the keys broker and the git service, built in milestone 5;
-and Cedar policy in `agentboxd`, rootd's pending operations and signed approvals, and `agentbox-approvald`, built in milestone 6.
-Of the [agent bus](#the-agent-bus), one agent can send work to another, and the two can send each other messages about it. Of [shared memory](#shared-memory), an agent can keep notes, and you decide which of them other tasks may read (milestone 8). Of decide, only its risk check is built (milestone 7).
+Every part in the diagram is built. [The services](#the-services) names the milestone of each one.
+Of [decide](#decide), only its risk check is built.
 
 ## Principles
 
@@ -90,12 +85,12 @@ These eight rules shape the whole design.
    Task containers have no network at all.
    Traffic leaves only through the task's own Unix sockets, to the brokers.
    Brokers may connect only to addresses that rootd resolved for allowlisted names.
-   *Built in part: the firewall and rootd's resolver (milestone 2), task containers with no network (milestone 4), and the proxy, the keys broker and the git service (milestone 5).*
+   *Built: the firewall and rootd's resolver (milestone 2), task containers with no network (milestone 4), the proxy, the keys broker and the git service (milestone 5), and app pods with no network (milestone 7).*
 4. **The executor owns the floor.**
    `agentbox-rootd` stores every pending operation, bound to its exact inputs, such as commit IDs and package hashes.
    When an operation needs approval, rootd runs only the stored copy that a human signed.
    It checks the state again before it runs.
-   *Built (milestone 6) for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies and workspace restores, and (milestone 7) for agents' package changes, in the OS and in their own image.*
+   *Built (milestone 6) for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies and workspace restores, (milestone 7) for apps, file writes and changes to the OS or to an agent's own image, and (milestone 8) for the clear of a taint and the release of a note.*
 5. **No credentialed writes outside the registry.**
    Tasks hold no credentials.
    Every write that needs one, such as a git push or a pull request, is a registry operation that a broker carries out.
@@ -108,7 +103,7 @@ These eight rules shape the whole design.
    Content from an untrusted source marks, or taints, the task that reads it.
    The mark spreads to what the task touches.
    Only a human can clear it.
-   *Built in part: auditd's taint ledger, where only rootd's admin path clears a subject (milestone 2), taint that spreads from a task to its workspace and the next task (milestone 4), and the taint the proxy, the keys broker and the git service set (milestone 5). The rest of what sets taint is designed (milestones 7 and 8).*
+   *Built: auditd's taint ledger, where only rootd's admin path clears a subject (milestone 2), taint that spreads from a task to its workspace and the next task (milestone 4), the taint the proxy, the keys broker and the git service set (milestone 5), and the taint of what agents send each other and of their notes (milestone 8).*
 8. **Honest guarantees.**
    The design states what each operation's rollback covers.
    It states the limits of disk encryption and of phone approvals.
@@ -292,8 +287,8 @@ Each service runs as its own Linux user, with only the access it needs.
 
 | Service | Runs as | Job | Status |
 |---|---|---|---|
-| `agentbox-rootd` | root | The only executor. Stores pending operations, starts tasks, creates accounts, builds OS generations and fills the firewall's address sets. | Built in part: the resolver, the brokers' firewall sets, `egress` allowlist edits and audit sealing (milestone 2); agent accounts, task start and stop, and attach sessions (milestone 4); the brokers' encrypted credentials, the agents' daily LLM shares and the pending operations for the git service's writes (milestone 5); the floor, pending operations bound to their inputs and signed approvals (milestone 6). Package changes, each built and tried as a generation, are built too; the other OS operations are designed (milestone 7). |
-| `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Cedar policy built (milestone 6). decide's risk check built (milestone 7). Its store of prompts and answers built, the tasks that one agent sends to another, the messages about them, and the store of the agents' notes with your decisions about them (milestone 8). The rest of the agent bus and of memory is designed (milestone 8). |
+| `agentbox-rootd` | root | The only executor. Stores pending operations, starts tasks, creates accounts, builds OS generations and fills the firewall's address sets. | Built: the resolver, the brokers' firewall sets, `egress` allowlist edits and audit sealing (milestone 2); agent accounts, task start and stop, and attach sessions (milestone 4); the brokers' encrypted credentials, the agents' daily LLM shares and the pending operations for the git service's writes (milestone 5); the floor, pending operations bound to their inputs and signed approvals (milestone 6); apps, file writes, workspace snapshots, and changes to the OS, each built and tried as a generation (milestone 7); the review and the clear of a taint (milestone 8); exports of the agents' work (milestone 9). |
+| `agentboxd` | `agentbox` | The front door for agents: the task gate, Cedar policy, the agent bus, memory and decide. Has no network. | Task gate built (milestone 3): one socket per task, argument and caller checks, typed denials. Cedar policy built (milestone 6). decide's risk check built (milestone 7). The agent bus and shared memory built (milestone 8): the store of prompts and answers, the tasks that one agent sends to another, the messages about them, and the agents' notes with your decisions about them. |
 | `agentbox-auditd` | `agentbox-audit` | Writes the hash-chained audit log and the taint ledger. Has no network. | Built (milestones 2 and 3), including the per-field audit classes. |
 | `agentbox-proxy` | `agentbox-proxy` | Tunnels tasks' and apps' traffic to allowlisted hosts, and keeps each agent's read-only Go module cache. Holds no secrets. | Built (milestone 5; apps, milestone 7) |
 | `agentbox-keys` | `agentbox-keys` | Holds the LLM API keys and budgets. Checks every model request, then adds the key. | Built (milestone 5). The local model behind it is built (milestone 7). |
@@ -970,7 +965,7 @@ An app is private by default. Its manifest, `agentbox-app.json`, asks for more w
 
 ## Control plane and approvals
 
-**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also add packages to their own image, change the OS's packages and units, or roll the OS back, once a human has signed the change. No agent can ask for an update of the whole OS: a person does, or the box at night under a policy that a person signed. The bus and memory (milestone 8) are built in part. All their operations are in the registry, with their argument checks and approval templates. Of these, the ones that [send work to another agent](#the-agent-bus) or a message about it run so far, `memory.write`, `memory.read` and `memory.forget`. So do `memory.review` and `memory.purge`, with which you [release or delete a fact](Approvals.md#review-the-facts-in-shared-memory), and `procedural.set`, which sets your [standing instructions](#standing-instructions). [Approvals](Approvals.md) is the user's guide.
+**Status:** The operation registry, the argument and caller checks and the denial codes are built (milestone 3). Cedar policy, the floor, pending operations bound to their inputs, and signed approvals from the laptop and the phone are built (milestone 6). Milestone 7's operations are in the registry, with their approval templates. Of these, agents can run `system.info`, `os.generations`, `pkg.search`, `file.write`, the workspace snapshot and restore, and an app's deploy, start, stop, restart, status, logs, rollback and removal so far. They can also add packages to their own image, change the OS's packages and units, or roll the OS back, once a human has signed the change. No agent can ask for an update of the whole OS: a person does, or the box at night under a policy that a person signed. Milestone 8's operations are in the registry too, and all but four of them run. Agents [send work to another agent](#the-agent-bus) or a message about it, and store, find and hide [facts](#shared-memory). You [release or delete a fact](Approvals.md#review-the-facts-in-shared-memory) with `memory.review` and `memory.purge`, set your [standing instructions](#standing-instructions) with `procedural.set`, and [clear a taint](Clearing-Taint.md) with `taint.clear`. The other four are planned: the leases (`bus.lease.acquire`, `bus.lease.heartbeat` and `bus.lease.release`, issue #972) and `bus.task.claim` (issue #971). No agent's tool list has them, and a call is refused. [Approvals](Approvals.md) is the user's guide.
 
 ### The operation registry
 
@@ -1388,7 +1383,7 @@ In the design, no credential of any kind exists inside a task.
 
 ## Taint
 
-**Status:** Built in part. auditd's taint ledger is built (milestone 2): per-subject epochs, the write rules, and `taint.clear` only from rootd's admin path, after which the row stays with its epoch moved on. Built too: the spread from a task to its workspace and the next task (milestone 4), the taint that the proxy, the keys broker and the git service set (milestone 5), approvals that a taint change voids (milestone 6), two commands that show whose workspace is tainted, and the review and the [clear](Clearing-Taint.md) of a tainted workspace or branch (milestone 8). The rest is designed (milestones 7 and 8), such as the taint of messages between running tasks.
+**Status:** Built. auditd's taint ledger (milestone 2): per-subject epochs, the write rules, and `taint.clear` only from rootd's admin path, after which the row stays with its epoch moved on. The spread from a task to its workspace and the next task (milestone 4), the taint that the proxy, the keys broker and the git service set (milestone 5), approvals that a taint change voids (milestone 6), two commands that show whose workspace is tainted, the taint of the work, answers, messages and notes of other agents, and the review and the [clear](Clearing-Taint.md) of a tainted workspace or branch (milestone 8).
 
 Taint is how agentbox tracks untrusted content.
 It decides when a task's actions need a human signature.
@@ -1438,7 +1433,7 @@ After seven days of taint, a second line below the agent asks for the weekly cle
 
 ## The agent bus
 
-**Status:** Built in part (milestone 8). A task can send work to another agent, wait for the answer and read it, or cancel the work. The task that does the work answers the one that sent it. While it runs, the two agents can send each other messages.
+**Status:** Built (milestone 8). A task can send work to another agent, wait for the answer and read it, or cancel the work. The task that does the work answers the one that sent it. While it runs, the two agents can send each other messages.
 The box tests cover this, with a shell in place of an agent CLI ([Testing and Gates](Testing-and-Gates.md#milestone-8-gates)).
 [Planned](#planned-for-the-bus) are a claim board and leases.
 
@@ -1575,7 +1570,7 @@ So what others send to an agent uses up nothing of its own.
 
 ## Shared memory
 
-**Status:** Built in part (milestone 8). An agent can store notes, find them and hide them. Each note is called a fact.
+**Status:** Built (milestone 8). An agent can store notes, find them and hide them. Each note is called a fact.
 
 ### What you do about it
 
@@ -1604,8 +1599,8 @@ memory
 | Layer | Store | Writer | Status |
 |---|---|---|---|
 | Working | The agent CLI's own session, in the task's throwaway home | The agent | Built |
-| Episodic | Redacted per-agent views of the audit log, plus nightly summaries | agentboxd | Designed |
-| Semantic | `memory.db`: a SQLite file with the facts | agentboxd, through `memory.write` | Built in part |
+| Episodic | Redacted per-agent views of the audit log, plus nightly summaries | agentboxd | Designed (issue #973) |
+| Semantic | `memory.db`: a SQLite file with the facts | agentboxd, through `memory.write` | Built |
 | Procedural | `control/procedural/`, owned by root | Humans only | Built |
 
 Procedural memory is one text, which only a human sets. Each task and each session starts with it ([Standing instructions](#standing-instructions)).
@@ -1867,8 +1862,8 @@ The old file still holds the text of the facts, so delete `/var/lib/agentbox/dam
   - "No credential exists inside a task": built for the LLM API keys and the GitHub token.
   - "Agents never mutate the running OS": built. An agent's package change builds into a new generation.
   - "rootd executes only the stored operation a human signed": built for GitHub writes, merges, egress grants, approver keys, passkeys, standing push policies, workspace restores and agents' package changes, in the OS and in their own image.
-  - "Taint is sticky": auditd's taint ledger, the spread from a task to its workspace, and the taint that the proxy, the keys broker, the git service and the agent bus set are built. The rest of what sets taint is not.
-  - "Nothing persists between tasks": built for task containers. Each agent's git repos on the box, whose branches carry taint, and its read-only Go module cache are the two narrow exceptions.
+  - "Taint is sticky": built. auditd's taint ledger, the spread from a task to its workspace, and the taint that the proxy, the keys broker, the git service, the agent bus and shared memory set.
+  - "Nothing persists between tasks": built for task containers. Each agent's git repos on the box, whose branches carry taint, its read-only Go module cache and its notes in shared memory are the three narrow exceptions.
   - "The seed and logs contain no plaintext secrets": built. The seed still holds the admin password hash, so keep it private.
 - The threat model also lists accepted risks, many with a path for v2.
   Examples: shared-kernel exploits (v2: microVM tasks), and an admin account that is root-equivalent.
@@ -1914,7 +1909,12 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `hack/` | The release builder, the QEMU harness and the test gates | Built |
 | `internal/approvald` | The phone approval page, and the relay of its three calls to rootd | Built (milestone 6) |
 | `internal/approval`, `internal/jcs`, `internal/render`, `internal/escape`, `internal/sshsig`, `internal/webauthn`, `internal/mcp` | What an approval signs and its canonical JSON, the renderer and escaper that show it, the checks of SSH signatures and passkeys, and `agentbox mcp` | Built (milestone 6) |
-| `internal/{decide,dispatch,reconcile}`, the rest of `internal/rootd` | The rest of the agent runtime | Designed |
+| `internal/decide`, `internal/llm` | The risk check that asks the local model decide, and the one model that each box fetches and checks | Built (milestone 7) |
+| `internal/appspec`, `internal/apprun` | The two files that describe an app, and the app's pod | Built (milestone 7) |
+| `internal/onfailure` | What an agent's task learns of a unit that failed | Built (milestone 7) |
+| `internal/githistory`, `internal/shown` | What only the git directories of a workspace hold, such as commits that no file shows, and how a review's page shows a change | Built (milestone 8) |
+| `internal/export` | The encrypted file that moves the agents' work to a new box | Built (milestone 9) |
+| `internal/alarm`, `internal/sshd` | The timer behind replies that all take equally long, and the setting that keeps SSH agent forwarding off | Built |
 
 Today the code uses the Go standard library plus seven modules: `golang.org/x/sys`, `golang.org/x/mod` (for the Go module cache), the pure-Go SQLite driver `modernc.org/sqlite` (for auditd's taint database, `rootd.db` and agentboxd's `state.db` and `memory.db`), cedar-go (for the policies), `github.com/go-json-experiment/json` (for the canonical JSON that approvals and the policy digest hash), `golang.org/x/crypto` (for the approvers' SSH keys and signatures, and for the hash of the admin password) and `github.com/go-webauthn/webauthn` (for the phone's passkeys).
 

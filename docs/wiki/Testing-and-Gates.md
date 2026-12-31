@@ -1,7 +1,7 @@
 How agentbox is tested, what each test proves, and what it does not. For an overview, start at [Home](README.md).
 
 agentbox is early alpha. Every gate on this page runs in a QEMU virtual machine. No real hardware has run agentbox yet.
-The tests cover the installer, the OS layer, the milestone 2 host services (the firewall, the audit daemon, the root daemon skeleton, disk quotas and ntfy), the milestone 3 request checks, and the milestone 4 agent accounts, task containers and interactive sessions. In milestone 5 they cover the egress proxy and its Go module cache, the keys broker and the git service, with the connection code they share, which reaches only addresses the root daemon checked. They also cover milestone 6's policy and signed approvals, and milestone 7's apps, OS changes and updates, task images, local models and workspace snapshots. Of milestone 8 they cover the tasks that one agent sends to another, the messages about them, and the notes that an agent keeps in shared memory.
+The tests cover the installer, the OS layer, the milestone 2 host services (the firewall, the audit daemon, the root daemon skeleton, disk quotas and ntfy), the milestone 3 request checks, and the milestone 4 agent accounts, task containers and interactive sessions. In milestone 5 they cover the egress proxy and its Go module cache, the keys broker and the git service, with the connection code they share, which reaches only addresses the root daemon checked. They also cover milestone 6's policy and signed approvals, and milestone 7's apps, OS changes and updates, task images, local models and workspace snapshots. They cover milestone 8's agent bus and shared memory, and the review and clear of what is tainted.
 
 ## Two kinds of tests
 
@@ -9,7 +9,7 @@ The tests cover the installer, the OS layer, the milestone 2 host services (the 
 - **Fuzz tests** are Go fuzz tests. Each one feeds random inputs to one parser for as long as you let it run. They need no VM.
 - **Gates** are shell scripts in `hack/`. A gate installs Ubuntu into a QEMU VM, boots it, and checks the result. Each check prints one `PASS` or `FAIL` line. A gate passes only if every check passes.
 
-The build plan also uses the word "gate" for the set of tests that ends a milestone (see [Roadmap](Roadmap.md)). The scripts on this page run the tests for milestones 1-7. For milestone 8 they cover the clear of taint and the agent bus so far.
+The build plan also uses the word "gate" for the set of tests that ends a milestone (see [Roadmap](Roadmap.md)). The scripts on this page run the tests for milestones 1-8.
 
 ## At a glance
 
@@ -74,7 +74,7 @@ The times come from one Apple Silicon Mac. The milestone 2 and 3 times come from
 
 No real machine has run agentbox yet.
 
-- **Architectures.** Every part ran on amd64 UEFI with Secure Boot on, in QEMU on GitHub's runners. Each suite of VM gates passed there, except `m7-v53-times`, which the weekly `gates` run leaves out. The `gates` workflow runs the others there each week. The parts also ran on arm64 UEFI with Secure Boot on, but not each in its newest form: package changes through rootd have run there only in an earlier version of `m7-os-exec`, and `m7-service-state`, `m7-service-update` and `m7-update` have not run there. The install, OS changes, the host services, the request checks, the brokers' shared connection code, and an app's build, egress and reboots also ran on amd64 legacy BIOS. So did the task, agent CLI, keys broker and task image gates, on a test branch with the amd64 CLIs.
+- **Architectures.** Every part ran on amd64 UEFI with Secure Boot on, in QEMU on GitHub's runners. Each suite of VM gates passed there, except `m7-v53-times`. It checks times to a few milliseconds, which GitHub's shared runners can't keep. The `gates` workflow runs the others there each week. The parts also ran on arm64 UEFI with Secure Boot on, but not each in its newest form: package changes through rootd have run there only in an earlier version of `m7-os-exec`, and `m7-service-state`, `m7-service-update`, `m7-update`, `m8-clear` and `m8-memory` have not run there. No suite has run on arm64 since 2026-12-28. The install, OS changes, the host services, the request checks, the brokers' shared connection code, and an app's build, egress and reboots also ran on amd64 legacy BIOS. So did the task, agent CLI, keys broker and task image gates, on a test branch with the amd64 CLIs.
 - **Encryption.** The install and OS changes ran in all three modes. Of the parts built after them, only the keys broker and rollbacks also ran on an encrypted (`tpm2`) install. Everything else ran on unencrypted installs.
 - **Stand-ins.** The keys broker ran only against a stand-in for the model vendors, and the git service only against a stand-in for GitHub. Approvals ran with a stand-in for Tailscale, software SSH keys and a software passkey in headless Chrome.
 - **Real services.** The egress proxy fetched packages from the real npm and PyPI registries on a test box. A test box fetched the pinned local model from Hugging Face, and the keys broker's local path ran against it. The Go module cache ran against the real Go module proxy only from a CI runner, not on a box.
@@ -268,7 +268,7 @@ Two lists name milestone 9's tests: `m9Fuzz` in `hack/fuzz_coverage_test.go`, an
 - `TestFuzzCoverageM9` fails while a new test is not in both lists, or the lists differ. A test is new if none of `hack/testdata/fuzz-m6-rc2.txt`, `m7Fuzz` and `m8Fuzz` names it. `TestFuzzCoverageM7` and `TestFuzzCoverageM8` compare only the two lists of their milestone.
 - No test sees a change in the code of an older fuzz test, so check that yourself.
 
-The gate has passed twice. All 68 fuzz tests that milestone 5 ends with passed it at `m5-rc4` ([Milestone 5](#milestone-5), issue #550). The 18 tests of milestone 6's parsers passed it at `m6-rc2` ([Milestone 6](#milestone-6), issue #361).
+The gate has passed four times. All 68 fuzz tests that milestone 5 ends with passed it at `m5-rc4` ([Milestone 5](#milestone-5), issue #550). The 18 tests of milestone 6's parsers passed it at `m6-rc2` ([Milestone 6](#milestone-6), issue #361). Milestone 7's 71 tests passed it at `m7-rc1` ([Milestone 7](#milestone-7), issue #759), and milestone 8's 41 tests at `m8-rc1` ([Milestone 8](#milestone-8), issue #968).
 
 A gate's runs fuzz a tag, because a tag never moves. The nightly fuzzes `main`, so it finds crashes in new code, but its nights add up to no gate. Two kinds of run count:
 
@@ -300,7 +300,7 @@ Eight tests need longer, because they don't keep their workers busy (issue #368)
 
 Each input of the first two waits on the sockets' real timeouts, so more workers help them. On 64 CPUs, 48 workers gave `FuzzConnAdmission` 12.3 CPU-hours in 75 minutes. Run such a test alone, with `FUZZ_FILTER`, `FUZZ_PARALLEL=48` and `FUZZ_JOBS=1`.
 
-A run at another commit counts as a run at this one for each test whose code is the same at both, crashes included (issue #369). The code is the same when the test binary of its package has the same SHA-256 at both commits. Build it for linux/amd64 with `go test -c -fuzz=. -trimpath -buildvcs=false`. The files the test reads, such as those in `testdata/`, must be the same too. For example, the runs at `m5-rc4` count for the next commit on `release/m5`, which changes only two workflow files (issue #856).
+A run at another commit counts as a run at this one for each test whose code is the same at both, crashes included (issue #369). The code is the same when the test binary of its package has the same SHA-256 at both commits. Build it for linux/amd64 with `go test -c -fuzz=. -trimpath -buildvcs=false -ldflags=-buildid=`. The last flag leaves out Go's build ID. That is a hash over every package below the test, so it also changes with code that the binary doesn't have. The files the test reads, such as those in `testdata/`, must be the same too. For example, the runs at `m5-rc4` count for the next commit on `release/m5`, which changes only two workflow files (issue #856).
 
 A job that fails with `context deadline exceeded` and writes no crash input is not a crash, and its CPU time counts. Go 1.26.11's fuzzer can end a run with that error when the fuzz time runs out (golang/go#75804). So `hack/fuzz-job.sh` passes such a job with a warning. A job that ends this way but wrote or logged a crash input fails, as a crash does (issue #337). Go 1.26.12, the toolchain since issue #671, has the fix. The check stays, since a job that ends this way still found no crash.
 
@@ -776,7 +776,7 @@ The firewall, rootd and quota gates enable `agentbox-agent-stub.service`, a stan
 | Suite | Script | What it proves |
 |---|---|---|
 | `w3-firewall` | `hack/fw-gate.sh` | The firewall loads at boot, with no log statement (drops are silent). Each of 9 alterations (a rule added or deleted, a static element removed, an element rootd never recorded, ntfy under another uid, the reserved-ports sysctl, `nftables.service` unmasked) keeps the stand-in from starting, and a firewall restart repairs it. A port tuple recorded half a second before its element is no alteration, and one whose element never comes is. Eight firewall restarts in a row leave the approval page's and the ntfy front's sockets listening. A load that fails on an extra hooked chain stops rootd, auditd, agentboxd and ntfy; once the chain is gone, `fwcheck --repair` restarts the failed firewall and starts all four, and the approval page's and the ntfy front's sockets. It does the same when something else has started the firewall again by then. With reconcile failing, a firewall restart still loads a deleted table, input chain included, while rootd, auditd, agentboxd and ntfy stay down. With a service user gone from `/etc/passwd`, a firewall restart on a deleted table fails, yet loads the input chain and the SSH prefixes as before. With the user back, `fwcheck --repair` loads the rest and starts those four units and the two sockets. A table made in the order an older release's single transaction made it passes `fw load`'s hash check. Every release unit that runs as a non-root user keeps `/tmp` and `/var/tmp` in memory, not on the disk. Reload, restart, `fw load` and reboot keep the sets, and element expiry keeps running. 200 root connections to `127.0.0.1:43100` succeed, to the gate's own listener while the approval page's socket is stopped; other users, other reserved ports and `[::1]` get a reset. The page's socket listens there again afterwards. A broker uid reaches only its own set; a confined uid reaches nothing. The git service's user reaches a network-namespace peer's public-looking address through its IPv4 and IPv6 sets with no drop counted, and is dropped and counted at an address in neither. With the keys broker and the git service both allowed to one address, removing the keys entry cuts only the keys connections to it: the git service's and root's keep working. After `nft flush ruleset`, the health timer's `fwcheck` restores the table within 60 s and sends one ntfy alert with fixed text. After a reboot, the firewall was up before `network-pre.target` and `systemd-networkd`. Inbound, with network-namespace peers standing in for a LAN host and a tailnet peer: a listener on `0.0.0.0:11434` is unreachable from the LAN, SSH works only from the seed's `--ssh-from` prefixes (IPv4 and IPv6), Tailscale's UDP 41641 arrives, the `tailscale0` peer reaches everything, and an enabled `ufw` that allows 11434 opens nothing. The input chain's policy set to accept, a rule added to it, either chain deleted, or an SSH prefix added each keep the stand-in from starting, and a firewall restart repairs each. |
-| `w3-auditd` | `hack/audit-gate.sh` | Socket owners, modes and `SO_PEERCRED`. auditd stopped or hung means the test producer's effect never runs. The taint write rules hold from every producer socket: a clear works only as a rootd admin `taint.clear` with an approver's signature, and the row stays with its epoch moved on. On rootd's own socket, as root, a clear with no origin, no signature, no H or no signer, or signed as the admin's login, is refused, and the signed record then clears the same subject. `taint.get` names `task` or `session` for each writer. With the task gone that tainted a workspace, rootd and agentboxd still get that workspace's taint, source and time, and the three brokers a refusal. On a full disk rootd gets the same answer. On a full disk, auditd refuses every record except rootd's admin records. A broker's record and a non-admin rootd operation are refused. The gate sends `taint.clear` and `agent.remove` INTENT and RESULT records by hand, the clear signed by a key made on the box: auditd still acknowledges them, and the clear applies in its ledger. rootd's own `taint.clear` is designed (milestone 8). A torn tail, a backward clock step across UTC midnight, and SIGKILL at each seal step in auditd and rootd don't stop acknowledgements. A reboot rotates the log, and its shutdown stops rootd before auditd. `agentbox audit verify` passes after each. After the reboot, `agentbox audit denial` finds the record of a name rootd refused at the start, by its id, and five test records under one id, one from each producer. An id with no record exits 1. An INTENT or RESULT under the id of an operation that waited for a human is a violation from agentboxd, the proxy, the keys broker and the git service; from rootd, its INTENT keeps the H, bound inputs, signature and batch fields, and an H without its bound inputs is refused. `audit.head`, asked on rootd's socket, names the last record of the newest segment, writes nothing, and still answers on a full disk, after the seal crashes and after the reboot; from the other sockets it is a violation. An app's connection record is acknowledged on the proxy's socket and refused on rootd's and the keys broker's, and it taints nothing. A `kernel_stale` alert is acknowledged from rootd with exactly its keys, and refused from the keys broker or with an extra key. |
+| `w3-auditd` | `hack/audit-gate.sh` | Socket owners, modes and `SO_PEERCRED`. auditd stopped or hung means the test producer's effect never runs. The taint write rules hold from every producer socket: a clear works only as a rootd admin `taint.clear` with an approver's signature, and the row stays with its epoch moved on. On rootd's own socket, as root, a clear with no origin, no signature, no H or no signer, or signed as the admin's login, is refused, and the signed record then clears the same subject. `taint.get` names `task` or `session` for each writer. With the task gone that tainted a workspace, rootd and agentboxd still get that workspace's taint, source and time, and the three brokers a refusal. On a full disk rootd gets the same answer. On a full disk, auditd refuses every record except rootd's admin records. A broker's record and a non-admin rootd operation are refused. The gate sends `taint.clear` and `agent.remove` INTENT and RESULT records by hand, the clear signed by a key made on the box: auditd still acknowledges them, and the clear applies in its ledger. rootd's own `taint.clear` has its own gate ([milestone 8](#milestone-8-gates)). A torn tail, a backward clock step across UTC midnight, and SIGKILL at each seal step in auditd and rootd don't stop acknowledgements. A reboot rotates the log, and its shutdown stops rootd before auditd. `agentbox audit verify` passes after each. After the reboot, `agentbox audit denial` finds the record of a name rootd refused at the start, by its id, and five test records under one id, one from each producer. An id with no record exits 1. An INTENT or RESULT under the id of an operation that waited for a human is a violation from agentboxd, the proxy, the keys broker and the git service; from rootd, its INTENT keeps the H, bound inputs, signature and batch fields, and an H without its bound inputs is refused. `audit.head`, asked on rootd's socket, names the last record of the newest segment, writes nothing, and still answers on a full disk, after the seal crashes and after the reboot; from the other sockets it is a violation. An app's connection record is acknowledged on the proxy's socket and refused on rootd's and the keys broker's, and it taints nothing. A `kernel_stale` alert is acknowledged from rootd with exactly its keys, and refused from the keys broker or with an extra key. |
 | `w3-rootd` | `hack/rootd-gate.sh` | rootd's units, sandbox, sockets and `SO_PEERCRED` checks, and that it refuses passed file descriptors. rootd refuses to start while `agentbox-approve` is in `agentbox-admin`: the start fails at once, and systemd does not restart it. The resolver refuses private, special-purpose, NAT64-wrapped, own, on-link and off-interface answers. It also refuses an address under a NAT64 prefix that only a router advertisement announces, when the address wraps a private IPv4 address. While systemd-networkd runs a link without agentbox's drop-in that records those prefixes, it refuses every name. A broker reaches only what rootd resolved. `READY=1` comes only after the sets match `rootd.db`; timer, notify and reboot refills work. A keys-like flow survives its element's expiry and is cut when its entry is removed. Audit segments are created and sealed. |
 | `w3-quota-ntfy` | `hack/quota-ntfy-gate.sh` | Quotas in full qgroup mode. `2/0` covers every store agents can fill, and its limit leaves max(10%, 4 GiB) free; control state and generations are outside it; agentboxd's databases are outside it too, with a limit of 1 GiB each; the content store has its cap; reconcile is idempotent. It also passes while root writes outside `2/0` all the time, from a limit that stands right below its bound. With the two databases' directories put into `2/0` by hand, `agentbox quota check` fails and names `agentbox reconcile`, which takes them out again. 1 GiB written outside `2/0` lowers its limit by 1 GiB at the next reconcile, and rootd's next check gives it back once removed. A writer at its `1/N` limit, or one that fills `2/0`, gets `EDQUOT` while system state keeps writing. ntfy runs as `_ntfy` from the packaged unit, with only its Unix socket (no TCP or UDP listener), topic ACLs, and egress only to the `ntfy.sh` answers rootd checked. At boot ntfy starts after rootd is ready, and its `fwcheck` passes the first time. With ntfy under another user, or an element rootd didn't add, `fwcheck` fails and the stand-in can't start. With ntfy stopped, the alert from a firewall repair waits in rootd's queue, through the rootd restart the repair makes, and reaches ntfy once ntfy is back. After 8 rootd restarts in a row, the first 6 within 10 seconds, ntfy is still up, and an alert put in rootd's queue after them reaches it. With `ntfy.sh` out of reach, ntfy's warning for a failed push names the topic it was for: journald keeps it for another topic, and drops it for the alert topic unless the gate resets the filter. ntfy's own state has a 256 MiB limit outside `2/0`, and `_ntfy` filling it gets `EDQUOT`. In ntfy's mount namespace, `_ntfy` can't write the pool outside its own directories, and `/tmp` and `/var/tmp` are private, in memory. With the unit changed to `PrivateTmp=yes`, `fwcheck` fails, and neither ntfy nor the stand-in starts. Alerts go to a topic with 26 random characters, root-only beside the token, and reconcile keeps both. A token file that holds more than the token gets a new token. A publish reaches `ntfy.sh` as ntfy's own poll request, with the message ID and not the text, on a stream the gate opened first. If the box can't open that stream, or `ntfy.sh` takes no more messages from this address today, the check logs `ENV` and the gate exits 3: rerun it when `ntfy.sh` answers, or at the time the `ENV` line gives. Until that check, ntfy forwards nothing to `ntfy.sh`, as on every gate's box. The web app is off, and before phone setup the base URL names the hostname and ntfy has no phone user. Through the ntfy front on `127.0.0.1:43200`, root gets ntfy's health answer and a 404 for the web app, and ntfy's topic ACLs hold. Other users can't connect. The front runs as a dynamic user in `agentbox-notify`, with only loopback in its network namespace. |
 
@@ -1346,7 +1346,7 @@ It writes `PASS` and `FAIL` lines to `.vm/cli-gate.txt` and command output to `.
 - The gate's triage tasks start with no launch, so no agent CLI reads the prompt. The gate checks the prompt the task would fetch.
 - The workspace gate doesn't end an attach session to retry an approved restore. A task's end does it there, and rootd's sweep retries each minute.
 - The build gate builds only from the release's own base, which it pulls from Docker Hub, so it needs the internet. No gate builds from a base added with `agentbox app base add`; the unit tests build from one planted in the list.
-- `m7-v53` ran in `none` mode only, on arm64 and amd64 UEFI. `m7-v53-times` ran in `none` mode on arm64 UEFI only, with no other VM up, as `m6-v53` did. Its `decide` stage has run on GitHub's amd64 runners too, on some with decide on and on others with decide off. Its `slowwriter` stage came after milestone 7's results (#623). It passed on 2026-12-27 at `e3b94b9`, on a fresh install on the Mac, arm64 UEFI: with 50 ms more for each commit, none of the 30,000 replies was late. The operation that makes the real model escalate is one text about a firewall, and the harmless one a page of a user guide: the gate times replies, and says nothing about how well decide judges. Its missing permit comes from a test setting that hides one app from the policy check. Tailscale is the phone gate's stand-in. The timings of leases come with the leases (#972).
+- `m7-v53` ran in `none` mode only, on arm64 and amd64 UEFI. `m7-v53-times` passed in `none` mode on arm64 UEFI only, with no other VM up, as `m6-v53` did. On a GitHub runner it ran on 2026-12-29 at `9a0abc4`: 62 PASS, 17 FAIL (`gates` run 52602626999). Some replies came later there than they may. Each of the ten tests that compare the times of two kinds of refusals passed. Its `decide` stage has run on GitHub's amd64 runners too, on some with decide on and on others with decide off. Its `slowwriter` stage came after milestone 7's results (#623). It passed on 2026-12-27 at `e3b94b9`, on a fresh install on the Mac, arm64 UEFI: with 50 ms more for each commit, none of the 30,000 replies was late. The operation that makes the real model escalate is one text about a firewall, and the harmless one a page of a user guide: the gate times replies, and says nothing about how well decide judges. Its missing permit comes from a test setting that hides one app from the policy check. Tailscale is the phone gate's stand-in. The timings of leases come with the leases (#972).
 - On a box, the gate asks decide about file writes only, and its 40 benign writes are a small set. No gate counts how many harmful operations decide catches: that waits for the benchmark.
 - decide was timed in a 4-core arm64 VM on a busy Mac and on 4 cores of an amd64 server (Zen 4). It was also timed in 4-CPU VMs on GitHub's runners. A typical question took 210 to 390 ms in the arm64 VM and 370 ms on the server. On the runners it took 140 ms with an Intel Xeon 6975P-C, 370 to 450 ms with an AMD EPYC 9V45, 780 ms with an AMD EPYC 7763 and 920 ms with an Intel Xeon 8370C. With an Intel Xeon 8573C it took 180 to 220 ms in a VM that could use the processor's matrix unit (AMX), and 730 ms in one that couldn't. decide is off above 450 ms. No PC was timed.
 - On 2 of the server's cores, or with code for processors without AVX2, a typical question took more than 450 ms too. The gate's slowest harmless write took 440 to 680 ms in the arm64 VM, and 510 to 690 ms on the server. An answer after 600 ms is an ask.
@@ -1364,7 +1364,7 @@ It writes `PASS` and `FAIL` lines to `.vm/cli-gate.txt` and command output to `.
 ## Milestone 8 gates
 
 Milestone 8 clears taint, and adds the agent bus and shared memory. It has a gate for the clear, one for the bus and one for shared memory. The ask isolation gate of milestones 6 and 7 has the bus and shared memory in it too. Three older gates have a part about shared memory: the accounts gate, the phone gate and the agent CLI gate.
-What is built so far has Go tests: the arguments, results and refusal codes of its operations, their audit records, the pages a human signs, the settings, the question about one subject's taint, the signature that a clear needs, the [review and the clear of a workspace](Approvals.md#review-a-tainted-workspace), the review and the clear of a [branch](Git-and-GitHub.md#review-a-tainted-branch), the work that one agent [sends to another](Architecture.md#the-agent-bus) and the messages between the two, the facts that agents store in [shared memory](Architecture.md#shared-memory), and a person's [decisions about them](Approvals.md#review-the-facts-in-shared-memory).
+Its parts have Go tests too: the arguments, results and refusal codes of its operations, their audit records, the pages a human signs, the settings, the question about one subject's taint, the signature that a clear needs, the [review and the clear of a workspace](Approvals.md#review-a-tainted-workspace), the review and the clear of a [branch](Git-and-GitHub.md#review-a-tainted-branch), the work that one agent [sends to another](Architecture.md#the-agent-bus) and the messages between the two, the facts that agents store in [shared memory](Architecture.md#shared-memory), and a person's [decisions about them](Approvals.md#review-the-facts-in-shared-memory).
 
 The clear gate runs on a fresh box. It needs internet, because it builds `hack/gate-image` on the box:
 
@@ -1501,7 +1501,7 @@ Before `m8-memory` was there, a person's [decisions about facts](Approvals.md#re
 
 ### What they do not prove
 
-- `m8-clear`, `m8-memory` and the clear in `m5-gocache` have run in `none` mode on amd64 UEFI only, with Secure Boot on, on GitHub runners. The same goes for the parts of `m4-accounts`, `m4-cli` and `m6-phone` about shared memory.
+- `m8-clear`, `m8-memory` and the clear in `m5-gocache` have run in `none` mode on amd64 UEFI only, with Secure Boot on, on GitHub runners. The same goes for the parts of `m4-accounts`, `m4-cli` and `m6-phone` about shared memory. `m8-bus`, `m8-powercut` and `m8-v53` have run on arm64 too, at earlier commits.
 - Tasks there start with no agent CLI. Those that install packages run in a container of the small test image. The others are the gate's own calls on the task's sockets, as the agent's user.
 - The package registry, `proxy.golang.org`, `sum.golang.org` and GitHub are stand-ins on the runner.
 - `m8-clear` clears workspaces on a box with nothing else to do. Two suites of milestone 7, `m7-osplan-fill` and `m7-app-deploy`, clear some while other agents fill the box.
@@ -1513,7 +1513,7 @@ Before `m8-memory` was there, a person's [decisions about facts](Approvals.md#re
 - The tasks of `m8-memory` have a shell in place of an agent CLI too. So nothing shows whether a real model would follow a planted note. `m4-cli` shows only that no fact is in a model request of a real CLI unless its task asks for it.
 - No fact expires in `m8-memory`. The Go tests set the clock for that. No real phone took part in the phone gate's `memory`: a program stands in for it.
 - The names of the other agents are no secret: `bus.agents.list` shows them to every agent.
-- The tasks of `m8-v53` start with the launch skipped, as in `m6-v53`. Its limits hold on a Mac that does nothing else.
+- The tasks of `m8-v53` start with the launch skipped, as in `m6-v53`. Its limits hold on a Mac that does nothing else. GitHub's shared runners don't keep them, so at milestone 8's commit only `m7-v53` ran, which has its other stages.
 
 ### Rules for these gates
 
@@ -1781,7 +1781,7 @@ The `unit` job runs as an unprivileged user, so the `internal/audit` tests that 
 
 ## Results at the time of writing
 
-2026-12-27. The "Tested at" column names the commit on `main` each result comes from. Most milestone 1 results come from `e2e53af`, after the review fixes. A later rerun of six suites at `61acfc7`, which changes only `hack/vm.sh`'s install timeout, also passed. The milestone 2 results come from `fb89de4`, the last milestone 2 code commit. The milestone 3 results come from `ac68bc8`, the last milestone 3 code commit, and from the registry gate fix that merged as `8c9a5fc`. The milestone 4 results come from the regression after the milestone 4 review fixes, at `deb0ef9`, `7394cd9` (which adds the task env gate) and `8b2a87c` (the `rootd.db` fix). The milestone 4 follow-up results come from each pull request's branch before it merged. The results after the code review of `d7a5e8d` come from the regressions after its fixes, at `befd781`, `6998ef4` and `de7dbd6`. One `m4-tasks` rerun is at `7f96516`. A full regression ran at `0c6bc1b`, with one `m4-accounts` rerun at `0431ff1`. The milestone 5 results come from each pull request's branch before it merged, from the regression at `05f6077`, after the fixes of two reviews, and from the final regression at `eb421b5` and `fd9cab4`, after the fixes of two more. `fd9cab4` is tagged `m5-rc1`. The milestone 5 rows at `2d6c841`, tagged `m5-rc2`, at `c801c88`, tagged `m5-rc3`, and at `0f195db`, tagged `m5-rc4`, come from the `release/m5` branch, not `main`. `m5-rc2` is `m5-rc1` with the fixes of two fuzz tests, `m5-rc3` is `m5-rc2` with seven more fixes, and `m5-rc4` is `m5-rc3` with the backports of 36 pull requests on `main`. The milestone 6 results come from the regression at `ad9cbbf`, tagged `m6-rc1`, after the fixes of the milestone 6 reviews and the pull requests that closed out the milestone, and from the final regression at `ce61777`, tagged `m6-rc2`, and its parent `f77d8c4`. The milestone 7 results come from the final run at `4695724f`, tagged `m7-rc1`. A later commit can change a result, so rerun a gate before you rely on it.
+2026-12-31. The "Tested at" column names the commit on `main` each result comes from. Most milestone 1 results come from `e2e53af`, after the review fixes. A later rerun of six suites at `61acfc7`, which changes only `hack/vm.sh`'s install timeout, also passed. The milestone 2 results come from `fb89de4`, the last milestone 2 code commit. The milestone 3 results come from `ac68bc8`, the last milestone 3 code commit, and from the registry gate fix that merged as `8c9a5fc`. The milestone 4 results come from the regression after the milestone 4 review fixes, at `deb0ef9`, `7394cd9` (which adds the task env gate) and `8b2a87c` (the `rootd.db` fix). The milestone 4 follow-up results come from each pull request's branch before it merged. The results after the code review of `d7a5e8d` come from the regressions after its fixes, at `befd781`, `6998ef4` and `de7dbd6`. One `m4-tasks` rerun is at `7f96516`. A full regression ran at `0c6bc1b`, with one `m4-accounts` rerun at `0431ff1`. The milestone 5 results come from each pull request's branch before it merged, from the regression at `05f6077`, after the fixes of two reviews, and from the final regression at `eb421b5` and `fd9cab4`, after the fixes of two more. `fd9cab4` is tagged `m5-rc1`. The milestone 5 rows at `2d6c841`, tagged `m5-rc2`, at `c801c88`, tagged `m5-rc3`, and at `0f195db`, tagged `m5-rc4`, come from the `release/m5` branch, not `main`. `m5-rc2` is `m5-rc1` with the fixes of two fuzz tests, `m5-rc3` is `m5-rc2` with seven more fixes, and `m5-rc4` is `m5-rc3` with the backports of 36 pull requests on `main`. The milestone 6 results come from the regression at `ad9cbbf`, tagged `m6-rc1`, after the fixes of the milestone 6 reviews and the pull requests that closed out the milestone, and from the final regression at `ce61777`, tagged `m6-rc2`, and its parent `f77d8c4`. The milestone 7 results come from the final run at `4695724f`, tagged `m7-rc1`, and the milestone 8 results from the final run at `7996ef6`, tagged `m8-rc1`. A later commit can change a result, so rerun a gate before you rely on it.
 
 The raw logs stay in the maintainer's local evidence store, not in the repo.
 
@@ -1795,6 +1795,7 @@ The raw logs stay in the maintainer's local evidence store, not in the repo.
 | Disk question: `ask` on UEFI with a TPM and two NVMe disks, `ask bios` without a TPM and with two SATA disks, amd64 under KVM (issue #997) | Passed in gates run 52794549922: 83 PASS and 70 PASS, 0 FAIL. Each run first typed a serial number that no disk has, and QEMU counted no write to either disk. `gates-tpm2-tang` (83 PASS) and `dup-serial-abort` (3 PASS) passed in the same run. An earlier run, 52649796214, failed one check of `ask`: the install recorded no driver for an NVMe disk that reports several controllers. That is fixed. `ask` has not run on arm64. | `c2ac386`, on the branch for issue #997, before it merged |
 | One USB stick: `ask` and `ask bios` again, installed from the image on an emulated USB stick, amd64 under KVM (issue #997) | Passed in gates run 52855790064: 84 PASS and 71 PASS, 0 FAIL. The one new check in each: the installer runs from the USB stick. `gates-tpm2-tang` (83 PASS), `secureboot-off-direct-kernel-none` (67 PASS), `archive` (6 PASS) and `dup-serial-abort` (3 PASS) installed from the same image and passed in gates run 52801579708. | `4207cdb` and `c90ceb5`, on the branch for issue #997, before it merged |
 | The stick started again and again, with QEMU's io_uring and without, amd64 under KVM (issue #1113) | With the new `hack/vmnet`, GRUB came in 65 of 65 starts, each within 5 s (gates run 52877716040). In turns with it, on the same machines, the old one got there in 60 of 67. After that change, `gates-ask` passed in three runs at one commit: 87 PASS, 0 FAIL each (52876299494, 52876307195, 52876314954). `gates-ask-bios` (74 PASS) and `gates-none-bios` (69 PASS) passed in the first of them. | `1574795`, a test branch with this change and the two parts of issue #997 that were open then |
+| The arm64 image on an emulated PC with UEFI, with no KVM (issue #997) | On 2026-12-30 the installer asked for the disk, refused a number that no disk has, and installed on the second of two NVMe disks in 3 h 39 min. The installed system then asked for a login after 125 s. The script that should have looked further ran into its time limit, so nothing else was checked. | the branch of pull request #1108, before it merged |
 | Install, amd64 BIOS: `none`, `tpm2` | Passed on the Mac (TCG) at `c4ecfa6`. Passed in CI under KVM on every push to `main` from `3cdcca5` to `ad5338c`. | `c4ecfa6`, `ad5338c` |
 | Install, amd64 BIOS: `tpm2+tang`, with the Tang-down boots, in CI under KVM (issue #128) | Passed in CI run 46877886588: 72 PASS, 0 FAIL. With Tang down, the box rebooted 492 s after the LUKS prompt. The typed recovery key unlocked it, and clevis unlocked it with no input once Tang was back. | `3a578d2`, on the branch for issue #128, before it merged |
 | Release gate, `RELEASE_TAG=v0.1.0 hack/gate.sh none` from `main`, arm64 UEFI, Secure Boot on (issue #99) | Stopped by the commit guard after the refusals, as it must on a commit other than the tag's. The first check block passed, 34 PASS, 0 FAIL, and so did the taken-names check. Firstboot downloaded v0.1.0 from GitHub over HTTPS and refused it twice, with nothing installed: its SHA-256 against the seed's zero pin, and the right pin with another key. The guard then powered the VM off. No release has been installed this way yet: that waits for the first signed release after this mode. | `0f0fa82`, on the branch for issue #99, before it merged |
@@ -2110,6 +2111,173 @@ What else ran at `4695724f`:
 | A write of the boot loader on amd64 UEFI, `tpm2` mode, with a boot at every flush | 128 checks passed ([run 51926930830](https://github.com/dbabi/agentbox/actions/runs/51926930830)). |
 | The release | The box's tarball has 21,573,376 of the 67,108,864 bytes it may have, and no model file. |
 | The 24 h fuzz of milestone 7's parsers | Each of its 71 fuzz tests ran for 86,583 to 109,529 CPU seconds (24 CPU-hours is 86,400), with no crash. 52 ran on a Linux machine with 64 processors, and 18 in two filtered `fuzz` runs ([1](https://github.com/dbabi/agentbox/actions/runs/51997681726), [2](https://github.com/dbabi/agentbox/actions/runs/51997773503)). `FuzzAdmission` failed once, when that machine stalled for longer than the test allowed. With the corrected test (pull request #1012) it ran its 24 hours at `92166584`. |
+
+### Milestone 8
+
+Everything here ran at one commit, `7996ef6`, which is the tag `m8-rc1` (issue #968).
+
+Each suite had a fresh install on amd64, UEFI with Secure Boot on, on a GitHub runner, on 2026-12-30 ([run 52805952253](https://github.com/dbabi/agentbox/actions/runs/52805952253)). The number is how many of its checks passed. The checks of the install step are not counted.
+
+No check failed, except one at the first try of `w3-firewall`. After a failed load of the firewall, its repair sometimes left the stopped services down (#1109). The second try passed, and the table has its number. The fix came after this commit. With it, at `f3623d6`, `w3-firewall` (99 PASS), `m8-clear` (249 PASS), `m8-bus` (131 PASS), `m8-memory` (214 PASS), `m7-v53` (120 PASS) and CI passed ([run 52867923649](https://github.com/dbabi/agentbox/actions/runs/52867923649)).
+
+No suite ran on arm64 at this commit. An arm64 VM needs an Apple Silicon Mac, and the project has none for such a run. What there is for arm64:
+
+- The unit tests ran on arm64 at this commit, in CI ([run 52805730139](https://github.com/dbabi/agentbox/actions/runs/52805730139)).
+- `m8-bus`, `m8-powercut` and `m8-v53` passed on a Mac at earlier commits ([Milestone 8 gates](#what-the-milestone-8-gates-prove)). `m8-clear` and `m8-memory` have never run there.
+- The suites up to milestone 7 last ran there at `4695724` ([Milestone 7](#milestone-7)).
+
+| Suite | Checks passed |
+|---|---|
+| `m8-bus` | 131 |
+| `m8-clear` | 246 |
+| `m8-memory` | 214 |
+| `m8-powercut` | 28 |
+| `m9-export` | 43 |
+| `m9-import` | 63 |
+| `m7-app-accounts` | 49 |
+| `m7-app-build` | 49 |
+| `m7-app-deploy` | 13 |
+| `m7-app-egress` | 38 |
+| `m7-app-exposure` | 46 |
+| `m7-app-lifecycle` | 56 |
+| `m7-app-limit` | 45 |
+| `m7-app-reboot` | 14 |
+| `m7-app-runtime` | 39 |
+| `m7-cas` | 40 |
+| `m7-cli-floor` | 19 |
+| `m7-decide` | 31 |
+| `m7-devcontainer` | 27 |
+| `m7-filewrite` | 35 |
+| `m7-image` | 47 |
+| `m7-image-hub` | 5 |
+| `m7-kernel` | 30 |
+| `m7-kernel-index` | 4 |
+| `m7-llm` | 24 |
+| `m7-onfailure` | 25 |
+| `m7-os-exec` | 58 |
+| `m7-os-rollback-none` | 47 |
+| `m7-os-rollback-tpm2` | 24 |
+| `m7-os-units` | 36 |
+| `m7-osfloor` | 32 |
+| `m7-osplan` | 43 |
+| `m7-osplan-fill` [1] | 20 |
+| `m7-service-state` | 266 |
+| `m7-service-update` | 13 |
+| `m7-taskimage` [3] | 103 |
+| `m7-update` | 101 |
+| `m7-v53` [2] | 120 |
+| `m7-v53-times` [2] | - |
+| `m7-workbench` | 39 |
+| `m7-workspace` | 50 |
+| `m6-asks` | 68 |
+| `m6-batch` | 60 |
+| `m6-cedar` | 80 |
+| `m6-denials` | 36 |
+| `m6-egress` | 38 |
+| `m6-floor` | 26 |
+| `m6-mcp` [4] | 69 |
+| `m6-pending` | 66 |
+| `m6-phone` | 239 |
+| `m6-policy` | 29 |
+| `m6-sign` | 99 |
+| `m5-dial` | 94 |
+| `m5-git` | 119 |
+| `m5-gocache` | 129 |
+| `m5-keys` | 135 |
+| `m5-keys-tpm2` | 140 |
+| `m5-proxy` | 102 |
+| `m4-accounts` | 120 |
+| `m4-attach` | 125 |
+| `m4-taskenv` | 49 |
+| `m4-tasks` | 149 |
+| `w4-registry` | 21 |
+| `w4-sockets` | 57 |
+| `w3-auditd` | 152 |
+| `w3-firewall` | 98 |
+| `w3-quota-ntfy` | 93 |
+| `w3-rootd` | 120 |
+| `os-apply-bootchain-tpm2` | 135 |
+| `os-apply-breaks-none` | 152 |
+| `os-apply-breaks-tpm2` | 163 |
+| `os-apply-breaks-tpm2-tang` | 168 |
+| `os-apply-cycles-tpm2` | 122 |
+| `os-apply-cycles-tpm2-tang` | 127 |
+| `os-apply-health-none` | 173 |
+| `os-apply-powercuts-tpm2` | 150 |
+| `os-apply-proposed-tpm2` | 104 |
+| `os-apply-proposed-tpm2-tang` | 111 |
+| `os-apply-signed-none` | 88 |
+| `archive` | 6 |
+| `dup-serial-abort` | 3 |
+| `gates-tpm2-tang` | 83 |
+| `secureboot-off-direct-kernel-none` | 67 |
+
+Notes:
+
+1. `m7-osplan-fill` couldn't pass at milestone 7's commit, because an agent's big writes held the audit log up for more than a second. #878 fixed that.
+2. Together these two have every stage of `hack/v53-gate.sh`, which is `m8-v53` on a box of its own. `m7-v53-times` did not run at this commit: it checks times to a few milliseconds, which GitHub's shared runners can't keep. It last passed on a Mac on 2026-12-28 at `8683485`, as a part of `m8-v53`.
+3. `m7-taskimage` includes the checks of the agent CLI gate on the same box.
+4. The two rows of `m6-mcp` and `m7-taskimage` share the script `hack/cli-gate.sh`.
+
+What else ran at `7996ef6`:
+
+| What | Result |
+|---|---|
+| The unit tests, also with `-race` and on macOS, and the Rust Cedar validator | Passed ([run 52805730139](https://github.com/dbabi/agentbox/actions/runs/52805730139)). |
+| Power cuts on amd64 legacy BIOS | Passed ([run 52805956982](https://github.com/dbabi/agentbox/actions/runs/52805956982)). The boot chain in `none` mode with a boot at every flush: 108 checks. `os apply` in `tpm2` mode with a cut at each step: 149. The check of the power cut tool itself passed too. |
+| The host service gates on amd64 legacy BIOS | Passed ([run 52805962265](https://github.com/dbabi/agentbox/actions/runs/52805962265)). |
+| The release | The box's tarball has 23,536,789 of the 67,108,864 bytes it may have, and no model file. |
+| The 24 h fuzz of milestone 8's parsers | Each of its 41 fuzz tests ran for 86,563 to 102,387 CPU seconds (24 CPU-hours is 86,400) with no crash, on a Linux machine with 64 processors. 20 ran at this commit. 21 ran at `0adf65c`, `26cd058`, `3eab439`, `57d517a`, `5a1e3b7`, `cefdd17`, and their test binaries are the same at both. Earlier runs found two files that agentbox read in another way than go does, and both readers are fixed (#1078). Two tests stopped without a finding, and that time doesn't count. A worker of `FuzzValidate` hung for 10 s: it checked a recovery key with a prime modulus, which takes half a second of CPU, while other jobs left it a fifteenth of a CPU. Alone, that input passes. `FuzzControl` stopped twice, and both times the test was wrong, not agentboxd (#1091). |
+
+**Checks with another name.** These checks of older suites say something else than in milestone 7's final run. No check was deleted without one that takes its place.
+
+| Suite | What it said | What it says now | Why |
+|---|---|---|---|
+| `m4-attach` | The refusal of a hostile workspace names its control files. | It also names the two broken lockfiles, as high-risk packages. | #453 |
+| `m4-attach` | With `--ack-control-changes`, a link that leads out of session-home still refuses the attach. | The attach now has both flags. | #453 |
+| `m4-attach` | An admin who gives up after 0.3 s ends the check. | The admin gives up once the check has begun, because a snapshot comes first. | #453 |
+| `m4-taskenv` | A task has the settings that keep npm and pip quiet. | It also has the one that keeps Python's bytecode out of the workspace. | #35 |
+| `m5-git` | The first push after a restart removes the lock that a killed git left. | It also removes that git's unfinished pack. | #1049 |
+| `m5-git` | The memory of a program that crashed stays out of `/var/crash`. | A crash starts no program at all, so there is no crash handler to look at. | #995 |
+| `m5-git` | A child task starts clean. The gate itself asked rootd for it. | The admin's task sends the child over the bus. | #962 |
+| `m6-denials` | Each CLI gets each kind of denial. | `MEMORY_QUARANTINED` is one more. | #34 |
+| `m6-mcp` | The attach after a hostile session is refused, naming each control file. | It also names both Python environments, as high-risk packages. | #453 |
+| `m6-mcp` | It passes with the digest that the refusal printed. | It passes with both digests. | #453 |
+| `m6-mcp` | `memory.write` is `UNKNOWN_OP`. | A clean agent's own fact is stored, and one for a project goes into quarantine. | #34 |
+| `m6-mcp` | The gate refused `memory.write` as not built. | The gate put that fact into quarantine, and there is no op that it doesn't build. | #34, #967 |
+| `m7-app-deploy` | The stage has agents `fa`, `fb` and `fc`. | It has `fd` too, for the next row. | #967 |
+| `m7-app-deploy` | With a full store for the content of requests, a deploy is `BUSY` twice. | Then a person reviews and clears a workspace, and a third deploy is `BUSY` too. | #967 |
+| `m7-v53` | The setup of the run with two agents. | agentboxd also logs when each answer of its own leaves. | #966 |
+| `m7-v53` | In a tainted workspace, an answer says that the task is tainted. | It also says that the workspace is what tainted it. | #961 |
+| `m7-v53` | What agent A sees holds none of B's names and IDs. | B's messages and facts are among those now. | #966 |
+| `m7-v53` | For something of B's, A gets the same bytes as for something that doesn't exist. | The check also says which answer that must be. | #966 |
+| `m7-v53` | The same for B's app and B's snapshot. | Those answers hold no name, ID or address of B's either. | #966 |
+| `m7-v53` | The same for a fetch and for a connection through the proxy. | The check also says which two refusals those must be. | #966 |
+| `m7-v53` | What A gets about its own app shows no number, port or address. | It shows no name or ID of B's either, but for the app's name, which both have. | #966 |
+
+### Milestone 9, so far
+
+Milestone 9 has had no full run yet. Each row here ran on the branch of its change, before it merged, on amd64 under KVM on a GitHub runner. The number is how many checks of the suite passed. None failed.
+
+| Change | Suites | `gates` run |
+|---|---|---|
+| A person can list and remove an agent's snapshots (#1090) | `m8-clear` 249, `m4-tasks` 149, `w3-quota-ntfy` 93, `m7-workspace` 60, `w4-registry` 21 | 52598766263 |
+| The task image has git's pager and editor (#1097) | `m7-taskimage` 59 [1] | 52632077135 |
+| A new agent gets a removed agent's name only once the old session is over (#1084) | `m4-attach` 127, `m4-tasks` 149, `m4-accounts` 120, `w3-rootd` 120, `m7-workspace` 50 | 52626515309 for `m4-attach`, 52620404212 for the others |
+| An accepted file whose name isn't UTF-8 is asked about once (#1034) | `m4-attach` 124 | 52616169365 |
+| An agent's older images go with the containers that keep them (#1001) | `m7-taskimage` 60, `m7-workbench` 39 [1] | 52627524207 |
+| Tasks that write a lot to a slow disk (#985) | `m4-tasks-slow` 10 | 52804632106 |
+| A repair of the firewall starts what a failed load stopped (#1109) | `w3-firewall` 99 [1] | 52860490579 |
+| A restart of agentboxd in the middle of a stop loses no end (#1098) | `m4-tasks` 149, `m8-bus` 131, `w3-rootd` 120 | 52862955665 |
+| The review of packages reads more lockfiles (#969) | `m8-clear` 249, `m5-gocache` 129, `m4-attach` 127, `w3-rootd` 120, `m7-workspace` 60 [2] | 52864425048 for `m8-clear` and `m4-attach`, 52869098200 for the others |
+| The removal of an agent waits for no session that has ended (#1115) | `m4-attach` 127, `w3-rootd` 120 | 52889504117 |
+| Each agent reads that a repo's own MCP servers are off (#138) | `m4-taskenv` 49 | 52884088231 |
+| A database package installs in a workbench, and a task runs PostgreSQL, Redis and MariaDB from it (#142, #1121) | `m7-workbench` 41, `m4-tasks` 149 | 52906625762 |
+
+1. The same suite with the code before the change failed the checks that are new.
+2. The first try of `m4-attach` failed one check, because of #1115.
+
+The results of the installer's disk question, of the USB stick and of the owner's secrets (#997, #1113) are in the table of [Milestone 1](#milestone-1).
 
 ## Troubleshooting
 
