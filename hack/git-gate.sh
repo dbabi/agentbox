@@ -133,8 +133,9 @@
 #          batch's H under agentbox-approve-v1 bad_signature, and approve.sock's get and a phone's approval refused. On
 #          the Mac: each batch the laptop approved has one heads line.
 # import   the same stub and box setup as checks, then a private project that only the Mac has (#974): a clone with three
-#          commits and no remote. The Mac sends main of it with the wiki's own command, git bundle create - main | ssh BOX
-#          agentbox repo import. A shallow clone of it is refused with the command that gets the rest. agentbox approve
+#          commits, no remote and a file with the name of its branch. The Mac sends main of it with the wiki's own command,
+#          git bundle create - refs/heads/main | ssh BOX agentbox repo import. A shallow clone of it is refused with the
+#          command that gets the rest. agentbox approve
 #          on the Mac shows the whole commit id; its first 8 digits sign nothing, and what git rev-parse prints in the
 #          clone signs it. Then main of gg's new repo website is at that commit, by boxadmin's signature, and
 #          git/.incoming is empty after rootd's next sweep. A task clones it: it has the Mac's commit and the bytes of the
@@ -220,9 +221,9 @@ bheads() { cat "$L/approved"; [ "$(grep -c ' vm$' "$L/approved")" = 5 ] || retur
   while read -r id _; do [ "$(grep -c "\"id\":\"$id\"" "$L/home/.agentbox/heads")" = 1 ] || return 1; done < "$L/approved"; }
 # The import stage's half on the Mac (#974). $W is a clone that no other place has. made FILE: a commit of FILE in it
 made() { head -c 100000 /dev/urandom > "$W/$1" && git -C "$W" add "$1" && git -C "$W" -c user.name=t -c user.email=t@example.com commit -qm "$1"; }
-tip() { git -C "$W" rev-parse main; }
+tip() { git -C "$W" rev-parse refs/heads/main; }
 # sends CLONE REPO: main of CLONE goes to the box as gg's REPO by the wiki's command; $L/import.out has what it printed
-sends() { git -C "$1" bundle create - main | ssh -F "$L/ssh.conf" ggbox agentbox repo import --agent gg --repo "$2" > "$L/import.out" 2>&1; rc=$?
+sends() { git -C "$1" bundle create - refs/heads/main | ssh -F "$L/ssh.conf" ggbox agentbox repo import --agent gg --repo "$2" > "$L/import.out" 2>&1; rc=$?
   cat "$L/import.out"; return $rc; }
 shallow() { git clone -q --depth 1 "file://$W" "$L/shallow" && ! sends "$L/shallow" shallow && grep -qF "git fetch --unshallow" "$L/import.out" &&
   ! grep -q pnd_ "$L/import.out"; }
@@ -234,12 +235,12 @@ asks() { sends "$W" website && P=$(sed -n 's/^\(pnd_[0-9A-Z]*\) waits for .*/\1/
 types() { printf '%s\n' "$1" | env -i PATH=/usr/bin:/bin HOME="$L/home" TERM=dumb "$L/agentbox" approve --box ggbox --ssh-config "$L/ssh.conf" \
     --key "$VM/id_vm" "$P" > "$L/$P.out" 2>&1; rc=$?; cat "$L/$P.out"; return $rc; }
 short() { ! types "$(tip | cut -c 1-8)" && grep -qF "$(tip)" "$L/$P.out" && grep -qF "git rev-parse refs/heads/main in your own clone must print the same id" "$L/$P.out"; }
-same() { sends "$W" website && grep -qF "main of gg/website is at $(tip) already, " "$L/import.out" && ! grep -q pnd_ "$L/import.out"; }
+same() { sends "$W" website && grep -qF "main of gg/website has $(tip) already, " "$L/import.out" && ! grep -q pnd_ "$L/import.out"; }
 imports() {
   W="$L/website" P=
-  git init -q -b main "$W" && made a && made b && made c || die "make the Mac's clone"
+  git init -q -b main "$W" && made a && made b && made main || die "make the Mac's clone"
   hcheck "#974: main of a shallow clone is refused with the command that gets the rest, and nothing waits" shallow
-  hcheck "#974: git bundle create - main | ssh BOX agentbox repo import, in a clone that only the Mac has: the box names its commit, 3 new commits and 3 files, and waits for a signature" asks 3 3
+  hcheck "#974: git bundle create - refs/heads/main | ssh BOX agentbox repo import, in a clone that only the Mac has, with a file named main: the box names its commit, 3 new commits and 3 files, and waits for a signature" asks 3 3
   hcheck "  ... agentbox approve on the Mac shows the whole id and the git rev-parse to compare it with; its first 8 digits sign nothing" short
   hcheck "  ... what git rev-parse prints in the clone signs it" types "$(tip)"
   guest import first "$P" "$(tip)" "$(cd "$W" && git hash-object -- * | tr '\n' ' ')"

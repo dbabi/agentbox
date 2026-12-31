@@ -80,7 +80,13 @@ func CreateRepo(root, agent, project string) error {
 	if _, err := git(tmp, "init", "-q", "--bare", "-b", "main", tmp); err != nil {
 		return err
 	}
-	// a repo appears only complete: a crash leaves a temp dir, never a half-made repo under its name
+	// a repo appears only complete: a crash leaves a temp dir, never a half-made repo under its name. git init syncs neither of these files,
+	// and with an empty one after a power cut the repo could be neither used nor made again
+	for _, f := range []string{"HEAD", "config"} {
+		if err := syncDir(filepath.Join(tmp, f)); err != nil {
+			return err
+		}
+	}
 	if err := os.Rename(tmp, repo); err != nil && !Exists(root, agent, project) {
 		return err
 	}
@@ -106,7 +112,7 @@ func exists(root, agent, project string) (bool, error) {
 }
 
 // Contains reports whether one of repo's refs that begin with refs contains oid (`git for-each-ref --contains`, §5.3). For refs/heads/, all
-// branches: the commit came in through a push the hook accepted, so it is the agent's own.
+// branches: the commit came in through a push the hook accepted, or a person signed for it, so it is the agent's own.
 func Contains(repo, oid, refs string) (bool, error) {
 	if !ValidOID(oid) {
 		return false, nil
@@ -205,7 +211,7 @@ func MergeCommit(repo, src, dst, msg string, when time.Time) (string, error) {
 	return c, nil
 }
 
-// syncDir fsyncs dir, so the names renamed into it survive a power cut. A var, for the merge test.
+// syncDir fsyncs dir, so the names renamed into it survive a power cut, or a file. A var, for the merge test.
 var syncDir = func(dir string) error {
 	f, err := os.Open(dir)
 	if err != nil {

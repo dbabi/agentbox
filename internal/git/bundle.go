@@ -48,7 +48,7 @@ func (s *Server) incoming(id string) (dir, repo string) {
 }
 
 // bundleCheck answers bundle.check{agent, project, id}: the branch that the bundle of row id has, its commit, main's in agent's repo, and
-// how many commits and files main would get. It makes a repo of the bundle beside it, and changes nothing else.
+// how many commits and files main would get, or that it has the commit. It makes a repo of the bundle beside it, and changes nothing else.
 func (s *Server) bundleCheck(ctx context.Context, r ctlReq, gone func() bool) map[string]any {
 	if !ids.Is(ids.Pending, r.ID) || !reAgent.MatchString(r.Agent) || !ValidProject(r.Project) {
 		return bad(errors.New("bad bundle.check"))
@@ -94,7 +94,7 @@ func (s *Server) lookInto(ctx context.Context, r ctlReq) (map[string]any, error)
 		says := gitSays(err, dir)
 		// the first for a bundle of a few commits, the second for one of a shallow clone
 		if strings.Contains(says, "prerequisite commits") || strings.Contains(says, "did not send all necessary objects") {
-			return nil, &notTaken{"needs_commits", "the bundle lacks older commits that it needs. Send the whole branch, as git bundle create - main does. " +
+			return nil, &notTaken{"needs_commits", "the bundle lacks older commits that it needs. Send the whole branch, as git bundle create - refs/heads/main does. " +
 				"A shallow clone has to get them first: git fetch --unshallow"}
 		}
 		return nil, &notTaken{"bad_bundle", "git doesn't take the bundle: " + says}
@@ -115,10 +115,10 @@ func (s *Server) lookInto(ctx context.Context, r ctlReq) (map[string]any, error)
 		}
 	}
 	rep := ok("branch", branch, "oid", oid, "main", main)
-	if main == oid {
-		return rep, nil
-	}
 	if main != "" {
+		if rep["has"], err = Contains(repo, oid, "refs/heads/main"); err != nil || rep["has"] == true {
+			return rep, err
+		}
 		if in, err := Contains(from, main, "refs/heads/main"); err != nil {
 			return nil, err
 		} else if !in {
@@ -152,8 +152,8 @@ func bundleBranch(ctx context.Context, dir, file string) (string, error) {
 	heads := strings.Split(strings.TrimSpace(string(out)), "\n")
 	oid, ref, _ := strings.Cut(heads[0], " ")
 	if tail, is := strings.CutPrefix(ref, "refs/heads/"); len(heads) != 1 || !is || !refTail(tail) {
-		return "", &notTaken{"one_branch", "the bundle must have one branch, with a name of letters, digits, dots, slashes, - and _, as git bundle create - main makes it. This one has: " +
-			trunc(strings.Join(heads, ", "), 400)}
+		return "", &notTaken{"one_branch", "the bundle must have one branch, as git bundle create - refs/heads/main makes it, with a name of letters, digits, dots, slashes, - and _ " +
+			"(git branch NEW OLD gives a branch a second name). This one has: " + trunc(strings.Join(heads, ", "), 400)}
 	}
 	if len(oid) != 40 {
 		return "", &notTaken{"bad_bundle", "the ids of its commits are SHA-256. The repos on the box have SHA-1"}
@@ -223,14 +223,16 @@ func (s *Server) takeBundle(ctx context.Context, agent string, b Bound, id strin
 	if main != b.DstOID {
 		return errStale
 	}
-	if t, err := taintedIn(s.store, RepoName(agent, b.Project), []string{"refs/heads/main"}); err != nil || len(t) > 0 {
-		return fmt.Errorf("main may be tainted: %v", err)
+	if t, err := taintedIn(s.store, RepoName(agent, b.Project), []string{"refs/heads/main"}); err != nil {
+		return err
+	} else if len(t) > 0 {
+		return errors.New("main has been tainted since the check. Clear it, then import again")
 	}
 	_, from := s.incoming(id)
 	if tip, err := Tip(from, "refs/heads/main"); err != nil || tip != b.OID {
 		return fmt.Errorf("the branch that was checked isn't there: %q, %v", tip, err)
 	}
-	// as one pack: a repo of 100,000 loose objects is slow until git's next maintenance
+	// as a pack, also if there are only a few objects: git syncs each loose one, but not its name in one of 256 directories
 	if _, err := run(ctx, repo, configEnv(append([][2]string{{"fetch.unpackLimit", "1"}}, gitConfig...)), "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
 		"--no-auto-maintenance", from, "refs/heads/main"); err != nil {
 		return err

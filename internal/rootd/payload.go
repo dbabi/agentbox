@@ -537,7 +537,7 @@ func (s *server) pendingGet(id string) reply {
 			rep["plaintext"] = p.plain
 		}
 		rep["related"] = s.related(id, task, p.Name)
-		if p.Name == "memory.review" || p.Name == "memory.purge" || p.Name == export.Op { // the only sentence about its end that a person gets (#958)
+		if p.Name == "memory.review" || p.Name == "memory.purge" || p.Name == export.Op || p.Name == opRepoImport { // the only sentence about its end that a person gets (#958)
 			var why struct{ Error string }
 			if json.Unmarshal([]byte(result.String), &why) == nil && why.Error != "" {
 				rep["error"] = why.Error

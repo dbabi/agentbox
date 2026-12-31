@@ -270,7 +270,7 @@ var clearReasons = map[string]string{
 }
 
 var branchReasons = map[string]string{
-	"BUSY":                   "a push to the branch's repo or a merge into it took over a minute, or rootd started again: wait, then review again",
+	"BUSY":                   "a push to the branch's repo, or a merge or an import into it, took over a minute, or rootd started again: wait, then review again",
 	"STALE:ref_moved":        "the branch moved after the review, or it is gone: review again",
 	"STALE:taint_moved":      "the branch was tainted again after the review: review again",
 	"BROKER_UNAVAILABLE:git": "agentbox-git didn't answer: check it, then review again",

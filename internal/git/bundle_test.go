@@ -78,6 +78,7 @@ func TestBundleCheck(t *testing.T) {
 		{"a branch of another name", "app", "", "feature/x.y", c1, 1, 1},
 		{"main is two commits behind", "app", c1, "main", c3, 2, 3},
 		{"main is there already", "app", c3, "main", c3, 0, 0},
+		{"main is further on", "app", c3, "feature/x.y", c1, 0, 0},
 	} {
 		if c.main != "" {
 			gitIn(t, w, "push", "-q", app, c.main+":refs/heads/main")
@@ -87,6 +88,9 @@ func TestBundleCheck(t *testing.T) {
 		want := map[string]any{"ok": true, "branch": "refs/heads/" + c.branch, "oid": c.oid, "main": c.main}
 		if c.commits > 0 {
 			want["commits"], want["files"] = c.commits, c.files
+		}
+		if c.main != "" {
+			want["has"] = c.commits == 0
 		}
 		if got := looked(b.s, id, c.project); fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Errorf("%s: %v, want %v", c.label, got, want)
@@ -179,16 +183,15 @@ func TestBundleRefused(t *testing.T) {
 		}},
 		{"two branches", "one_branch", "refs/heads/behind", from("main", "behind")},
 		{"a branch and HEAD", "one_branch", c3 + " HEAD", from("HEAD", "main")},
-		{"HEAD only", "one_branch", "git bundle create - main", from("HEAD")},
+		{"HEAD only", "one_branch", "git bundle create - refs/heads/main", from("HEAD")},
 		{"a tag", "one_branch", "refs/tags/v1", from("v1")},
-		{"a branch with an odd name", "one_branch", "refs/heads/fix#2", from("fix#2")},
+		{"a branch with an odd name", "one_branch", "(git branch NEW OLD gives a branch a second name). This one has: " + c3 + " refs/heads/fix#2", from("fix#2")},
 		{"all the branches of a large project", "one_branch", "refs/heads/behind", func(t *testing.T) string {
 			for i := range 40 {
 				gitIn(t, w, "branch", "-f", fmt.Sprint("n", i), c1)
 			}
 			return sent(t, b.s, w, "--branches")
 		}},
-		{"behind main", "not_ahead", "main of claude/app is at " + c2, from("behind")},
 		{"beside main", "not_ahead", "main of claude/app is at " + c2, aside("-b", "beside", c1)},
 		{"another project's", "not_ahead", "main of claude/app is at " + c2, aside("--orphan", "another")},
 		{"one byte is wrong", "bad_bundle", "git doesn't take the bundle: ", file(func(b []byte) []byte { b[len(b)-40] ^= 1; return b })},
@@ -325,7 +328,7 @@ func TestBundleNotTaken(t *testing.T) {
 	}{
 		{"main has moved", c3, c1, func(string) { gitIn(t, app, "update-ref", "refs/heads/main", c2) }, "stale: ref_moved"},
 		{"main has come", c3, "", func(string) {}, "stale: ref_moved"},
-		{"main is tainted", c3, c1, func(string) { taint(t, b.s, "claude/app", []string{"refs/heads/main"}, nil) }, "failed: main may be tainted"},
+		{"main is tainted", c3, c1, func(string) { taint(t, b.s, "claude/app", []string{"refs/heads/main"}, nil) }, "failed: main has been tainted since the check. Clear it, then import again"},
 		{"another commit", c2, c1, func(string) {}, "failed: the branch that was checked isn't there"},
 		{"nothing there", c3, c1, func(id string) {
 			dir, _ := b.s.incoming(id)
@@ -517,6 +520,34 @@ func TestBundleSynced(t *testing.T) {
 	}
 	exec(`DROP TRIGGER full`)
 	reviewed("the store fails", id)
+}
+
+// A new repo has its name only once its HEAD and its config are on disk, and none if the disk fails.
+func TestCreateRepoSynced(t *testing.T) {
+	root := t.TempDir()
+	orig := syncDir
+	t.Cleanup(func() { syncDir = orig })
+	fails, synced := "config", ""
+	syncDir = func(p string) error {
+		name := filepath.Base(p)
+		if b, err := os.ReadFile(p); err != nil || len(b) == 0 || Exists(root, "claude", "app") {
+			t.Errorf("%s is synced with %q, %v; the repo is there: %v", p, b, err, Exists(root, "claude", "app"))
+		}
+		if synced += name + " "; name == fails {
+			return errors.New("input/output error")
+		}
+		return orig(p)
+	}
+	if err := CreateRepo(root, "claude", "app"); err == nil || Exists(root, "claude", "app") {
+		t.Errorf("the disk fails: %v, and the repo is there: %v", err, Exists(root, "claude", "app"))
+	}
+	fails = ""
+	if err := CreateRepo(root, "claude", "app"); err != nil || !Exists(root, "claude", "app") || synced != "HEAD config HEAD config " {
+		t.Errorf("then: %v, the repo is there: %v, synced %s", err, Exists(root, "claude", "app"), synced)
+	}
+	if l, err := os.ReadDir(filepath.Join(root, "claude")); err != nil || len(l) != 1 {
+		t.Errorf("beside it are %v, %v", l, err)
+	}
 }
 
 // oneCall is agentbox-git in a process of its own, which a test can kill: TestMain answers one call from stdin, for the repos at root.

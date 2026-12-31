@@ -28,7 +28,7 @@ import (
 // agentbox-git says what is in it (internal/git/bundle.go), and the row waits for an approver, who compares the commit with the clone.
 // The effect is agentbox-git's, as that of a merge is (gitOp).
 //
-// The answer: {ok, oid, main, branch}, and with it {pending, h, commits, files} if main isn't at oid yet, or {ok: false, reason, error}.
+// The answer: {ok, oid, main, branch}, and with it {pending, h, commits, files} if main doesn't have oid yet, or {ok: false, reason, error}.
 const opRepoImport = "repo.import"
 
 // maxBundle is how many bytes a bundle may have: as many as a push. A var, so tests lower it.
@@ -64,7 +64,7 @@ func (s *server) runRepoImport(v *openReview, p peer, agent, repo string, in io.
 			log.Printf("repo.import: %s stays until the next sweep: %v", id, err)
 		}
 	}()
-	if rep, err = s.readBundle(v, id, agent, repo, in); err != nil || rep["oid"] == rep["main"] {
+	if rep, err = s.readBundle(v, id, agent, repo, in); err != nil || rep["commits"] == nil {
 		return rep, err
 	}
 	s.agentMu.Lock() // no agent goes, and none takes its name, until the row is there
@@ -118,8 +118,8 @@ func (s *server) readBundle(v *openReview, id, agent, repo string, in io.Reader)
 		return nil, why(notRight("commit"))
 	}
 	rep := reply{"ok": true, "branch": branch, "oid": oid, "main": main}
-	if oid == main {
-		return rep, nil
+	if m["has"] == true {
+		return rep, nil // without the numbers
 	}
 	for _, k := range []string{"commits", "files"} {
 		if rep[k], err = number(m, k); err != nil {

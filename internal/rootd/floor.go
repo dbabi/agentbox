@@ -1235,8 +1235,15 @@ func gitEnd(p pendingP, rep map[string]any) effectOut {
 		d = ops.Deny(ops.Stale, str(rep, "stale"), ops.Slots{Op: p.Name, By: "floor"})
 	case rep["what"] != nil:
 		d = ops.Deny(ops.RemoteRejected, str(rep, "what"), ops.Slots{Op: p.Name, By: "floor"})
+	case p.Name == opRepoImport:
+		return importFailed(p, trunc(str(rep, "detail")+str(rep, "error"), 1024))
 	}
 	return effectOut{d: d, detail: trunc(str(rep, "detail")+str(rep, "error"), 1024)} // a refusal sets one of them (#546)
+}
+
+// importFailed is the end of a repo.import that didn't take place, and why, for the person who sent it: only git on the box had a part in it.
+func importFailed(p pendingP, why string) effectOut {
+	return effectOut{d: floor(ops.EffectFailed, "", p.Name), detail: escaped(masked(why)), word: ops.EffectFailed.String()}
 }
 
 // Reconcile looks for the effect through agentbox-git, twice, reconcileGap apart. Found: RESULT executed. Not found:
@@ -1291,7 +1298,7 @@ func (g gitOp) Reconcile(s *server, row pendingRow, p pendingP) reply {
 			return s.result(id, p, "executed", ops.Denial{}, out, "")
 		}
 		if p.Name == opRepoImport {
-			return s.ended(id, p, effectOut{d: floor(ops.EffectFailed, "", p.Name), detail: "the import was cut off, and main is as it was"})
+			return s.ended(id, p, importFailed(p, "the import was cut off, and main is as it was: run it again"))
 		}
 	}
 	return s.result(id, p, "indeterminate", floor(ops.Indeterminate, "", p.Name), nil, "the effect was not found on the remote")

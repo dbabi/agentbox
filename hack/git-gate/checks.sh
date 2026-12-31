@@ -1414,7 +1414,7 @@ check "no failed units" 'sleep 2; [ -z "$(systemctl --failed --no-legend --plain
 
 import)
 # --- #974: import first|again ID OID BLOB...: the Mac has signed ID, a branch of a clone that no other place has. OID is
-# its commit, and the BLOBs are its files a, b, c (and d), as git hash-object gives them from their bytes ---
+# its commit, and the BLOBs are its files a, b, main (and d), as git hash-object gives them from their bytes ---
 WG=$WS/gg W=$GIT/gg/website.git STEP=$2 ID=$3 OID=$4
 shift 4; BLOBS=$*
 WSG="workspace:gg#$(( $(id -u ag-gg) - 70000 ))"

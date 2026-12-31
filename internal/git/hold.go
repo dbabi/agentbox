@@ -71,11 +71,11 @@ func (l *sharedLock) take(ctx context.Context, alone bool) (release func(), err 
 	}), nil
 }
 
-// repoLocks are what the pushes and merges of one repo wait for.
+// repoLocks are what the pushes, merges and imports of one repo wait for.
 type repoLocks struct {
-	sharedLock            // the pushes and the merges share it, and the clear of a branch has it alone
-	merge      sync.Mutex // its repo.merge, from the check of main to the swap
-	stale      sync.Once  // clearStale, before its first push or merge since Open
+	sharedLock            // these three share it, and the clear of a branch has it alone
+	merge      sync.Mutex // its repo.merge or repo.import, from the check of main to the swap
+	stale      sync.Once  // clearStale, before the first of the three since Open
 }
 
 // locks are repo's. There is one set per repo, kept: repos are few.

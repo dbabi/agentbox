@@ -32,7 +32,7 @@ func cmdRepo(args []string) error {
 	}
 	if isTerminal(os.Stdin) {
 		return fmt.Errorf("repo import: the branch comes on standard input, and that is a terminal or /dev/null here. On the laptop, in your clone, run\n"+
-			"  git bundle create - main | ssh BOX agentbox repo import --agent %s --repo %s", *agent, *repo)
+			"  git bundle create - refs/heads/main | ssh BOX agentbox repo import --agent %s --repo %s", *agent, *repo)
 	}
 	c, err := net.Dial("unix", AdminSocket)
 	if err != nil {
@@ -61,7 +61,11 @@ func cmdRepo(args []string) error {
 	}
 	name := *agent + "/" + *repo
 	if m.Pending == "" {
-		fmt.Printf("main of %s is at %s already, as %s of your clone. There is nothing to do\n", name, m.OID, printable(m.Branch))
+		on := ""
+		if m.Main != m.OID {
+			on = ", and is further on, at " + m.Main
+		}
+		fmt.Printf("main of %s has %s already, %s of your clone%s. There is nothing to do\n", name, m.OID, printable(m.Branch), on)
 		return nil
 	}
 	fmt.Printf("%s of your clone is at %s\nnew commits for main of %s: %d. Files in it afterwards: %d. Nothing has changed yet\n",

@@ -121,7 +121,7 @@ const usage = `usage:
   agentbox git-credential get   (agentbox-git's credential helper)
   agentbox remote set --id ID --agent A --project P --url https://github.com/O/R | list [--agent A]   (admin: remote.set)
   agentbox remote push-policy --id ID --policy allow|off   (admin: push.policy.set; allow waits for an approver's signature)
-  agentbox repo import --agent A --repo R < BUNDLE   (admin: a branch of your own clone, as main of an agent's repo; an approver runs agentbox approve ID. On the laptop: git bundle create - main | ssh BOX agentbox repo import ...)
+  agentbox repo import --agent A --repo R < BUNDLE   (admin: a branch of your own clone, as main of an agent's repo; an approver runs agentbox approve ID. On the laptop: git bundle create - refs/heads/main | ssh BOX agentbox repo import ...)
   agentbox policy check [--file F]   (admin: the Cedar set in force and custom.cedar's problems; --file: F's, here, no daemon)
   agentbox policy set --file F   (admin: policy.set, F becomes custom.cedar, forbids only; --file /dev/null: Appendix D alone)
   agentbox procedural set --file F | show   (admin: procedural.set, F becomes the standing text that every task and session starts with; --file /dev/null: no text; show prints the text)

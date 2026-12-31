@@ -33,12 +33,14 @@ func TestRepoImportCommand(t *testing.T) {
 			out: first + "refs/heads/main of your clone is at " + oid + "\nnew commits for main of claude/website: 3. Files in it afterwards: 12. Nothing has changed yet\n" +
 				id + " waits for an approver's signature: on the laptop, run agentbox approve " + id + "\n"},
 		{name: "main is there", reply: `{"main":"` + oid + `",` + at + "}\n",
-			out: first + "main of claude/website is at " + oid + " already, as refs/heads/main of your clone. There is nothing to do\n"},
+			out: first + "main of claude/website has " + oid + " already, refs/heads/main of your clone. There is nothing to do\n"},
+		{name: "main is further on", reply: `{"main":"` + strings.Repeat("a1", 20) + `",` + at + "}\n",
+			out: first + "main of claude/website has " + oid + " already, refs/heads/main of your clone, and is further on, at " + strings.Repeat("a1", 20) + ". There is nothing to do\n"},
 		{name: "an odd name", reply: `{"commits":1,"files":2,"main":"","pending":"` + id + `",` + odd + "}\n",
 			out: first + `refs/heads/\u001b[2J of your clone is at ` + oid + "\nnew commits for main of claude/website: 1. Files in it afterwards: 2. Nothing has changed yet\n" +
 				id + " waits for an approver's signature: on the laptop, run agentbox approve " + id + "\n"},
 		{name: "main is there, by an odd name", reply: `{"main":"` + oid + `",` + odd + "}\n",
-			out: first + "main of claude/website is at " + oid + ` already, as refs/heads/\u001b[2J of your clone. There is nothing to do` + "\n"},
+			out: first + "main of claude/website has " + oid + ` already, refs/heads/\u001b[2J of your clone. There is nothing to do` + "\n"},
 		{name: "rootd refuses the bundle", reply: `{"error":"the bundle must have one branch","ok":false,"reason":"one_branch"}` + "\n", err: "repo import: the bundle must have one branch"},
 		{name: "rootd refuses at once", early: `{"error":"no such active agent","ok":false,"reason":"no_agent"}` + "\n", err: "repo import: no such active agent"},
 		{name: "a reason alone", early: `{"ok":false,"reason":"quota_fence"}` + "\n", err: "repo import: quota_fence"},
@@ -67,7 +69,7 @@ func TestRepoImportCommand(t *testing.T) {
 	got := fakeAdmin(t, "{}")
 	stdin(os.DevNull)
 	for want, args := range map[string][]string{
-		"  git bundle create - main | ssh BOX agentbox repo import --agent claude --repo website": {"import", "--agent", "claude", "--repo", "website"},
+		"  git bundle create - refs/heads/main | ssh BOX agentbox repo import --agent claude --repo website": {"import", "--agent", "claude", "--repo", "website"},
 		"--agent and --repo are required":              {"import", "--agent", "claude"},
 		"repo import: --agent and --repo are required": {"import", "--repo", "website"},
 		"missing subcommand":                           nil,

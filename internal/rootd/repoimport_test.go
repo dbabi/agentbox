@@ -165,6 +165,12 @@ func TestRepoImport(t *testing.T) {
 	if want := `{"branch":"refs/heads/main","main":"` + at + `","oid":"` + at + `","ok":true}`; last != want || r.rows(t) != 2 || len(r.incoming(t)) > 0 {
 		t.Errorf("the same commit again: %s, %d rows, the bundles of %q", last, r.rows(t), r.incoming(t))
 	}
+	old := gitIn(t, r.clone, "rev-parse", "main^")
+	gitIn(t, r.clone, "branch", "old", old)
+	last = r.send(t, "claude", "website", r.bundle(t, "old")).last()
+	if want := `{"branch":"refs/heads/old","main":"` + at + `","oid":"` + old + `","ok":true}`; last != want || r.rows(t) != 2 || len(r.incoming(t)) > 0 {
+		t.Errorf("a commit before it: %s, %d rows, the bundles of %q", last, r.rows(t), r.incoming(t))
+	}
 }
 
 // #974: an import that can't be ends with one reason, and leaves no row, no bundle and no repo. So does one whose agent goes while
@@ -278,6 +284,16 @@ func TestRepoImportRefused(t *testing.T) {
 	if r.rows(t) > 0 || len(r.incoming(t)) > 0 {
 		t.Errorf("a client that goes in the middle of its bundle: %d rows, the bundles of %q", r.rows(t), r.incoming(t))
 	}
+	wait := reviewSend
+	reviewSend = 200 * time.Millisecond
+	v = keepsConn(t, peer{uid: uint32(os.Getuid())}, func(c net.Conn, p peer) {
+		r.s.importRepo(c, p, request{Op: opRepoImport, Agent: "claude", Repo: "website"}, good[:100])
+	})
+	last := v.last()
+	reviewSend = wait
+	if !strings.HasPrefix(last, `{"error":"nothing came for 200ms, so the box has ended the call. `) || !strings.HasSuffix(last, `"reason":"silent"}`) || r.rows(t) > 0 || len(r.incoming(t)) > 0 {
+		t.Errorf("a client that sends nothing more: %s, %d rows, the bundles of %q", last, r.rows(t), r.incoming(t))
+	}
 	var looks *reviewer
 	started := make(chan bool)
 	gone := func(answer []byte) []byte { <-started; looks.hangUp(); return answer }
@@ -381,6 +397,21 @@ func TestRepoImportSigned(t *testing.T) {
 	moves("moved", first)
 	stale("it moves before the effect", "moved", "failed STALE:ref_moved", 1, aside)
 
+	// what agentbox-git says of a failure is for the person who sent the branch
+	service := r.gitFn
+	r.gitFn = func(m map[string]any) (map[string]any, error) {
+		if m["call"] == "exec" {
+			return map[string]any{"ok": false, "failed": true, "detail": hostileNames}, nil
+		}
+		return service(m)
+	}
+	id = r.imports(t, "fails")
+	r.approve(t, id)
+	r.gitFn = service
+	if rep := r.s.pendingGet(id); rep["state"] != "failed" || rep["reason"] != "EFFECT_FAILED" || rep["error"] != `\x1b[2J/(a name holding a github-pat)` {
+		t.Errorf("a failed import: %v, %v, %v", rep["state"], rep["reason"], rep["error"])
+	}
+
 	// two that wait: the first one signed wins
 	moves("moved", first)
 	one, two := r.imports(t, "moved"), r.imports(t, "moved")
@@ -451,6 +482,9 @@ func TestRepoImportCrash(t *testing.T) {
 			}
 			if c.moved {
 				return
+			}
+			if rep := r.s.pendingGet(id); strings.HasPrefix(c.row, "failed") && rep["error"] != "the import was cut off, and main is as it was: run it again" {
+				t.Errorf("the person reads %v", rep["error"])
 			}
 			if rep := r.approve(t, r.imports(t, "website")); rep["state"] != "executed" || r.main(t, "website") != oid {
 				t.Errorf("the next one: %v, main is at %s", rep, r.main(t, "website"))

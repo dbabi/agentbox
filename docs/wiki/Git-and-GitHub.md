@@ -60,7 +60,7 @@ If the agent has no repo of that name, the box makes it once you have signed.
 
 1. On your laptop, in the clone, send the branch. `git bundle` packs a branch and its commits into one file:
    ```sh
-   git bundle create - main | ssh box agentbox repo import --agent claude --repo website
+   git bundle create - refs/heads/main | ssh box agentbox repo import --agent claude --repo website
    ```
    The box checks each object in it. That can take minutes for a large project, and it changes nothing yet.
    Then the box says what came:
@@ -85,16 +85,22 @@ If the agent has no repo of that name, the box makes it once you have signed.
 Then a task of that agent can clone `http://127.0.0.1:8082/website`.
 
 - **Another branch.** Name it in place of `main` in steps 1 and 2. On the box it still becomes `main`.
-- **Later commits,** such as a pull request that you merged on GitHub. Fetch them into your clone, then do the same steps again. Only the new commits are added. If the box has them all, it says so, and you sign nothing.
+- **Later commits,** such as a pull request that you merged on GitHub. In your clone, run `git switch main` and `git pull`. A `git fetch` alone doesn't move your `main`. Then do the same steps again.
+  Only the new commits are added. If `main` on the box has your branch's newest commit already, the box says so, and you sign nothing.
 - **What comes along.** The branch with its whole history. Other branches, tags and the content of submodules stay behind. A file that is in Git LFS comes as its pointer only.
 
 The box refuses a branch when one of these holds. The command then says why, and nothing has changed:
 
 - **It lacks a part of its history.** Git calls such a clone shallow. Run `git fetch --unshallow` in it, then send the branch again.
 - **`main` on the box has a commit that your branch lacks,** such as a merge that you approved. Have a task push that commit to GitHub. Then fetch it, merge it in your clone and send the branch again.
+  There is no way yet to get it into your clone without GitHub.
 - **`main` on the box is tainted.** [Review it](#review-a-tainted-branch) first.
+- **Its name has a character** other than letters, digits, dots, slashes, `-` and `_`. `git branch NEW OLD` gives it a second name. Send it under that one.
 - **It has more than 512 MiB.** That is the limit for a push too.
 - **It holds a running task's canary,** a made-up key that only this task has. So text of the task has left the box. Find it in your clone before you go on.
+- **Git's own check refuses one of its objects,** or its commit ids are SHA-256 ones. The box has no way to take such a project.
+
+After your signature, `agentbox pending get` with the pending id shows how the import ended. If it failed, the line `error` says why, and `main` is as it was.
 
 ## Set up GitHub access
 
