@@ -686,8 +686,9 @@ func PackageJSON(b []byte) ([]Pin, error) { return read("npm", b, (*list).packag
 // Manifest is what the package.json of an installed package says of it.
 type Manifest struct {
 	Name, Version string
-	Commands      map[string]string // the file of each, as a path from the package's folder
-	binDir        string            // if it names none: the directory whose files are commands
+	Commands      map[string][]string // the files of each, sorted, as paths from the package's folder. A name such as x/a stands for a too
+	Bundles       bool                // other packages came in its archive
+	binDir        string              // if it names no command: the directory whose files are some
 }
 
 // Has is whether the package has this command for its file at the path file from its folder.
@@ -695,7 +696,8 @@ func (m Manifest) Has(command, file string) bool {
 	if m.binDir != "" {
 		return command == path.Base(file) && strings.HasPrefix(file, m.binDir+"/")
 	}
-	return file != "" && m.Commands[command] == file
+	_, has := slices.BinarySearch(m.Commands[command], file)
+	return has
 }
 
 // Installed reads the package.json of an installed package as node does, so a name that stands there twice counts as the last one says. ok is false if
@@ -706,6 +708,8 @@ func Installed(b []byte) (m Manifest, ok bool) {
 		Version     jsontext.Value `json:"version"`
 		Bin         jsontext.Value `json:"bin"`
 		Directories jsontext.Value `json:"directories"`
+		Bundle      jsontext.Value `json:"bundleDependencies"`
+		Bundled     jsontext.Value `json:"bundledDependencies"`
 	}
 	lenient := jsonv2.JoinOptions(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 	if jsonv2.Unmarshal(bytes.TrimPrefix(b, []byte("\ufeff")), &in, lenient) != nil {
@@ -717,21 +721,32 @@ func Installed(b []byte) (m Manifest, ok bool) {
 		}
 		return s
 	}
-	m = Manifest{Name: text(in.Name), Version: text(in.Version), Commands: map[string]string{}}
+	m = Manifest{Name: text(in.Name), Version: text(in.Version), Commands: map[string][]string{}}
 	parts := func(v jsontext.Value) (of map[string]jsontext.Value) {
 		if v.Kind() == '{' {
 			jsonv2.Unmarshal(v, &of, lenient)
 		}
 		return of
 	}
-	if one := text(in.Bin); one != "" {
-		m.Commands[path.Base(m.Name)] = path.Clean(one)
+	file := func(v jsontext.Value) string { return path.Join("/", text(v))[1:] } // as npm takes it: /x.js is in the package too
+	add := func(name string, v jsontext.Value) {
+		if f := file(v); f != "" {
+			m.Commands[path.Base(name)] = append(m.Commands[path.Base(name)], f)
+		}
 	}
+	add(m.Name, in.Bin)
 	for name, v := range parts(in.Bin) {
-		m.Commands[path.Base(name)] = path.Clean(text(v))
+		add(name, v)
 	}
-	if dir := text(parts(in.Directories)["bin"]); dir != "" && len(m.Commands) == 0 {
-		m.binDir = path.Clean(dir)
+	for _, files := range m.Commands {
+		slices.Sort(files)
+	}
+	if len(m.Commands) == 0 {
+		m.binDir = file(parts(in.Directories)["bin"])
+	}
+	for _, v := range []jsontext.Value{in.Bundle, in.Bundled} {
+		var names []jsontext.Value
+		m.Bundles = m.Bundles || v.Kind() == 't' || jsonv2.Unmarshal(v, &names, lenient) == nil && len(names) > 0
 	}
 	return m, true
 }

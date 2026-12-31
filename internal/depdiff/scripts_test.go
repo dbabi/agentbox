@@ -203,6 +203,7 @@ func TestPnpmScriptEdits(t *testing.T) {
 		}
 	}
 	s, done := readScripts(t), map[string]bool{}
+	unset := 0
 	for release, parts := range s.Releases {
 		head, end := s.Heads[parts[0]], s.Ends[parts[1]]
 		if !done["head "+parts[0]] {
@@ -212,6 +213,12 @@ func TestPnpmScriptEdits(t *testing.T) {
 				lines := strings.SplitAfter(head, "\n")
 				for i := 1; i < len(lines); i++ {
 					texts = append(texts, strings.Join(slices.Insert(slices.Clone(lines), i, "x\n"), "")+text)
+				}
+				for _, name := range []string{"basedir_abs", "basedir_win"} { // a variable that this first part doesn't set can lead anywhere
+					if !strings.Contains(head, "\n"+name+"=") {
+						texts = append(texts, head+regexp.MustCompile(`"\$basedir(_abs|_win)?/`).ReplaceAllString(text, `"$$`+name+"/"))
+						unset++
+					}
 				}
 				check(t, "cnode", "cli.js", texts)
 			})
@@ -246,6 +253,9 @@ func TestPnpmScriptEdits(t *testing.T) {
 				check(t, name, file, texts)
 			})
 		}
+	}
+	if unset == 0 {
+		t.Error("each first part sets both variables")
 	}
 }
 
@@ -286,6 +296,7 @@ func TestStoreScripts(t *testing.T) {
 				{"with its places to look in another order", base, files{bin + "cnode": as(cnode, `(cnode@1\.0\.0/node_modules/cnode/node_modules)(.*?)(cnode@1\.0\.0/node_modules)`, "$3$2$1")}, linked("changed", "cnode", "cnode")},
 				{"without its places to look, as pnpm can write it", base, files{bin + "cnode": as(cnode, `(?s)if \[ -z "\$NODE_PATH".*?\nfi\n`, "")}, linked("changed", "cnode", "cnode")},
 				{"for a shell script that doesn't say what runs it", base.with(files{sh: run + "x\n"}), files{bin + "csh": withSh(as(as(cnode, "cnode", "csh"), `cli\.js`, "bin/run.sh"))}, linked("changed", "csh", "csh")},
+				{"with a place to look that can't be one", base, files{bin + "cnode": as(cnode, `/\.pnpm/node_modules`, "/node_modules")}, odd("changed", "cnode")},
 				{"with sh for another file", base, files{bin + "cnode": withSh(cnode)}, odd("changed", "cnode")},
 				{"with a variable for a program, as the file has it", base.with(files{js: run + "#!\x00X\x00\n"}), files{bin + "cnode": as(cnode, `exec \S+ `, `exec "$$X" `)}, odd("changed", "cnode")},
 

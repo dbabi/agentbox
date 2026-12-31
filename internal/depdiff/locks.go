@@ -101,7 +101,7 @@ func (d *diff) included(t int, rel string) (*file, error) {
 	f := &file{path: rel, meta: strconv.Itoa(t), read: depcheck.Requirements, pip: true} // meta: it is no walk's, so nobody knows whether both trees have the same
 	mode, err := wsfs.Lstat(d.trees[t], rel)
 	switch {
-	case isMissing(err) || errors.Is(err, unix.ENAMETOOLONG):
+	case isMissing(err):
 		return nil, nil
 	case err != nil:
 		return nil, err
@@ -117,9 +117,9 @@ func (d *diff) included(t int, rel string) (*file, error) {
 	return f, nil
 }
 
-// isMissing is whether err says that nothing is at a path, or that a file or a link is above it.
+// isMissing is whether err says that nothing is at a path, that nothing can be, because it is too long, or that a file or a link is above it.
 func isMissing(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP)
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENAMETOOLONG) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP)
 }
 
 // follows is whether l, a line of the requirements file at p in tree t, includes a file that was read.
@@ -133,7 +133,8 @@ func (d *diff) follows(t int, p string, l depcheck.Pin) bool {
 }
 
 // pinned are the pins of the file at p in tree t, one of those above: one for each version of a package from one source, with the hashes of
-// all its lines, or with none if a line has none. There are none if the file is missing or can't be read.
+// all its lines, or with none if a line has none. There are none if the file is missing or can't be read. Those of npm's lockfile are as the
+// other tools have them, by the names of the folders.
 func (d *diff) pinned(t int, p string) []pin {
 	f := d.files[t][p]
 	if f == nil || f.why != "" {
@@ -144,6 +145,12 @@ func (d *diff) pinned(t int, p string) []pin {
 	for _, l := range f.pins {
 		hashes = hashes || l.Hash != ""
 		q := pin{eco: l.Eco, name: l.Name, version: l.Version, hash: l.Hash, at: p, direct: l.Direct, pip: f.pip}
+		if isNPMs(p) && !f.pip {
+			if l.File == "" {
+				continue // what a package asks for by a source of its own
+			}
+			q = byFolder(q, path.Clean(l.File))
+		}
 		i, twice := at[keyOf(q)]
 		if !twice {
 			at[keyOf(q)] = len(pins)
@@ -164,9 +171,47 @@ func (d *diff) pinned(t int, p string) []pin {
 		}
 	}
 	for i := range pins {
-		pins[i].hashes = hashes
+		pins[i].hashes = f.pip && hashes
 	}
 	return pins
+}
+
+// isNPMs is whether the lockfile at p is one of npm's.
+func isNPMs(p string) bool { return slices.Contains(npmLocks, path.Base(p)) }
+
+// byFolder is p, a pin of npm's for the package in the folder at, as the other lockfiles have it: an alias goes by the name of its folder there.
+func byFolder(p pin, at string) pin {
+	_, name := folder(at)
+	if version, source := p.split(); name != p.name && version != "" && source == "" {
+		p.name, p.version = name, version+" => npm:"+p.name
+	}
+	return p
+}
+
+// byOwn is p, a pin as byFolder gives it, as npm's lockfiles have it. It can be nil.
+func byOwn(p *pin) *pin {
+	if p == nil || aliasOf(*p) == "" {
+		return p
+	}
+	q := *p
+	q.version, _ = p.split()
+	q.name = aliasOf(*p)
+	return &q
+}
+
+// from is the lockfile of the base that the one at p of S goes on from: the same one, or if there was none, that of another tool in its directory.
+// npm's go by folders, and each other one by names and versions.
+func (d *diff) from(p string) string {
+	dir := path.Dir(p)
+	if d.files[0][p] != nil || isNPMs(p) && d.npmLock(0, dir) != nil {
+		return p
+	}
+	for _, name := range slices.Concat(npmLocks, jsLocks) {
+		if f := d.files[0][path.Join(dir, name)]; f != nil && len(f.pins) > 0 {
+			return f.path
+		}
+	}
+	return p
 }
 
 // key is what a file of these has once: a package in one version from one source.
@@ -259,7 +304,14 @@ func (d *diff) compareLock(p, eco string, told [2]map[pin]bool) {
 		d.item(depreport.Anomaly, f.why, whole, nil, nil, nil)
 		return
 	}
-	pairs := d.pairs(p, eco)
+	from := p
+	if eco == "npm" {
+		from = d.from(p)
+	}
+	pairs := d.pairs(from, p, eco)
+	if from != p { // the other tool's lockfile can still be there
+		pairs = slices.DeleteFunc(pairs, func(q pair) bool { return q.now == nil })
+	}
 	switch {
 	case len(pairs) > 0 || f == nil:
 	case eco == "npm" && was != nil && !bytes.Equal(was.text, f.text):
@@ -280,6 +332,8 @@ func (d *diff) compareLock(p, eco string, told [2]map[pin]bool) {
 		switch {
 		case told[1][*y]:
 			continue
+		case isAsked(*y) && d.toProject(1, path.Join(path.Dir(p), "node_modules", y.name)):
+			class, why = "", depreport.NoCode // yarn makes a link to it, and has no entry for it
 		case why != "":
 		case y.pip && !y.hashes && !y.followed:
 			class, why = depreport.NewPin, depreport.Unhashed
@@ -295,19 +349,19 @@ func (d *diff) compareLock(p, eco string, told [2]map[pin]bool) {
 // pair is a pin of S with what it was in the base, or nil. If S has none for the one of the base, now is nil.
 type pair struct{ was, now *pin }
 
-// pairs are the pins of the file at p that only one of the trees has.
+// pairs are the pins that only one of two files has: that at p of S, and that at from of the base.
 //
 // A file can have a package in more than one version. A pin that both trees have drops out. A new one is compared with the old one of the
 // same version. The others are paired by version, the highest first: those of one major version, and then the rest. What is left over is
-// new, or gone.
-func (d *diff) pairs(p, eco string) (pairs []pair) {
-	was, now := d.pinned(0, p), d.pinned(1, p)
+// new, or gone. A package that came in the archive of another one is only compared with one that did too.
+func (d *diff) pairs(from, p, eco string) (pairs []pair) {
+	was, now := d.pinned(0, from), d.pinned(1, p)
 	old, version, hashed := map[key]*pin{}, map[key]*pin{}, map[key]*pin{} // the pins of the base, by all of a key, without the source, and by the hash in place of the version
 	for i := range was {
 		x := &was[i]
 		k := keyOf(*x)
 		if old[k] = x; k.version != "" {
-			version[key{k.name, k.version, ""}] = x
+			version[key{group(x), k.version, ""}] = x
 		}
 		if x.hash != "" {
 			hashed[key{k.name, x.hash, ""}] = x
@@ -318,6 +372,9 @@ func (d *diff) pairs(p, eco string) (pairs []pair) {
 	for i := range now {
 		y := &now[i]
 		x := old[keyOf(*y)]
+		if x != nil && from != p && algorithm(x.hash) < algorithm(y.hash) {
+			x.hash = "" // another tool can take a stronger one, and nobody can compare the two
+		}
 		if x == nil || !equal(*x, *y) {
 			x = hashed[key{y.name, y.hash, ""}]
 		}
@@ -329,7 +386,7 @@ func (d *diff) pairs(p, eco string) (pairs []pair) {
 	}
 	for _, y := range fresh {
 		k := keyOf(*y)
-		x := cmp.Or(old[k], version[key{k.name, k.version, ""}])
+		x := cmp.Or(old[k], version[key{group(y), k.version, ""}])
 		if x == nil {
 			news = append(news, y)
 			continue
@@ -346,7 +403,7 @@ func (d *diff) pairs(p, eco string) (pairs []pair) {
 		v, _ := depcheck.Split(a.version)
 		w, _ := depcheck.Split(b.version)
 		newer, _ := depcheck.Compare(eco, w, v)
-		return cmp.Or(strings.Compare(a.name, b.name), cmp.Compare(min(len(w), 1), min(len(v), 1)), newer, strings.Compare(a.version, b.version))
+		return cmp.Or(strings.Compare(group(a), group(b)), cmp.Compare(min(len(w), 1), min(len(v), 1)), newer, strings.Compare(a.version, b.version))
 	}
 	slices.SortFunc(news, order)
 	slices.SortFunc(gone, order)
@@ -372,7 +429,7 @@ func (d *diff) pairs(p, eco string) (pairs []pair) {
 		case len(news) == 0:
 			next = 1
 		default:
-			next = strings.Compare(news[0].name, gone[0].name)
+			next = strings.Compare(group(news[0]), group(gone[0]))
 		}
 		var x, y *pin
 		if next <= 0 {
@@ -386,7 +443,21 @@ func (d *diff) pairs(p, eco string) (pairs []pair) {
 	return pairs
 }
 
-// majorOf is the name of the package and its major version: 5 of 5.7.2, and 0.9 of 0.9.5, because each 0.x can break what the one before did.
+// group is the name of the package, and whether it came in the archive of another one.
+func group(p *pin) string {
+	if _, source := p.split(); source == "bundled" {
+		return p.name + " " + source
+	}
+	return p.name
+}
+
+// algorithm is that of a hash of npm's. A stronger one comes later in the alphabet: sha1, sha224, sha256, sha384, sha512.
+func algorithm(hash string) string {
+	name, _, _ := strings.Cut(hash, "-")
+	return name
+}
+
+// majorOf is the group of the package and its major version: 5 of 5.7.2, and 0.9 of 0.9.5, because each 0.x can break what the one before did.
 func majorOf(p *pin) [2]string {
 	version, _ := p.split()
 	major, rest, _ := strings.Cut(version, ".")
@@ -394,7 +465,7 @@ func majorOf(p *pin) [2]string {
 		minor, _, _ := strings.Cut(rest, ".")
 		major += "." + minor
 	}
-	return [2]string{p.name, major}
+	return [2]string{group(p), major}
 }
 
 // within is whether a has hashes, and b has all of them.

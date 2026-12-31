@@ -596,7 +596,9 @@ func TestInstalled(t *testing.T) {
 		{"none", `{"name": "a", "version": "1.0.0"}`, "a 1.0.0", ""},
 		{"no version", `{"name": "a"}`, "a ", ""},
 		{"a version that is no text", `{"version": {"x": "1.0.0"}}`, " ", ""},
-		{"commands that are no text", `{"version": "1", "bin": {"x": 1, "y": "y.js"}}`, " 1", "x=. y=y.js"},
+		{"commands that are no text", `{"version": "1", "bin": {"x": 1, "y": "y.js"}}`, " 1", "y=y.js"},
+		{"files that begin with / or ..", `{"version": "1", "bin": {"x": "/x.js", "y": "../../y.js"}}`, " 1", "x=x.js y=y.js"},
+		{"two names for one command", `{"version": "1", "bin": {"x": "x.js", "a/x": "a.js", "b/x": "x.js"}}`, " 1", "x=a.js x=x.js x=x.js"},
 		{"commands in a list", `{"version": "1", "bin": ["x.js"]}`, " 1", ""},
 		{"a name twice", `{"version": "1", "version": "2"}`, " 2", ""},
 		{"a byte order mark", "\ufeff" + `{"version": "1"}`, " 1", ""},
@@ -607,8 +609,10 @@ func TestInstalled(t *testing.T) {
 	} {
 		m, ok := Installed([]byte(r.text))
 		var all []string
-		for name, file := range m.Commands {
-			all = append(all, name+"="+file)
+		for name, files := range m.Commands {
+			for _, file := range files {
+				all = append(all, name+"="+file)
+			}
 		}
 		slices.Sort(all)
 		got := strings.Join(all, " ")
@@ -639,9 +643,33 @@ func TestHas(t *testing.T) {
 		{"the directory", `{"directories": {"bin": "cli"}}`, "cli", "cli", false},
 		{"in it, and it names commands too", `{"bin": {"y": "y.js"}, "directories": {"bin": "cli"}}`, "x.js", "cli/x.js", false},
 		{"no directories", `{"directories": "cli"}`, "x.js", "cli/x.js", false},
+		{"in a directory that begins with ..", `{"directories": {"bin": "../cli"}}`, "x.js", "cli/x.js", true},
+		{"the first of two names for it", `{"bin": {"b": "2.js", "x/b": "1.js"}}`, "b", "1.js", true},
+		{"the other one", `{"bin": {"b": "2.js", "x/b": "1.js"}}`, "b", "2.js", true},
 	} {
 		if m, _ := Installed([]byte(r.text)); m.Has(r.command, r.file) != r.want {
 			t.Errorf("%s: want %v", r.name, r.want)
+		}
+	}
+}
+
+// TestBundles: whether other packages came in the archive of an installed one (#1068). npm takes both names, and true for all that it depends on.
+func TestBundles(t *testing.T) {
+	for text, want := range map[string]bool{
+		`{"bundleDependencies": ["b"]}`:                              true,
+		`{"bundledDependencies": ["b"]}`:                             true,
+		`{"bundleDependencies": true}`:                               true,
+		`{"bundleDependencies": [], "bundledDependencies": ["b"]}`:   true,
+		`{"bundleDependencies": false, "bundledDependencies": true}`: true,
+		`{"bundleDependencies": []}`:                                 false,
+		`{"bundleDependencies": false}`:                              false,
+		`{"bundleDependencies": {"b": "1"}}`:                         false,
+		`{"bundleDependencies": "b"}`:                                false,
+		`{"bundleDependencies": null}`:                               false,
+		`{"dependencies": {"b": "1"}}`:                               false,
+	} {
+		if m, ok := Installed([]byte(text)); !ok || m.Bundles != want {
+			t.Errorf("%s: %v, %v", text, m.Bundles, ok)
 		}
 	}
 }

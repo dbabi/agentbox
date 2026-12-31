@@ -138,7 +138,7 @@ func TestManyJSPackages(t *testing.T) {
 	})
 	t.Run("each of another version", func(t *testing.T) {
 		const n = 100000
-		d := &diff{js: js{folders: map[string][]string{}, versions: map[[2]string][]string{}, manifests: [2]map[string]manifest{{}, {}}}}
+		d := &diff{js: js{folders: map[string][]string{}, versions: map[[3]string][]string{}, manifests: [2]map[string]manifest{{}, {}}}}
 		for i := range n {
 			at := fmt.Sprintf("p%d/node_modules/a", i)
 			d.js.folders["a"] = append(d.js.folders["a"], at)
@@ -146,8 +146,8 @@ func TestManyJSPackages(t *testing.T) {
 		}
 		start := time.Now()
 		for range n {
-			if some, same, err := d.copies("node_modules/a", "2.0.0"); some || same || err != nil {
-				t.Fatal(some, same, err)
+			if found, err := d.copies("node_modules/a", "2.0.0", pin{eco: "npm", name: "a", version: "2.0.0"}); found != noCopy || err != nil {
+				t.Fatal(found, err)
 			}
 		}
 		inTime(t, start)

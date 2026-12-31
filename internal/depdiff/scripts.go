@@ -57,6 +57,17 @@ var (
 	reProgram = regexp.MustCompile(`^\s*#!\s*(?:/usr/bin/env(?:\s+-S\s*)?)?\s*(\S+)(.*)`)
 )
 
+// ofDir is the text of a script with one name for all three variables that have its directory. A variable counts only if a line of the script sets it,
+// since the older first parts have less of them.
+func ofDir(text string) string {
+	for _, name := range []string{"basedir_abs", "basedir_win"} {
+		if strings.Contains(text, "\n"+name+"=") {
+			text = strings.ReplaceAll(text, "$"+name, "$basedir")
+		}
+	}
+	return text
+}
+
 // words are those of a line, or nil if it has more than words. The name of a variable in them stands between two NUL bytes.
 func words(line string) []string {
 	if !reWords.MatchString(line) {
@@ -65,14 +76,13 @@ func words(line string) []string {
 	return strings.Fields(strings.NewReplacer(`"`, "", "'", "").Replace(reVar.ReplaceAllString(line, "\x00${1}\x00")))
 }
 
-// fromOwn is a word of a script as a path from the directory of the script, or "" if it doesn't begin with that.
+// fromOwn is a word of a script as a path from the directory of the script, or "" if it doesn't begin with that, or has another variable too.
 func fromOwn(word string) string {
-	for _, name := range []string{"basedir", "basedir_abs", "basedir_win"} {
-		if to, ok := strings.CutPrefix(word, "\x00"+name+"\x00/"); ok {
-			return to
-		}
+	to, ok := strings.CutPrefix(word, "\x00basedir\x00/")
+	if !ok || strings.Contains(to, "\x00") {
+		return ""
 	}
-	return ""
+	return to
 }
 
 // runs are the words of a line before the file that it runs, and the way there from the directory of the script. The way is "" if it runs none.
@@ -94,9 +104,10 @@ func (d *diff) script(t int, rel string) (to, says string) {
 	if bytes.IndexByte(b, 0) >= 0 {
 		return "", ""
 	}
-	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	text := strings.TrimSuffix(string(b), "\n")
+	lines := strings.Split(text, "\n")
 	all := make([][]string, len(lines))
-	for i, line := range lines {
+	for i, line := range strings.Split(ofDir(text), "\n") {
 		if all[i] = words(line); to == "" {
 			_, to = runs(all[i])
 		}
@@ -173,7 +184,7 @@ func looks(rel, s, file string) bool {
 		s = path.Join(controlpaths.Workspace, leads(rel, fromOwn(s)))
 	}
 	dir, ok := strings.CutSuffix(s, "/node_modules")
-	return ok && strings.HasPrefix(path.Join(controlpaths.Workspace, file), strings.TrimSuffix(dir, "/node_modules/.pnpm")+"/")
+	return ok && path.Base(dir) != "node_modules" && strings.HasPrefix(path.Join(controlpaths.Workspace, file), strings.TrimSuffix(dir, "/node_modules/.pnpm")+"/")
 }
 
 // knows is whether this is the first part of a script of pnpm's, or all of one that the base has (script).

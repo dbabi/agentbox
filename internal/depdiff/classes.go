@@ -602,7 +602,17 @@ func (d *diff) pinsAlone() {
 				continue
 			}
 			seen[key] = true
-			d.alone(i, base, now, y)
+			was := base
+			if i.eco == "npm" && d.from(y.at) != y.at { // the base has another tool's lockfile there
+				x, isNew := d.js.fresh[freshKey(byFolder(y, i.dir))]
+				if !isNew {
+					continue
+				}
+				if was = nil; x != nil {
+					was = []pin{*byOwn(x)}
+				}
+			}
+			d.alone(i, was, now, y)
 		}
 	}
 	for i, base := range d.pins[0] {
@@ -730,7 +740,7 @@ func (d *diff) lockfiles() {
 	var goFiles []string
 	for _, p := range slices.Sorted(maps.Keys(d.locks)) { // else which go.sum has the item of a hash could change from run to run
 		f, i, dir := d.files[1][p], id{eco: "go", dir: p, file: true}, path.Dir(p)
-		isNPM, isJS := slices.Contains(npmLocks, path.Base(p)), slices.Contains(jsLocks, path.Base(p))
+		isNPM, isJS := isNPMs(p), slices.Contains(jsLocks, path.Base(p))
 		if isNPM || isJS {
 			i.eco = "npm"
 		}
@@ -753,6 +763,10 @@ func (d *diff) lockfiles() {
 			d.compareLock(p, "npm", d.js.told)
 		case isNPM && f != d.npmLock(1, dir): // npm goes by the one beside it
 			d.item("", depreport.SamePins, i, nil, nil, nil)
+		case isNPM && d.from(p) != p: // the base has another tool's lockfile there
+			if !slices.ContainsFunc(d.pairs(d.from(p), p, "npm"), func(q pair) bool { return q.now != nil }) {
+				d.item("", depreport.SamePins, i, nil, nil, nil)
+			}
 		case isNPM:
 			if d.otherText(dir, d.npmLock(0, dir), f) {
 				d.item(depreport.NewPin, depreport.OtherText, i, nil, nil, nil)
