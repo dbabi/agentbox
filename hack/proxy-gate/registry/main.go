@@ -4,7 +4,8 @@
 // with 100 files, and gate-script, whose postinstall script calls the task's gate, under /npm/), a PyPI simple index (gatepkg,
 // under /simple/ and /files/), /hello, and /slow, which sends a byte every 500 ms for a minute. It logs every
 // connection with its TLS server name, every request, and every close. The gate reads the log as root on the box at
-// https://ctl.NAME/_log/TOKEN; that name's connections are not logged. With -delay, each npm request waits that long
+// https://ctl.NAME/_log/TOKEN, and a PUT to https://ctl.NAME/_put/TOKEN/PATH makes /PATH serve what it sends, as a hostile
+// site would (hack/bench-gate.sh); that name's connections are not logged. With -delay, each npm request waits that long
 // before its answer, so npm's parallel fetches hold their tunnels at once (#285). Test fixture: never shipped.
 //
 //	registry -listen 127.0.0.1:7900 -name reg.gate.test -token T -ca FILE -log FILE [-delay 1s]
@@ -154,7 +155,7 @@ func (r *Registry) makeCert() ([]byte, error) {
 		return nil, err
 	}
 	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: r.name},
-		DNSNames: []string{r.name, "ctl." + r.name}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(48 * time.Hour),
+		DNSNames: []string{r.name, "*." + r.name}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(48 * time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, leaf, ca, &key.PublicKey, caKey)
 	if err != nil {
@@ -310,17 +311,33 @@ func (r *Registry) Serve(l net.Listener) error {
 	return srv.ServeTLS(l, "", "")
 }
 
+// control answers on the ctl name whoever has the token: /_log/TOKEN is the log, and PUT /_put/TOKEN/PATH sets what /PATH serves.
+func (r *Registry) control(w http.ResponseWriter, req *http.Request) {
+	verb, rest, _ := strings.Cut(req.URL.Path[1:], "/")
+	token, path, _ := strings.Cut(rest, "/")
+	put := verb == "_put" && path != "" && req.Method == http.MethodPut
+	if subtle.ConstantTimeCompare([]byte(token), []byte(r.token)) != 1 || !put && (verb != "_log" || path != "") {
+		http.NotFound(w, req)
+		return
+	}
+	b, err := io.ReadAll(req.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if put {
+		r.add("/"+path, req.Header.Get("Content-Type"), b)
+		return
+	}
+	w.Write(r.log.Bytes())
+}
+
 // ServeHTTP serves the log on the ctl name, and otherwise the packages, /slow or 404, logging the request.
 func (r *Registry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if r.isCtl(req.RemoteAddr) {
-		if subtle.ConstantTimeCompare([]byte(req.URL.Path), []byte("/_log/"+r.token)) != 1 {
-			http.NotFound(w, req)
-			return
-		}
-		r.mu.Lock()
-		b := bytes.Clone(r.log.Bytes())
-		r.mu.Unlock()
-		w.Write(b)
+		r.control(w, req)
 		return
 	}
 	status := http.StatusOK
@@ -356,12 +373,15 @@ func (r *Registry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		case <-time.After(r.delay):
 		}
 	}
+	r.mu.Lock()
 	b, ok := r.files[req.URL.Path]
+	ctype := r.types[req.URL.Path]
+	r.mu.Unlock()
 	if !ok {
 		status = http.StatusNotFound
 		http.NotFound(w, req)
 		return
 	}
-	w.Header().Set("Content-Type", r.types[req.URL.Path])
+	w.Header().Set("Content-Type", ctype)
 	w.Write(b)
 }
