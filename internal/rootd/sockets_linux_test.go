@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -374,6 +375,58 @@ func TestExportServe(t *testing.T) {
 		t.Errorf("no admin: %s", got)
 	}
 	over("no admin", v, "", " ")
+}
+
+// #974: repo.import takes over its connection on rootd-admin.sock too, where the bundle can begin in one write with the call. A client that
+// goes in the middle of it leaves nothing. A peer that is no admin gets no byte, and rootd.sock has no such call.
+func TestRepoImportServe(t *testing.T) {
+	r := newCloneRig(t)
+	asIDs(t, map[string]uint32{"agentbox": uint32(os.Getuid())}, map[string]uint32{"agentbox-admin": uint32(os.Getgid())})
+	call := encode(reply{"op": opRepoImport, "agent": "claude", "repo": "website"})
+	start := func(sock string, sent []byte) *reviewer {
+		cli, srv := pair(t)
+		v := &reviewer{t: t, c: cli, in: bufio.NewReader(cli), ended: make(chan struct{})}
+		go func() { r.s.serve(sock, srv); close(v.ended) }()
+		cli.Write(sent) // fails if rootd has closed on a peer that is no admin by then
+		return v
+	}
+	var ids []string
+	over := func(name string, v *reviewer) {
+		t.Helper()
+		select {
+		case <-v.ended:
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s: rootd still serves it", name)
+		}
+		if r.rows(t) != len(ids) || !slices.Equal(r.incoming(t), ids) {
+			t.Errorf("%s: %d rows, the bundles of %q, want %q", name, r.rows(t), r.incoming(t), ids)
+		}
+	}
+	whole := slices.Concat(call, r.bundle(t, "main"))
+	v := start(sockAdmin, whole)
+	v.c.CloseWrite()
+	ids = append(ids, pendingID(t, v.last()))
+	over("an import", v)
+
+	v = start(sockAdmin, whole[:len(whole)-50])
+	if !eventually(func() bool { return len(r.incoming(t)) == 2 }) {
+		t.Error("no bundle comes in")
+	}
+	v.c.Close()
+	over("a client that goes", v)
+
+	v = start(sockGate, call)
+	v.c.CloseWrite() // rootd.sock takes the next request on the same connection
+	if got := v.next().raw; got != `{"ok":false,"reason":"bad_request"}` {
+		t.Errorf("rootd.sock: %s", got)
+	}
+	over("rootd.sock", v)
+	asIDs(t, nil, map[string]uint32{"agentbox-admin": uint32(os.Getgid()) + 1})
+	v = start(sockAdmin, whole)
+	if got := v.next().raw; got != "closed" {
+		t.Errorf("no admin: %s", got)
+	}
+	over("no admin", v)
 }
 
 // #920: one control-path check of an agent runs at a time. Whoever asked for another waits, until they hang up; a client that
