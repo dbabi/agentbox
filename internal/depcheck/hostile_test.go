@@ -362,6 +362,13 @@ var hostiles = slices.Concat(inTOML("Cargo.lock", "version=3\n", "patch")[:6], i
 
 	{"pnpm-lock.yaml", "all its pins", filled(packs, "  a%0*d@1:\n    resolution: {tarball: 'http://r/a'}\n", "", 200_000), "200000 pins"},
 	{"pnpm-lock.yaml", "more pins", numbered(packs, "  a%d@1:\n    resolution: {tarball: 'http://r/a'}\n", "", 300_000), "too_many at line 400003"},
+	{"pnpm-lock.yaml", "all its pins in two documents", numbered(numbered("---\n"+packs, "  a%d@1:\n    resolution: {tarball: 'http://r/a'}\n", "---\n"+packs, 100_000)(),
+		"  b%d@1:\n    resolution: {tarball: 'http://r/a'}\n", "", 100_000), "200000 pins"},
+	{"pnpm-lock.yaml", "more pins in two documents", numbered(numbered("---\n"+packs, "  a%d@1:\n    resolution: {tarball: 'http://r/a'}\n", "---\n"+packs, 100_000)(),
+		"  b%d@1:\n    resolution: {tarball: 'http://r/a'}\n", "", 100_001), "too_many at line 400007"},
+	{"pnpm-lock.yaml", "documents", repeated("---\n", "---\n", ""), "version"},
+	{"pnpm-lock.yaml", "lines in its first document", repeated("---\n"+free+"1\n", "\n", ""), "0 pins"},
+	{"pnpm-lock.yaml", "one long line of dashes", repeated("", "-", ""), "syntax at line 1"},
 	{"pnpm-lock.yaml", "packages with no resolution", numbered(packs, "  a%d@1:\n    os: []\n", "", all), "syntax at line 3"},
 	{"pnpm-lock.yaml", "snapshots", numbered(pnpm+"snapshots:\n", "  a%x: {}\n", "", all), "0 pins"},
 	{"pnpm-lock.yaml", "snapshots with names of their own", numbered(pnpm+"snapshots:\n", "  a%x:\n    optional: true\n", "", all), "0 pins"},
