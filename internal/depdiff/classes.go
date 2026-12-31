@@ -435,7 +435,7 @@ func (i id) isTools() bool {
 // base has code in its place that a list gives to another one, or it is a file right in a node_modules/ that the base has, where npm puts none.
 func (d *diff) stray(g *pkg) bool {
 	in := path.Dir(g.dir)
-	if !d.inBase(g.at()) && !d.listsAt(g.at()) && !(g.eco == "npm" && d.byName(g.dir)) && !(g.file && path.Base(in) == "node_modules" && d.inBase(in)) {
+	if !d.inBase(g.at()) && !d.listsAt(g.at()) && !(g.file && path.Base(in) == "node_modules" && d.inBase(in)) {
 		return false
 	}
 	return slices.ContainsFunc(g.files, func(c change) bool { return !d.shared(c.path) })

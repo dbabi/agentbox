@@ -1286,6 +1286,8 @@ func TestPython(t *testing.T) {
 				site + "node/node_modules/npm/node_modules/b/x.js " + site + "node/node_modules/npm/node_modules/c/x.js " + site + "node/node_modules/npm/x.js " + site + "node/node_modules/y.js " + site + "node/node_modules/z.js\n"},
 		{"an edit in its node_modules/", base.with(node), files{site + "node/node_modules/npm/x.js": "planted"},
 			"drift, 1 changed (files changed, same version): python node 1.0, .venv: " + site + "node/node_modules/npm/x.js\n"},
+		{"edits in its node_modules/, below a yarn.lock", base.with(node, dist("node", "1.0", "node/node_modules/npm/x.js", "node/node_modules/.bin/npm"), files{"yarn.lock": yarnLock("a 1.0.0 1")}), files{site + "node/node_modules/npm/x.js": "planted", site + "node/node_modules/.bin/npm": "planted"},
+			"drift, 2 changed (files changed, same version): python node 1.0, .venv: " + site + "node/node_modules/.bin/npm " + site + "node/node_modules/npm/x.js\n"},
 		{"new code there that its list doesn't name", base.with(node), files{site + "node/node_modules/npm/y.js": "planted", site + "node/node_modules/npm/node_modules/c/x.js": "planted", site + "node/node_modules/x.js": "planted"},
 			"drift, 1 added (files changed, in no lockfile): npm npm, " + site + "node/node_modules/npm: " + site + "node/node_modules/npm/y.js\n" +
 				"drift, 1 added (files changed, in no lockfile): npm c, " + site + "node/node_modules/npm/node_modules/c: " + site + "node/node_modules/npm/node_modules/c/x.js\n" +

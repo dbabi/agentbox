@@ -256,7 +256,7 @@ func asker(rel string) string {
 // way can lead elsewhere.
 func leads(rel, to string) string {
 	at := path.Join(path.Dir(rel), to)
-	if to == "" || path.IsAbs(to) || path.Clean(to) != to || !fs.ValidPath(at) {
+	if path.IsAbs(to) || path.Clean(to) != to || !fs.ValidPath(at) {
 		return ""
 	}
 	return at
@@ -307,10 +307,7 @@ var rePath, reRun = func() (all, run *regexp.Regexp) {
 // pnpm writes these scripts in another way with many a release. So there is no list of known texts: one that the base has is as good as a link.
 func (d *diff) script(t int, rel string) (to, text string) {
 	b := string(d.readJS(t, rel))
-	for _, m := range reRun.FindAllStringSubmatch(b, -1) {
-		if to != "" && to != m[1]+m[2] {
-			return "", ""
-		}
+	if m := reRun.FindStringSubmatch(b); m != nil {
 		to = m[1] + m[2]
 	}
 	at, rest, in := d.target(t, rel, to)
@@ -401,7 +398,7 @@ func (d *diff) jsPackages() {
 		_, its := folder(at)
 		command, ofBin := strings.CutPrefix(name, ".bin/")
 		switch {
-		case !in || at == p.Dir:
+		case !in:
 			g := give(q.own, c)
 			g.odd = g.odd || c.verb != deleted
 			continue
@@ -437,7 +434,7 @@ func (d *diff) jsPackages() {
 
 // isJS is whether i is a package that goes by such a lockfile, or something else in the place of one.
 func (d *diff) isJS(i id) bool {
-	return i.eco == "npm" && !i.file && !i.isTools() && d.byName(i.dir)
+	return i.eco == "npm" && !i.isTools() && d.byName(i.dir)
 }
 
 // packJS is pack for a package that goes by such a lockfile.
@@ -448,10 +445,7 @@ func (d *diff) isJS(i id) bool {
 func (d *diff) packJS(g *pkg) error {
 	base, now := d.allPins(0, g.dir), d.allPins(1, g.dir)
 	was, is := d.manifest(0, g.dir), d.manifest(1, g.dir)
-	had, gone := d.inBase(g.dir), true
-	for _, c := range g.files {
-		had, gone = had || c.verb != added, gone && c.verb == deleted
-	}
+	had, gone := d.inBase(g.dir), !slices.ContainsFunc(g.files, func(c change) bool { return c.verb != deleted })
 	for _, x := range base {
 		if !slices.ContainsFunc(now, func(y pin) bool { return y.at == x.at }) {
 			now = append(now, d.js.pins[1][jsKey(x)]...)
@@ -475,10 +469,9 @@ func (d *diff) packJS(g *pkg) error {
 			}
 		}
 		d.item("", why, g.id, x, nil, g.files)
-		d.went[g.id] = true
 		return nil
 	}
-	same := had && !g.tied && was.ok && is.ok && was.version == is.version && len(base)*len(now) == 0
+	same := had && !g.tied && was.version == is.version && len(base)*len(now) == 0
 	for i := 0; i < len(now) && !same && had && !g.tied; i++ {
 		if at := slices.IndexFunc(base, func(p pin) bool { return equal(p, now[i]) }); at >= 0 {
 			x, y, same = &base[at], &now[i], true
@@ -491,7 +484,7 @@ func (d *diff) packJS(g *pkg) error {
 		return nil
 	case y == nil:
 		class, why := depreport.Drift, depreport.NoLockfile
-		if d.toProject(1, g.dir) && len(base) == 0 {
+		if d.toProject(1, g.dir) {
 			if d.toProject(0, g.dir) {
 				class, why = depreport.NewPin, depreport.Linked
 			} else if !had {
@@ -502,23 +495,21 @@ func (d *diff) packJS(g *pkg) error {
 		return nil
 	}
 
-	moved, before, news := false, (*pin)(nil), (*pin)(nil)
-	for i := range now {
+	moved, before := false, (*pin)(nil)
+	for i := range slices.Backward(now) { // the item shows the first one of those that are new
 		b, isNew := d.wasJS(base, now, now[i])
 		if !isNew {
 			moved = true
 			continue
 		}
-		if d.js.told[1][now[i]] = true; news == nil {
-			before, news = b, &now[i]
-		}
-		if why := fault(b, now[i], true); why != "" {
-			d.item(depreport.Anomaly, why, g.id, b, &now[i], g.files)
-			d.told[g.id] = &now[i]
+		before, y = b, &now[i]
+		d.js.told[1][*y] = true
+		if why := fault(before, *y, true); why != "" {
+			d.item(depreport.Anomaly, why, g.id, before, y, g.files)
+			d.told[g.id] = y
 			return nil
 		}
 	}
-	y = cmp.Or(news, y)
 	class, why := depreport.NewCode, depreport.Installed
 	if had || before != nil {
 		class, why = depreport.NewPin, depreport.Upgraded
@@ -568,7 +559,7 @@ func (d *diff) copies(at, version string) (some, same bool, err error) {
 	if d.js.folders == nil {
 		d.js.folders, d.js.versions = map[string][]string{}, map[[2]string][]string{}
 		for i := range d.code[0] {
-			if d.isJS(i) {
+			if i.eco == "npm" {
 				_, name := folder(i.dir)
 				d.js.folders[name] = append(d.js.folders[name], i.dir)
 			}

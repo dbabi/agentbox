@@ -92,6 +92,26 @@ func TestManyJSPackages(t *testing.T) {
 			t.Errorf("%d items, %v, want %d", len(got.High), err, chains*deep)
 		}
 	})
+	t.Run("one version from many sources", func(t *testing.T) {
+		const sources, n = 100000, 10000
+		var pins strings.Builder
+		for i := range sources {
+			fmt.Fprintf(&pins, "\n\"a@https://e.example/%05d.tgz\":\n  version \"1.0.0\"\n  resolved \"https://e.example/%05[1]d.tgz\"\n", i)
+		}
+		was, now := files{"yarn.lock": yarnLock(pins.String())}, files{"yarn.lock": yarnLock(pins.String())}
+		for i := range n {
+			now[fmt.Sprintf("p%04d/node_modules/a/package.json", i)] = `{"version": "1.0.0"}`
+		}
+		base, snap := t.TempDir(), t.TempDir()
+		was.put(t, base)
+		now.put(t, snap)
+		start := time.Now()
+		got, err := Report(base, snap, t.TempDir())
+		inTime(t, start)
+		if err != nil || len(got.High) != n {
+			t.Errorf("%d items, %v, want %d", len(got.High), err, n)
+		}
+	})
 	t.Run("each of another version", func(t *testing.T) {
 		const n = 100000
 		d := &diff{js: js{folders: map[string][]string{}, versions: map[[2]string][]string{}, manifests: [2]map[string]manifest{{}, {}}}}
