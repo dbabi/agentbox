@@ -189,7 +189,7 @@ func TestTaskStartAdmin(t *testing.T) {
 		t.Fatalf("exports: %q %v", b, err)
 	}
 	for _, f := range []string{"CLAUDE.md", "AGENTS.md"} {
-		if b, err := os.ReadFile(filepath.Join(r.t.cfg.Exports, "claude", f)); err != nil || !strings.HasSuffix(string(b), ops.FixedLines[7]+"\n") {
+		if b, err := os.ReadFile(filepath.Join(r.t.cfg.Exports, "claude", f)); err != nil || !strings.HasSuffix(string(b), ops.FixedLines[len(ops.FixedLines)-1]+"\n") {
 			t.Fatalf("exports %s: %q %v", f, b, err)
 		}
 	}
