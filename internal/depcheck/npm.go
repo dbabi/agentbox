@@ -111,7 +111,7 @@ func unmarshal(b []byte, to any) error {
 // Four things change no pin. If nobody asks for the source of an entry from elsewhere, npm can take the registry's
 // package of the same name and version. If an entry doesn't fit a range, "npm install" can take another version. The bin
 // of an entry says which commands npm links to that package's files. And an entry with neither a resolved nor an
-// integrity gets both from a yarn.lock beside the lockfile, if there is one.
+// integrity gets both from a yarn.lock beside the lockfile, if there is one (YarnLock).
 func NPMLock(b []byte) ([]Pin, error) { return read("npm", b, (*list).npmLock) }
 
 func (l *list) npmLock(b []byte) error {

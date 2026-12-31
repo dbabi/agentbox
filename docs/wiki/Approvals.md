@@ -422,7 +422,14 @@ A line starts with the kind of the change. `direct` means that your project name
 
 **If the check fails,** the list says `check failed` and has every package that changed, and one more item for the failure. Run the review again. If it fails again, `sudo journalctl -g depcheck` on the box says why. Only `check failed: size` stays as it is: more than about 250,000 files of packages are new or changed, and the check can't list so many. You can still clear the workspace.
 
-The box looks for packages in three kinds of folder: `node_modules`, `vendor`, and a Python virtual environment, which is a folder with a `pyvenv.cfg`. It reads the lockfiles of npm, Go, uv and cargo, and each `requirements*.txt` with the files that it includes. Which files belong to a Python package it knows from the lists that the installer left in the environment. It can't read the lockfiles of yarn, pnpm and bun yet, so with them an upgrade can show as `drift`. Installing the same packages again adds no line, because their bytes are the same. `report` is a hash of this list, which the approval on the laptop shows too.
+The box looks for packages in three kinds of folder: `node_modules`, `vendor`, and a Python virtual environment, which is a folder with a `pyvenv.cfg`. It reads the lockfiles of npm, yarn 1, pnpm from version 9 on, bun, Go, uv and cargo, and each `requirements*.txt` with the files that it includes. Which files belong to a Python package it knows from the lists that the installer left in the environment. It can't read the lockfiles of yarn 2 and later, or bun's older `bun.lockb`, so with these an upgrade can show as `drift`. Installing the same packages again adds no line, because their bytes are the same. `report` is a hash of this list, which the approval on the laptop shows too.
+
+**With yarn, pnpm or bun** the list also has the links and the small scripts that these tools put beside the packages. `only links to it changed` and `same files as another copy of it` mean that the package has no new code. A normal install can still show `drift` in four cases:
+
+- The project has the lockfile of a second tool too, such as an old `package-lock.json`. Delete the one that you don't use.
+- pnpm installs a package under another name, with `npm:` in the `package.json`. The same goes for bun if it keeps the packages in `node_modules/.bun`.
+- The project patches a package. Its files aren't those of its version then.
+- A new version of pnpm writes its scripts in `node_modules/.bin` in another way. Each of them shows once.
 
 ### Limits
 
