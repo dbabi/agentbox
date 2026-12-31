@@ -1,7 +1,7 @@
 // Package depcheck reads what a project pins and what is installed in it (ARCHITECTURE.md §7 "Dependency report", #952,
-// #969): the lockfiles of Go, npm, cargo and uv, the requirements files of pip, vendor/modules.txt, the RECORD files and
-// pyvenv.cfg of a Python environment, and the names that a Go file or a package.json names itself. The dependency report (#35) compares these pins before and
-// after a task, and Owners says which package a changed file belongs to.
+// #969, #1068): the lockfiles of Go, npm, yarn, pnpm, bun, cargo and uv, the requirements files of pip, vendor/modules.txt,
+// the RECORD files and pyvenv.cfg of a Python environment, and the names that a Go file or a package.json names itself. The
+// dependency report (#35) compares these pins before and after a task, and Owners says which package a changed file belongs to.
 //
 // A task can write every one of these files. So a reader is a pure function of the file's bytes, and for a RECORD of its
 // path too: it opens nothing, its time and memory have limits, and it gives pins or one error, never both. Where the
@@ -106,6 +106,21 @@ func (l *list) add(line int, p Pin) error {
 	return nil
 }
 
+// once is add for a pin that the file can name more than once.
+func (l *list) once(line int, p Pin) error {
+	if p.Eco = l.eco; l.seen[p] {
+		return nil
+	}
+	if err := l.add(line, p); err != nil {
+		return err
+	}
+	if l.seen == nil {
+		l.seen = map[Pin]bool{}
+	}
+	l.seen[p] = true
+	return nil
+}
+
 // plain says whether s is UTF-8 without control characters and without Unicode's own two line ends.
 func plain(s string) bool {
 	return utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl) && !strings.ContainsAny(s, "\u2028\u2029")
@@ -180,6 +195,12 @@ func Reader(path string) func([]byte) ([]Pin, error) {
 		return GoSum
 	case "package-lock.json", "npm-shrinkwrap.json":
 		return NPMLock
+	case "yarn.lock":
+		return YarnLock
+	case "pnpm-lock.yaml":
+		return PnpmLock
+	case "bun.lock":
+		return BunLock
 	default:
 		if IsRequirements(name) {
 			return Requirements

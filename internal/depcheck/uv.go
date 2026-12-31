@@ -61,7 +61,7 @@ func (l *list) uvLock(b []byte) error {
 			return &Error{syntax, lineAt(b, p.at)}
 		}
 		pin.Direct = direct[pin.Name]
-		if err := l.once(b, p, pin); err != nil {
+		if err := l.onceAt(b, p, pin); err != nil {
 			return err
 		}
 	}

@@ -133,14 +133,7 @@ func (l *list) requirementLine(n int, s string) error {
 	if !ok {
 		return bad
 	}
-	if p.Eco = l.eco; l.seen[p] {
-		return nil
-	}
-	if l.seen == nil {
-		l.seen = map[Pin]bool{}
-	}
-	l.seen[p] = true
-	return l.add(n, p)
+	return l.once(n, p)
 }
 
 // option reads a line with one option and its value.
