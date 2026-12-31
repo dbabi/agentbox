@@ -168,7 +168,7 @@ var edits = []struct{ old, new string }{
 	{`NODE_PATH=`, `NODE_OPTIONS=`},
 	{`NODE_PATH=`, `NODE_PATH=/workspace/node/node_modules:`}, // node_modules/ starts like this
 	{`export`, `x`},
-	{`command -v \S+ `, `x; command -v x `},
+	{`command -v \S+ `, `command -v x; x `},
 	{`-x "\$basedir/`, `-x "$$basedir/$$(x)`},
 	{`node_modules`, `$$(x)`}, // a command in a path
 	{`node_modules`, "`x`"},
