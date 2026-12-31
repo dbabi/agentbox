@@ -77,10 +77,9 @@ Time: the project estimates about one hour of hands-on work, plus the install it
 | `minisign` | signing the release |
 | `xorriso` | `agentbox seed --usb`, which makes the image for the stick |
 | `uv` (or `python3` with PyYAML) and `dash` | checking the seed with `hack/verify-seed.py` |
-| `mkpasswd` (Debian and Ubuntu: package `whois`), or `podman` on a Mac | the admin password hash |
 | `curl`, `ssh`, `scp` | the download of Ubuntu's installer and the box login |
 
-On a Mac with Homebrew: `brew install go xorriso minisign uv podman`.
+On a Mac with Homebrew: `brew install go xorriso minisign uv`.
 
 git and make come with the Xcode Command Line Tools: `xcode-select --install`.
 
@@ -95,7 +94,7 @@ git and make come with the Xcode Command Line Tools: `xcode-select --install`.
 
 | File | What it is | Keep it |
 |---|---|---|
-| `~/agentbox-keys/recovery.key` | Decrypts `recovery.bin`, so you can unlock the disk by hand when the TPM (or Tang) cannot | Offline. If it is lost and the box can no longer unlock by itself (TPM cleared or replaced, or in `tpm2+tang` the Tang keys lost), the data is gone. |
+| `~/agentbox-keys/recovery.key` | Decrypts `recovery.bin`, so you can unlock the disk by hand when the TPM (or Tang) cannot. It needs the passphrase that you give it in step 2. | Offline, and its passphrase apart from it. If one of them is lost and the box can no longer unlock by itself (TPM cleared or replaced, or in `tpm2+tang` the Tang keys lost), the data is gone. |
 | `~/agentbox-keys/recovery.pub` | Goes into the seed | Public, but keep it where only you can write it, at least until you render the seed. |
 | `~/agentbox-keys/minisign.key` | Signs your releases | Private, with a password |
 | `~/agentbox-keys/minisign.pub` | Its second line goes into the seed | Anywhere |
@@ -123,11 +122,12 @@ go build -o bin/agentbox ./cmd/agentbox
 minisign -G -p ~/agentbox-keys/minisign.pub -s ~/agentbox-keys/minisign.key
 ```
 
-- `recovery keygen` writes `recovery.key` (an RSA-4096 private key, mode 0600) and `recovery.pub`. Only the encrypted modes use them.
+- `recovery keygen` asks twice for a passphrase of 8 characters or more, and doesn't show it. Write the passphrase down. Nobody can reset it.
+- It writes `recovery.key` (an RSA-4096 private key, encrypted with the passphrase, mode 0600) and `recovery.pub`. Only the encrypted modes use them.
 - It refuses to overwrite either file. It also refuses a directory that another user could change, by the same rule as the seed's `--out` in step 7.
 - It prints `recovery.pub`'s SHA-256. Keep it: the seed prints it again in step 7, and the two must match.
 - The seed needs only `recovery.pub`. Move `recovery.key` offline. You need it again only to unlock the disk by hand, and once after the install to test it.
-- `minisign -G` asks for a password for the signing key.
+- `minisign -G` asks for a password for the release signing key.
 
 ## Step 3: build and host a release
 
@@ -210,29 +210,13 @@ journalctl -b | grep 'agentbox: disk'
 
 The admin password works on the console and for `sudo`. SSH accepts keys only.
 
-On Debian or Ubuntu (package `whois`):
-
 ```sh
-HASH=$(mkpasswd -m yescrypt)
+HASH=$(./bin/agentbox password-hash)
 ```
 
-On a Mac, run `mkpasswd` in a container. If `podman machine list` already shows a machine, skip `podman machine init`. If that machine is `Currently running`, also skip `podman machine start`.
-
-```sh
-podman machine init
-podman machine start
-podman run --rm -it docker.io/library/ubuntu:26.04 sh -c 'apt-get update -qq && apt-get install -qq -y whois >/dev/null && mkpasswd -m yescrypt'
-```
-
-It asks for the password and prints a hash that starts with `$y$`. Store it in a shell variable. Use single quotes, because the hash contains `$` signs:
-
-```sh
-HASH='<paste the $y$ hash here>'
-```
-
-- `mkpasswd` asks once and does not confirm. Type the password carefully.
+- It asks for the password twice, and doesn't show it. The password can have 72 bytes at most.
 - Run step 7 in the same terminal, so `$HASH` is still set.
-- The seed accepts yescrypt, or sha512-crypt with `rounds=100000` or more. It refuses `openssl passwd -6`, which uses 5000 rounds.
+- The hash is bcrypt with cost 12. The seed also accepts the yescrypt hash of `mkpasswd -m yescrypt`, and sha512-crypt with `rounds=100000` or more. It refuses `openssl passwd -6`, which uses 5000 rounds.
 - Pick a strong password. Anyone who gets the seed can try to guess it offline.
 
 ## Step 6: choose an encryption mode
@@ -298,7 +282,7 @@ The flags:
 | `--disk-serial` | none: the installer asks | The exact udev `ID_SERIAL` of the disk to erase. Letters, digits and `._:#+=@-`, 1 to 128 characters. |
 | `--boot` | `uefi` | Only with `--disk-serial`: `uefi` or `bios`. It must match how the firmware booted the installer. Without `--disk-serial`, the installer finds the boot mode itself. |
 | `--ssh-key` | at least one | One OpenSSH public key line. Repeat the flag for more keys. Types: `ssh-ed25519`, `sk-ssh-ed25519@openssh.com`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, or `ssh-rsa` of 3072 bits or more. The key data must be whole and valid for its type, as sshd reads it: a key cut short or with bytes added is refused. The key comment may use only letters, digits and `@._+-`. At least one key must be `ssh-ed25519` or `sk-ssh-ed25519@openssh.com`. The first one becomes approver #1, the key that signs approvals. Keys of those two types may hold at most 512 bytes of key data. ECDSA and RSA keys still log in. |
-| `--password-hash` | required | yescrypt, or sha512-crypt with `rounds=100000` or more |
+| `--password-hash` | required | What `agentbox password-hash` prints. Or yescrypt, bcrypt (`$2b$` or `$2y$`) with a cost of 12 to 19, or sha512-crypt with `rounds=100000` or more. |
 | `--minisign-pubkey` | required | Line 2 of `minisign.pub`: 56 characters that start with `RW` |
 | `--release-url` | required | `https://host[:port]/path`, port 1 to 65535, no query string. The laptop CLI of a published release takes that release if you give none of the three release flags. |
 | `--release-sha256` | required | 64 lowercase hex digits, as `make release` printed them |
@@ -527,7 +511,7 @@ Then test it on the machine that holds `recovery.key`:
 ./bin/agentbox recovery decrypt --key ~/agentbox-keys/recovery.key --in ~/agentbox-keys/recovery.bin --out - | wc -c
 ```
 
-- `wc -c` prints `48`. The disk key is 48 digits. `--out -` writes it to the pipe and to no file.
+- It asks for the key's passphrase. Then `wc -c` prints `48`: the disk key is 48 digits. `--out -` writes it to the pipe and to no file.
 - To unlock the disk by hand, see [Encryption and Recovery](Encryption-and-Recovery.md).
 
 6. Optional: try one OS change. This one reinstalls the `base-files` package, or upgrades it if Ubuntu has a newer one. Run it as root, which needs no signature and sends an alert:

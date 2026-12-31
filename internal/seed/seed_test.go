@@ -34,7 +34,7 @@ var testPub = sync.OnceValues(func() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, pub, _, err := recovery.GenerateKey(dir)
+	_, pub, _, err := recovery.GenerateKey(dir, "")
 	if err != nil {
 		return nil, err
 	}
@@ -309,6 +309,18 @@ func TestValidateRejects(t *testing.T) {
 		{"yescrypt hash cut short", "password hash", EncNone, func(c *Config) {
 			c.AdminPasswordHash = "$y$j9T$agentboxgatesalt0000$nVjZH1ZaNBH.vEdKjhLQLZVUy6bJDJKQOxEO8qRil2"
 		}},
+		{"bcrypt that a guess costs little", "password hash", EncNone, func(c *Config) {
+			c.AdminPasswordHash = "$2b$10$agentboxgatesalt00000OYZ/6OyXxP0SVfbzQpwpWUv6HBNHTxpK"
+		}},
+		{"bcrypt that a login takes minutes for", "password hash", EncNone, func(c *Config) {
+			c.AdminPasswordHash = "$2b$20$agentboxgatesalt00000OYZ/6OyXxP0SVfbzQpwpWUv6HBNHTxpK"
+		}},
+		{"bcrypt under libxcrypt's odd prefix", "password hash", EncNone, func(c *Config) {
+			c.AdminPasswordHash = "$2a$12$agentboxgatesalt00000OYZ/6OyXxP0SVfbzQpwpWUv6HBNHTxpK"
+		}},
+		{"bcrypt hash cut short", "password hash", EncNone, func(c *Config) {
+			c.AdminPasswordHash = "$2b$12$agentboxgatesalt00000OYZ/6OyXxP0SVfbzQpwpWUv6HBNHTxp"
+		}},
 		{"yescrypt without params", "password hash", EncNone, func(c *Config) {
 			c.AdminPasswordHash = "$y$$agentboxgatesalt0000$nVjZH1ZaNBH.vEdKjhLQLZVUy6bJDJKQOxEO8qRil23"
 		}},
@@ -399,7 +411,9 @@ func TestValidateAccepts(t *testing.T) {
 			t.Errorf("serial %q: %v", s, err)
 		}
 	}
-	for _, h := range []string{ // libxcrypt 4.5.1 crypt("x"): sha512 at the floor, and a non-default yescrypt cost
+	for _, h := range []string{ // libxcrypt 4.5.1 crypt("x"): sha512 at the floor, a non-default yescrypt cost, and bcrypt as agentbox password-hash and htpasswd -B write it
+		"$2b$12$agentboxgatesalt00000OYZ/6OyXxP0SVfbzQpwpWUv6HBNHTxpK",
+		"$2y$14$agentboxgatesalt00000OoR3ao9vKEZFM6Tk8PinJwcme5l.CsVa",
 		"$6$rounds=100000$gatesalt$PJzNps4L0wTr6EuAOurqVB/VEVeGKeSEpNIR4BLw3eJyf2vEAyw2ETSqg5VBL1fNrlHAQO7p7ZzCYTHME6iRp1",
 		"$y$jFT$0123456789abcdef$DYe.xGroU4Z4Ik0GuQULaEeoxCOS7MfKcL.WEiOxeB/",
 	} {
@@ -937,7 +951,7 @@ func TestInstallerOpenSSLLine(t *testing.T) {
 		t.Skip("LibreSSL lacks OAEP-SHA256")
 	}
 	dir := t.TempDir()
-	priv, pub, _, err := recovery.GenerateKey(dir)
+	priv, pub, _, err := recovery.GenerateKey(dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}

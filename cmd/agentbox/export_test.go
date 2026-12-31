@@ -22,7 +22,7 @@ import (
 var exportKeys = sync.OnceValues(func() (dir, sum string) {
 	dir, err := os.MkdirTemp("", "export-keys")
 	if err == nil {
-		_, _, sum, err = recovery.GenerateKey(dir)
+		_, _, sum, err = recovery.GenerateKey(dir, "")
 	}
 	if err != nil {
 		panic(err)
@@ -222,7 +222,7 @@ func TestExportOverSSH(t *testing.T) {
 func TestExportVerify(t *testing.T) {
 	dir, _ := exportKeys()
 	other := t.TempDir()
-	if _, _, _, err := recovery.GenerateKey(other); err != nil {
+	if _, _, _, err := recovery.GenerateKey(other, ""); err != nil {
 		t.Fatal(err)
 	}
 	file := anExport(t, nil)

@@ -9,6 +9,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const getTermios, setTermios = unix.TCGETS, unix.TCSETS
+
 // termSize is the admin terminal's size, or 24x80 when stdout is not a terminal.
 func termSize(f *os.File) (int, int) {
 	ws, err := unix.IoctlGetWinsize(int(f.Fd()), unix.TIOCGWINSZ)
@@ -36,23 +38,6 @@ func rawTerm(f *os.File) func() {
 		return func() {}
 	}
 	return func() { unix.IoctlSetTermios(fd, unix.TCSETS, old) }
-}
-
-// noEcho turns off a terminal stdin's echo for a secret typed at a prompt, keeping line editing; it returns the
-// restore, and false when f is no terminal.
-func noEcho(f *os.File) (func(), bool) {
-	fd := int(f.Fd())
-	old, err := unix.IoctlGetTermios(fd, unix.TCGETS)
-	if err != nil {
-		return func() {}, false
-	}
-	t := *old
-	t.Lflag &^= unix.ECHO
-	t.Lflag |= unix.ICANON | unix.ECHONL
-	if unix.IoctlSetTermios(fd, unix.TCSETS, &t) != nil {
-		return func() {}, false
-	}
-	return func() { unix.IoctlSetTermios(fd, unix.TCSETS, old) }, true
 }
 
 // pasted is what a paste left on terminal f after the line that was read (#370): the terminal would hand it to the shell,

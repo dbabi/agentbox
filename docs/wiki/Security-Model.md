@@ -140,10 +140,11 @@ The VM gates check these, with a software TPM (swtpm): unattended unlock in `tpm
 ### Recovery key
 
 - `agentbox recovery keygen --out DIR` makes an RSA-4096 key pair on the operator machine. It writes `recovery.key` with mode 0600. Keep that file offline.
+- keygen asks for a passphrase and encrypts `recovery.key` with it. So a copy of the file opens nothing without the passphrase. Nobody can reset it.
 - keygen refuses to overwrite key files. It also refuses a directory that other users can write.
 - The installer makes the LUKS key: 48 random digits, in tmpfs only.
 - It encrypts that key to your public key (RSA-OAEP with SHA-256), as `/bootpart/agentbox/recovery.bin`. Then it shreds the tmpfs copy.
-- `recovery.bin` is useless without `recovery.key`.
+- `recovery.bin` is useless without `recovery.key` and its passphrase.
 
 ### Release integrity
 
@@ -179,7 +180,7 @@ This protects the box from a broken update. It does not protect the box from a h
 
 - The seed holds public keys and the admin password hash. It holds no plaintext secrets.
 - `agentbox seed` writes `user-data`, `meta-data` and the stick's image with mode 0600.
-- The password hash must be yescrypt, or sha512-crypt with at least 100000 rounds. The seed must resist offline guessing, so `agentbox seed` refuses `openssl passwd -6` hashes (5000 rounds).
+- The password hash must be bcrypt with a cost of 12 to 19, yescrypt, or sha512-crypt with at least 100000 rounds. `agentbox password-hash` makes the first. The seed must resist offline guessing, so `agentbox seed` refuses `openssl passwd -6` hashes (5000 rounds).
 - The installer deletes its copy of the seed, and the install configs it generated, before it saves its logs.
 - The install gate checks that no password hash appears under `/var/log`, and that the installer's LUKS keyfile is shredded.
 - It also checks that the LUKS key is in no file under `/var/log`, `/etc`, `/bootpart` or `/boot`.
@@ -310,7 +311,7 @@ These are the known risks. They are listed so you can decide where agentbox fits
 **Availability and recovery**
 
 - With `tpm2+tang`, a Tang outage stops unattended boot. The box reboots in a loop of about 8 minutes, until Tang is back or someone types the recovery key.
-- If the TPM or Tang can no longer unlock the disk, and you lose `recovery.key` or every copy of `recovery.bin`, the data is gone.
+- If the TPM or Tang can no longer unlock the disk, and you lose `recovery.key`, its passphrase or every copy of `recovery.bin`, the data is gone.
 - After a cleared TPM or a board swap, the design says to unlock with the recovery key and then run `clevis luks regen`. No test covers this yet.
   The old TPM also sealed the LLM API keys and the GitHub token. rootd alerts for each one, and the brokers stay down until you set each one again with `agentbox secret set` ([Encryption and Recovery](Encryption-and-Recovery.md#when-the-tpm-is-cleared-or-the-mainboard-is-replaced)).
 
@@ -340,8 +341,8 @@ The full list, with upgrade paths, is in [`docs/THREAT-MODEL.md`](../../docs/THR
 Before the install:
 
 1. Use `--encryption tpm2+tang`, the default. Keep the Tang server reachable from your LAN only. agentbox has not tested a real Tang server. [Encryption and Recovery](Encryption-and-Recovery.md) has untested setup steps.
-2. Make the recovery key pair on the operator machine with `./bin/agentbox recovery keygen --out ~/agentbox-keys`. Run it from the repo root. Keep `recovery.key` offline.
-3. Use a strong admin password. On Debian or Ubuntu, `mkpasswd -m yescrypt` makes the hash (package `whois`).
+2. Make the recovery key pair on the operator machine with `./bin/agentbox recovery keygen --out ~/agentbox-keys`. Run it from the repo root. Type a passphrase that nobody can guess, and write it down. Keep `recovery.key` offline, and apart from the passphrase.
+3. Use a strong admin password. `./bin/agentbox password-hash` asks for it on the operator machine and prints its hash.
 4. Guard the admin SSH key like a root key. The seed also accepts a FIDO security key (`sk-ssh-ed25519@openssh.com`). No test has used one yet.
 
 After the install:
@@ -388,7 +389,7 @@ Include:
 
 Never send:
 
-- `recovery.key` or `luks.key`;
+- `recovery.key`, its passphrase or `luks.key`;
 - a real `user-data` or the image of an install stick, because they hold your password hash;
 - private SSH or minisign keys.
 
