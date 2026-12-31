@@ -69,6 +69,7 @@ func TestBundleCheck(t *testing.T) {
 	commit(t, w, "b.txt", "b\n")
 	c3 := commit(t, w, "c.txt", "c\n")
 	gitIn(t, w, "branch", "feature/x.y", c1)
+	gitIn(t, w, "push", "-q", app, c3+":refs/heads/agent") // what only another branch has isn't on main
 	for _, c := range []struct {
 		label, project, main, branch, oid string
 		commits, files                    int

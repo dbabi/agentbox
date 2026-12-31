@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -294,6 +295,32 @@ func TestRepoImportRefused(t *testing.T) {
 	if !strings.HasPrefix(last, `{"error":"nothing came for 200ms, so the box has ended the call. `) || !strings.HasSuffix(last, `"reason":"silent"}`) || r.rows(t) > 0 || len(r.incoming(t)) > 0 {
 		t.Errorf("a client that sends nothing more: %s, %d rows, the bundles of %q", last, r.rows(t), r.incoming(t))
 	}
+	stops := func([]byte) []byte {
+		r.s.reviews.mu.Lock()
+		defer r.s.reviews.mu.Unlock()
+		for v := range r.s.reviews.open {
+			v.end(errStopping)
+		}
+		return nil
+	}
+	v = keepsConn(t, peer{uid: uint32(os.Getuid())}, func(c net.Conn, p peer) {
+		r.s.importRepo(c, p, request{Op: opRepoImport, Agent: "claude", Repo: "website"}, good[:100])
+	})
+	if !eventually(func() bool { return len(r.incoming(t)) == 1 }) {
+		t.Error("no bundle comes in")
+	}
+	stops(nil)
+	if last := v.last(); last != jsonOf(cutOff) || len(r.incoming(t)) > 0 {
+		t.Errorf("rootd stops while a bundle comes in: %s, the bundles of %q", last, r.incoming(t))
+	}
+	// whoever closes with something unread gives rootd's read an error of its own
+	cli, srv := unixPair(t)
+	_, err := srv.Write([]byte("x"))
+	must(t, err, cli.Close())
+	ctx, stop := context.WithCancelCause(t.Context())
+	if _, err := (fromClient{&openReview{c: srv, ctx: ctx, stop: stop}}).Read(make([]byte, 1)); err != errHungUp {
+		t.Errorf("a client that closes with something unread: %v", err)
+	}
 	var looks *reviewer
 	started := make(chan bool)
 	gone := func(answer []byte) []byte { <-started; looks.hangUp(); return answer }
@@ -304,14 +331,6 @@ func TestRepoImportRefused(t *testing.T) {
 	r.check.Store(nil)
 	if r.rows(t) > 0 || len(r.incoming(t)) > 0 {
 		t.Errorf("a client that goes while agentbox-git looks: %d rows, the bundles of %q", r.rows(t), r.incoming(t))
-	}
-	stops := func([]byte) []byte {
-		r.s.reviews.mu.Lock()
-		defer r.s.reviews.mu.Unlock()
-		for v := range r.s.reviews.open {
-			v.end(errStopping)
-		}
-		return nil
 	}
 	r.check.Store(&stops)
 	if last := r.send(t, "claude", "website", good).last(); last != jsonOf(cutOff) || len(r.incoming(t)) > 0 {
