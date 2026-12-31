@@ -105,16 +105,16 @@ func exists(root, agent, project string) (bool, error) {
 	return err == nil && fi.Mode().IsRegular(), err
 }
 
-// Contains reports whether some branch of repo contains oid (`git for-each-ref --contains`, §5.3): the commit came
-// in through a push the hook accepted, so it is the agent's own.
-func Contains(repo, oid string) (bool, error) {
+// Contains reports whether one of repo's refs that begin with refs contains oid (`git for-each-ref --contains`, §5.3). For refs/heads/, all
+// branches: the commit came in through a push the hook accepted, so it is the agent's own.
+func Contains(repo, oid, refs string) (bool, error) {
 	if !ValidOID(oid) {
 		return false, nil
 	}
 	if _, err := git(repo, "cat-file", "-e", oid+"^{commit}"); err != nil {
 		return false, nil // no such commit
 	}
-	out, err := git(repo, "for-each-ref", "--contains", oid, "--format=%(refname)", "refs/heads/")
+	out, err := git(repo, "for-each-ref", "--contains", oid, "--format=%(refname)", refs)
 	if err != nil {
 		return false, err
 	}

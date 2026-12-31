@@ -68,7 +68,7 @@ type Server struct {
 	// once it gave up on the first, and then a new agent may take the name (#1014). So a call that rootd gave up on before its
 	// turn came does nothing
 	retireMu sync.Mutex
-	importMu sync.Mutex               // one repo.import at a time
+	importMu sync.Mutex               // one repo.import or bundle.check at a time
 	spools   map[string]chan struct{} // AgentSpools per agent
 
 	opMu    sync.Mutex
@@ -266,6 +266,8 @@ func (s *Server) control(ctx context.Context, line []byte, k *ctlConn) map[strin
 			return bad(err)
 		}
 		return ok("branches", n)
+	case "bundle.check":
+		return s.bundleCheck(ctx, r, k.gone)
 	case "remote.lookup":
 		owner, repo, err := ParseRemoteURL(r.URL)
 		if err != nil {
@@ -306,7 +308,7 @@ func (s *Server) check(r ctlReq) map[string]any {
 	repo := Repo(s.Root, r.Agent, r.Project)
 	out := ok("exists", true)
 	if r.OID != "" {
-		c, err := Contains(repo, r.OID)
+		c, err := Contains(repo, r.OID, "refs/heads/")
 		if err != nil {
 			return bad(err)
 		}
