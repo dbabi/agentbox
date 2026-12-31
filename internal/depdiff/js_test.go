@@ -837,6 +837,7 @@ func TestNativeCommands(t *testing.T) {
 		return files{"bun.lock": bunLock("esbuild "+version+" "+version[2:3], "@esbuild/linux-x64 "+version+" "+version[2:3], "other 1.0.0 1")}
 	}
 	none := lock("0.1.0").with(unpacked("node_modules/other", "1.0.0", "other"), files{"node_modules/other/bin/esbuild": "x"})
+	alone := none.with(unpacked("node_modules/@esbuild/linux-x64", "0.1.0", "0.1.0"), files{"node_modules/@esbuild/linux-x64/bin/esbuild": "program"})
 	base := none.with(has("node_modules", "0.1.0", "bin/esbuild"))
 	odd := func(name string) string {
 		return "drift, 1 added (files changed, in no lockfile): npm .bin, node_modules/.bin: node_modules/.bin/" + name + "\n"
@@ -876,7 +877,8 @@ func TestNativeCommands(t *testing.T) {
 		{"a command that esbuild doesn't have", base, files{bin + "ls": link + "../@esbuild/linux-x64/bin/esbuild"}, odd("ls")},
 		{"a command that esbuild doesn't have, with its name", base, files{bin + "index.js": link + "../@esbuild/linux-x64/index.js"}, odd("index.js")},
 		{"the same path in another package", base, files{bin + "esbuild": link + "../other/bin/esbuild"}, odd("esbuild")},
-		{"of the package without esbuild", none.with(unpacked("node_modules/@esbuild/linux-x64", "0.1.0", "0.1.0"), files{"node_modules/@esbuild/linux-x64/bin/esbuild": "program"}), files{bin + "esbuild": link + "../@esbuild/linux-x64/bin/esbuild"}, odd("esbuild")},
+		{"of the package without esbuild", alone, files{bin + "esbuild": link + "../@esbuild/linux-x64/bin/esbuild"}, odd("esbuild")},
+		{"beside a link that leads out", alone.with(files{"node_modules/esbuild": link + "../../x", "package.json": `{"bin": {"esbuild": "bin/esbuild"}}`}), files{bin + "esbuild": link + "../@esbuild/linux-x64/bin/esbuild"}, odd("esbuild")},
 	} {
 		r.want = strings.ReplaceAll(r.want, "STORE/", store)
 		r.check(t, "")

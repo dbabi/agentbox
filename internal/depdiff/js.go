@@ -48,7 +48,7 @@ type js struct {
 	in    map[string]bool      // of a node_modules/: whether its packages go by one
 	links [2]map[string]string // the links in the place of a package, and where they lead
 	ties  []change             // the links and the scripts of a .bin/ that changed
-	put   map[string]bool      // the places of the links to a package that changed
+	put   map[string]bool      // the places where a link to a package changed
 
 	scripts []string        // the files in a .bin/ of the base, but for those that knows has read
 	known   map[string]bool // and what script says of these
