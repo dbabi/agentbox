@@ -66,7 +66,7 @@ func (l *list) pnpmLock(b []byte) error {
 			}
 		case !isPackage && part != "snapshots" || y.depth > 2:
 		case y.depth == 1 && isPackage:
-			ok, e = y.value == "", &pnpmEntry{line: y.number, key: y.name, values: map[string]string{}}
+			e = &pnpmEntry{line: y.number, key: y.name, values: map[string]string{}} // one on this line has no values, so no pin either
 		case y.depth == 1:
 			ok = y.value == "" || y.value == "{}"
 		case isPackage:
@@ -315,7 +315,7 @@ func yamlText(s string, inFlow bool) (text, rest string, ok bool) {
 		i++
 	}
 	text, rest = s[:i], s[i:]
-	ok = text != "" && text != "<<" && strings.IndexByte("-?:,[]{}#&*!|=>'\"%@` ", text[0]) < 0
+	ok = text != "" && strings.IndexByte("-?:,[]{}#&*!|=>'\"%@` ", text[0]) < 0
 	ok = ok && !strings.Contains(text, " #") && !strings.HasSuffix(text, " ") && !strings.HasSuffix(text, ":")
 	if reYAMLOther.MatchString(strings.ToLower(text)) {
 		text = ""

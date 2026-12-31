@@ -166,6 +166,7 @@ g|3.0.0 => git+https://e.example/g.git#` + ones + `
 		{"no blank", `version "2.0.0"`, `version"2.0.0"`, "", "syntax at line 14"},
 		{"a colon before a text: yarn reads it", `version "2.0.0"`, `version: "2.0.0"`, "", "syntax at line 14"},
 		{"true", `e x/e`, `e true`, "", "syntax at line 22"},
+		{"false", `e x/e`, `e false`, "", "syntax at line 22"},
 		{"a number", `e x/e`, `e 1`, "", "syntax at line 22"},
 		{"two sides of a merge: yarn takes both", "b@^2.0.0:\n  version \"2.0.0\"\n" + b, "<<<<<<< x\nb@^2.0.0:\n  version \"2.0.0\"\n" + b +
 			"=======\nb@^3.0.0:\n  version \"3.0.0\"\n>>>>>>> y\n", "", "syntax at line 13"},
@@ -256,12 +257,14 @@ f|=> file:f
 		{"the file of another version", "b-2.0.0.tgz", "b-1.0.0.tgz", "https://npm.example|", "https://npm.example/b/-/b-1.0.0.tgz|"},
 		{"an address with no registry", "https://npm.example/b/-/b-2.0.0.tgz", "b/-/b-1.0.0.tgz", "", "syntax at line 35"}, // pnpm takes it from its registry
 		{"a tarball in a folder", "https://npm.example/b/-/b-2.0.0.tgz", "file:b.tgz", "https://npm.example|", "file:b.tgz|"},
+		{"an empty address", "https://npm.example/b/-/b-2.0.0.tgz", "''", "", "syntax at line 35"},
 		{"another commit", e, strings.Replace(e, "0a1b", "'01'", 1), "#0a1b&path", "#01&path"},
 		{"a git source by its scheme", "repo: https://", "repo: git://", "git+https://e.example/e", "git://e.example/e"},
 		{"a git source with no folder", "path: /s, ", "", "&path:/s", ""},
 		{"a folder of a tarball", "{gitHosted: true, integrity: {sha512}, ", "{gitHosted: true, integrity: {sha512}, path: s, ", "0a1b|{sha512}", "0a1b&path:s|{sha512}"},
 		{"a folder of a package from the registry", b, "  b@2.0.0:\n    resolution: {integrity: {sha256}, path: s}\n", "b|2.0.0 => https://npm.example|", "b|2.0.0 => https://registry.npmjs.org/b/-/b-2.0.0.tgz&path:s|"},
 		{"a folder with its own name", "f@file:f:", "g@file:f:", "\nf|", "\ng|"},
+		{"a folder with a quote in its name", "{directory: f,", "{directory: 'it''s',", "file:f", "file:it's"},
 		{"an alias", "\n  b@2.0.0:\n", "\n  '@s/b@2.0.0':\n", "b|2.0.0 => https://npm.example|", "@s/b|2.0.0 => https://npm.example/b/-/b-2.0.0.tgz|"},
 
 		// hashes
@@ -298,6 +301,7 @@ f|=> file:f
 		{"a version of two parts", "version: 1.5.0", "version: '1.5'", "d|1.5.0 ", "d|1.5 "},
 		{"a version in double quotes", "version: 1.5.0", "version: \"1.5.0\"", "", "syntax at line 43"},
 		{"an empty version", "version: 1.5.0", "version: ''", "", "syntax at line 43"},
+		{"a version that is none", "version: 1.5.0", "version: 1 5", "", "syntax at line 43"},
 		{"no version beside an address", "    version: 1.5.0\n", "", "d|1.5.0 => ", "d|=> "},
 		{"the name of the key beside it", "    hasBin: true\n", "    name: b\n", "", ""},
 		{"another name beside the key", "    hasBin: true\n", "    name: x\n", "", "syntax at line 35"},
@@ -403,6 +407,7 @@ snapshots: {}
 		{"a line end of Windows", more, "    deprecated: text\r\n", "", ""},
 		{"a line with only half of one", more, "    deprecated: text\r    x: y\n", "", "syntax at line 7"},
 		{"a package too deep", "\n  b@1.0.0:\n", "\n    b@1.0.0:\n", "", "syntax at line 14"},
+		{"the first package too deep", "\n  a@1.0.0:\n", "\n    a@1.0.0:\n", "", "syntax at line 5"},
 		{"a name twice", more, more + "    'deprecated': x\n", "", "syntax at line 8"},
 		{"a name twice in a map below", more, "    peerDependencies:\n      a: x\n      b: x\n      a: y\n", "", "syntax at line 10"},
 		{"a name in two maps", more, "    peerDependencies:\n      a: x\n    peerDependenciesMeta:\n      a:\n        a: x\n      b:\n        a: x\n", "", ""},
