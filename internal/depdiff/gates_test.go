@@ -435,7 +435,7 @@ func TestCantRead(t *testing.T) {
 	}
 	cache, sum := cached(t, two)
 	was := files{"go.mod": gomod("require example.com/two v1.0.0"), "go.sum": sum("example.com/two v1.0.0"), "vendor/modules.txt": modules("example.com/two v1.0.0: example.com/two/one"), "node_modules/a/x.js": "a\n"}
-	for rel, now := range map[string]files{"node_modules/a/x.js": was, "vendor/example.com/two/one/one.go": was.with(vendored(two, "one"))} {
+	check := func(rel string, was, now files) {
 		base, snap := t.TempDir(), t.TempDir()
 		was.put(t, base)
 		now.put(t, snap)
@@ -448,6 +448,11 @@ func TestCantRead(t *testing.T) {
 			t.Errorf("%s: %v and the report %+v", rel, err, r)
 		}
 	}
+	check("node_modules/a/x.js", was, was)
+	check("vendor/example.com/two/one/one.go", was, was.with(vendored(two, "one")))
+	asInSnapshots(t) // so the package.json didn't change, and only the search for the version reads it (#1068)
+	was = files{"yarn.lock": yarnLock("a 1.0.0 1")}.with(unpacked("node_modules/a", "1.0.0", "a"))
+	check("node_modules/a/package.json", was, was.with(files{"node_modules/a/index.js": "edited"}))
 }
 
 // #35: the limits of one run. The files nearest the root come first, and what is past a limit is said, each file of it.

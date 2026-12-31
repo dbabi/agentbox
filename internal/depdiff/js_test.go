@@ -175,6 +175,10 @@ func TestJS(t *testing.T) {
 				"changed, 2 changed (new version, changed code): npm a 1.0.0 to 0.9.5, node_modules/a: FILES(node_modules/a)\n" +
 					"changed, 2 changed (same files as another copy of it): npm a 0.9.0 to 1.0.0, node_modules/b/node_modules/a: FILES(node_modules/b/node_modules/a)\n"},
 
+			{"two versions change places, one with a downgrade", two, lock("b 1.0.0 2", "a 0.9.0 3", "a 0.8.0 4").with(unpacked(a, "0.9.0", "old"), unpacked(d, "0.8.0", "older")),
+				"anomaly, 2 changed (downgrade): npm a 1.0.0 to 0.8.0, node_modules/b/node_modules/a: FILES(node_modules/b/node_modules/a)\n" +
+					"changed, 2 changed (same files as another copy of it): npm a 1.0.0 to 0.9.0, node_modules/a: FILES(node_modules/a)\n"},
+
 			{"an upgrade with what came in its archive", inside, lock("a 2.0.0 3", "b 1.0.0 2").with(unpacked(a, "2.0.0", "a2"), files{a + "/node_modules/z/index.js": "z2"}),
 				"changed, 3 changed (new version, changed code): npm a 1.0.0 to 2.0.0, node_modules/a: node_modules/a/index.js node_modules/a/node_modules/z/index.js node_modules/a/package.json\n"},
 			{"an edit in what came in an archive", inside, files{a + "/node_modules/z/index.js": "edited"},
@@ -384,7 +388,7 @@ func TestJSLocks(t *testing.T) {
 			"pnpm-lock.yaml": "lockfileVersion: '10.0'\n\npackages:\n\n  a@1.0.0: {}\n",
 			"bun.lock":       "{\n  \"lockfileVersion\": 4,\n  \"packages\": {\n  }\n}\n",
 		}[name]}
-		app := in("app", both)
+		app := in("app", both.with(files{"package.json": `{"dependencies": {"a": "1"}}`})) // it names none as direct: no lockfile is beside it
 		rows := []row{
 			{"another tool's that has what an edit says", base, beside("a 9.9.9 7").with(unpacked(a, "9.9.9", "edited")),
 				"drift, 2 changed (files changed, same version): npm a 1.0.0, node_modules/a: FILES(node_modules/a)\nroutine (no code changed): npm a 9.9.9, OTHER\n"},
@@ -395,7 +399,13 @@ func TestJSLocks(t *testing.T) {
 				"drift, 2 changed (files changed, same version): npm a 1.0.0, node_modules/a: FILES(node_modules/a)\nroutine (no code changed): npm a 1.0.0 to 2.0.0, LOCK\n"},
 			{"an upgrade beside an old one of npm's", base.with(npms(a+" 1.0.0 49", b+" 1.0.0 50")), upgrade,
 				"drift, 2 changed (files changed, same version): npm a 1.0.0, node_modules/a: FILES(node_modules/a)\nroutine (no code changed): npm a 1.0.0 to 2.0.0, LOCK\n"},
-			{"an upgrade in npm's too, each with its own hash", base.with(npms(a+" 1.0.0 55", b+" 1.0.0 50")), upgrade.with(npms(a+" 2.0.0 56", b+" 1.0.0 50")), upgraded},
+			{"an upgrade in two, with two hashes", base.with(beside("a 1.0.0 1", "b 1.0.0 2")), upgrade.with(beside("a 2.0.0 9", "b 1.0.0 2")),
+				upgraded + "routine (no code changed): npm a 1.0.0 to 2.0.0, " + min(name, other.lock) + "\n"},
+			{"an upgrade in npm's too", base.with(npms(a+" 1.0.0 49", b+" 1.0.0 50")), upgrade.with(npms(a+" 2.0.0 51", b+" 1.0.0 50")), upgraded},
+			{"an upgrade in npm's too, to another version", base.with(npms(a+" 1.0.0 49", b+" 1.0.0 50")), upgrade.with(npms(a+" 1.5.0 52", b+" 1.0.0 50")),
+				upgraded + "routine (no code changed): npm a 1.0.0 to 1.5.0, package-lock.json\n"},
+			{"an upgrade in npm's too, without a hash", base.with(npms(a+" 1.0.0 49", b+" 1.0.0 50")), upgrade.with(npms(a+" 2.0.0 0", b+" 1.0.0 50")),
+				"anomaly, 2 changed (no hash): npm a 1.0.0 to 2.0.0, node_modules/a: FILES(node_modules/a)\nroutine (no code changed): npm a 1.0.0 to 2.0.0, LOCK\n"},
 			{"another hash in npm's too, and an edit", base.with(npms(a+" 1.0.0 49", b+" 1.0.0 50")), lock("a 1.0.0 9", "b 1.0.0 2").with(npms(a+" 1.0.0 57", b+" 1.0.0 50"), edit),
 				"anomaly, 1 changed (same version, other hash): npm a 1.0.0, node_modules/a: node_modules/a/index.js\n"},
 			{"a new package that both it and npm's had", base.with(lock("a 1.0.0 1", "b 1.0.0 2", "c 1.0.0 3"), npms(a+" 1.0.0 49", b+" 1.0.0 50", "node_modules/c 1.0.0 51")), unpacked("node_modules/c", "1.0.0", "c"),
@@ -448,13 +458,21 @@ func TestJSLocks(t *testing.T) {
 			{"in the directory above, and an edit", lock("a 1.0.0 1", "b 1.0.0 2").with(app), in("app", edit),
 				"drift, 1 changed (files changed, same version): npm a 1.0.0, app/node_modules/a: app/node_modules/a/index.js\n"},
 			{"a new one nearer than the one that has it", lock("a 1.0.0 1", "b 1.0.0 2").with(app), in("app", lock("a 9.9.9 7").with(unpacked(a, "9.9.9", "edited"))),
-				"drift, 2 changed (files changed, same version): npm a 1.0.0, app/node_modules/a: FILES(app/node_modules/a)\nroutine (no code changed): npm a 9.9.9, app/LOCK\n"},
+				"drift, direct, 2 changed (files changed, same version): npm a 1.0.0, app/node_modules/a: FILES(app/node_modules/a)\nroutine, direct (no code changed): npm a 9.9.9, app/LOCK\n"},
 			{"an upgrade of what one above has too", in("app", base).with(lock("a 1.0.0 1")), in("app", upgrade),
 				"changed, 2 changed (new version, changed code): npm a 1.0.0 to 2.0.0, app/node_modules/a: FILES(app/node_modules/a)\n"},
 			{"an upgrade of what one above has too, in that one", in("app", base).with(lock("a 1.0.0 1")), lock("a 2.0.0 3").with(in("app", unpacked(a, "2.0.0", "a2"))),
 				"drift, 2 changed (files changed, same version): npm a 1.0.0, app/node_modules/a: FILES(app/node_modules/a)\nroutine (no code changed): npm a 1.0.0 to 2.0.0, LOCK\n"},
 			{"none above", in("app", base).with(in("lib", both)), in("lib", edit),
 				"drift, 1 changed (files changed, in no lockfile): npm a, lib/node_modules/a: lib/node_modules/a/index.js\n"},
+		}
+		if name == "bun.lock" {
+			bundled := func(version string) string {
+				return fmt.Sprintf("    \"a/z\": [\"z@%s\", \"\", { \"bundled\": true }, \"sha512-%s\"],\n\n", version, digest('5', 64))
+			}
+			rows = append(rows,
+				row{"a pin of one that came in an archive", base, lock("a 1.0.0 1", "b 1.0.0 2", bundled("1.0.0")), "changed (bundled, no code changed): npm z 1.0.0 => bundled, LOCK\n"},
+				row{"an older one", base.with(lock("a 1.0.0 1", "b 1.0.0 2", bundled("1.0.0"))), lock("a 1.0.0 1", "b 1.0.0 2", bundled("0.9.0")), "anomaly (downgrade): npm z 1.0.0 => bundled to 0.9.0 => bundled, LOCK\n"})
 		}
 		for i := range rows {
 			rows[i].want = strings.ReplaceAll(rows[i].want, "OTHER", other.lock)
@@ -753,6 +771,9 @@ func TestStoreScripts(t *testing.T) {
 				{"of another release of pnpm", base, files{bin + "a": run + pnpmScript(10+(release-9)%3, bin+"a", a1, "cli.js")}, ofItsOwn("changed", "a")},
 			} {
 				r.check(t, "")
+			}
+			if release < 12 { // from then on they have no absolute path
+				row{"with a place to look below another directory", base, edited("/workspace/", "/tmp/"), ofItsOwn("changed", "a")}.check(t, "")
 			}
 		})
 	}

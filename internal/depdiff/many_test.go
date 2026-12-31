@@ -92,6 +92,28 @@ func TestManyJSPackages(t *testing.T) {
 			t.Errorf("%d items, %v, want %d", len(got.High), err, chains*deep)
 		}
 	})
+	t.Run("what each of these is part of", func(t *testing.T) {
+		const chains, deep = 700, 120
+		d := &diff{js: js{dirs: map[string]bool{".": true}, homes: map[string]string{}, manifests: [2]map[string]manifest{{}, {}}}}
+		var all []string
+		for i := range chains {
+			at := fmt.Sprintf("x%03d", i)
+			for range deep {
+				at += "/node_modules/a"
+				all = append(all, at)
+				for k := range d.js.manifests {
+					d.js.manifests[k][at] = manifest{version: "1.0.0", ok: true}
+				}
+			}
+		}
+		start := time.Now()
+		for _, at := range all {
+			if home := d.home(at); home != at { // no lockfile has it
+				t.Fatal(at, home)
+			}
+		}
+		inTime(t, start)
+	})
 	t.Run("one version from many sources", func(t *testing.T) {
 		const sources, n = 100000, 10000
 		var pins strings.Builder

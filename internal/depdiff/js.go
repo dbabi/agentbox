@@ -267,9 +267,9 @@ func leads(rel, to string) string {
 func (d *diff) target(t int, rel, to string) (at, rest string, in bool) {
 	to = leads(rel, to)
 	for n := 0; n < 4 && to != ""; n++ {
-		p, tree, isTree := d.venvs.Of(d.roots[t], to, false, true)
+		p, _, _ := d.venvs.Of(d.roots[t], to, false, true)
 		i := id{eco: p.Eco, dir: p.Dir}
-		if !isTree || p.Dir == tree || !d.isJS(i) {
+		if !d.isJS(i) {
 			break
 		}
 		rest = strings.TrimPrefix(to[len(p.Dir):], "/")
@@ -445,7 +445,7 @@ func (d *diff) isJS(i id) bool {
 func (d *diff) packJS(g *pkg) error {
 	base, now := d.allPins(0, g.dir), d.allPins(1, g.dir)
 	was, is := d.manifest(0, g.dir), d.manifest(1, g.dir)
-	had, gone := d.inBase(g.dir), !slices.ContainsFunc(g.files, func(c change) bool { return c.verb != deleted })
+	had, gone := d.code[0][g.id] > 0, !slices.ContainsFunc(g.files, func(c change) bool { return c.verb != deleted })
 	for _, x := range base {
 		if !slices.ContainsFunc(now, func(y pin) bool { return y.at == x.at }) {
 			now = append(now, d.js.pins[1][jsKey(x)]...)
@@ -495,19 +495,18 @@ func (d *diff) packJS(g *pkg) error {
 		return nil
 	}
 
-	moved, before := false, (*pin)(nil)
-	for i := range slices.Backward(now) { // the item shows the first one of those that are new
+	moved, before, odd := false, (*pin)(nil), ""
+	for i := 0; i < len(now) && odd == ""; i++ { // the last one that is new counts: npm's come first, and can have another version than the one here
 		b, isNew := d.wasJS(base, now, now[i])
 		if !isNew {
 			moved = true
 			continue
 		}
-		before, y = b, &now[i]
-		d.js.told[1][*y] = true
-		if why := fault(before, *y, true); why != "" {
-			d.item(depreport.Anomaly, why, g.id, before, y, g.files)
-			d.told[g.id] = y
-			return nil
+		before, y, odd = b, &now[i], fault(b, now[i], true)
+	}
+	for _, p := range now { // two lockfiles can have one pin
+		if equal(p, *y) {
+			d.js.told[1][p] = true
 		}
 	}
 	class, why := depreport.NewCode, depreport.Installed
@@ -515,6 +514,8 @@ func (d *diff) packJS(g *pkg) error {
 		class, why = depreport.NewPin, depreport.Upgraded
 	}
 	switch {
+	case odd != "":
+		class, why, x = depreport.Anomaly, odd, before
 	case g.tied && g.odd:
 		class, why = depreport.Drift, depreport.SameVersion
 	case g.tied:
