@@ -112,6 +112,7 @@ go build -o bin/agentbox ./cmd/agentbox
 ```
 
 - `version` prints `dev` for a plain build.
+- Later releases will ship a ready-made [laptop CLI](Release-Pipeline.md#the-laptop-cli) that knows its own release. With it you can skip this step, the `minisign` line in step 2, step 3, and the three release flags in step 7. No release has it yet.
 - Run every later operator command from the top of the checkout.
 - git ignores `bin/`, `dist/`, `seed/` and `*.iso`, the files this page makes in the checkout.
 
@@ -147,7 +148,7 @@ seed flags: --release-url https://<host>/<path>/agentbox-0.0.1.tgz --release-sha
 - Save the 64 hex digits. The seed pins this SHA-256.
 - Upload both files side by side to one HTTPS URL, with a CA-trusted certificate and no query string. Firstboot fetches `<url>` and `<url>.minisig`.
 - Details: [Release Pipeline](Release-Pipeline.md).
-- To use an official release instead, render the seed with an `agentbox` built from that release's tag, and do not use v0.1.0. See [The release key](Release-Pipeline.md#the-release-key).
+- To use an official release instead, make the seed with an `agentbox` built from that release's tag, and do not use v0.1.0. See [The release key](Release-Pipeline.md#the-release-key).
 
 No release host yet? Any well-formed `https://` URL and SHA-256 still let the OS install finish. Firstboot then fails and retries every 60 seconds. You can't change packages with agentbox until then, because the box gets its `agentbox` binary from the release.
 
@@ -299,7 +300,7 @@ The flags:
 | `--ssh-key` | at least one | One OpenSSH public key line. Repeat the flag for more keys. Types: `ssh-ed25519`, `sk-ssh-ed25519@openssh.com`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`, or `ssh-rsa` of 3072 bits or more. The key data must be whole and valid for its type, as sshd reads it: a key cut short or with bytes added is refused. The key comment may use only letters, digits and `@._+-`. At least one key must be `ssh-ed25519` or `sk-ssh-ed25519@openssh.com`. The first one becomes approver #1, the key that signs approvals. Keys of those two types may hold at most 512 bytes of key data. ECDSA and RSA keys still log in. |
 | `--password-hash` | required | yescrypt, or sha512-crypt with `rounds=100000` or more |
 | `--minisign-pubkey` | required | Line 2 of `minisign.pub`: 56 characters that start with `RW` |
-| `--release-url` | required | `https://host[:port]/path`, port 1 to 65535, no query string |
+| `--release-url` | required | `https://host[:port]/path`, port 1 to 65535, no query string. The laptop CLI of a published release takes that release if you give none of the three release flags. |
 | `--release-sha256` | required | 64 lowercase hex digits, as `make release` printed them |
 | `--encryption` | `tpm2+tang` | `tpm2+tang`, `tpm2` or `none`. Without `--disk-serial` also `auto`: `tpm2` if the PC has a TPM 2.0, else `none`. |
 | `--tang-url`, `--tang-thp` | none | For `tpm2+tang` only, and required there |

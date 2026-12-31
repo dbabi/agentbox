@@ -152,6 +152,7 @@ The VM gates check these, with a software TPM (swtpm): unattended unlock in `tpm
 - Firstboot downloads over HTTPS. It follows redirects only to HTTPS, and it accepts at most 64 MiB per file.
 - It checks the SHA-256 pin first, then the signature. A valid signature alone would accept any older signed release. The pin stops a rollback to an old release.
 - If either check fails, firstboot installs nothing. It retries every 60 s.
+- The laptop CLI of a published release holds that release's URL and SHA-256 and the release key, and puts them into the seed. The signature on the CLI's archive covers them. Check it before you run the CLI.
 - Every install gate serves firstboot a tampered tarball, an older signed release, and a release signed by another key. Firstboot refuses all three.
 - `agentbox seed --usb` refuses an Ubuntu installer whose SHA-256 is not the one built into `agentbox`. `hack/vm.sh install` refuses one that does not match its pin in `hack/SHA256SUMS`.
 - Release builds are reproducible: a CI build on Linux and a rebuild on a Mac with the same Go version gave byte-identical tarballs. `hack/sign-release.sh` signs only when they match.
