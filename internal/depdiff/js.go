@@ -59,6 +59,7 @@ type js struct {
 	manifests [2]map[string]manifest        // of the package in a folder
 	homes     map[string]string             // of a folder: that of the package with a pin that it is part of, or ""
 	archives  [2]map[string]map[string]bool // of a folder: the names of the packages that came in the archive of the one there (archive)
+	brought   [2]map[string]bool            // and whether that one itself came in one (isBrought)
 	aliases   map[string][]string           // by the own name of a package: the other names that the lockfiles of the base give it
 	folders   map[string][]string           // of the packages of the base, by the name: those that versions doesn't have yet
 	versions  map[[3]string][]string        // and by their own name, with their version and their source or with their hash (noteCopy)
@@ -117,7 +118,7 @@ func isTie(p depreport.Package, tree, rel string, link bool) bool {
 func (d *diff) jsPins() {
 	d.js.fresh, d.js.told, d.js.homes, d.js.aliases = map[[3]string]*pin{}, [2]map[pin]bool{{}, {}}, map[string]string{}, map[string][]string{}
 	d.js.left, d.js.copied = maxManifests, maxCopied
-	d.js.manifests, d.js.archives = [2]map[string]manifest{{}, {}}, [2]map[string]map[string]bool{{}, {}}
+	d.js.manifests, d.js.archives, d.js.brought = [2]map[string]manifest{{}, {}}, [2]map[string]map[string]bool{{}, {}}, [2]map[string]bool{{}, {}}
 	for t := range d.js.pins {
 		d.js.pins[t] = map[[3]string][]pin{}
 	}
@@ -333,8 +334,13 @@ func (d *diff) comesWith(t int, up, at string) bool {
 
 // isBrought is whether it came in the archive of any one around it.
 func (d *diff) isBrought(t int, at string) bool {
-	up := around(at)
-	return up != "" && (d.comesWith(t, up, at) || d.isBrought(t, up))
+	is, known := d.js.brought[t][at]
+	if !known {
+		up := around(at)
+		is = up != "" && (d.comesWith(t, up, at) || d.isBrought(t, up))
+		d.js.brought[t][at] = is
+	}
+	return is
 }
 
 // archive are the names of the packages in the node_modules/ of the one in the folder up of tree t that came in its archive: those that its package.json
@@ -346,7 +352,9 @@ func (d *diff) archive(t int, up string) map[string]bool {
 		for next := slices.Clip(d.manifest(t, up).Bundled); len(next) > 0; next = next[1:] {
 			if name := next[0]; !names[name] {
 				names[name] = true
-				next = append(next, d.manifest(t, path.Join(up, "node_modules", name)).Needs...)
+				if at := path.Join(up, "node_modules", name); d.code[t][id{eco: "npm", dir: at}] > 0 {
+					next = append(next, d.manifest(t, at).Needs...)
+				}
 			}
 		}
 		d.js.archives[t][up] = names
@@ -846,6 +854,7 @@ func ownOf(p pin) (own, version, source string) {
 // by the hash. But npm's pin for the folder can have a version that isn't installed yet.
 func (d *diff) noteCopy(own, from string) {
 	m, pins := d.manifest(0, from), d.allPins(0, from)
+	version := plainVersion(m.Version)
 	switch {
 	case m.unread:
 		d.js.unread[own] = true
@@ -854,9 +863,8 @@ func (d *diff) noteCopy(own, from string) {
 		return
 	case len(pins) == 0:
 		_, name := folder(from)
-		pins = []pin{{name: name, version: plainVersion(m.Version)}}
+		pins = []pin{{name: name, version: version}}
 	}
-	version := plainVersion(m.Version)
 	for _, p := range pins {
 		own, v, source := ownOf(p)
 		keys := [][3]string{{own, version, source}}
@@ -867,9 +875,7 @@ func (d *diff) noteCopy(own, from string) {
 			keys = append(keys, [3]string{own, sameHash, p.hash})
 		}
 		for _, key := range keys {
-			if dirs := d.js.versions[key]; len(dirs) == 0 || dirs[len(dirs)-1] != from {
-				d.js.versions[key] = append(dirs, from)
-			}
+			d.js.versions[key] = append(d.js.versions[key], from)
 		}
 	}
 }

@@ -812,8 +812,17 @@ func TestJSLimits(t *testing.T) {
 	check("only the first two", &maxManifests, 2*each, row{"", base, upgrade, drift + "b, node_modules/b: FILES(node_modules/b)\n" + first + lost})
 	check("none", &maxManifests, 0, row{"", base, upgrade, drift + "a, node_modules/a: FILES(node_modules/a)\n" + drift + "b, node_modules/b: FILES(node_modules/b)\n" +
 		"routine (no code changed): npm a 1.0.0 to 2.0.0, LOCK\nroutine (no code changed): npm b 1.0.0 to 2.0.0, LOCK\n"})
-	commands := files{a + "/package.json": `{"version": "2.0.0", "bin": {"1": "x", "2": "x", "3": "x", "4": "x"}}`}
-	check("many commands", &maxManifests, 3*each+size(a+"/package.json", commands)+4*128-1, row{"", base, upgrade.with(commands), drift + "b 1.0.0, node_modules/b: FILES(node_modules/b)\n" + first + lost})
+	for _, many := range []struct {
+		name, text string
+		each       int64
+	}{
+		{"many commands", `"bin": {"1": "x", "2": "x", "3": "x", "4": "x"}`, 128},
+		{"one that needs many", `"dependencies": {"1": "x", "2": "x", "3": "x", "4": "x"}`, 32},
+		{"one with many in its archive", `"bundledDependencies": ["1", "2", "3", "4"]`, 32},
+	} {
+		text := files{a + "/package.json": `{"version": "2.0.0", ` + many.text + `}`}
+		check(many.name, &maxManifests, 3*each+size(a+"/package.json", text)+4*many.each-1, row{"", base, upgrade.with(text), drift + "b 1.0.0, node_modules/b: FILES(node_modules/b)\n" + first + lost})
+	}
 
 	inside := base.with(unpacked(b+"/node_modules/a", "1.0.0", "a"))
 	check("an edit inside a package with an upgrade", &maxManifests, 2*each, row{"", inside, files{"yarn.lock": yarnLock("a 1.0.0 1", "b 2.0.0 4")}.with(unpacked(b, "2.0.0", "b2"), files{b + "/node_modules/a/index.js": "edited"}),

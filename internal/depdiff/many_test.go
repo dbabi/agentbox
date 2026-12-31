@@ -96,7 +96,7 @@ func TestManyJSPackages(t *testing.T) {
 	})
 	t.Run("what each of these is part of", func(t *testing.T) {
 		const chains, deep = 700, 120
-		d := &diff{js: js{dirs: map[string]bool{".": true}, homes: map[string]string{}, manifests: [2]map[string]manifest{{}, {}}}}
+		d := &diff{js: js{dirs: map[string]bool{".": true}, homes: map[string]string{}, manifests: [2]map[string]manifest{{}, {}}, archives: [2]map[string]map[string]bool{{}, {}}, brought: [2]map[string]bool{{}, {}}}}
 		var all []string
 		for i := range chains {
 			at := fmt.Sprintf("x%03d", i)
@@ -110,7 +110,7 @@ func TestManyJSPackages(t *testing.T) {
 		}
 		start := time.Now()
 		for _, at := range all {
-			if home := d.home(at); home != at { // no lockfile has it
+			if home := d.home(at); home != at || d.isBrought(0, at) { // no lockfile has it, and no package says that it came in its archive
 				t.Fatal(at, home)
 			}
 		}
@@ -138,7 +138,7 @@ func TestManyJSPackages(t *testing.T) {
 	})
 	t.Run("each of another version", func(t *testing.T) {
 		const n = 100000
-		d := &diff{js: js{folders: map[string][]string{}, versions: map[[3]string][]string{}, manifests: [2]map[string]manifest{{}, {}}}}
+		d := &diff{js: js{folders: map[string][]string{}, versions: map[[3]string][]string{}, manifests: [2]map[string]manifest{{}, {}}, brought: [2]map[string]bool{{}, {}}}}
 		for i := range n {
 			at := fmt.Sprintf("p%d/node_modules/a", i)
 			d.js.folders["a"] = append(d.js.folders["a"], at)
