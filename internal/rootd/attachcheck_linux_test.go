@@ -1194,7 +1194,7 @@ func (a *rowAccounts) Lookup(name string) (Account, error) {
 type replaceRunner struct {
 	ctxRunner
 	stop  func()
-	asked *atomic.Int32 // how often rootd had the agent's systemd stop a session
+	asked *atomic.Int32 // how often rootd stopped a session once its run was over
 }
 
 func (s replaceRunner) Run(ctx context.Context, x attach.Session) error {
@@ -1349,12 +1349,27 @@ func TestAttachAgentReplaced(t *testing.T) {
 		if b := r.block(); b != "" {
 			t.Errorf("the agent is removed, and its session still has the block %q", b)
 		}
-		if n := r.asked.Load(); n != 0 { // the removal ends the user, and with it that systemd (#1115)
-			t.Errorf("the removed agent's systemd was asked %d times to stop the session", n)
+		if n := r.asked.Load(); n != 0 { // the removal ends the user, and with it the systemd that would stop it (#1115)
+			t.Errorf("the removed agent's session was over, and rootd stopped it %d times", n)
 		}
 		r.next(t)
 		ends(t, r, <-end)
 		r.s.ends.Range(func(id, _ any) bool { t.Errorf("%v is over, and rootd could still end it", id); return true })
+	})
+
+	t.Run("a session that begins after the removal's first look", func(t *testing.T) {
+		lower(t, &attachEnd, 5*time.Second)
+		r, id := newReplaceRig(t), ids.New(ids.Session)
+		_, err := r.s.db.Exec(`INSERT INTO task_block(agent, session, reason, started_ms) VALUES('claude', ?, ?, 1)`, id, attach.Live)
+		must(t, err)
+		r.s.live.Store("claude", id)
+		r.s.applyOS = func() error { // right after it, the removal looks for the session
+			time.AfterFunc(300*time.Millisecond, func() {
+				r.s.ends.Store(id, context.CancelFunc(func() { attach.End(r.s.db, "claude", id, nil) }))
+			})
+			return nil
+		}
+		r.does(t, "agent.remove")
 	})
 
 	t.Run("a session whose processes need longer", func(t *testing.T) {

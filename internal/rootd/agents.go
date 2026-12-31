@@ -362,8 +362,9 @@ func (s *server) stopRemoved(a accounts.Agent) error {
 	}
 }
 
-// attachEnd bounds endAttach's wait: the end of an attach can take sessionWait, drainWait and codexWait. Tests shorten it.
-var attachEnd = time.Minute
+// attachEnd bounds endAttach's wait for an attach's end: a stop with no answer and the wait for systemd-run take up to 55 s (attach's stopWait
+// and exitWait), the brokers 5 s each, then come drainWait and codexWait. The CLI waits for 5 minutes. Tests shorten it.
+var attachEnd = 2 * time.Minute
 
 // endAttach ends the attach of a removed agent, then drops what else rootd keeps under its name: a task block and the token versions. The
 // next agent of the name would get those, and a session that is left or about to start would run in its workspace (#1084). An attach whose
