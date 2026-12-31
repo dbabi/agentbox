@@ -3,6 +3,7 @@ package depdiff
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -63,21 +64,17 @@ func (w files) removed() files {
 	return none
 }
 
-// eachTool checks the rows that make gives for each of these lockfiles. In what a row wants, LOCK is the lockfile, and FILES(x) are the two files of
-// the package in the folder x.
+// inFull is what a row wants, with its short forms in full: LOCK is the lockfile, and FILES(x) are the two files of the package in the folder x.
+func inFull(want, lock string) string {
+	return regexp.MustCompile(`FILES\((.*?)\)`).ReplaceAllString(strings.ReplaceAll(want, "LOCK", lock), "$1/index.js $1/package.json")
+}
+
+// eachTool checks the rows that make gives for each of these lockfiles.
 func eachTool(t *testing.T, rows func(name string, lock func(pins ...string) files) []row) {
 	for _, tool := range jsTools {
 		t.Run(tool.lock, func(t *testing.T) {
 			for _, r := range rows(tool.lock, func(pins ...string) files { return files{tool.lock: tool.write(pins...)} }) {
-				r.want = strings.ReplaceAll(r.want, "LOCK", tool.lock)
-				for {
-					before, rest, ok := strings.Cut(r.want, "FILES(")
-					if !ok {
-						break
-					}
-					at, after, _ := strings.Cut(rest, ")")
-					r.want = before + at + "/index.js " + at + "/package.json" + after
-				}
+				r.want = inFull(r.want, tool.lock)
 				r.check(t, "")
 			}
 		})
@@ -388,7 +385,7 @@ func TestStores(t *testing.T) {
 				{"a package beside another in its entry", base, unpacked(tool.store+"a@1.0.0/node_modules/x", "1.0.0", "x"),
 					"drift, 2 added (files changed, in no lockfile): npm x, STORE/a@1.0.0/node_modules/x: FILES(STORE/a@1.0.0/node_modules/x)\n"},
 				{"a file in an entry", base, files{tool.store + "a@1.0.0/x.js": "x"},
-					"new, 1 added (new code): npm .pnpm, node_modules/.pnpm: STORE/a@1.0.0/x.js\n"},
+					"new, 1 added (new code): npm " + path.Base(tool.store) + ", " + path.Clean(tool.store) + ": STORE/a@1.0.0/x.js\n"},
 				{"a file in the node_modules/ of an entry", base, files{tool.store + "a@1.0.0/node_modules/x.js": "x"},
 					"drift, 1 added (files changed, in no lockfile): npm x.js, STORE/a@1.0.0/node_modules/x.js: STORE/a@1.0.0/node_modules/x.js\n"},
 
@@ -427,7 +424,7 @@ func TestStores(t *testing.T) {
 				{"a command by way of a link", base.with(files{in("a@1.0.0") + "/package.json": `{"name": "a", "version": "1.0.0", "bin": "index.js"}`}), files{tool.store + "b@1.0.0/node_modules/.bin/a": link + "../a/index.js"},
 					"changed, 1 added (only links to it changed): npm a 1.0.0, STORE/a@1.0.0/node_modules/a: STORE/b@1.0.0/node_modules/.bin/a\n"},
 			} {
-				r.want = strings.ReplaceAll(strings.ReplaceAll(r.want, "LOCK", tool.lock), "STORE/", tool.store)
+				r.want = inFull(strings.ReplaceAll(r.want, "STORE/", tool.store), tool.lock)
 				r.check(t, "")
 			}
 		})
