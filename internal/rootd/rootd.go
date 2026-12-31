@@ -647,6 +647,7 @@ type server struct {
 	nightMu   sync.Mutex
 
 	live sync.Map // agent -> session id of each running attach
+	ends sync.Map // session id -> the context.CancelFunc that ends it, while it runs
 	seen sync.Map // agent -> *attach.Seen: every session-home token version since rootd started, in memory only
 	// watched is agent -> the session id whose every token version this rootd process saw: after a restart a rescan
 	// can't match the versions the session rotated away, so it doesn't lift that block alone

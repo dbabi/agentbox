@@ -434,8 +434,17 @@ func CgroupDir(uid int, id string) string { return task.UnitCgroup(strconv.Itoa(
 
 func userBus(agent string) []string { return []string{"--user", "-M", "ag-" + agent + "@"} }
 
-func (Podman) Stop(agent, id string) error {
-	return exec.Command("systemctl", append(userBus(agent), "stop", unit(id))...).Run()
+func (Podman) Stop(agent, id string) error { return stop(agent, unit(id)) }
+
+// stopWait bounds a stop: the unit's own two limits, of task.StopTimeout each, and the login that reaches the agent's bus. While logind ends
+// the agent's user, it can leave that login without an answer, and the login gives up only after two minutes (#1115). exitWait bounds the
+// wait for systemd-run after a stop. Vars for tests.
+var stopWait, exitWait = 45 * time.Second, 5 * time.Second
+
+func stop(agent, unit string) error {
+	ctx, end := context.WithTimeout(context.Background(), stopWait)
+	defer end()
+	return exec.CommandContext(ctx, "systemctl", append(userBus(agent), "stop", unit)...).Run()
 }
 
 // Argv is the session's one systemd-run.
@@ -477,12 +486,18 @@ func (p Podman) Run(ctx context.Context, s Session) error {
 	return run(ctx, s.Agent, unit(s.ID), p.Argv(s))
 }
 
-// run runs systemd-run until it exits, which the unit's end, a lost bus or a killed client each make it do. A canceled
-// ctx stops the unit: killing systemd-run alone would leave it.
+// run runs systemd-run until it exits, which the unit's end, a killed client or a lost user bus makes it do. After a lost bus it can also try
+// to connect again, every 2 s and without end, even to that of a user who is gone (#1115). A canceled ctx stops the unit, for killing
+// systemd-run alone would leave it, and then ends a systemd-run that doesn't see that.
 func run(ctx context.Context, agent, unit string, argv []string) error {
+	stopped := errors.New("session stopped")
+	if ctx.Err() != nil { // since before its image was ready: a stop now would come before the unit, and leave it
+		return stopped
+	}
 	c := exec.Command(argv[0], argv[1:]...)
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
+	c.WaitDelay = exitWait // its child that connects to the bus has the same stderr, and can outlive it
 	if err := c.Start(); err != nil {
 		return err
 	}
@@ -492,12 +507,22 @@ func run(ctx context.Context, agent, unit string, argv []string) error {
 	case err := <-done:
 		return exitErr(err, &stderr)
 	case <-ctx.Done():
-		exec.Command("systemctl", append(userBus(agent), "stop", unit)...).Run()
-		return exitErr(<-done, &stderr)
+		stop(agent, unit)
+		select {
+		case err := <-done:
+			return exitErr(err, &stderr)
+		case <-time.After(exitWait):
+			c.Process.Kill()
+			<-done
+			return stopped
+		}
 	}
 }
 
 func exitErr(err error, stderr *bytes.Buffer) error {
+	if errors.Is(err, exec.ErrWaitDelay) { // it exited 0
+		return nil
+	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
 		if s := bytes.TrimSpace(stderr.Bytes()); len(s) > 0 {
