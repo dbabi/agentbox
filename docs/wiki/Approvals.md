@@ -407,12 +407,12 @@ A line starts with the kind of the change. `direct` means that your project name
 | `drift` | Files of a package changed, but its version didn't. Or new code lies beside your packages, and no lockfile names it. What somebody planted looks like this. | Read the change, which stands below the list. Don't sign if you can't explain it. |
 | `anomaly` | A lockfile changed as an update normally doesn't change it. The reason says how, for example an older version, no hash, or a file that can't be read. | Find the change of the lockfile in the part `files`, and ask why it is there. |
 | `new` | A package with code that your last clear didn't have. If its line has no version, the box found no lockfile for it. Also what tools keep in `node_modules`, such as `.vite`, each time it changes. | Check its name, and that your project needs it. |
-| `changed` | Other code with another version. A Go module in `vendor` is here with each new version, also if its files stayed the same: later files of that version are `routine`. Also a lockfile that changed in a way that the box can't judge, such as each change of `uv.lock`. | Check that you want the new version. |
+| `changed` | Other code with another version. A Go module in `vendor` is here with each new version, also if its files stayed the same: later files of that version are `routine`. Also a change of a lockfile that the box can't judge, such as a new line in a `requirements.txt` that has no hashes. | Check that you want the new version. |
 | `routine` | No new code to trust: a version that is only in the lockfile so far, a removed package, or Go files in `vendor` that are the same as in the module that you accepted before. | Nothing. It isn't in the number that you type. |
 
 **Two numbers.** On the laptop you type how many high-risk items there are. If some are `drift` or `anomaly`, you type their number too. One planted file among 50 normal installs only turns 50 into 51, but the second number is 0 on a normal day.
 
-**What the box can't tell.** It has no copy of what npm or PyPI published. So it doesn't know if the code of a new npm or Python package is what its author wrote. Each new or updated one is a high-risk item, also after a normal install. Nor does it say yet if the new version of a Python package is an older one: compare the two on the line.
+**What the box can't tell.** It has no copy of what npm or PyPI published. So it doesn't know if the code of a new npm or Python package is what its author wrote. Each new or updated one is a high-risk item, also after a normal install.
 
 **What the number accepts.** You trust the code of these packages with it. If you don't want to, don't sign:
 
@@ -422,7 +422,7 @@ A line starts with the kind of the change. `direct` means that your project name
 
 **If the check fails,** the list says `check failed` and has every package that changed, and one more item for the failure. Run the review again. If it fails again, `sudo journalctl -g depcheck` on the box says why. Only `check failed: size` stays as it is: more than about 250,000 files of packages are new or changed, and the check can't list so many. You can still clear the workspace.
 
-The box looks for packages in three kinds of folder: `node_modules`, `vendor`, and a Python virtual environment, which is a folder with a `pyvenv.cfg`. It reads the lockfiles of npm and Go. For Python it goes by the lists that the installer left in the environment. It can't read the lockfiles of yarn, pnpm and bun yet, so with them an upgrade can show as `drift`. Installing the same packages again adds no line, because their bytes are the same. `report` is a hash of this list, which the approval on the laptop shows too.
+The box looks for packages in three kinds of folder: `node_modules`, `vendor`, and a Python virtual environment, which is a folder with a `pyvenv.cfg`. It reads the lockfiles of npm, Go, uv and cargo, and each `requirements*.txt` with the files that it includes. Which files belong to a Python package it knows from the lists that the installer left in the environment. It can't read the lockfiles of yarn, pnpm and bun yet, so with them an upgrade can show as `drift`. Installing the same packages again adds no line, because their bytes are the same. `report` is a hash of this list, which the approval on the laptop shows too.
 
 ### Limits
 

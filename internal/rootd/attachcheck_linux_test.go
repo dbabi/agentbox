@@ -251,12 +251,15 @@ func TestAttachFlags(t *testing.T) {
 	}
 }
 
-// #453: the digest of the packages is over their files and lockfiles, so an edit that leaves the report as it was needs a new one. The
+// #453, #969: the digest of the packages is over their files and lockfiles, so an edit that leaves the report as it was needs a new one. The
 // same trees give the same digest at each try, in a snapshot of its own, and at agentbox attach status --changes. Why a check failed isn't
 // in it, but that it did is: its report is one that nobody has seen yet.
 func TestAttachDigest(t *testing.T) {
 	r := newAttachRig(t)
 	r.installed(t)
+	line := func(digit string) string { return "six==1.17.0 --hash=sha256:" + strings.Repeat(digit, 64) + "\n" }
+	r.put(t, "requirements.txt", "-r deps/base.in\n")
+	r.put(t, "deps/base.in", line("1"))
 	r.accepts(t)
 	lock := npmLock("node_modules/left-pad 1.3.0")
 	at := strings.Index(lock, "sha512-") + len("sha512-")
@@ -268,6 +271,7 @@ func TestAttachDigest(t *testing.T) {
 	for _, c := range []struct{ name, file, first, second string }{
 		{"a file of a package", leftPad, "module.exports = 2\n", "module.exports = 3\n"},
 		{"the hash of a version", "package-lock.json", hash("A"), hash("B")},
+		{"a hash in a file that a requirements file includes", "deps/base.in", line("2"), line("3")},
 	} {
 		r.put(t, c.file, c.first)
 		one, again := r.ask(t, "", ""), r.ask(t, "", "")

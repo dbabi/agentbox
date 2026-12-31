@@ -407,7 +407,7 @@ func TestBrokenInSubdirectory(t *testing.T) {
 	cache, sum := cached(t, two)
 	base := files{"go.mod": gomod("require example.com/two v1.0.0"), "go.sum": sum("example.com/two v1.0.0"), "vendor/modules.txt": modules("example.com/two v1.0.0: example.com/two/one"),
 		"package-lock.json": npm("node_modules/a 1.0.0 1", "node_modules/b 1.0.0 2", "node_modules/c 1.0.0 3"), "node_modules/a/x.js": "a", "node_modules/b/x.js": "b", "node_modules/c/x.js": "c"}.with(vendored(two, "one"))
-	now := base.with(vendored(two, "two"), files{"node_modules/a/x.js": "planted", "node_modules/b/x.js": "older", "node_modules/c/x.js": "newer", "node_modules/d/x.js": "d", "uv.lock": "x",
+	now := base.with(vendored(two, "two"), files{"node_modules/a/x.js": "planted", "node_modules/b/x.js": "older", "node_modules/c/x.js": "newer", "node_modules/d/x.js": "d", "yarn.lock": "x",
 		"package-lock.json": npm("node_modules/a 1.0.0 1", "node_modules/b 0.9.0 5", "node_modules/c 1.1.0 6", "node_modules/d 1.0.0 7")})
 	whole := trees(t, cache, base, now)
 	if n := strings.Count(whole, "\n"); n != 6 || strings.Contains(whole, "x/package-lock.json") {
@@ -503,6 +503,55 @@ func TestLimits(t *testing.T) {
 			"routine (no code changed): npm c 1.0.0, package-lock.json\n"
 		if got := trees(t, t.TempDir(), files{}, now); got != want {
 			t.Errorf("got\n%s\nwant\n%s", got, want)
+		}
+	})
+	t.Run("the pins, with files that other ones include", func(t *testing.T) {
+		defer func(n int) { maxPins = n }(maxPins)
+		maxPins = 4 // so there is room for the base's x, and for S's no more
+		was := files{"requirements.txt": lines("-r x"), "x": lines("a==1.0")}
+		now := was.with(files{"requirements.txt": lines("-r y"), "y": lines("-r x"), "x": lines("a==1.1")})
+		want := "anomaly (over the limit of one run): python x, x\n" +
+			"changed, direct (the file has no hashes): python --requirement => x, y\n" +
+			"routine, direct (no code changed): python --requirement => x to => y, requirements.txt\n"
+		if got := trees(t, t.TempDir(), was, now); got != want {
+			t.Errorf("got\n%s\nwant\n%s", got, want)
+		}
+		maxPins = 5
+		if got := trees(t, t.TempDir(), was, now); strings.Contains(got, "over the limit") {
+			t.Errorf("with room for one more pin: %s", got)
+		}
+	})
+	t.Run("the bytes, with files that other ones include", func(t *testing.T) {
+		defer func(n int64) { maxBytes = n }(maxBytes)
+		was := files{"requirements.txt": lines("-r x"), "x": lines("a==1.1")}
+		now := files{"requirements.txt": lines("-r y"), "y": lines("-r x"), "x": lines("a==1.0")} // S's x is read after the base's
+		all := len(was["requirements.txt"]) + len(was["x"]) + len(now["requirements.txt"]) + len(now["y"]) + len(now["x"])
+		const lineOfY, over = "changed, direct (the file has no hashes): python --requirement => x, y\nroutine, direct (no code changed): python --requirement => x to => y, requirements.txt\n", "anomaly (over the limit of one run): python x, x\n"
+		for _, c := range []struct {
+			name, x string
+			room    int
+			want    string
+		}{
+			{"room for all", was["x"], all, "anomaly, direct (downgrade): python a 1.1 to 1.0, x\nroutine, direct (no code changed): python --requirement => x to => y, requirements.txt\nroutine, direct (no code changed): python --requirement => x, y\n"},
+			{"no room for S's x", was["x"], all - 1, over + lineOfY},
+			{"room for S's x, and not for the base's, which is larger", was["x"] + strings.Repeat("#", 100), all - len(was["x"]), over + lineOfY},
+		} {
+			maxBytes = int64(c.room)
+			if got := trees(t, t.TempDir(), was.with(files{"x": c.x}), now); got != c.want {
+				t.Errorf("%s: got\n%s\nwant\n%s", c.name, got, c.want)
+			}
+		}
+	})
+	t.Run("the files, one of which includes the others", func(t *testing.T) {
+		now, list := files{}, []string(nil)
+		for i := range maxFiles {
+			name := fmt.Sprintf("f%04d", i)
+			now[name], list = lines("a==1.0"), append(list, "-r "+name)
+		}
+		got := trees(t, t.TempDir(), files{}, now.with(files{"requirements.txt": lines(list...)}))
+		const noHashes = "changed, direct (the file has no hashes): python "
+		if strings.Count(got, noHashes+"a 1.0, f") != maxFiles-1 || !strings.Contains(got, fmt.Sprintf(noHashes+"--requirement => f%04d, requirements.txt\n", maxFiles-1)) || strings.Count(got, "\n") != 2*maxFiles-1 {
+			t.Errorf("got %.2000s", got)
 		}
 	})
 	t.Run("the project's Go files", func(t *testing.T) {

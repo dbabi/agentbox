@@ -49,10 +49,11 @@ func digest(c byte, n int) string {
 }
 
 // expand writes out the hashes of the tables below: {h1} and {h2} are two of go's, {sha1} to {sha512} parts of an
-// integrity.
+// integrity, {x1} and {x2} 32 bytes in hexadecimal, {x48} and {x64} 48 and 64.
 var expand = strings.NewReplacer("{h1}", "h1:"+digest(1, 32), "{h2}", "h1:"+digest(2, 32),
 	"{sha1}", "sha1-"+digest(1, 20), "{sha224}", "sha224-"+digest(1, 28), "{sha256}", "sha256-"+digest(1, 32),
-	"{sha384}", "sha384-"+digest(1, 48), "{sha512}", "sha512-"+digest(1, 64))
+	"{sha384}", "sha384-"+digest(1, 48), "{sha512}", "sha512-"+digest(1, 64),
+	"{x1}", strings.Repeat("1a", 32), "{x2}", strings.Repeat("2b", 32), "{x48}", strings.Repeat("3c", 48), "{x64}", strings.Repeat("4d", 64))
 
 // sample is a file that its reader takes, and its pins as show writes them.
 type sample struct {
@@ -605,6 +606,7 @@ func TestLimits(t *testing.T) {
 		{"package-lock.json of version 1", NPMLock, `{"lockfileVersion":1,"dependencies":{`, `"0":{}}}`, "", "\n", func(i int) string { return fmt.Sprintf(`"%d":{},`, i) }},
 		{"package.json", PackageJSON, `{"dependencies":{`, `"0":""}}`, "", "\n", func(i int) string { return fmt.Sprintf(`"%d":"",`, i) }},
 		{"RECORD", recordOf("a-1.0.dist-info"), "", "", "/", ",,\n", func(i int) string { return fmt.Sprintf("%d,,\n", i) }},
+		{"requirements.txt", Requirements, "", "", "# ", "\n", func(i int) string { return fmt.Sprintf("a%d\n", i) }},
 		{"pyvenv.cfg", PyVenv, "home = /usr/bin\n", "", "# ", "\n", nil},
 	} {
 		small, err := c.read([]byte(c.head + c.tail))
@@ -670,6 +672,7 @@ func TestLimits(t *testing.T) {
 		{"lines of a go.mod", GoMod, 200_000, func(n int) string { return "module m" + strings.Repeat("\n", n) }, 0, "too_many at line 200001"},
 		{"lines of a go.work", GoWork, 200_000, func(n int) string { return "go 1.26" + strings.Repeat("\n", n) }, 0, "too_many at line 200001"},
 		{"lines of a RECORD that give no pin", recordOf("a-1.0.dist-info"), 200_000, func(n int) string { return strings.Repeat("/,,\n", n) }, 0, "too_many at line 200001"},
+		{"lines of a requirements.txt", Requirements, 200_000, func(n int) string { return strings.Repeat("\n", n) }, 0, "too_many at line 200001"},
 		{"objects in a package-lock.json", NPMLock, 400_000, func(n int) string {
 			return `{"lockfileVersion":3,"packages":{` + list(`"%d":{}`, ",", n-2) + "}}"
 		}, 0, "too_many"},
@@ -696,7 +699,10 @@ func TestReader(t *testing.T) {
 		"go.mod": GoMod, "a/b/go.mod": GoMod, "go.work": GoWork, "a/go.work": GoWork, "go.sum": GoSum, "a/go.sum": GoSum, "go.work.sum": GoSum,
 		"package-lock.json": NPMLock, "a/b/package-lock.json": NPMLock, "npm-shrinkwrap.json": NPMLock,
 		"": nil, "go.mod/": nil, "go.mod/x": nil, "xgo.mod": nil, "x-package-lock.json": nil, "go.mod.bak": nil, "GO.MOD": nil, "package.json": nil,
-		"vendor/modules.txt": nil, "RECORD": nil, "pyvenv.cfg": nil, "x.go": nil, "requirements.txt": nil, "Cargo.lock": nil, "uv.lock": nil,
+		"vendor/modules.txt": nil, "RECORD": nil, "pyvenv.cfg": nil, "x.go": nil,
+		"Cargo.lock": CargoLock, "a/Cargo.lock": CargoLock, "uv.lock": UVLock, "a/b/uv.lock": UVLock,
+		"requirements.txt": Requirements, "a/requirements.txt": Requirements, "requirements-dev.txt": Requirements, "requirements_3.txt": Requirements,
+		"cargo.lock": nil, "Cargo.toml": nil, "x.py.lock": nil, "poetry.lock": nil, "yarn.lock": nil, "requirements.in": nil, "requirements": nil, "dev-requirements.txt": nil, "requirements/dev.txt": nil, "requirements.txt/x": nil,
 	} {
 		if got := Reader(path); reflect.ValueOf(got).Pointer() != reflect.ValueOf(want).Pointer() {
 			t.Errorf("%q has another reader", path)
@@ -785,8 +791,12 @@ func TestCompare(t *testing.T) {
 		{"npm", "01.0.0", "1.0.0", none}, {"npm", "1.0.0-01", "1.0.0", none},
 		{"go", "1.0.0", "v1.0.0", none}, {"go", "v1.0", "v1.0.0", none}, {"go", "v1.0.0/go.mod", "v1.1.0/go.mod", none},
 
-		{"python", "1.0", "1.0", 0}, {"python", "1.0 => /usr/bin", "1.0 => /usr/bin", 0},
-		{"python", "1.0", "1.0.0", none}, {"python", "1.0", "2.0", none}, {"python", "", "", none}, {"python", "=> /usr/bin", "=> /usr/bin", none}, {"python", "3.14.4 => /usr/bin", "3.14.4 => /x", none},
+		{"cargo", "1.9.0", "1.10.0", -1}, {"cargo", "1.0.0-rc.1", "1.0.0", -1}, {"cargo", "0.18.1+1.9.0", "0.18.1+1.9.1", 0}, {"cargo", "1.9.0 => git+https://a.example", "1.10.0 => git+https://a.example", -1},
+		{"cargo", "1.9.0", "1.10.0 => git+https://a.example", none}, {"cargo", "=> path", "=> path", none}, {"cargo", "1.0", "1.0.0", none}, {"cargo", "v1.0.0", "1.0.0", none},
+
+		{"python", "1.0", "1.0", 0}, {"python", "1.0 => /usr/bin", "1.0 => /usr/bin", 0}, {"python", "1.9 => https://a.example", "1.10 => https://a.example", -1},
+		{"python", "", "", none}, {"python", "=> /usr/bin", "=> /usr/bin", none}, {"python", "3.14.4 => /usr/bin", "3.14.4 => /x", none}, {"python", "1.9", "1.10 => https://a.example", none},
+		{"python", "x", "x", 0}, {"python", "x", "y", none}, {"python", "x", "1.0", none}, // the name of a folder can hold any text
 	} {
 		for _, swap := range []bool{false, true} {
 			a, b, want := c.a, c.b, c.want
@@ -807,7 +817,7 @@ func TestCompare(t *testing.T) {
 	}
 }
 
-// #35: only a package that comes from elsewhere is odd without a hash.
+// #35, #969: only a package that comes from elsewhere is odd without a hash.
 func TestNeedsHash(t *testing.T) {
 	for _, c := range []struct {
 		eco, version string
@@ -819,7 +829,9 @@ func TestNeedsHash(t *testing.T) {
 		{"npm", "=> file:lib", false}, {"npm", "1.0.0 => file:lib", false}, {"npm", "=> file:a.tgz", true}, {"npm", "1.0.0 => file:a.tar.gz", true},
 		{"npm", "1.0.0 => bundled", false}, {"npm", "=> bundled", false}, {"npm", "=> bundled for node_modules/a", true}, {"npm", "1.0.0 => file:bundled.tgz", true},
 		{"npm", "=> file:lib for node_modules/a", false}, {"npm", "=> file:a.tgz for node_modules/a", true}, {"npm", "=> file:x for y.tgz", true}, {"npm", "=> * for node_modules/a", true},
-		{"python", "1.0", false}, {"python", "3.14.4 => /usr/bin", false},
+		{"cargo", "1.0.0", true}, {"cargo", "1.0.0 => git+https://e.example/a", true}, {"cargo", "1.0.0 => path", true}, {"cargo", "=> path", false},
+		{"python", "1.0", true}, {"python", "1.0 => https://e.example/simple", true}, {"python", "=> git+https://e.example/a", true}, {"python", "=> https://e.example/a.zip", true},
+		{"python", "1.0 => file:a.whl", true}, {"python", "=> file:.", false}, {"python", "=> file:../a", false},
 	} {
 		if got := NeedsHash(Pin{Eco: c.eco, Name: "a", Version: c.version}); got != c.want {
 			t.Errorf("%s, %q: %v", c.eco, c.version, got)
