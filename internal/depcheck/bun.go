@@ -61,17 +61,19 @@ func (l *list) bunLock(b []byte) error {
 	return nil
 }
 
-// withoutLastCommas is b with a blank for each comma that stands before a "}" or a "]". bun writes them, and JSON has none.
+// withoutLastCommas is b with a blank for each comma between a value and a "}" or a "]". bun writes them, and JSON has none.
 func withoutLastCommas(b []byte) []byte {
 	b = bytes.Clone(b)
-	comma := -1 // the last one, if only white space came since
+	comma, last := -1, byte(0) // the last comma, if only white space came since, and what stands before it
 	for i := 0; i < len(b); i++ {
-		switch b[i] {
+		c := b[i]
+		switch c {
 		case ' ', '\n', '\r', '\t':
 			continue
 		case ',':
-			comma = i
-			continue
+			if comma = i; last != '{' && last != '[' {
+				continue
+			}
 		case '}', ']':
 			if comma >= 0 {
 				b[comma] = ' '
@@ -83,7 +85,7 @@ func withoutLastCommas(b []byte) []byte {
 				}
 			}
 		}
-		comma = -1
+		comma, last = -1, c
 	}
 	return b
 }

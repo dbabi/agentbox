@@ -35,16 +35,16 @@ func YarnLock(b []byte) ([]Pin, error) { return read("npm", b, (*list).yarnLock)
 // yarnEntry is an entry of a yarn.lock so far.
 type yarnEntry struct {
 	line     int
-	requests []string
+	requests []yarnRequest     // that it answers
 	texts    map[string]string // by the names in yarnNames that have one
 	block    string            // the last of these names if it has lines of its own
 }
 
-// yarnRequest is what an entry asks for: a package by its name, and the range or address of it.
+// yarnRequest asks for a package: by its name, and for a range or an address of it.
 type yarnRequest struct {
 	line       int
 	name, what string
-	by         string // the package that asks
+	by         string // the package that asks, or "" in a head
 }
 
 func (l *list) yarnLock(b []byte) error {
@@ -84,15 +84,16 @@ func (l *list) yarnLock(b []byte) error {
 			started, e = true, &yarnEntry{line: n, texts: map[string]string{}}
 			for more := true; more; {
 				request, rest, ok := yarnWord(text)
+				name, what := nameAndRest(request)
 				// with an entry of the name __metadata yarn takes the file for one of yarn 2, and drops all of it
-				if !ok || answered[request] || request == "__metadata" {
+				if !ok || answered[request] || request == "__metadata" || !npmName(name) {
 					return bad
 				}
 				if len(answered) == maxObjects {
 					return &Error{tooMany, n}
 				}
 				answered[request] = true
-				e.requests = append(e.requests, request)
+				e.requests = append(e.requests, yarnRequest{n, name, what, ""})
 				if text, more = strings.CutPrefix(rest, ", "); !more && rest != ":" {
 					return bad
 				}
@@ -125,8 +126,7 @@ func (l *list) yarnLock(b []byte) error {
 				if len(asked) == maxObjects {
 					return &Error{tooMany, n}
 				}
-				by, _ := nameAndRest(e.requests[0])
-				asked = append(asked, yarnRequest{n, name, what, by})
+				asked = append(asked, yarnRequest{n, name, what, e.requests[0].name})
 			}
 		default:
 			return bad
@@ -178,16 +178,15 @@ func (l *list) yarnPins(e *yarnEntry) error {
 		return nil
 	}
 	version, ok := e.texts["version"]
-	if !ok || !npmVersion(version) {
+	if !ok || !npmVersion(version) || len(e.texts["integrity"]) > maxText { // which is read again for each request
 		return &Error{syntax, e.line}
 	}
-	for _, request := range e.requests {
-		name, what := nameAndRest(request)
-		source, hash, ok := yarnSource(name, what, version, e.texts["resolved"], e.texts["integrity"])
-		if !ok || !npmName(name) {
+	for _, r := range e.requests {
+		source, hash, ok := yarnSource(r.name, r.what, version, e.texts["resolved"], e.texts["integrity"])
+		if !ok {
 			return &Error{syntax, e.line}
 		}
-		if err := l.once(e.line, Pin{Name: name, Version: from(version, source), Hash: hash}); err != nil {
+		if err := l.once(e.line, Pin{Name: r.name, Version: from(version, source), Hash: hash}); err != nil {
 			return err
 		}
 	}

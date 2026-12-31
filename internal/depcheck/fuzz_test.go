@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/parser"
 	"go/token"
 	"path"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -178,11 +180,13 @@ func goVersionOf(t *testing.T, b []byte) {
 	}
 }
 
-// oneMore is a package at the end of a lockfile, and its pin (#969).
+// oneMore is a package at the end of a lockfile, and its pin (#969). In a pnpm-lock.yaml it stands at the end of the packages.
 var oneMore = map[string]struct {
 	text string
 	pin  Pin
 }{
+	"yarn.lock":        {"\nzz@1:\n  version \"1.0.0\"\n", Pin{Eco: "npm", Name: "zz", Version: "1.0.0"}},
+	"pnpm-lock.yaml":   {"\n  zz@1.0.0:\n    resolution: {directory: x, type: directory}\n", Pin{Eco: "npm", Name: "zz", Version: "1.0.0 => file:x"}},
 	"Cargo.lock":       {"\n[[package]]\nname = \"zz\"\nversion = \"1.0.0\"\nsource = \"x\"\n", Pin{Eco: "cargo", Name: "zz", Version: "1.0.0 => x"}},
 	"uv.lock":          {"\n[[package]]\nname = \"zz\"\nversion = \"1.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n", Pin{Eco: "python", Name: "zz", Version: "1.0"}},
 	"requirements.txt": {"\nzz==1.0\n", Pin{Eco: "python", Name: "zz", Version: "1.0", Direct: true}},
@@ -195,10 +199,26 @@ func swallows(t *testing.T, k kind, b []byte, ps []Pin) {
 	if !ok || len(ps) == MaxPins {
 		return
 	}
-	got, err := k.read(slices.Concat(b, []byte(m.text)))
-	if n := len(got) - 1; err == nil && n == len(ps) {
+	n, end := len(ps), len(b) // where the pin and the text go
+	switch k.name {
+	case "yarn.lock":
+		if bytes.Contains(b, []byte("zz")) {
+			return // the file may ask for it, or have it already
+		}
+		if n = slices.IndexFunc(ps, func(p Pin) bool { return strings.Contains(p.Version, " for ") }); n < 0 { // these come after those of the entries
+			n = len(ps)
+		}
+	case "pnpm-lock.yaml":
+		at := rePackages.FindIndex(b)
+		if at == nil || bytes.Contains(b, []byte("zz")) {
+			return
+		}
+		end = at[1]
+	}
+	got, err := k.read(slices.Concat(b[:end], []byte(m.text), b[end:]))
+	if err == nil && len(got) == len(ps)+1 {
 		m.pin.Direct = m.pin.Direct || got[n].Direct // a project in the file can ask for it
-		if slices.Equal(got[:n], ps) && got[n] == m.pin {
+		if got[n] == m.pin && slices.Equal(slices.Delete(got, n, n+1), ps) {
 			return
 		}
 	}
@@ -207,11 +227,16 @@ func swallows(t *testing.T, k kind, b []byte, ps []Pin) {
 	}
 }
 
-// FuzzLockfile reads a go.mod, a go.work, a package.json, a requirements file or a lockfile of npm, cargo or uv twice and wants one answer. That of the first
-// two is modfile's, and so is the Go version of a go.mod. NPMRest reads every npm lockfile that has pins, but for one with a long path below a link (#35).
+// rePackages are the packages of a pnpm-lock.yaml, from the line with their name to the next part of the file.
+var rePackages = regexp.MustCompile(`(?m)^packages:\r?\n(?:(?: .*)?\r?\n)*`)
+
+// FuzzLockfile reads a go.mod, a go.work, a package.json, a requirements file or a lockfile of npm, yarn, pnpm, bun, cargo or uv twice and wants one answer.
+// That of the first two is modfile's, and so is the Go version of a go.mod. NPMRest reads every npm lockfile that has pins, but for one with a long path below
+// a link (#35). Of a file that is JSON as it stands, BunLock changes nothing before it reads it (#1068).
 func FuzzLockfile(f *testing.F) {
 	kinds := []kind{{"go.mod", "go", GoMod}, {"go.work", "go", GoWork}, {"package.json", "npm", PackageJSON}, {"package-lock.json", "npm", NPMLock},
-		{"Cargo.lock", "cargo", CargoLock}, {"uv.lock", "python", UVLock}, {"requirements.txt", "python", Requirements}}
+		{"Cargo.lock", "cargo", CargoLock}, {"uv.lock", "python", UVLock}, {"requirements.txt", "python", Requirements},
+		{"yarn.lock", "npm", YarnLock}, {"pnpm-lock.yaml", "npm", PnpmLock}, {"bun.lock", "npm", BunLock}}
 	add(f, kinds, []seed{
 		{"go.mod", "module m\n\ngo 1.26\n\nrequire (\n\ta.b/c v1.2.3 // indirect\n\td.e/f v0.0.0-20260102030405-0123456789ab\n)\n\nreplace a.b/c v1.2.3 => ../c\n\nreplace d.e/f => g.h/i v1.0.0\n",
 			"a.b/c|v1.2.3\nd.e/f|v0.0.0-20260102030405-0123456789ab\na.b/c|v1.2.3 => ../c\nd.e/f|=> g.h/i v1.0.0\n"},
@@ -243,9 +268,24 @@ func FuzzLockfile(f *testing.F) {
 		{"requirements.txt", "# x\n--index-url https://pypi.org/simple  # y\n-rother.txt\n-e ./lib#egg=l\nA_a[x, y]==1.0 ; python_version > \"3\" \\\n    --hash=sha256:{x2} \\\n    --hash sha256:{x1}\nb >=2, <3\r\nc\nd @ https://e.example/d.zip\n./e.whl\n--pre",
 			"--index-url|=> https://pypi.org/simple|||direct\n--requirement|=> other.txt|||direct\n--editable|=> ./lib#egg=l|||direct\na-a|1.0|sha256:{x1} sha256:{x2}||direct\nb|=> >=2,<3|||direct\nc|=> *|||direct\n" +
 				"d|=> https://e.example/d.zip|||direct\n./e.whl|=> ./e.whl|||direct\n--pre||||direct\n"},
+		{"yarn.lock", "# yarn lockfile v1\n\n\n\"@s/a@^1.0.0\", \"@s/a@~1.0.0\":\n  version \"1.0.0\"\n  resolved \"https://registry.yarnpkg.com/@s/a/-/a-1.0.0.tgz#" + ones + "\"\n  integrity {sha512}\n" +
+			"  dependencies:\n    b \"^2.0.0\"\n    c \"npm:d@1.x\"\n\nb@^2.0.0:\n  version \"2.0.0\"\n  resolved \"https://npm.example/b/-/b-2.0.0.tgz#" + ones + "\"\n",
+			"@s/a|1.0.0|{sha512}\nb|2.0.0 => https://npm.example|{sha1}\nc|=> npm:d@1.x for @s/a\n"},
+		{"pnpm-lock.yaml", "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n\nimporters:\n\n  .:\n    dependencies:\n      '@s/a':\n        specifier: ^1.0.0\n        version: 1.0.0(p@2.0.0)\n\npackages:\n\n" +
+			"  '@s/a@1.0.0':\n    resolution: {integrity: {sha512}}\n    engines: {node: '>=6'}\n    cpu: [x64, '!arm']\n    deprecated: |-\n      no\n      more\n\n" +
+			"  d@https://codeload.github.com/x/d/tar.gz/0a1b:\n    resolution: {gitHosted: true, integrity: {sha256}, path: s, tarball: https://codeload.github.com/x/d/tar.gz/0a1b}\n    version: 1.5.0\n\n" +
+			"snapshots:\n\n  '@s/a@1.0.0(p@2.0.0)':\n    dependencies:\n      d: https://codeload.github.com/x/d/tar.gz/0a1b\n    transitivePeerDependencies:\n      - p\n",
+			"@s/a|1.0.0|{sha512}\nd|1.5.0 => https://codeload.github.com/x/d/tar.gz/0a1b&path:s|{sha256}\n"},
+		{"bun.lock", "{\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"r\",\n      \"dependencies\": {\n        \"a\": \"^1.0.0\",\n      },\n    },\n  },\n  \"packages\": {\n" +
+			"    \"a\": [\"a@1.0.0\", \"\", { \"dependencies\": { \"b\": \"^1.0.0\" } }, \"{sha512}\"],\n\n    \"a/b\": [\"c@1.9.0\", \"https://npm.example/c/-/c-1.9.0.tgz\", {}, \"{sha256}\"],\n\n" +
+			"    \"g\": [\"g@github:x/g#0a1b\", {}, \"x-y-0a1b\", \"{sha512}\"],\n\n    \"w\": [\"w@workspace:w\"],\n  }\n}\n",
+			"a|1.0.0|{sha512}\nb|1.9.0 => https://npm.example/c/-/c-1.9.0.tgz|{sha256}\ng|=> github:x/g#0a1b@x-y-0a1b|{sha512}\nw|=> file:w\n"},
 	})
 	f.Fuzz(func(t *testing.T, i uint8, b []byte) {
 		k := kinds[int(i)%len(kinds)]
+		if k.name == "bun.lock" && json.Valid(b) && !bytes.Equal(withoutLastCommas(b), b) {
+			t.Fatalf("other bytes than those of a file of JSON: %q", withoutLastCommas(b))
+		}
 		ps, err := k.read(b)
 		again, err2 := k.read(bytes.Clone(b))
 		if !slices.Equal(ps, again) || !reflect.DeepEqual(err, err2) {
