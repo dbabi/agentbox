@@ -55,8 +55,9 @@ type js struct {
 	fresh     map[pin]*pin           // each pin of S that the same lockfile of the base lacks, and what it was there, or nil
 	told      [2]map[pin]bool        // of the base those of a package that is gone, and of S those that an item of a package is for
 	manifests [2]map[string]manifest // of the package in a folder
-	homes     map[string]string      // of a folder: that of the package that it is part of
-	folders   map[string][]string    // of the packages of the base, by the name
+	homes     map[string]string      // of a folder: that of the package with a pin that it is part of, or ""
+	folders   map[string][]string    // of the packages of the base, by the name: those that versions doesn't have yet
+	versions  map[[2]string][]string // and by the name and the version
 	left      int64                  // what the run can still read of manifests
 	copied    int64                  // and of copies
 	err       error                  // the first one of all these files
@@ -186,6 +187,9 @@ func (d *diff) allPins(t int, at string) []pin {
 	}
 	_, name := folder(at)
 	for dir := range parents(at) {
+		if !d.js.dirs[dir] {
+			continue
+		}
 		n := len(pins)
 		for _, lock := range jsLocks {
 			for _, version := range []string{plainVersion(m.version), ""} {
@@ -201,15 +205,18 @@ func (d *diff) allPins(t int, at string) []pin {
 
 // home is the folder of the package that the one at is part of: itself if a list of either tree has a pin for it, or else the nearest one around it that
 // has one, since it came in the archive of that one. It is itself if none has.
-func (d *diff) home(at string) string {
+func (d *diff) home(at string) string { return cmp.Or(d.pinnedHome(at), at) }
+
+// pinnedHome is home, or "" if no list has a pin for the package at or for one around it.
+func (d *diff) pinnedHome(at string) string {
+	if at == "" {
+		return ""
+	}
 	home, known := d.js.homes[at]
 	if !known {
-		for in := at; in != "" && home == ""; in = around(in) {
-			if len(d.allPins(0, in))+len(d.allPins(1, in)) > 0 {
-				home = in
-			}
+		if home = at; len(d.allPins(0, at))+len(d.allPins(1, at)) == 0 {
+			home = d.pinnedHome(around(at))
 		}
-		home = cmp.Or(home, at)
 		d.js.homes[at] = home
 	}
 	return home
@@ -559,7 +566,7 @@ var errOther = errors.New("another file")
 // files.
 func (d *diff) copies(at, version string) (some, same bool, err error) {
 	if d.js.folders == nil {
-		d.js.folders = map[string][]string{}
+		d.js.folders, d.js.versions = map[string][]string{}, map[[2]string][]string{}
 		for i := range d.code[0] {
 			if d.isJS(i) {
 				_, name := folder(i.dir)
@@ -571,22 +578,20 @@ func (d *diff) copies(at, version string) (some, same bool, err error) {
 		}
 	}
 	_, name := folder(at)
-	n := 0
 	for _, from := range d.js.folders[name] {
-		if n == maxCopies {
-			break
-		}
-		if d.manifest(0, from).version != version {
-			continue
-		}
-		n++
+		is := [2]string{name, d.manifest(0, from).version}
+		d.js.versions[is] = append(d.js.versions[is], from)
+	}
+	delete(d.js.folders, name)
+	dirs := d.js.versions[[2]string{name, version}]
+	for _, from := range dirs[:min(len(dirs), maxCopies)] {
 		if err := d.isCopy(from, at); err == nil {
 			return true, true, nil
 		} else if err != errOther {
 			return true, false, err
 		}
 	}
-	return n > 0, false, nil
+	return len(dirs) > 0, false, nil
 }
 
 // isCopy is errOther if the package in the folder at of S has other files than the one in the folder from of the base.

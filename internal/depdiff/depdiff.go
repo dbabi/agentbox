@@ -427,7 +427,10 @@ func (d *diff) sameAs(e *zip.File, c *change) (zipState, error) {
 func parents(rel string) func(func(string) bool) {
 	return func(yield func(string) bool) {
 		for rel != "." {
-			if rel = path.Dir(rel); !yield(rel) {
+			if rel = rel[:max(strings.LastIndexByte(rel, '/'), 0)]; rel == "" { // path.Dir reads all of it each time, and it can be 256 deep
+				rel = "."
+			}
+			if !yield(rel) {
 				return
 			}
 		}
