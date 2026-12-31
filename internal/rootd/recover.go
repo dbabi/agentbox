@@ -188,7 +188,7 @@ func (s *server) sweepLoop(ctx context.Context) {
 
 // lateRows are the rows whose re-check, effect or reconcile asks a service that starts after rootd: agentbox-git, or agentboxd
 // about a fact, whose approval would end without its answer (#958). A batch and its members can be such rows.
-const lateRows = `batch IS NOT NULL OR coalesce(json_extract(op, '$.name'), '') IN ('', 'ask.batch', 'repo.create', 'repo.push', 'repo.merge',
+const lateRows = `batch IS NOT NULL OR coalesce(json_extract(op, '$.name'), '') IN ('', 'ask.batch', 'repo.create', 'repo.push', 'repo.merge', 'repo.import',
 	'gh.pr.create', 'gh.pr.comment', 'gh.issue.comment', 'push.policy.set', 'memory.review', 'memory.purge') OR ` + branchClear
 
 // branchClear are the taint.clear rows of branches, which agentbox-git holds (#959). No other op has a subject.
@@ -201,7 +201,8 @@ func (s *server) sweep() { s.sweepRows(`1`) }
 // row or member, goes to the runner, the one path that runs a row a crash left approved (#350); then each executing row
 // this process isn't running goes through its executor's Reconcile, once, each batch row after its members. A row whose
 // look fails, a broker down, stays executing for the next sweep, and holds up no other (F3.16). Then what clears left
-// goes (cleanAll), and last comes the daily alert of a trial that waits for its reboot with no row (armedAlert).
+// goes (cleanAll), and what ended imports left (clearBundles). Last comes the daily alert of a trial that waits for its reboot with no row
+// (armedAlert).
 func (s *server) sweepRows(of string) {
 	now := s.clock().UnixMilli()
 	for _, id := range s.pendingIDs(`state='approved' AND approved_at > ? AND batch IS NULL AND json_extract(op, '$.name') != 'ask.batch' AND `+of,
@@ -216,6 +217,7 @@ func (s *server) sweepRows(of string) {
 		}
 	}
 	s.cleanAll()
+	s.clearBundles()
 	s.armedAlert()
 }
 

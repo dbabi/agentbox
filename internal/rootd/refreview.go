@@ -179,6 +179,9 @@ func (g *gitReader) ask(req map[string]any, most int) (map[string]any, error) {
 		if much, is := rep["tooMuch"].(string); is {
 			return nil, gitdir.TooMuch(much)
 		}
+		if word, is := rep["refused"].(string); is {
+			return nil, &reviewRefusal{word, escaped(masked(str(rep, "detail")))}
+		}
 		return nil, fmt.Errorf("%v", rep["error"])
 	}
 	return rep, nil
