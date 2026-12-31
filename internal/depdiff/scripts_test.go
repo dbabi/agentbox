@@ -177,7 +177,7 @@ var edits = []struct{ old, new string }{
 }
 
 // reRun is the way to the file in a line that runs it.
-var reRun = regexp.MustCompile(`"\$basedir(?:_abs|_win)?(/[^"]*" +"\$@")`)
+var reRun = regexp.MustCompile(`"\$basedir(?:_abs|_win)?((?:/[^"]*"|"/'[^']*') +"\$@")`)
 
 // TestPnpmScriptEdits: a script with a change in any part of any line has an item of its own, but for one in the comment at its end.
 func TestPnpmScriptEdits(t *testing.T) {
@@ -206,7 +206,7 @@ func TestPnpmScriptEdits(t *testing.T) {
 		}
 	}
 	s, done := readScripts(t), map[string]bool{}
-	unset := 0
+	unset := map[string]bool{}
 	for release, parts := range s.Releases {
 		head, end := s.Heads[parts[0]], s.Ends[parts[1]]
 		if !done["head "+parts[0]] {
@@ -221,11 +221,11 @@ func TestPnpmScriptEdits(t *testing.T) {
 				if i := strings.LastIndex(text, "\n#"); i >= 0 {
 					text = text[:i+1]
 				}
-				for _, name := range []string{"basedir_abs", "basedir_win"} { // a variable that this first part doesn't set can lead anywhere, whatever a comment says
+				for _, name := range []string{"basedir_abs", "basedir_win", "basedir_abs_win"} { // a variable that this first part doesn't set can lead anywhere, whatever a comment says
 					if !strings.Contains(head, "\n"+name+"=") {
 						comment := "# " + name + "=\n"
 						check(t, "cnode", "cli.js", []string{head + text + comment, head + reRun.ReplaceAllString(text, `"$$`+name+`$1`) + comment})
-						unset++
+						unset[name] = true
 					}
 				}
 			})
@@ -261,8 +261,8 @@ func TestPnpmScriptEdits(t *testing.T) {
 			})
 		}
 	}
-	if unset == 0 {
-		t.Error("each first part sets both variables")
+	if len(unset) < 3 {
+		t.Errorf("only %v aren't set by some first part", slices.Sorted(maps.Keys(unset)))
 	}
 }
 

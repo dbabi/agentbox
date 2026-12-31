@@ -839,8 +839,8 @@ func ownOf(p pin) (own, version, source string) {
 	return p.name, version, source
 }
 
-// noteCopy puts the package in the folder from of the base into js.versions. own is a name that it can have. One that came in the archive of another package
-// or that a build made doesn't count, because it can have less files there than in its own.
+// noteCopy puts the package in the folder from of the base into js.versions. own is a name that it can have. A link in the place of a package is none. One that
+// came in the archive of another package or that a build made doesn't count, because it can have less files there than in its own.
 //
 // It stands there by the version of its package.json and its source. A pin of S that has no version finds it by the source alone, and one from another address
 // by the hash. But npm's pin for the folder can have a version that isn't installed yet.
@@ -850,7 +850,7 @@ func (d *diff) noteCopy(own, from string) {
 	case m.unread:
 		d.js.unread[own] = true
 		return
-	case len(pins) == 0 && around(from) != "" || d.isBrought(0, from) || d.isOutput(from):
+	case !m.ok || len(pins) == 0 && around(from) != "" || d.isBrought(0, from) || d.isOutput(from):
 		return
 	case len(pins) == 0:
 		_, name := folder(from)
