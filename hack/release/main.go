@@ -3,7 +3,8 @@
 // registry's generated gen/ files, the task seccomp profile, the task image per architecture, LICENSE,
 // THIRD-PARTY-NOTICES, SHA256SUMS of all of these, agentbox for linux/arm64 and linux/amd64) and
 // agentbox-<ver>.tgz.minisig, and the laptop CLI (#352): agentbox-cli-<ver>-<os>-<arch>.tar.gz, agentbox with LICENSE
-// and its THIRD-PARTY-NOTICES, for each of cliTargets, each with its .minisig. Each file is
+// and its THIRD-PARTY-NOTICES, for each of cliTargets, each with its .minisig. With -repo, the laptop CLI also names the
+// tarball: where GitHub has it, its SHA-256 and the key that signs it (#997). Each file is
 // reproducible (sorted entries, fixed mtime, root:root), so anyone can rebuild a commit with the same Go version and
 // compare the hash a seed pins with --release-sha256. It takes the repo files it packs from git, so it ships only
 // committed regular files.
@@ -39,6 +40,8 @@ import (
 // so it also stays inside the charset that agentbox seed accepts in a release URL.
 var reVersion = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._~-]{0,63}$`)
 
+var reRepo = regexp.MustCompile(`^[0-9A-Za-z._-]+/[0-9A-Za-z._-]+$`)
+
 // maxTarball is firstboot's curl --max-filesize (internal/seed/user-data.tmpl): every firstboot attempt would fail on a
 // bigger release, so none is built.
 var maxTarball int64 = 64 << 20
@@ -55,9 +58,10 @@ func main() {
 	version := flag.String("version", "", "release version, e.g. 2026.11.1")
 	key := flag.String("key", "", "minisign secret key file")
 	unsigned := flag.Bool("unsigned", false, "build without signing (CI); hack/sign-release.sh rebuilds, compares and signs")
+	repo := flag.String("repo", "", "OWNER/NAME of the GitHub repository that publishes this as its release v<version>, signed with keys/release-minisign.pub's key: a seed that its laptop CLI makes then needs no release flags")
 	out := flag.String("out", "dist", "output directory")
 	flag.Parse()
-	tgz, sum, err := build(*version, *key, *out, !*unsigned)
+	tgz, sum, err := build(*version, *key, *repo, *out, !*unsigned)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "release:", err)
 		os.Exit(1)
@@ -73,9 +77,12 @@ func main() {
 }
 
 // build writes the release and, if sign is set, signs it; it runs in the repo root.
-func build(version, key, out string, sign bool) (string, []byte, error) {
+func build(version, key, repo, out string, sign bool) (string, []byte, error) {
 	if !reVersion.MatchString(version) {
 		return "", nil, fmt.Errorf("VERSION=%q: need [0-9A-Za-z][0-9A-Za-z._~-]*, at most 64 chars (it names the release dir on the box)", version)
+	}
+	if repo != "" && !reRepo.MatchString(repo) {
+		return "", nil, fmt.Errorf("-repo %q: need OWNER/NAME", repo)
 	}
 	var minisign string
 	if sign {
@@ -99,10 +106,10 @@ func build(version, key, out string, sign bool) (string, []byte, error) {
 		return "", nil, err
 	}
 	defer os.RemoveAll(tmp)
-	for _, t := range cliTargets {
+	compile := func(t, stamp string) (string, error) {
 		goos, arch, _ := strings.Cut(t, "/")
 		bin := filepath.Join(tmp, goos+"-"+arch)
-		cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w -X main.version="+version, "-o", bin, "./cmd/agentbox")
+		cmd := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w -X main.version="+version+stamp, "-o", bin, "./cmd/agentbox")
 		// The caller's Go settings must not reach the binaries. GOENV=off drops `go env -w` ones, which an empty GOFLAGS=
 		// would not override; v1 and v8.0 run on pre-AVX2 PCs and ARMv8.0 boards. GOTOOLCHAIN stays the caller's: it picks
 		// the Go version.
@@ -110,11 +117,16 @@ func build(version, key, out string, sign bool) (string, []byte, error) {
 			"GOEXPERIMENT=", "GOFIPS140=off", "GOAMD64=v1", "GOARM64=v8.0")
 		cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 		if err := cmd.Run(); err != nil {
-			return "", nil, fmt.Errorf("go build %s: %w", t, err)
+			return "", fmt.Errorf("go build %s: %w", t, err)
 		}
-		if goos == "linux" {
-			files = append(files, file{"bin/linux-" + arch + "/agentbox", bin, 0o755})
+		return bin, nil
+	}
+	for _, arch := range []string{"arm64", "amd64"} {
+		bin, err := compile("linux/"+arch, "")
+		if err != nil {
+			return "", nil, err
 		}
+		files = append(files, file{"bin/linux-" + arch + "/agentbox", bin, 0o755})
 	}
 	// Ship exactly the op registry's generated files, checked as rootd checks them at start against the registry these
 	// binaries were built from, so a stray or stale file in gen/ fails here and not as a rootd restart loop on the box.
@@ -184,9 +196,23 @@ func build(version, key, out string, sign bool) (string, []byte, error) {
 	if err != nil {
 		return "", nil, err
 	}
+	stamp := ""
+	if repo != "" {
+		pub, err := os.ReadFile("keys/release-minisign.pub")
+		if err != nil {
+			return "", nil, err
+		}
+		_, k, _ := strings.Cut(string(pub), "\n") // the first line is a comment
+		stamp = fmt.Sprintf(" -X main.releaseURL=https://github.com/%s/releases/download/v%s/%s -X main.releaseSHA256=%x -X main.releaseKey=%s",
+			repo, version, filepath.Base(tgz), sum, strings.TrimSpace(k))
+	}
 	signed := []string{tgz, "agentbox " + version}
 	for _, t := range cliTargets {
-		a, bin := filepath.Join(out, cliArchive(version, t)), filepath.Join(tmp, strings.ReplaceAll(t, "/", "-"))
+		bin, err := compile(t, stamp)
+		if err != nil {
+			return "", nil, err
+		}
+		a := filepath.Join(out, cliArchive(version, t))
 		if err := writeNotices(bin+".notices", bin); err != nil {
 			return "", nil, err
 		}
