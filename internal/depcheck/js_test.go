@@ -279,7 +279,7 @@ f|=> file:f
 		{"an alias of a package that isn't there", need, need + "      x: b@2.0.1\n", "", ""},
 		{"an alias in double quotes", need, need + "      x: \"b@2.0.0\"\n", "", ""},
 		{"an alias that leaves the folder", need, need + "      ../x: b@2.0.0\n", "", "syntax at line 59"},
-		{"what looks like an alias, beside what the project needs", link, link + "    dependenciesMeta:\n      x:\n        version: b@2.0.0\n", "", ""},
+		{"what looks like an alias, beside what the project needs", link, link + "    xdependencies:\n      x:\n        version: b@2.0.0\n", "", ""},
 
 		// hashes
 		{"no hash beside an address", "integrity: {sha256}, tarball", "tarball", "|{sha256}", ""},

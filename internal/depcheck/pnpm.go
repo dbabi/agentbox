@@ -19,6 +19,7 @@ var (
 		"resolution", "version", "name", "engines", "cpu", "os", "libc", "deprecated", "hasBin", "bundledDependencies", "peerDependencies", "peerDependenciesMeta",
 	}
 	pnpmSnapshot = []string{"dependencies", "optionalDependencies", "transitivePeerDependencies", "optional"}
+	pnpmNeeds    = []string{"dependencies", "devDependencies", "optionalDependencies"}
 	pnpmFile     = []string{"type", "archive", "url", "integrity", "bin", "prefix"} // of a runtime for one system
 )
 
@@ -94,7 +95,7 @@ func (l *list) pnpmLock(b []byte, before int) error {
 			above[y.depth] = y.name
 		}
 		isNeed := part == "importers" && y.depth == 4 && y.name == "version" || part == "snapshots" && y.depth == 3 && y.name != ""
-		if isNeed && strings.HasSuffix(above[2], "ependencies") {
+		if isNeed && slices.Contains(pnpmNeeds, above[2]) {
 			key, isAlias := aliasIn(above[3], y.value)
 			switch {
 			case !isAlias:
