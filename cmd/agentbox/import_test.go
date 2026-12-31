@@ -96,7 +96,7 @@ restored: agents 1, repos 0, tasks 0, messages 0, facts 0
 func TestExportDecrypt(t *testing.T) {
 	dir, _ := exportKeys()
 	other := t.TempDir()
-	if _, _, _, err := recovery.GenerateKey(other); err != nil {
+	if _, _, _, err := recovery.GenerateKey(other, ""); err != nil {
 		t.Fatal(err)
 	}
 	file := anExport(t, nil)

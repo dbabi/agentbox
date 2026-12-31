@@ -251,6 +251,7 @@ More: [Release Pipeline](Release-Pipeline.md).
 | Unit | Comes from | Job |
 |---|---|---|
 | `agentbox-firstboot.service` | the seed | Installs the signed release once. Retries every 60 s until it succeeds. |
+| `agentbox-screen.service` | the seed | At the end of each start, shows on the PC's screen how to log in: the `ssh` command with the box's address, and its SSH key. |
 | `agentbox-boot-deadline.service` | the seed | Reboots an uncommitted generation after 900 s. |
 | `agentbox-reconcile.service` | the release | First, after a failed change of ntfy or Tailscale, puts their state back. Then re-applies agentbox's control state to the booted generation: the quota groups, the owners of the git service's repos and of agentboxd's databases, the agent and app accounts, ntfy's config, ACLs, alert topic and unit drop-in, tailscaled's unit drop-in, and a systemd-networkd drop-in for every network config that records the NAT64 prefixes routers announce. If only ntfy can't be set up, ntfy stays down and the rest starts. |
 | `agentbox-accounts.service` | the release | Writes the agent and app accounts from rootd's `ids` and `apps` tables into `/etc`: users, groups, sub-id lines and the systemd drop-ins. |
@@ -1851,7 +1852,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 |---|---|---|
 | `cmd/agentbox` | The CLI: `seed`, `recovery`, `os`, `version`, `status`, `reconcile`, `fw`, `fwcheck`, `auditd`, `audit`, `rootd`, `attach`, `egress`, `quota`, `sockets`, `agentboxd`, `gate`, `agent`, `accounts`, `task`, `secretscan`, `taskrun`, `attachrun`, `proxy`, `keys`, `secret`, `broker-stub`, `goprivate`, `cache`, `budget`, `git`, `git-hook`, `git-credential`, `remote`, `policy`, `procedural`, `pending`, `op`, `approve`, `approver`, `passkey`, `phone`, `approvald`, `ntfy`, `why`, `mcp`, `ask`, `bus`, `workbench`, `devcontainer`, `taint` and `depcheck` | Built |
 | `internal/seed` | Seed validation and the autoinstall template | Built |
-| `internal/recovery` | Recovery key generation and decryption | Built |
+| `internal/recovery` | Recovery key generation, its passphrase, and decryption | Built |
 | `internal/rootd/gens` | A/B generations: plan, build, initrd checks, commit, fallback, retention, and the state of ntfy and Tailscale around a trial | Built |
 | `internal/rootd/cas` | The content store: objects keyed by kind and digest, the holders that keep them, the admission of bindings that store in it, and its cleanup | Built (milestone 7) |
 | `internal/rootd`, `internal/rootd/{resolve,quota,nl}` | The rootd skeleton: sockets, the resolver, quota groups, netlink (nftables sets and conntrack) | Built (milestone 2) |
@@ -1886,7 +1887,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/approval`, `internal/jcs`, `internal/render`, `internal/escape`, `internal/sshsig`, `internal/webauthn`, `internal/mcp` | What an approval signs and its canonical JSON, the renderer and escaper that show it, the checks of SSH signatures and passkeys, and `agentbox mcp` | Built (milestone 6) |
 | `internal/{decide,dispatch,reconcile}`, the rest of `internal/rootd` | The rest of the agent runtime | Designed |
 
-Today the code uses the Go standard library plus seven modules: `golang.org/x/sys`, `golang.org/x/mod` (for the Go module cache), the pure-Go SQLite driver `modernc.org/sqlite` (for auditd's taint database, `rootd.db` and agentboxd's `state.db` and `memory.db`), cedar-go (for the policies), `github.com/go-json-experiment/json` (for the canonical JSON that approvals and the policy digest hash), `golang.org/x/crypto` (for the approvers' SSH keys and signatures) and `github.com/go-webauthn/webauthn` (for the phone's passkeys).
+Today the code uses the Go standard library plus seven modules: `golang.org/x/sys`, `golang.org/x/mod` (for the Go module cache), the pure-Go SQLite driver `modernc.org/sqlite` (for auditd's taint database, `rootd.db` and agentboxd's `state.db` and `memory.db`), cedar-go (for the policies), `github.com/go-json-experiment/json` (for the canonical JSON that approvals and the policy digest hash), `golang.org/x/crypto` (for the approvers' SSH keys and signatures, and for the hash of the admin password) and `github.com/go-webauthn/webauthn` (for the phone's passkeys).
 
 ## Read more
 

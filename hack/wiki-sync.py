@@ -7,8 +7,8 @@ Usage: wiki-sync.py <docs/wiki dir> <wiki checkout dir> [owner/repo]
 """
 import os, re, sys
 
-ORDER = ["Home", "Getting-Started", "Installing-on-Real-Hardware", "Encryption-and-Recovery", "Generations-and-Updates",
-         "Release-Pipeline", "Architecture", "Security-Model", "Testing-and-Gates", "Roadmap", "Contributing", "FAQ", "Comparison"]
+ORDER = ["Home", "Getting-Started", "Installing-on-Real-Hardware", "Install-Problems", "Encryption-and-Recovery",
+         "Generations-and-Updates", "Release-Pipeline", "Architecture", "Security-Model", "Testing-and-Gates", "Roadmap", "Contributing", "FAQ", "Comparison"]
 LINK = re.compile(r'(!?)\[([^\]]*)\]\(([^)\s]+)\)')
 
 def page(name):

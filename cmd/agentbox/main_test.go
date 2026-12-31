@@ -62,7 +62,7 @@ const testLUKSKey = "012345678901234567890123456789012345678901234567" // instal
 func recoveryBin(t *testing.T) (priv, bin string) {
 	t.Helper()
 	dir := t.TempDir()
-	priv, pub, _, err := recovery.GenerateKey(dir)
+	priv, pub, _, err := recovery.GenerateKey(dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func (w *keptWrites) Write(p []byte) (int, error) {
 // again when it embeds the key, so an operator sees a recovery.pub that another user swapped in between (#215).
 func TestRecoveryPubSHA256(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "keys")
-	got, err := stdout(t, func() error { return run([]string{"recovery", "keygen", "--out", dir}) })
+	got, err := stdout(t, func() error { return run([]string{"recovery", "keygen", "--no-passphrase", "--out", dir}) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func seedArgs(t *testing.T, pub, out string) []string {
 
 // The default flags must render an installable seed: this is the case that would have caught the reserved `admin`.
 func TestSeedDefaultsRender(t *testing.T) {
-	_, pub, _, err := recovery.GenerateKey(t.TempDir())
+	_, pub, _, err := recovery.GenerateKey(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestSeedDefaultsRender(t *testing.T) {
 
 // TestSeedAsks: without --disk-serial and --boot the seed is one that asks on the PC's screen, and the command says so.
 func TestSeedAsks(t *testing.T) {
-	_, pub, _, err := recovery.GenerateKey(t.TempDir())
+	_, pub, _, err := recovery.GenerateKey(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,10 +256,55 @@ func TestSeedAsks(t *testing.T) {
 	}
 }
 
+// TestSeedPasswordHashFile: --password-hash-file takes the hash from a file, as `agentbox password-hash > FILE` leaves it, and
+// neither what the command prints nor its errors hold what the file holds.
+func TestSeedPasswordHashFile(t *testing.T) {
+	_, pub, _, err := recovery.GenerateKey(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const hash = "$2b$12$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+	for _, tc := range []struct{ name, file, more, fails string }{
+		{"a hash", hash + "\n", "", ""},
+		{"an empty file, as a failed password-hash leaves it", "", "", "admin password hash: need what"},
+		{"a password", "correct horse\n", "", "admin password hash: need what"},
+		{"both flags", hash + "\n", hash, "leave one out"},
+	} {
+		dir := t.TempDir()
+		f, seed := filepath.Join(dir, "admin.hash"), filepath.Join(dir, "seed")
+		if err := os.WriteFile(f, []byte(tc.file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args := seedArgs(t, pub, seed)
+		args[7], args[8] = "--password-hash-file", f
+		if tc.more != "" {
+			args = append(args, "--password-hash", tc.more)
+		}
+		var out []byte
+		warned := stderr(t, func() { out, err = stdout(t, func() error { return run(args) }) })
+		said := string(out) + warned
+		if err != nil {
+			said += err.Error()
+		}
+		ud, _ := os.ReadFile(filepath.Join(seed, "user-data"))
+		if (err == nil) != (tc.fails == "") || !strings.Contains(said, tc.fails) || strings.Contains(string(ud), hash) != (tc.fails == "") {
+			t.Errorf("%s: %v, wrote %.300q", tc.name, err, ud)
+		}
+		if s := strings.TrimSpace(tc.file); s != "" && strings.Contains(said, s) {
+			t.Errorf("%s: the command says what the file holds: %q", tc.name, said)
+		}
+	}
+	args := seedArgs(t, pub, filepath.Join(t.TempDir(), "seed"))
+	args[7], args[8] = "--password-hash-file", filepath.Join(t.TempDir(), "none")
+	if err := run(args); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("no such file: %v", err)
+	}
+}
+
 // TestSeedOwnRelease: the laptop CLI of a published release takes that release for a seed that names none, and says so. A
 // seed that names only a part of a release is refused, so none mixes two.
 func TestSeedOwnRelease(t *testing.T) {
-	_, pub, _, err := recovery.GenerateKey(t.TempDir())
+	_, pub, _, err := recovery.GenerateKey(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +360,7 @@ func TestSeedUSB(t *testing.T) {
 	if _, err := exec.LookPath("xorriso"); err != nil {
 		t.Skip("xorriso not installed")
 	}
-	_, pub, _, err := recovery.GenerateKey(t.TempDir())
+	_, pub, _, err := recovery.GenerateKey(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +388,7 @@ func TestSeedUSB(t *testing.T) {
 // TestSeedPrintsApprover: seed prints approver #1's name, key type and fingerprint, the first --ssh-key's as
 // `ssh-keygen -l` prints it, so the operator can check the key the box will trust for approvals.
 func TestSeedPrintsApprover(t *testing.T) {
-	_, pub, _, err := recovery.GenerateKey(t.TempDir())
+	_, pub, _, err := recovery.GenerateKey(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
