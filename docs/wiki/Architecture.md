@@ -384,7 +384,7 @@ Each service runs as its own Linux user, with only the access it needs.
 - An admin starts a task with `agentbox task new --agent <name>`, with the prompt on stdin.
   The task records the admin's user name, so an admin with no entry in `/etc/passwd` can't start or undo a task.
 - A top-level task has a 2-hour deadline by default.
-  Of what its CLI prints, the task holds the newest 50 MB in memory. Its answer is the end of that, at most 64 KiB.
+  Of what its CLI prints, the task holds at most the newest 50 MB in memory. Its answer is the end of what the agent said, at most 64 KiB.
   A task with more to say writes a file in its workspace. [Files in and out](Files.md) says how to get that.
   A child task never outlives its parent's deadline.
 
@@ -556,7 +556,7 @@ Each service runs as its own Linux user, with only the access it needs.
 
   They run as one task, in the project's folder, one after another until one fails.
   What runs is what the import printed. A later change to the file has no effect until you import it again.
-- The setup prints the task's ID. Once the task has ended, `agentbox task result --task <id>` shows how, and the end of what the commands printed.
+- The setup prints the task's ID. `agentbox task watch --task <id>` shows what the commands print while they run, and how the task ended.
 - The task has the agent's own network allowlist and no root.
   So a command such as `sudo apt-get install` fails. Name the package in an `apt-packages` feature instead.
 - The commands come from a repo, so the task is [tainted](#taint) from its start and can't ask you for anything.
@@ -631,6 +631,13 @@ sudo /var/lib/agentbox/current/bin/agentbox procedural show
   It prints `result_altered` when the result agentboxd passed on is not the one the task posted.
   The last lines name the tasks that it [sent to other agents](#the-agent-bus), each with its state.
   `--json` prints the same answer as JSON.
+- `agentbox task watch --task <id>`, run as an admin on the box, shows what a task does while it runs.
+  You see what the agent says, each command that it runs, and what the command printed. Of a long output from Claude Code you see the start and the end.
+  New lines come about once a second. If none come for 30 seconds, it says so, with what the task has cost so far.
+  Once the task has ended, it prints what `agentbox task result` prints.
+  Ctrl-C ends the view, not the task. You can watch a task again, from its newest 64 KiB on, and from two places at once.
+  The task writes these lines too, so read them as untrusted. Control characters print escaped.
+  The box keeps them in memory, and only until the task ends or agentboxd restarts.
 - `agentbox task result --task <id>`, run as an admin on the box, prints what a task answered: what its agent said at the end.
   If the agent's CLI failed or said nothing, the end of its error messages comes after that.
   If a task failed and the box had refused a request to its model, a line above the text has the box's reason for the newest such refusal, such as a budget that is used up.
