@@ -783,6 +783,9 @@ func TestJSLocks(t *testing.T) {
 			}
 			rows = append(rows,
 				row{"a pin of one that came in an archive", base, lock("a 1.0.0 1", "b 1.0.0 2", bundled("1.0.0")), "changed (bundled, no code changed): npm z 1.0.0 => bundled, LOCK\n"},
+				row{"from npm, with one that came in an archive, by another name", npms(a+" 1.0.0 49", b+" 1.0.0 50", `"node_modules/a/node_modules/my-z": {"name": "z", "version": "1.0.0", "inBundle": true}`),
+					files{"package-lock.json": gone}.with(lock("a 1.0.0 1", "b 1.0.0 2", strings.Replace(bundled("1.0.0"), "a/z", "a/my-z", 1))),
+					"routine (same pins): npm LOCK, LOCK\nroutine (removed): npm a 1.0.0, package-lock.json\nroutine (removed): npm b 1.0.0, package-lock.json\nroutine (removed): npm z 1.0.0 => bundled, package-lock.json\n"},
 				row{"one that didn't come in an archive, whatever it says", base, lock("a 1.0.0 1", "b 1.0.0 2", "    \"c\": [\"c@1.0.0\", \"https://e.example/c-1.0.0.tgz\", { \"bundled\": true }, \"\"],\n\n").with(unpacked("node_modules/c", "1.0.0", "c")),
 					"anomaly, 2 added (no hash): npm c 1.0.0 => https://e.example/c-1.0.0.tgz, node_modules/c: FILES(node_modules/c)\n"},
 				row{"an older one", base.with(lock("a 1.0.0 1", "b 1.0.0 2", bundled("1.0.0"))), lock("a 1.0.0 1", "b 1.0.0 2", bundled("0.9.0")), "anomaly (downgrade): npm z 1.0.0 => bundled to 0.9.0 => bundled, LOCK\n"})

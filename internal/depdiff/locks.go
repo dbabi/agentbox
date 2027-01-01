@@ -200,8 +200,9 @@ func isNPMs(p string) bool { return slices.Contains(npmLocks, path.Base(p)) }
 func byFolder(p pin, at string) pin {
 	_, name := folder(at)
 	if name != p.name && depcheck.NeedsHash(depcheck.Pin{Eco: p.eco, Version: p.version}) {
-		p.name, p.version = name, depcheck.Alias(p.version, p.name)
+		p.version = depcheck.Alias(p.version, p.name)
 	}
+	p.name = name
 	return p
 }
 
