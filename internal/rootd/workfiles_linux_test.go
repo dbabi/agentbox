@@ -61,6 +61,10 @@ func archiveOf(t *testing.T, entries ...inTar) []byte {
 		if strings.HasSuffix(e.name, "/") {
 			e.kind = tar.TypeDir
 		}
+		if e.kind == tar.TypeXGlobalHeader { // it can't have a size or a mode
+			must(t, w.WriteHeader(&tar.Header{Typeflag: e.kind, Name: e.name, PAXRecords: map[string]string{"comment": e.text}}))
+			continue
+		}
 		must(t, w.WriteHeader(&tar.Header{Typeflag: cmp.Or(e.kind, tar.TypeReg), Name: e.name, Linkname: e.link, Mode: cmp.Or(e.mode, 0o644), Size: int64(len(e.text))}))
 		_, err := io.WriteString(w, e.text)
 		must(t, err)
@@ -132,7 +136,8 @@ func TestWorkFilesPut(t *testing.T) {
 	r.undoRig.put(t, "old/note.txt", "mine")
 	pdf := make([]byte, 300<<10)
 	rand.Read(pdf)
-	b := archiveOf(t, inTar{name: "./"}, inTar{name: "./._report.pdf", text: "macOS"}, inTar{name: "./report.pdf", text: string(pdf), mode: 0o600},
+	b := archiveOf(t, inTar{name: "pax_global_header", kind: tar.TypeXGlobalHeader, text: strings.Repeat("0f", 20)}, // git archive begins with one
+		inTar{name: "./"}, inTar{name: "./._report.pdf", text: "macOS"}, inTar{name: "./report.pdf", text: string(pdf), mode: 0o600},
 		inTar{name: "data/", mode: 0o700}, inTar{name: "data/b.csv", text: "3,4\n"}, inTar{name: "data/a.csv", text: "1,2\n"}, inTar{name: "tools/bin/run.sh", text: "#!/bin/sh\n", mode: 0o744},
 		inTar{name: "old/new.txt"}, inTar{name: "empty/"})
 	sums := ""
@@ -142,6 +147,10 @@ func TestWorkFilesPut(t *testing.T) {
 	ack, seen := r.s.audit, []string{}
 	r.s.audit = func(m map[string]any) error {
 		seen = append(seen, fmt.Sprint(m["type"], " ", strings.Count(has(t, r.ws), "\n")+1))
+		if r.s.agentMu.TryLock() {
+			r.s.agentMu.Unlock()
+			t.Errorf("at its %v the agent can be removed", m["type"])
+		}
 		return ack(m)
 	}
 	var last string
@@ -461,6 +470,13 @@ func TestWorkFilesPutEnds(t *testing.T) {
 		if got := has(t, r.ws); got != "" || len(records) > 0 {
 			t.Errorf("%s: the workspace has\n%s\nand the audit %q", name, got, records)
 		}
+	}
+	wait := reviewSend
+	reviewSend = 200 * time.Millisecond
+	silent := keepsConn(t, peer{uid: uint32(os.Getuid())}, func(c net.Conn, p peer) { r.s.putFiles(c, p, request{Op: opPut, Agent: "claude"}, big[:1024]) }).last() // one file, and no word of the next
+	reviewSend = wait
+	if !strings.HasPrefix(silent, `{"error":"nothing came for 200ms, so the box has ended the call. `) || !strings.HasSuffix(silent, `"reason":"silent"}`) || has(t, r.ws) != "" {
+		t.Errorf("a client that sends nothing more: %s\nthe workspace has\n%s", silent, has(t, r.ws))
 	}
 	// a stop once all has come, before a name is there
 	r.fb.before = func(string) {
