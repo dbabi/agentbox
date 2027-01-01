@@ -1,18 +1,24 @@
 package git
 
 import (
+	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
+	"agentbox/internal/broker"
 	"agentbox/internal/canary"
 	"agentbox/internal/ids"
 )
@@ -29,7 +35,8 @@ const (
 	incomingRepo = "repo.git"
 )
 
-// bundleTime is how long a check may take: git's look at a large history, and the scan for canaries. A var, so a test can shorten it.
+// bundleTime is how long a check may take: git's look at a large history, and the scan for canaries. It is also how long the git of a
+// bundle.send may write nothing, and rootd may take nothing of what it wrote. A var, so a test can shorten it.
 var bundleTime = 30 * time.Minute
 
 // bundleConfig is what git checks in a bundle: every object, as at a push. Three things pass that a push is refused for. The commits of
@@ -122,7 +129,8 @@ func (s *Server) lookInto(ctx context.Context, r ctlReq) (map[string]any, error)
 		if in, err := Contains(from, main, "refs/heads/main"); err != nil {
 			return nil, err
 		} else if !in {
-			return nil, &notTaken{"not_ahead", "main of " + name + " is at " + main + ", which isn't in the history of your branch. Get that commit into your clone, merge it there, and send the branch again"}
+			return nil, &notTaken{"not_ahead", "main of " + name + " is at " + main + ", which isn't in the history of your branch. " +
+				"Get main with agentbox repo export --agent " + r.Agent + " --repo " + r.Project + ", merge it into your branch, and send that again"}
 		}
 		not = []string{"--not", main}
 	}
@@ -274,3 +282,142 @@ func (s *Server) tookBundle(ctx context.Context, r ctlReq, b Bound) (bool, error
 	}
 	return true, s.taken(ctx, r.Agent, b)
 }
+
+// The way back (#1127): a person gets a branch of an agent's repo as a git bundle, and git fetch or git clone reads that. Nothing changes
+// here.
+
+// packConfig bounds the memory of the git that packs the branch: an agent can push files that would take all that the service has.
+var packConfig = []string{"-c", "pack.threads=2", "-c", "pack.windowMemory=128m", "-c", "core.bigFileThreshold=32m"}
+
+// bundleSend answers bundle.send{agent, project, ref} on c. The first line is {ok, oid, tainted, reaches}: the branch's commit, whether the
+// branch is tainted, and if not, whether it reaches a commit of a tainted push that nobody has reviewed. The bundle follows in frames
+// (broker.Frame). The last line says whether it is whole. A refusal is the only line.
+func (s *Server) bundleSend(ctx context.Context, r ctlReq, c net.Conn) map[string]any {
+	if c == nil || !reAgent.MatchString(r.Agent) || !strings.HasPrefix(r.Ref, "refs/heads/") {
+		return bad(errors.New("bad bundle.send"))
+	}
+	release, err := s.sendTurn.take(ctx, true)
+	if err != nil {
+		return bad(err)
+	}
+	defer release()
+	err = s.sendBundle(ctx, r, c)
+	var no *notTaken
+	switch {
+	case errors.As(err, &no):
+		return map[string]any{"ok": false, "refused": no.word, "detail": no.text}
+	case err != nil:
+		return bad(err)
+	}
+	return ok()
+}
+
+func (s *Server) sendBundle(ctx context.Context, r ctlReq, c net.Conn) error {
+	repo, name, branch := Repo(s.Root, r.Agent, r.Project), RepoName(r.Agent, r.Project), strings.TrimPrefix(r.Ref, "refs/heads/")
+	itHas := func(l []string) string {
+		if len(l) == 0 {
+			return ". It has none"
+		}
+		slices.Sort(l)
+		return ". It has: " + trunc(strings.Join(l, ", "), 400)
+	}
+	if is, err := exists(s.Root, r.Agent, r.Project); err != nil {
+		return err
+	} else if !is {
+		var repos []string
+		es, _ := os.ReadDir(filepath.Join(s.Root, r.Agent)) // none if it never had a repo
+		for _, e := range es {
+			if p, is := strings.CutSuffix(e.Name(), ".git"); is {
+				repos = append(repos, p)
+			}
+		}
+		return &notTaken{"no_repo", r.Agent + " has no repo " + r.Project + itHas(repos)}
+	}
+	tips, err := tips(ctx, repo, "refs/heads/")
+	if err != nil {
+		return err
+	}
+	if tips[r.Ref] == "" {
+		var branches []string
+		for ref := range tips {
+			branches = append(branches, strings.TrimPrefix(ref, "refs/heads/"))
+		}
+		return &notTaken{"no_branch", name + " has no branch " + branch + itHas(branches)}
+	}
+
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	g, out, stderr, err := refGit(ctx, repo, append(slices.Clone(packConfig), "bundle", "create", "--quiet", "-", r.Ref)...)
+	if err != nil {
+		return err
+	}
+	// git packs in a child, which would go on without its parent
+	g.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	g.Cancel = func() error { return syscall.Kill(-g.Process.Pid, syscall.SIGKILL) }
+	if err := g.Start(); err != nil {
+		return err
+	}
+	stuck := time.AfterFunc(bundleTime, func() { cancel(fmt.Errorf("nothing of the bundle moved for %v", bundleTime)) })
+	defer stuck.Stop()
+	send := func(b []byte) error {
+		stuck.Reset(bundleTime)
+		c.SetWriteDeadline(time.Now().Add(bundleTime))
+		if _, err := c.Write(b); err != nil {
+			c.Close() // it can have a part of b, and nothing may follow that
+			return err
+		}
+		return nil
+	}
+	begun := false
+	err = func() error {
+		in := bufio.NewReader(out)
+		head, oid := "", "" // git's own head of the bundle names the commit: the branch can have moved since tips
+		for !strings.HasSuffix(head, "\n\n") {
+			line, err := in.ReadString('\n')
+			if err != nil {
+				return nil // git has ended, and says why
+			}
+			if id, ref, _ := strings.Cut(strings.TrimSpace(line), " "); ref == r.Ref {
+				oid = id
+			}
+			head += line
+		}
+		if oid == "" { // the branch went after tips
+			return &notTaken{"no_branch", name + " has no branch " + branch + " any more"}
+		}
+		// after that: a tainted push is in the store before it moves the branch
+		refs, err := taintedRefs(s.store, name)
+		if err != nil {
+			return err
+		}
+		tainted, reach := slices.Contains(refs, r.Ref), reachNone
+		if !tainted {
+			if reach, err = s.cleanReach(r.Agent, r.Project, []string{oid}, tips, refs); err != nil {
+				return err
+			}
+		}
+		if err := send(replyLine(ok("oid", oid, "tainted", tainted, "reaches", reach != reachNone))); err != nil {
+			return err
+		}
+		begun = true
+		_, err = io.Copy(frames(send), io.MultiReader(strings.NewReader(head), in))
+		return err
+	}()
+	if err != nil {
+		cancel(err)
+	}
+	if werr := g.Wait(); werr != nil {
+		err = cmp.Or(context.Cause(ctx), gitFailed("bundle", werr, string(bytes.TrimSpace(stderr.Bytes()))))
+	} else if err == nil && !begun {
+		err = errors.New("git made no bundle")
+	}
+	if begun { // rootd reads frames until this one
+		err = cmp.Or(err, send(broker.Frame(nil)))
+	}
+	return err
+}
+
+// frames writes each piece as a frame.
+type frames func([]byte) error
+
+func (f frames) Write(b []byte) (int, error) { return len(b), f(broker.Frame(b)) }

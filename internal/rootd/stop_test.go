@@ -804,12 +804,12 @@ func TestReplyCap(t *testing.T) {
 		if hung := hungUp(); err != nil || !hung {
 			t.Errorf("%s: a reply line of 1 MiB - 1: %v, hung up: %v", name, err, hung)
 		}
-		size.Store(1<<20 + 1)
+		size.Store(1 << 20)
 		t0 := time.Now()
 		err = call()
 		took := time.Since(t0)
 		if hung := hungUp(); err == nil || !strings.Contains(err.Error(), "reply over 1 MiB") || took > 2*time.Second || !hung {
-			t.Errorf("%s: a reply line of 1 MiB + 1: %v after %v, hung up: %v", name, err, took, hung)
+			t.Errorf("%s: a reply line of 1 MiB and its newline: %v after %v, hung up: %v", name, err, took, hung)
 		}
 	}
 }

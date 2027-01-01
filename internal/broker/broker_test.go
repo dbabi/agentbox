@@ -1007,3 +1007,26 @@ func TestHungUp(t *testing.T) {
 		t.Error("a connection with no descriptor")
 	}
 }
+
+// A stream of frames is whole only with the one that ends it. Nothing after that is read.
+func TestFrames(t *testing.T) {
+	two := string(Frame([]byte("one "))) + string(Frame([]byte("two")))
+	for _, c := range []struct {
+		label, in, want, left string
+		err                   error
+	}{
+		{"two", two + string(Frame(nil)) + "{}\n", "one two", "{}\n", nil},
+		{"none", string(Frame(nil)), "", "", nil},
+		{"no end", two, "one two", "", io.EOF},
+		{"cut in a length", two + "\x00\x00", "one two", "", io.ErrUnexpectedEOF},
+		{"cut in a frame", two[:14], "one tw", "", io.EOF},
+		{"nothing", "", "", "", io.EOF},
+	} {
+		in, out := strings.NewReader(c.in), &strings.Builder{}
+		n, err := CopyFrames(out, in)
+		left, _ := io.ReadAll(in)
+		if err != c.err || out.String() != c.want || int(n) != len(c.want) || string(left) != c.left {
+			t.Errorf("%s: %q, %d bytes, then %q, %v, want %q, then %q, %v", c.label, out, n, left, err, c.want, c.left, c.err)
+		}
+	}
+}

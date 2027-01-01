@@ -3,7 +3,6 @@ package rootd
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -95,27 +94,20 @@ func (s *server) readBundle(v *openReview, id, agent, repo string, in io.Reader)
 	if err := s.putBundle(id, in); err != nil {
 		return nil, err
 	}
-	why := func(err error) error {
-		var no *reviewRefusal
-		if errors.As(err, &no) {
-			return err
-		}
-		return cmp.Or[error](context.Cause(v.ctx), &reviewRefusal{"git_unavailable", escaped(masked(err.Error()))})
-	}
 	g, err := openGit(v.ctx)
 	if err != nil {
-		return nil, why(err)
+		return nil, v.gitErr(err)
 	}
 	defer g.close()
 	m, err := g.ask(map[string]any{"call": "bundle.check", "agent": agent, "project": repo, "id": id}, maxReply)
 	if err != nil {
-		return nil, why(err)
+		return nil, v.gitErr(err)
 	}
 	branch, _ := m["branch"].(string)
 	oid, _ := m["oid"].(string)
 	main, _ := m["main"].(string)
 	if !git.ValidOID(oid) || main != "" && !git.ValidOID(main) || branch == "" {
-		return nil, why(notRight("commit"))
+		return nil, v.gitErr(notRight("commit"))
 	}
 	rep := reply{"ok": true, "branch": branch, "oid": oid, "main": main}
 	if m["has"] == true {
@@ -123,7 +115,7 @@ func (s *server) readBundle(v *openReview, id, agent, repo string, in io.Reader)
 	}
 	for _, k := range []string{"commits", "files"} {
 		if rep[k], err = number(m, k); err != nil {
-			return nil, why(err)
+			return nil, v.gitErr(err)
 		}
 	}
 	return rep, nil
