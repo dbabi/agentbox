@@ -397,7 +397,7 @@ func TestStatusSilent(t *testing.T) {
 	lower(t, &booted, func() (string, string, error) { return "gen-3", genKernel, nil })
 	lower(t, &committedEntry, func() (string, error) { return gens.Entry("gen-3", genKernel), nil })
 	x.s.cfg.Systemctl = func(...string) ([]byte, error) { return []byte("ActiveState=inactive\n"), nil }
-	x.s.cfg.Model, x.s.cfg.DecideSock, x.s.cfg.Tasks.Image = filepath.Join(x.dir, "none.gguf"), filepath.Join(x.dir, "llama.sock"), "stub"
+	x.s.cfg.Model, x.s.cfg.DecideSock = filepath.Join(x.dir, "none.gguf"), filepath.Join(x.dir, "llama.sock")
 	lower(t, &svcDir, sockDir(t)) // without svc-gate.sock, decideSpeed's question fails at once
 	good := x.s.admin(request{Op: "status"}, peer{})
 	if got := jsonOf(good["memory"]); got != `{"claude":"1 of 50 facts bound at epoch 7, 1 hour old"}` || !strings.Contains(jsonOf(good["taint"]), `"codex":"clean"`) {

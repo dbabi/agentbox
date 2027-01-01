@@ -3,10 +3,6 @@
 package task
 
 import (
-	"archive/tar"
-	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -17,11 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"agentbox/internal/image"
 	"agentbox/internal/keys"
 	"agentbox/internal/ops"
 	"agentbox/internal/rootd/gens"
-	"agentbox/internal/taskenv"
 )
 
 // Paths on the box.
@@ -31,9 +25,7 @@ const (
 	Release     = "/var/lib/agentbox/current"
 	Binary      = Release + "/bin/agentbox"
 	Podman      = "/usr/bin/podman"
-	ImageFile   = Release + "/image/task.oci.tar" // install.sh copies the box's ArchiveName here
-	ReleaseSums = Release + "/SHA256SUMS"         // the signed release's sha256 of every file in its tarball
-	StopTimeout = 15 * time.Second                // TimeoutStopSec: SIGTERM to SIGKILL
+	StopTimeout = 15 * time.Second // TimeoutStopSec: SIGTERM to SIGKILL
 )
 
 // Base is the task image's base, image/task/Containerfile's FROM: the release's own app base, which a box with no
@@ -74,8 +66,7 @@ type Spec struct {
 	Deadline    time.Time
 	Workspace   string
 	Seccomp     string
-	Image       string   // the config digest of the image this box built (rootd's task_images), or the stub's name
-	HostUsr     []string // the host dirs the stub image mounts read-only (HostUsr); none with a real image
+	Image       string   // the config digest of the image this box built (rootd's task_images)
 	Env         []string // the task env's podman args (taskenv.ForAgent)
 	Witness     string   // the task's witness dir, mounted read-only at /run/agentbox/witness
 }
@@ -104,9 +95,6 @@ func Argv(s Spec) []string {
 	}
 	a = append(a, "-v", s.Witness+":/run/agentbox/witness:ro",
 		"-v", filepath.Join(ExportsDir, s.Agent)+":/opt/agentbox/exports:ro", "-v", Binary+":/usr/local/bin/agentbox:ro")
-	for _, m := range s.HostUsr {
-		a = append(a, "-v", m+":"+m+":ro")
-	}
 	a = append(a, "-e", "HOME=/home/agent", "-e", "CODEX_HOME=/home/agent/.codex", "-e", "ANTHROPIC_BASE_URL="+LLM+"/anthropic",
 		"-e", "ANTHROPIC_API_KEY="+LLMKey)
 	for _, e := range slices.Concat(ClaudeQuiet, ClaudeKeys, OpencodeQuiet) {
@@ -318,81 +306,6 @@ func WriteExports(dir, text string) error {
 		}
 	}
 	return nil
-}
-
-// usrDirs are the host /usr dirs the stub image mounts read-only, when the host has them, and the /etc paths that
-// programs from them read. /etc/ssl/certs holds the CA bundle and the hashed links into /usr/share/ca-certificates
-// that curl, Python and git verify servers with (#522); /etc/ssl/private, the host's TLS keys, stays out.
-var usrDirs = []string{"/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/libexec", "/usr/share",
-	"/etc/alternatives", "/etc/ld.so.cache", "/etc/ssl/certs"}
-
-// HostUsr is the part of usrDirs that exists on this host.
-//
-// shortcut: test boxes whose suites predate the box-built image (#757) run a root skeleton plus the host's /usr,
-// read-only (AGENTBOX_TEST_NO_IMAGE_BUILD=1); with #970 they run the real image, and this and Skeleton go.
-func HostUsr() []string {
-	var out []string
-	for _, d := range usrDirs {
-		if _, err := os.Stat(d); err == nil {
-			out = append(out, d)
-		}
-	}
-	return out
-}
-
-// Skeleton is the stub image's root file system as a tar, the same bytes on every box.
-func Skeleton() []byte {
-	var b bytes.Buffer
-	tw := tar.NewWriter(&b)
-	mt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	dir := func(n string, mode int64) {
-		tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: n + "/", Mode: mode, ModTime: mt})
-	}
-	link := func(n, to string) {
-		tw.WriteHeader(&tar.Header{Typeflag: tar.TypeSymlink, Name: n, Linkname: to, Mode: 0o777, ModTime: mt})
-	}
-	file := func(n, c string) {
-		tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: n, Mode: 0o644, Size: int64(len(c)), ModTime: mt})
-		tw.Write([]byte(c))
-	}
-	for _, d := range []string{"dev", "etc", "etc/alternatives", "etc/claude-code", "etc/codex", "etc/opencode", "etc/ssl", "etc/ssl/certs", "home", "home/agent", "opt", "opt/agentbox", "opt/agentbox/exports",
-		"proc", "root", "run", "sys", "usr", "usr/bin", "usr/lib", "usr/lib64", "usr/libexec", "usr/local", "usr/local/bin", "usr/sbin",
-		"usr/share", "var", "workspace"} {
-		dir(d, 0o755)
-	}
-	dir("tmp", 0o1777)
-	dir("var/tmp", 0o1777)
-	link("bin", "usr/bin")
-	link("sbin", "usr/sbin")
-	link("lib", "usr/lib")
-	link("lib64", "usr/lib64")
-	file("etc/ld.so.cache", "")
-	file("usr/local/bin/agentbox", "")
-	file("etc/passwd", "root:x:0:0:root:/root:/usr/sbin/nologin\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n")
-	file("etc/group", "root:x:0:\nnogroup:x:65534:\n")
-	file("etc/nsswitch.conf", "passwd: files\ngroup: files\nhosts: files\n")
-	file("etc/resolv.conf", taskenv.ResolvConf) // podman leaves it as it is under --network=none
-	file("etc/claude-code/managed-settings.json", ClaudeManagedJSON())
-	file("etc/codex/requirements.toml", CodexRequirements)
-	file("etc/opencode/opencode.json", OpencodeJSON())
-
-	tw.Close()
-	return b.Bytes()
-}
-
-// Archive is the task image as the release ships it for arch: the skeleton as its one layer, in an OCI archive that
-// rootd checks (internal/image) before podman loads it (#102).
-func Archive(arch string) []byte {
-	return image.Build([][]byte{Skeleton()}, image.Config{Architecture: arch, OS: "linux"}, Image())
-}
-
-// ArchiveName is Archive(arch)'s path in the release tarball and its SHA256SUMS.
-func ArchiveName(arch string) string { return "image/linux-" + arch + "/task.oci.tar" }
-
-// Image is the stub image's name: its tag is the skeleton's hash, so a box loads it once per skeleton change.
-func Image() string {
-	h := sha256.Sum256(Skeleton())
-	return "localhost/agentbox-task:" + hex.EncodeToString(h[:6])
 }
 
 // DeniedFlags are CLI flags no task or attach argv may carry: each makes Codex run hooks or project config the policy

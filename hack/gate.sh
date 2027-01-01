@@ -403,8 +403,9 @@ echo 'systemctl stop agentbox-firstboot.service' | vmroot # no retry before the 
 # proxy and keys refuse to start with a test hook set on a box without it, so a drop-in copied from a gate switches
 # nothing off on a real box
 # #757: a gate's box builds no task image by itself. The build fetches 1 GB and takes minutes of every CPU, which would
-# change every other gate's box; their tasks run the release's stub image on the host's /usr. rootd reads the hook at its
-# first start, so both files are here before the release is. OWN_IMAGE (below) and hack/taskimage-gate.sh remove the drop-in.
+# change every other gate's box. Without an image no task's container and no attach session starts (#970): a gate that needs
+# them sets OWN_IMAGE (below), and the others have rootd start tasks with no launch. rootd reads the hook at its first start,
+# so both files are here before the release is. OWN_IMAGE and hack/taskimage-gate.sh remove the drop-in.
 vmroot <<'EOF'
 install -m 0644 /dev/null /etc/agentbox/test-box
 d=/etc/systemd/system/agentbox-rootd.service.d

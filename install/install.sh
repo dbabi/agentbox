@@ -28,10 +28,9 @@ install -m 0755 "$BIN" "$N/bin/agentbox"
 install -m 0755 "$S/git-hooks/pre-receive" "$N/git-hooks/pre-receive"
 # what the kernel runs in modprobe's place (agentbox-modprobe.service, #995)
 install -m 0755 "$S/kernel/modprobe" "$N/kernel/modprobe"
-# the build context of the task image, which rootd builds on the box (#757), and the stub image of older test suites.
-# rootd checks each of these files against the release's SHA256SUMS before it reads it (#102)
+# the build context of the task image, which rootd builds on the box (#757). rootd checks each of these files against the
+# release's SHA256SUMS before it reads it (#102)
 install -m 0644 "$S"/image/task/* "$N/image/task/"
-install -m 0644 "$S/image/linux-$ARCH/task.oci.tar" "$N/image/task.oci.tar"
 install -m 0644 "$S/SHA256SUMS" "$N/SHA256SUMS"
 # the OS planner's apt config, under SHA256SUMS: osbuild-fetch@ and the build read it as their apt config (#739); the
 # sources are this box's architecture's

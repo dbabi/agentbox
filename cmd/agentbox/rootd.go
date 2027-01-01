@@ -75,11 +75,9 @@ func cmdRootd(args []string) error {
 	cfg.Tasks = rootd.DefaultTaskConfig()
 	cfg.Tasks.NoLaunch = os.Getenv("AGENTBOX_TEST_NO_LAUNCH") == "1"  // a gate drives a task's sockets with no task behind them; test VMs only
 	cfg.Tasks.SnapshotHold = os.Getenv("AGENTBOX_TEST_SNAPSHOT_HOLD") // hack/workspace-gate.sh holds a snapshot in its lock (#30); test VMs only
-	// hack/gate.sh, for the suites older than the box-built task image (#757): tasks run the release's stub skeleton with
-	// the host's /usr, and rootd builds no image. Test VMs only.
-	if os.Getenv("AGENTBOX_TEST_NO_IMAGE_BUILD") == "1" {
-		cfg.Tasks.StubImage()
-	}
+	// hack/gate.sh, for the suites that run no container of an agent: a build would cost each a download and minutes of every
+	// CPU (#970). Test VMs only.
+	cfg.Tasks.NoImage = os.Getenv("AGENTBOX_TEST_NO_IMAGE_BUILD") == "1"
 	cfg.Tailscale = os.Getenv("AGENTBOX_TEST_TAILSCALE") // hack/phone-gate.sh's stand-in CLI; test VMs only
 	// hack/apply-gate.sh proposed and hack/osplan-gate.sh: test origins the planner adds to the release's (#739); test
 	// VMs only, as hookGuard checked

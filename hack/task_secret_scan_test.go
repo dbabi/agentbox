@@ -28,7 +28,7 @@ func scanMounts(t *testing.T) [][]string {
 	var rows [][]string
 	for _, l := range strings.Split(string(m[1]), "\n") {
 		f := strings.Fields(l)
-		if len(f) != 5 || !slices.Contains([]string{"argv", "argv?", "podman", "podman?"}, f[4]) || f[3] != "ro" && f[3] != "rw" {
+		if len(f) != 5 || !slices.Contains([]string{"argv", "podman", "podman?"}, f[4]) || f[3] != "ro" && f[3] != "rw" {
 			t.Fatalf("task-secret-scan.sh: bad MOUNTS row %q", l)
 		}
 		rows = append(rows, f)
@@ -37,12 +37,10 @@ func scanMounts(t *testing.T) [][]string {
 }
 
 // TestTaskSecretScanMounts holds the scan's MOUNTS table to task.Argv: each mount the launch gives a task, and only
-// those, is an argv row with the same mode, so a mount added to task.go fails here until the scan expects it. The
-// stub image's host /usr mounts are argv? rows: the full task image has none.
+// those, is an argv row with the same mode, so a mount added to task.go fails here until the scan expects it.
 func TestTaskSecretScanMounts(t *testing.T) {
-	usr := task.HostUsr()
 	a := task.Argv(task.Spec{Task: "task_01TEST", Agent: "gt", UID: 70001, GID: 70001, Runtime: time.Minute, Workspace: "/ws",
-		Seccomp: "/s.json", Image: "img", HostUsr: usr, Witness: "/w"})
+		Seccomp: "/s.json", Image: "img", Witness: "/w"})
 	got := map[string]string{}
 	flags := []string{"-v", "--volume", "--tmpfs", "--mount"}
 	for i := 0; i < len(a); i++ {
@@ -79,13 +77,8 @@ func TestTaskSecretScanMounts(t *testing.T) {
 	}
 	want := map[string]string{}
 	for _, r := range scanMounts(t) {
-		switch r[4] {
-		case "argv":
+		if r[4] == "argv" {
 			want[r[0]] = r[3]
-		case "argv?":
-			if slices.Contains(usr, r[0]) {
-				want[r[0]] = r[3]
-			}
 		}
 	}
 	for p, m := range got {
@@ -117,7 +110,7 @@ func TestTaskSecretScan(t *testing.T) {
 	// one mountinfo line per row, a real-looking one for each glob
 	var mi []string
 	for i, r := range scanMounts(t) {
-		if r[4] == "argv?" || r[4] == "podman?" {
+		if r[4] == "podman?" {
 			continue
 		}
 		root := strings.NewReplacer("*/", "/@gen-1/", "task_*", "task_01TEST", "/*", "/gt").Replace(r[2])

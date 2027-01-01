@@ -250,7 +250,7 @@ func newUndoRig(t *testing.T) *undoRig {
 	tk.audit, tk.nested = x.s.audit, func(string) ([]string, error) { return nil, nil }
 	tk.cfg.Accounts, tk.cfg.Btrfs = dirAccounts{u.ws, u.snaps}, u.fb
 	tk.cfg.Cgroup, tk.cfg.Exports, tk.cfg.EgressDir, tk.cfg.WitnessRoot = filepath.Join(dir, "cg"), filepath.Join(dir, "exports"), filepath.Join(dir, "egress"), dir
-	tk.cfg.Seccomp, tk.cfg.Image = "/s.json", "img"
+	tk.cfg.Seccomp = "/s.json"
 	tk.cfg.Launch = func([]string) error { return nil }
 	tk.cfg.MakeDir = func(string, string, uint32) error { return nil }
 	tk.cfg.Svc = func(svc string, req map[string]any) (map[string]any, error) {

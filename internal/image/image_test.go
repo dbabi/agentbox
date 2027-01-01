@@ -372,29 +372,6 @@ func TestRootEntry(t *testing.T) {
 	}
 }
 
-func TestCheckRelease(t *testing.T) {
-	d := t.TempDir()
-	a := Build([][]byte{base}, Config{}, "x")
-	p, sums := filepath.Join(d, "task.oci.tar"), filepath.Join(d, "SHA256SUMS")
-	must := func(err error) {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	must(os.WriteFile(p, a, 0o644))
-	must(os.WriteFile(sums, Sums(map[string][]byte{"image/linux-arm64/task.oci.tar": a, "install.sh": []byte("x")}), 0o644))
-	if err := CheckRelease(sums, "image/linux-arm64/task.oci.tar", p); err != nil {
-		t.Fatal(err)
-	}
-	if err := CheckRelease(sums, "image/linux-amd64/task.oci.tar", p); code(err) != ReleaseSha256 {
-		t.Errorf("unlisted name: %v", err)
-	}
-	must(os.WriteFile(p, append(a, 0), 0o644))
-	if err := CheckRelease(sums, "image/linux-arm64/task.oci.tar", p); code(err) != ReleaseSha256 {
-		t.Errorf("a changed file: %v", err)
-	}
-}
-
 // The check keeps no blob's bytes from its first read: an archive with 100 small blobs of 512 KiB, which the manifest
 // names none of, allocates far less than they hold, and one with more blobs than a manifest of MaxLayers layers can
 // name, with its config and manifest and a pulled base's index, is refused as it is read.

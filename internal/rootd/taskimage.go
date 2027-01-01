@@ -63,6 +63,9 @@ func (p *imagePending) Error() string { return p.why }
 // errNoImage is a box that has recorded no task image.
 var errNoImage = &imagePending{"this box has not built its first task image yet: agentbox status shows the state of the build"}
 
+// errImagesOff is a test box that builds none (TaskConfig.NoImage).
+var errImagesOff = &imagePending{"this box builds no task image: AGENTBOX_TEST_NO_IMAGE_BUILD=1 is set for its rootd"}
+
 // builtImage is a row of task_images. Its archive is <ID>.tar.
 type builtImage struct {
 	ID, SHA256, Config, Release string
@@ -70,7 +73,7 @@ type builtImage struct {
 }
 
 // taskImages keeps the release's task image built, recorded and in the agents' podmans, and there each agent's workbench
-// image beside it (workbench.go). nil in tasks: they run TaskConfig's image, the stub's or a test's.
+// image beside it (workbench.go). nil in tasks: this box builds none (TaskConfig.NoImage).
 type taskImages struct {
 	t       *tasks
 	dir     string                 // TaskImageDir
@@ -622,10 +625,10 @@ func (m *taskImages) status() map[string]any {
 	return st
 }
 
-// imageStatus is the image section on any box: a test box with the stub or a gate's own image says which.
+// imageStatus is the image section on any box: off on a test box that builds none.
 func (s *server) imageStatus() map[string]any {
 	if s.tasks == nil || s.tasks.images == nil {
-		return map[string]any{"state": "test image", "image": s.cfg.Tasks.Image}
+		return map[string]any{"state": "off"}
 	}
 	return s.tasks.images.status()
 }

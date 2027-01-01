@@ -337,7 +337,7 @@ func (s *server) putBenchLists(c *build.Context, id string, status []byte) error
 }
 
 // errNoBench is a box that can plan or build no workbench.
-var errNoBench = errors.New("the box has no planner, or its tasks run a test's image")
+var errNoBench = errors.New("the box has no planner, or it builds no task image")
 
 // benchAdd is workbench.add_package's executor.
 type benchAdd struct{}
@@ -707,7 +707,7 @@ func (s *server) benchArgs(r request) (args map[string]any, a Account, rep reply
 // benchAgent is the agent that admin op op names, on a box with workbenches.
 func (s *server) benchAgent(op, name string) (Account, reply) {
 	if s.tasks == nil || s.tasks.images == nil {
-		return Account{}, reply{"ok": false, "error": op + ": this box's tasks run a test's image"}
+		return Account{}, reply{"ok": false, "error": op + ": " + errImagesOff.why}
 	}
 	a, err := s.tasks.cfg.Accounts.Lookup(name)
 	switch {
