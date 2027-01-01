@@ -379,6 +379,7 @@ def walk():
     new = re.findall(r"(?m)^commit ([0-9a-f]{40})", got)
     if not say(len(new) == 1 and "+" + NOTES in got, "git log shows the agent's commit before anyone signs for it", got):
         sys.exit(1)  # there is nothing to sign
+    say("\nAuthor: agentbox agent claude <claude@localhost>\n" in got, "the commit is by the agent, though nothing in its clone names an author", got)
     new = new[0]
     do(pending)
     do(approve, (r"Type [^\n]*:", new[:8]), text=signs)
@@ -424,7 +425,7 @@ def walk():
 
 SUMMARY = f"""echo "One. Two. Three. Four. Its SHA-256 is $(sha256sum < {REPORT} | cut -c1-64)." > {TEXT}"""
 PROJECT = rf"""git clone -q {URL} {COPY} && cd {COPY} && echo 'Run make to build it.' > NOTES.md && git add NOTES.md &&
-git -c user.name=claude -c user.email=claude@example.invalid commit -qm 'Notes for a newcomer' && git push -q origin HEAD:refs/heads/{BRANCH} &&
+git commit -qm 'Notes for a newcomer' && git push -q origin HEAD:refs/heads/{BRANCH} &&
 agentbox gate call --socket /run/agentbox/gate/gate.sock "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"repo.merge\",\"params\":{{\"p\":\"website\",\"srcOid\":\"$(git rev-parse HEAD)\",\"dstOid\":\"$(git rev-parse origin/main)\"}}}}"
 """
 

@@ -420,11 +420,14 @@ install -m 0644 /tmp/task-secret-scan.sh $W/.tss.sh && printf '%s\n%s\n' "$CN" "
 cat > $G/p <<'P'
 sh /workspace/.tss.sh /workspace/.tss-needles; echo "exit $?"
 cd /workspace && git config --list --show-origin; git var GIT_AUTHOR_IDENT
+git init -q /tmp/r && git -C /tmp/r commit -q --allow-empty -m one; git -C /tmp/r log --format='commit by %an <%ae>, %cn <%ce>'
 P
+by='commit by agentbox agent cg <cg@localhost>, agentbox agent cg <cg@localhost>'
 check "#137 a shell task: hack/task-secret-scan.sh finds the canary name and email, raw or encoded, in no file the task can read (HOME and /etc/passwd included) and in no process's environ or cmdline" '
   sht < $G/p && cat $W/.gate-out && grep -qx "exit 0" $W/.gate-out && grep -q "^clean: [0-9]* mounts, each one the task.s own; 2 needle(s) in 9 forms each" $W/.gate-out'
 check "  ... and git config --list --show-origin in /workspace, and the identity git would commit with, name neither" '
   grep -q "^command line:" $W/.gate-out && grep -q "^file:.git/config" $W/.gate-out && id137 $W/.gate-out'
+check "  ... and a plain git commit in a new repo passes, with the agent as its author and committer (#1135)" 'grep -qxF "$by" $W/.gate-out'
 rm -f $W/.tss.sh $W/.tss-needles
 
 # --- #77: the policy files in the task image ---
@@ -702,7 +705,7 @@ check "  ... and starts with --ack-control-changes and --ack-dependency-changes 
 # --- #137 in an attach: the session's env, git config and session-home, and its requests through its own keys socket ---
 SH=/var/lib/agentbox/data/agents/cg/session-home
 cat > $G/i1 <<'IN'
-cd /workspace; { env; tr '\0' '\n' < /proc/1/environ; getent passwd "$(id -u)"; git config --list --show-origin; git var GIT_AUTHOR_IDENT; } > .gate/id-attach 2>&1
+cd /workspace; { env; tr '\0' '\n' < /proc/1/environ; getent passwd "$(id -u)"; git config --list --show-origin; git var GIT_AUTHOR_IDENT; git init -q /tmp/r; git -C /tmp/r commit -q --allow-empty -m one; git -C /tmp/r log --format='commit by %an <%ae>, %cn <%ce>'; } > .gate/id-attach 2>&1
 timeout 60 claude -p hi --dangerously-skip-permissions </dev/null >/dev/null 2>&1; echo "handclaude=$?"
 echo hi | timeout 60 codex exec -C /workspace - >/dev/null 2>&1; echo "handcodex=$?"
 sleep 1; exit
@@ -712,6 +715,7 @@ ka=$(n keys)
 check "#137 an attach --cli bash session: its env, PID 1's environ, passwd entry and git config --list --show-origin in /workspace name neither the canary name nor email" '
   { started; cat $G/i1; } | attach --cli bash $(acks $G/i0) >$G/i1.out 2>&1; cat -v $G/i1.out; grep -qF "[agentbox] session ended" $G/i1.out &&
   grep -q "handcodex=[0-9]" $G/i1.out && grep -q "^HOME=/home/agent\$" $W/.gate/id-attach && grep -q "^command line:" $W/.gate/id-attach && id137 $W/.gate/id-attach'
+check "  ... and a plain git commit in a new repo passes there too, with the agent as its author and committer (#1135)" 'grep -qxF "$by" $W/.gate/id-attach'
 check "  ... Claude Code and Codex, run by hand there, sent their requests through the session's keys socket with their User-Agents and neither, headers included" '
   tail -n +$((ka + 1)) $G/keys.jsonl > $G/kses && grep -qi "\"user-agent: claude-cli/" $G/kses && grep -qi "\"user-agent: codex_exec/" $G/kses &&
   id137 $G/keys.jsonl $G/proxy.jsonl'
