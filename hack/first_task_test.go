@@ -87,7 +87,7 @@ func TestFirstTaskPage(t *testing.T) {
 
 // TestFirstTaskMatch is how the walk compares what a command prints with what the page says: `...` is anything in its line, and a line of only
 // `...` any number of lines, with blanks before it only lines that begin with as many. With samples a number and a commit's first digits
-// stand for any other.
+// stand for any other, and other lines may come first.
 func TestFirstTaskMatch(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
@@ -120,6 +120,9 @@ func TestFirstTaskMatch(t *testing.T) {
 		{sample, "main of a/b is at " + id + "\nthe whole file, no bytes. pnd_01ABC of 31\n", false, true},
 		{sample, "main of a/b is at " + id + "\nthe whole file, 7 bytes. pnd_02ABC of 31\n", false, true},
 		{sample, "main of a/c is at " + id + "\nthe whole file, 7 bytes. pnd_01ABC of 31\n", false, true},
+		{"the end", "a line before\nthe end\n", true, true},
+		{"the end", "a line before\nthe end\n", false, false},
+		{"the end", "the end\na line after\n", false, true},
 	}
 	var in [][3]any
 	var want []string

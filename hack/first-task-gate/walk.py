@@ -6,8 +6,8 @@
 
 Each `sh` block of a page is one command. The words before it say where it runs, and the `text` block after it what it
 prints. In those, `...` stands for anything, and a line of only `...` for any number of lines; with blanks before it, for
-lines that begin with as many. On the two other pages a number is an example too, and so are the first digits of a commit's
-id. The walk never holds a command of a page itself: it knows only how each one begins. So it fails when a page has another
+lines that begin with as many. The two other pages show only the end of what comes. There a number is an example too, and so
+are the first digits of a commit's id. The walk never holds a command of a page itself: it knows only how each one begins. So it fails when a page has another
 command, or none.
 
 walk takes from the environment: CTL, the stand-in's control URL with its token; KEY1 and KEY2, two keys; VM, the .vm
@@ -15,6 +15,7 @@ directory; PORT, the box's SSH port on this host. It prints PASS and FAIL lines 
 Exit 1 on any FAIL. Test VMs only (password "x").
 """
 import contextlib
+import copy
 import fcntl
 import json
 import os
@@ -179,7 +180,7 @@ SUDO = (r"[Pp]assword[^\n]*:", "x")
 
 
 def matches(want, got, samples=False):
-    rx = ""
+    rx = "(?:.*\n)*?" if samples else ""  # the other pages show only the end of what comes
     for line in want.split("\n"):
         words = re.sub(r"(?:\\ )+", " +", re.escape(line.rstrip())).replace(r"\.\.\.", ".*?")
         if samples:
@@ -350,8 +351,10 @@ def walk():
     ended("the project's import")
     asks(project)
     branch = re.search(r"branch (agent/\S+)\.", prompt(project))[1]
-    for c in (fetch_file, fetch):  # as the page and the section both say: --branch in step 1, the branch in place of main in step 2
-        do(c, text=c.text.replace(" > ", " --branch %s > " % branch).replace(" main:", " %s:" % branch))
+    for c in (copy.copy(fetch_file), copy.copy(fetch)):  # as the page and the section both say: --branch in step 1, the branch in place of main in step 2
+        c.text = c.text.replace(" > ", " --branch %s > " % branch).replace(" main:", " %s:" % branch)
+        c.want = c.want and c.want.replace("main", branch)
+        do(c)
     got = do(read)
     new = re.findall(r"(?m)^commit ([0-9a-f]{40})", got)
     if not say(len(new) == 1 and "+" + NOTES in got, "git log shows the agent's commit before anyone signs for it", got):
