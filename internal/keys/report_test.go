@@ -217,4 +217,7 @@ func TestReportBesideRequests(t *testing.T) {
 	soon("a reservation beside a report", func() error { return l.Reserve("x", "ga", "trace_1", "task_1", "m", 1, Limits{}, now) })
 	soon("a settlement beside a report", func() error { return l.Settle("x", 1) })
 	rows.Close()
+	if _, err := l.rd.Exec(`DELETE FROM spend`); err == nil {
+		t.Error("the connection for the reports can write")
+	}
 }

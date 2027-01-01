@@ -192,7 +192,7 @@ func printDay(w io.Writer, r keys.Report, d int64, active []string, capCents int
 	}
 	date, today := time.Unix(d*86400, 0).UTC().Format(time.DateOnly), d == r.Today
 	if today {
-		left := max(time.Unix((d+1)*86400, 0).Sub(now), 0).Truncate(time.Minute)
+		left := max(time.Unix((d+1)*86400, 0).Sub(now), 0)
 		fmt.Fprintf(w, "Spent today, %s in UTC, which ends in %d h %d min:\n", date, int(left.Hours()), int(left.Minutes())%60)
 		for _, a := range active {
 			if _, asked := costs[a]; !asked {

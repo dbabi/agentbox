@@ -42,13 +42,16 @@ func TestBudgetShowPrints(t *testing.T) {
 		days int
 		want string
 	}{
-		{"a limit for the day, and one agent's own share", answer(budgets.Budgets{"keys.day_cap_cents": 1000, budgets.SharePrefix + "claude": 600, "cache.agent_max_bytes": 1 << 31, "cache.max_idle_days": 7},
-			&keys.Report{Today: d, Days: days[:2], May: map[string]int64{"claude": cents(600), "codex": cents(400)}}), 1,
+		{"a limit for the day, which an earlier day doesn't name, and one agent's own share", answer(budgets.Budgets{"keys.day_cap_cents": 1000, budgets.SharePrefix + "claude": 600, "cache.agent_max_bytes": 1 << 31, "cache.max_idle_days": 7},
+			&keys.Report{Today: d, Days: days, May: map[string]int64{"claude": cents(600), "codex": cents(400)}}), 2,
 			`Spent today, 2026-12-31 in UTC, which ends in 3 h 23 min:
   claude             $1.23 of $6.00, and $0.48 held for requests that still run
   codex              $0.00 of $4.00
   codex#2 (removed)  under $0.01
   all agents         $1.24 of $10.00, and $0.48 held for requests that still run
+2026-12-30:
+  claude      $12345.67
+  all agents  $12345.67
 ` + prices + `
 Limits:
   cache.agent_max_bytes        2147483648 (2.0 GiB)  size of one agent's cache of Go modules (default: 8589934592 (8.0 GiB))

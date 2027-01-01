@@ -163,6 +163,7 @@ var m9Fuzz = []string{
 	"agentbox/cmd/agentbox FuzzPendingReply",
 	"agentbox/internal/approval FuzzParseP",
 	"agentbox/internal/audit FuzzHandle",
+	"agentbox/internal/budgets FuzzParse",
 	"agentbox/internal/canary FuzzScan",
 	"agentbox/internal/depcheck FuzzLockfile",
 	"agentbox/internal/depcheck FuzzTOML",
