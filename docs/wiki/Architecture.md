@@ -770,7 +770,8 @@ A snapshot that an open restore names can't be removed either. Deny the restore 
     Agent files don't load, neither the workspace's nor those in `~/.claude/agents`, since one can name a mode that doesn't ask. Claude Code's built-in agents still work, and you can pass one of your own with `-- --agents <json>`.
   - Codex asks before each command and each edit. It first shows the folder: pick "Open restricted".
     It then ignores the workspace's own Codex config and `AGENTS.md`.
-  - `claude -p` can't ask, so it refuses what it would ask about. `codex exec` never asks.
+  - `claude -p` and `codex exec` can't ask. `claude -p` refuses what it would ask about.
+    `codex exec` runs no command and edits no file. To let it do both, add `--sandbox danger-full-access` after `exec`. The session's own limits stay.
 - You can change the mode in the session, with Shift+Tab in Claude Code or `/permissions` in Codex.
   Claude Code's question offers auto mode as its second answer.
   To start Claude Code in another mode, add `-- --permission-mode <mode>` to `agentbox attach`.
