@@ -256,7 +256,7 @@ func Prepare(root, id, agent, cli string, extra []string, uid, gid int, tty, ter
 	env := append([]string{
 		"HOME=" + Home, "USER=ag-" + agent, "LOGNAME=ag-" + agent, "TERM=" + term, "LANG=C.UTF-8",
 		"PATH=/usr/local/bin:/usr/bin:/bin", "SHELL=/bin/bash", "CODEX_HOME=" + CodexHome,
-		"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", task.GitEmail(agent),
+		"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
 		// the model route is keys, as a task's (#90). The token takes over at once, with no approval prompt, so Claude
 		// Code never sends a login that its own /login saved in session-home. UseLogin puts the person's saved login in
 		// its place (#370)
