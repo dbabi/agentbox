@@ -107,7 +107,7 @@ Every milestone 4 gate ran on a fresh `none`-mode install, arm64 UEFI, Secure Bo
 | Item | State |
 |---|---|
 | Brokers | The milestone 4 gates use stand-ins that bind the same per-task sockets. They stop each release broker that a stand-in replaces while the stand-ins run. |
-| The full task image, with Go and the agent CLIs | Built in milestone 7: each box builds it ([Architecture](Architecture.md#the-task-image)). The milestone 4 gates run a small root file system with the host's `/usr`, read-only, and the agent CLIs from the host. |
+| The full task image, with Go and the agent CLIs | Built in milestone 7: each box builds it ([Architecture](Architecture.md#the-task-image)). The milestone 4 gates run their tasks and attach sessions in it. |
 | A skill's frontmatter hook in a task | Not provable yet: it needs a model reply. The gate checks only the setting that turns hooks off. |
 | The milestone 4 gates in `tpm2`, `tpm2+tang` and on amd64 BIOS | Not run. The milestone 4 code doesn't touch unlock or boot. |
 
