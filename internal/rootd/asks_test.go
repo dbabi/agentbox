@@ -268,7 +268,7 @@ func TestCapStatus(t *testing.T) {
 	lower(t, &booted, func() (string, string, error) { return "gen-3", genKernel, nil })
 	lower(t, &committedEntry, func() (string, error) { return gens.Entry("gen-3", genKernel), nil })
 	g.s.cfg.Systemctl = func(...string) ([]byte, error) { return []byte("ActiveState=inactive\n"), nil }
-	g.s.cfg.Model, g.s.cfg.DecideSock, g.s.cfg.Tasks.Image = filepath.Join(g.dir, "none.gguf"), filepath.Join(g.dir, "llama.sock"), "stub"
+	g.s.cfg.Model, g.s.cfg.DecideSock = filepath.Join(g.dir, "none.gguf"), filepath.Join(g.dir, "llama.sock")
 	if got, _ := g.s.admin(request{Op: "status"}, peer{})["asks"].(map[string]string); !maps.Equal(got, want) {
 		t.Errorf("status has %v, want %v", got, want)
 	}

@@ -98,7 +98,7 @@ func newBusRig(t *testing.T) *busRig {
 	c := &s.tasks.cfg
 	c.Accounts = busAccounts{idsAccounts{s.db}, dir}
 	c.Cgroup, c.Exports, c.EgressDir, c.WitnessRoot = filepath.Join(dir, "cg"), filepath.Join(dir, "exports"), s.cfg.EgressDir, dir
-	c.Seccomp, c.Image = "/s.json", "img"
+	c.Seccomp = "/s.json"
 	c.MakeDir = func(string, string, uint32) error { return nil }
 	c.RunAs = func(uint32, []string, ...string) error { return nil }
 	c.Launch = func(argv []string) error {
