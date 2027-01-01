@@ -2,11 +2,9 @@
 # Agent CLI lockdown gate (issues #77, #120, #121, #123, #101, #122, #164, #954, #965; ARCHITECTURE.md §4.2) on the local QEMU
 # VM, none mode, through the real rootd, agentboxd and auditd and rootless podman.
 #   hack/cli-gate.sh [install|checks|mcp|floor ...]   default: install checks, in order
-# install  hack/gate.sh none: the unattended install and the release pipeline.
-# checks   The real Claude Code, Codex and opencode CLIs (hack/clis.sh's pins, fetched with npm pack into .vm)
-#          in /usr/bin, which the stub task image mounts from the host; the image's /etc is the skeleton with
-#          the policy files. On a box that built its own task image (hack/taskimage-gate.sh clis, #757) the tasks run that
-#          image's own CLIs, of the same versions, and only the host's controls run these.
+# install  hack/gate.sh none: the unattended install and the release pipeline. Last, the box builds its own task image (#970).
+# checks   The real Claude Code, Codex and opencode CLIs: tasks and attach sessions run those of the box's own image, and the
+#          controls on the host the same versions from /usr/bin (hack/clis.sh's pins, fetched with npm pack into .vm).
 #          Tasks start with `agentbox task new`: the real CLIs as --cli claude, codex and opencode, and sh
 #          prompts (AGENTBOX_TEST_CLI=sh) that run a CLI by hand. Stand-ins until the brokers land (python3, as in
 #          taskenv-gate.sh): the proxy records each request and refuses it, the keys broker records each request line,
@@ -69,11 +67,11 @@
 #          (Codex: from exec, which also lists the 44 tools on its tools object) waits 25 s, and the view reaches the
 #          next request with no tool timeout (D-G10's clause for each pinned CLI). ask wait --max 30s on a pending ask
 #          exits 75 after 30 s, and 77 once a human denies it.
-# floor    #122, a CLI below its floor (taskrun.CLIFloors), on a box whose tasks run the stub image: the pinned CLIs run
-#          in a task, and agentbox status has their versions. A fake /usr/bin/claude at 2.1.316 then ends its task before
-#          it runs, with one ALERT in the audit chain and one ntfy alert however many tasks end so. One whose version is in
-#          no known form never runs either, and an attach session of one says so on the admin's screen. One at the floor
-#          runs, and a session of the pinned Codex shows nothing of the check. A running task that reports such an end
+# floor    #122, a CLI below its floor (taskrun.CLIFloors): the pinned CLIs run in a task, and agentbox status has their
+#          versions. A fake claude at 2.1.316, which a containers.conf volume puts over the image's, then ends its task
+#          before it runs, with one ALERT in the audit chain and one ntfy alert however many tasks end so. One whose version
+#          is in no known form never runs either, and an attach session of one says so on the admin's screen. One at the
+#          floor runs, and a session of the pinned Codex shows nothing of the check. A running task that reports such an end
 #          itself raises no alert.
 # PASS/FAIL lines go to .vm/cli-gate.txt, command output to .vm/cli-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
@@ -120,7 +118,7 @@ B=/var/lib/agentbox/current/bin/agentbox
 X=/var/lib/agentbox/control/exports/cg
 W=/var/lib/agentbox/data/workspaces/cg
 RS=/run/systemd/system
-G=/var/tmp/cli-gate
+G=/var/tmp/cli-gate FAKE=/etc/containers/containers.conf.d/99-cg.conf
 M=/workspace/.gate-m # markers: in the workspace; on the host /workspace links to it, so one path works on both sides
 # Claude Code 2.1.330's tools in a -p task: every name across the recorded requests (#120). Tasks run with
 # CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1 (#18), which turns tool search off: no ToolSearch or DeferredToolPlaceholder (#306)
@@ -144,12 +142,12 @@ rm -rf /tmp/cx /tmp/claude.tgz /tmp/codex.tgz /tmp/opencode.tgz
 sync # agent add waits 5 s for its audit record to reach the disk, and a slow disk may write the CLIs for longer (#878)
 check "the pinned Claude Code, Codex and opencode CLIs in /usr/bin" 'claude --version | grep -q "^$CLAUDE " && codex --version | grep -qx "codex-cli $CODEX" &&
   opencode --version | grep -qx "opencode v$OPENCODE"'
-# added NAME: the agent is there with its user manager, and a box that built its own image has loaded it into the agent's
-# podman (#757): that takes about a minute, longer than a start waits for it
+# added NAME: the agent is there with its user manager, and the box has loaded its task image into the agent's podman (#757):
+# that takes about a minute, longer than a start waits for it
 added() { { $B agent add --name "$1" || $B agent list | grep -q "\"name\":\"$1\""; } && U=$(id -u "ag-$1") || return 1
   i=0; until systemctl is-active -q "user@$U.service"; do i=$((i+1)); [ $i -lt 50 ] || return 1; sleep 0.2; done
-  i=0; until [ ! -e /var/lib/agentbox/data/images/task ] || $B status | grep -q "^  agents: .*\"$1\""; do i=$((i+1)); [ $i -lt 600 ] || return 1; sleep 1; done; }
-check "agent add cg and its user manager" 'added cg'
+  i=0; until $B status | grep -q "^  agents: .*\"$1\""; do i=$((i+1)); [ $i -lt 600 ] || return 1; sleep 1; done; }
+check "agent add cg, with its user manager and its copy of the box's own task image" 'added cg'
 find $W -mindepth 1 -delete 2>/dev/null || :
 install -d -o ag-cg -g ag-cg -m 0777 $W/.gate-m && as git init -q $W && ln -sfn $W /workspace
 cat > $G/broker.py <<'PY'
@@ -386,7 +384,7 @@ postlude() { cat <<'EOF'
 # --- the box afterwards ---
 for v in proxy keys; do kill "$(cat $G/svc-$v.pid)" 2>/dev/null; rm -f /run/agentbox-rootd/svc-$v.sock; done
 systemctl start agentbox-proxy-svc.socket agentbox-proxy.service agentbox-keys-svc.socket agentbox-keys.service
-rm -f $RS/agentboxd.service.d/50-cli.conf /usr/bin/claude /usr/bin/codex /usr/bin/codex-code-mode-host /usr/bin/opencode /workspace
+rm -f $RS/agentboxd.service.d/50-cli.conf $FAKE /usr/bin/claude /usr/bin/codex /usr/bin/codex-code-mode-host /usr/bin/opencode /workspace
 systemctl daemon-reload; systemctl restart agentboxd
 check "#954 no standing text is left" '$B procedural set --file /dev/null && [ ! -s /var/lib/agentbox/control/procedural/INSTRUCTIONS.md ]'
 check "no task is left live" '[ "$($B task list | python3 -c "import json,sys; print(sum(1 for t in json.load(sys.stdin)[\"tasks\"] if \"end_reason\" not in t))")" = 0 ]'
@@ -401,8 +399,8 @@ EOF
 for s; do case $s in
 install)
   [ -f "$VM/id_canary" ] || ssh-keygen -q -t ed25519 -N "" -C canary.person@example.invalid -f "$VM/id_canary" # #137
-  SEED_SSH_KEY=$(cat "$VM/id_canary.pub") hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
-  log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
+  SEED_SSH_KEY=$(cat "$VM/id_canary.pub") OWN_IMAGE=1 hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
+  log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units, the box's own task image)" ;;
 checks)
   clis
   { prelude; cat <<'EOF'
@@ -748,7 +746,7 @@ PY
 # C-G1's open clause, through the real gate, in both eras: a task's own MCP client of agentbox mcp. The task is one of cf,
 # which nobody has attached to: a fact is active only if its task is clean (#34)
 WF=/var/lib/agentbox/data/workspaces/cf
-check "agent add cf and its user manager" 'added cf'
+check "agent add cf, with its user manager and its copy of the image" 'added cf'
 cat > $WF/mcpc.py <<'PY'
 # a task's MCP client of agentbox mcp: discovery, the unsupported version, both eras' tool lists and four calls in
 # each era; prints one JSON object of the replies
@@ -1023,8 +1021,10 @@ PY
 ntfied() { python3 $G/ntfied.py; }
 a0=$(audited | wc -l) p0=$(ntfied | wc -l)
 new() { echo "$(( $(audited | wc -l) - a0 )) $(( $(ntfied | wc -l) - p0 ))"; } # the ALERT records and the ntfy alerts since
-# fake LINE: a /usr/bin/claude that prints LINE for --version and marks any other run
-fake() { printf '#!/bin/sh\n[ "$*" != --version ] || { echo "%s"; exit; }\ntouch %s/ran\n' "$1" $M > /usr/bin/claude && chmod 0755 /usr/bin/claude; }
+# fake LINE: a claude that prints LINE for --version and marks any other run. Each container from now on has it in place of the image's:
+# every podman run reads the drop-ins of containers.conf in /etc
+fake() { printf '#!/bin/sh\n[ "$*" != --version ] || { echo "%s"; exit; }\ntouch %s/ran\n' "$1" $M > $G/claude && chmod 0755 $G/claude &&
+  mkdir -p ${FAKE%/*} && printf '[containers]\nvolumes = ["%s:/usr/local/bin/claude:ro"]\n' $G/claude > $FAKE; }
 # ended: the last task failed and its claude never ran
 ended() { [ "$(field $(cat $G/last) end_reason)" = failed ] && none; }
 echo hi > $G/hi
