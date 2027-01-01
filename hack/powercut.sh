@@ -12,8 +12,8 @@
 # Seen once: QEMU 11.1.3 left a 15.7 MiB hole in a 9.9 GB install log (virtio); marks, check and boot stop there.
 #   hack/powercut.sh log <vm.sh command> [args]  run hack/vm.sh <command> (boot or install) with the log on; the disk as
 #                                                it was before the run is the replay base
-#   hack/powercut.sh room                        exit 1 unless the base and log's directory (below) has the 25 GiB
-#                                                free that log needs: apply-gate.sh cuts checks before its first cut
+#   hack/powercut.sh room                        exit 1 unless the base and log's directory (below) has the free space
+#                                                that log needs: the gates' cuts checks before its first cut
 #   hack/powercut.sh writes [rounds]             in the running VM: fsynced atomic replaces and appends on btrfs and
 #                                                ext4, then the grubenv replace of ARCHITECTURE §3.3 step 8, by the box's
 #                                                own code: hack/powercut/grubenv, built here for the VM (needs go; default
@@ -46,7 +46,8 @@
 # Replays run on Linux: hack/powercut/replay.sh, as root in the agentbox-powercut container (built once; after editing
 # hack/powercut/Containerfile, run `$PODMAN rmi agentbox-powercut`). PODMAN is the podman machine's root connection on a
 # Mac, `sudo podman` on Linux, or what you set. The base and the log live in $TMPDIR/agentbox-powercut-ID, which the
-# machine mounts; on Linux the caller owns it again after each replay. `log` needs 25 GiB free there.
+# machine mounts; on Linux the caller owns it again after each replay. `log` needs 25 GiB free there, and more for a disk
+# above 7 GB, as with the box's own task image on it (room).
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh. Test seeds only: sudo uses the password "x".
 set -eu
 die() { echo "powercut.sh: $*" >&2; exit 1; }
@@ -65,12 +66,16 @@ num() { for a; do case $a in ''|*[!0-9]*) die "not a number: $a" ;; esac; done; 
 # No ssh-agent: with AddKeysToAgent, every checkout's .vm/id_vm piles up in it, and sshd hangs up after 6 wrong offers.
 vmssh() { SSH_AUTH_SOCK='' "$ROOT/hack/vm.sh" ssh "$@"; }
 root_sh() { { echo x; cat; } | vmssh 'sudo -S -p "" sh -s'; } # stdin: a script for root in the VM
-# room: $PC has 25 GiB free. The base is a copy of the disk, the log grows with every write, and each replay writes a
-# whole disk.
+# room: $PC has space for a logged run and its replays. The base is a copy of the disk, and each replay writes the whole disk
+# twice, to a raw file in its container and to an image. With the log, which grows with every write, that is three times the
+# disk and 5 GiB, and never under 25.
 room() {
   mkdir -p "$PC"
+  disk=$(du -k "$VM/disk.qcow2" 2>/dev/null | awk '{ print $1 }') # none before an install
+  need=$((${disk:-0} * 3 / 1048576 + 5))
+  [ "$need" -ge 25 ] || need=25
   free=$(df -Pk "$PC" | awk 'NR == 2 { print $4 }')
-  [ "$free" -ge $((25 << 20)) ] || die "$PC has $((free >> 20)) GiB free; a logged run and its replays need 25"
+  [ "$free" -ge $((need << 20)) ] || die "$PC has $((free >> 20)) GiB free; a logged run and its replays need $need"
 }
 
 # replay <replay.sh args>: replay.sh in the podman machine, with $PC as its /w
