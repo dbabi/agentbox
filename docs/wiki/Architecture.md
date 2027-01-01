@@ -1,6 +1,6 @@
 # Architecture
 
-> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Milestones 1 to 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and a skeleton of the root daemon), the operation registry and the request checks, agent accounts, task containers and interactive sessions. Milestone 5's brokers are built and tested against stand-ins; the runs with real credentials are pending. Milestone 6, Cedar policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its runs with a real tailnet, phones and a hardware security key are pending. Milestone 7, apps and OS updates by agents, is built and tested against stand-ins too. Its runs with an app on a real tailnet and on a real PC are pending. Milestone 8, the agent bus and shared memory, is built and tested in VMs. What this page marks as designed or planned is not built yet.
+> **Early alpha. Not for production use.** No AI agent has done real work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Milestones 1 to 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and a skeleton of the root daemon), the operation registry and the request checks, agent accounts, task containers and interactive sessions. Milestone 5's brokers are built and tested against stand-ins; the runs with real credentials are pending. Milestone 6, Cedar policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its runs with a real tailnet, phones and a hardware security key are pending. Milestone 7, apps and OS updates by agents, is built and tested against stand-ins too. Its runs with an app on a real tailnet and on a real PC are pending. Milestone 8, the agent bus and shared memory, is built and tested in VMs. What this page marks as designed or planned is not built yet.
 
 This page explains the target design of agentbox for newcomers.
 The full design is in [`docs/design/`](../design/).
@@ -451,7 +451,7 @@ Each service runs as its own Linux user, with only the access it needs.
   It checks that hash again before each agent's podman reads the image.
 - The first build starts once the box is up and online.
   Until it ends, `task new` and `attach` answer that the box has not built its first task image yet.
-  `sudo /var/lib/agentbox/current/bin/agentbox status` shows the state of the build, and why the last one failed.
+  `agentbox status` shows the state of the build, and why the last one failed.
 - A failed build runs again after 5 minutes, then less and less often, at least once a day.
   To try at once, run `sudo systemctl restart agentbox-rootd`, which also ends every running task.
   The first failure of a release sends an alert.
@@ -1312,20 +1312,23 @@ rootd turns an app's egress on before the app starts, and off before it stops. T
 
 #### Setting the keys
 
-Run these as root on the box.
+Run these on the box, as an admin. [Your First Task](First-Task.md#step-3-of-8-store-your-api-key) shows what they print.
 First let the keys broker reach the vendors. rootd resolves these names for it, and it can reach no other address:
 
 ```sh
-sudo /var/lib/agentbox/current/bin/agentbox egress allow --svc keys --entry api.anthropic.com:443
-sudo /var/lib/agentbox/current/bin/agentbox egress allow --svc keys --entry api.openai.com:443
+agentbox egress allow --svc keys --entry api.anthropic.com:443
+agentbox egress allow --svc keys --entry api.openai.com:443
 ```
 
 Then store the keys. Each command asks for the key without showing it, or reads it from standard input, so the key never lands in your shell history:
 
 ```sh
-sudo /var/lib/agentbox/current/bin/agentbox secret set --name anthropic-api-key
-sudo /var/lib/agentbox/current/bin/agentbox secret set --name openai-api-key
+agentbox secret set --name anthropic-api-key
+agentbox secret set --name openai-api-key
 ```
+
+If the broker may not reach the key's vendor yet, `secret set` prints the command that allows it.
+A task that gets no answer from the model ends with the command that helps, for a missing key, a refused key and a vendor that isn't allowed.
 
 rootd encrypts the value with `systemd-creds` and restarts `agentbox-keys`.
 Only that service can read the plaintext, from its own memory-only credentials directory.
@@ -1384,7 +1387,7 @@ agentbox budget set keys.agent_day_share.claude=1200
 For one of Claude Code that is about $2.60, because it asks for room for a very long answer.
 An agent with less than that left gets no answer, even if it has spent nothing. `budget show` and `budget set` name such agents.
 
-The refusal that the agent's tasks see says `Your LLM budget is spent.` Its next answer comes on the next UTC day, or once you raise the limit.
+Its task then ends with `Today's LLM budget for this task has less left than this request may cost.` The next answer comes on the next UTC day, or once you raise the limit.
 A higher limit counts from the next request on. Nothing has to restart.
 The box's own model, and a session on [your own Claude login](#your-own-claude-login), don't count and go on.
 

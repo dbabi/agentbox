@@ -395,6 +395,7 @@ Then run the gate that covers what you changed:
 | You changed | Run |
 |---|---|
 | Only docs | No gate. Check that each command you added works. |
+| `docs/wiki/First-Task.md`, the sections of other pages that it leads through, `hack/first-task-gate.sh`, `hack/first-task-gate/` | `hack/first-task-gate.sh`. It runs the commands as they stand on the pages. |
 | `internal/seed/install-error.sh`, the second install in `hack/vm.sh` | `hack/archive-gate.sh` |
 | `internal/seed/`, `internal/recovery/`, `cmd/agentbox/main.go` | `hack/gate.sh <mode>` for each encryption mode the change affects. Also run `hack/gate.sh <mode> bios` if it touches disks, partitions or GRUB. Add `hack/gate.sh dup-serial` if it touches the disk guard, and `hack/gate.sh ask` and `hack/gate.sh ask bios` if it touches the question for the disk. |
 | `internal/rootd/gens/`, `cmd/agentbox/os.go` | `hack/apply-gate.sh <mode> install setup cycles breaks signed`, then `hack/osexec-gate.sh`. Add `cuts` to the first if it changes what is written to disk, or in what order. |

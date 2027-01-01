@@ -9,7 +9,7 @@ You need:
 
 - A box whose screen says `agentbox is ready.` See [Installing on Real Hardware](Installing-on-Real-Hardware.md). To try it in a VM, see [Getting Started](Getting-Started.md#step-9-optional-give-an-agent-a-first-task).
 - An API key from Anthropic. A Claude subscription doesn't work in a task.
-- The computer that you made the seed on, here called your laptop. It has the checkout with `bin/agentbox`, and the SSH key that you gave the seed.
+- The computer that you made the seed on, here called your laptop. It has the SSH key that you gave the seed, and the checkout with `bin/agentbox`. If a coding agent took you through the install, run the `agentbox` in its folder instead.
 
 Plan about 10 minutes, and up to half an hour of waiting in step 5.
 

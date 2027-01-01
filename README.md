@@ -12,9 +12,9 @@
 A headless OS for AI coding agents, built on stock Ubuntu Server 26.04.
 
 > [!WARNING]
-> **Early alpha. Not for production use.** It has run only in QEMU virtual machines. No AI agent can do useful work on it yet.
+> **Early alpha. Not for production use.** It has run only in QEMU virtual machines, and nobody has used it with a real API key yet.
 
-[Website](https://dbabi.github.io/agentbox-web/) · [Getting started][gs] · [Architecture][arch] · [Approvals][appr] · [Security model][sec] · [Roadmap][road] · [Wiki][wiki]
+[Website](https://dbabi.github.io/agentbox-web/) · [Getting started][gs] · [First task][first] · [Architecture][arch] · [Approvals][appr] · [Security model][sec] · [Roadmap][road] · [Wiki][wiki]
 
 ## What is agentbox
 
@@ -124,6 +124,10 @@ Next, `caffeinate -i hack/gate.sh tpm2` tests an encrypted install, and `caffein
 5. [Install][hw-9]: the installer lists the machine's disks, and you type the serial number of the one to erase. After the first boot its screen says [how to log in][hw-10]. Then [check the box][hw-11]. In an encrypted mode, step 11 also copies `recovery.bin` off the box and tests it.
 
 The default mode, `tpm2+tang`, unlocks the disk with the TPM 2.0 and a Tang server, a small key server on your LAN. Only a test Tang container has run so far. `tpm2` needs no Tang server, but a thief with the whole machine can unlock the disk. [Encryption and recovery][enc] explains both. If something goes wrong, see [install problems][hw-problems]. Then [report your result][hw-report].
+
+### Your first task
+
+On a new box, [Your first task][first] sets a limit for the day, stores an API key and adds an agent. Then the agent does a task, and you read its answer and undo it. After that, it works on a project of yours. A test runs every command of that page, with a stand-in for the model vendor.
 
 ## Features
 
@@ -263,6 +267,7 @@ agentbox stands on the work of many open-source projects. It builds on Ubuntu Se
 [hw-11]: docs/wiki/Installing-on-Real-Hardware.md#step-11-check-the-box
 [hw-problems]: docs/wiki/Install-Problems.md
 [hw-report]: docs/wiki/Installing-on-Real-Hardware.md#report-your-result
+[first]: docs/wiki/First-Task.md
 [enc]: docs/wiki/Encryption-and-Recovery.md
 [gens]: docs/wiki/Generations-and-Updates.md
 [oldkernel]: docs/wiki/Generations-and-Updates.md#get-a-newer-kernel
