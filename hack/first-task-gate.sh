@@ -1,9 +1,10 @@
 #!/bin/sh
-# First task gate (#1131; ARCHITECTURE.md §4.2, §6.3, §13) on the local QEMU VM, UEFI, none mode: docs/wiki/First-Task.md as it stands
-# there, from the first login to an agent's commit in a clone on the laptop. It needs the internet and takes about an hour.
+# First task gate (#1131, #1138; ARCHITECTURE.md §4.2, §6.3, §13) on the local QEMU VM, UEFI, none mode: docs/wiki/First-Task.md as it stands
+# there, from the first login to an agent's commit in a clone on the laptop, and then docs/wiki/Files.md, files to an agent and back. It
+# needs the internet and takes about an hour.
 #   hack/first-task-gate.sh [install|checks ...]   default: both, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline. Its box uses a stub in place of the task image.
-# checks   hack/first-task-gate/walk.py takes each command out of the page and runs it in the page's order: those for the box over ssh as
+# checks   hack/first-task-gate/walk.py takes each command out of both pages and runs it in the page's order: those for the box over ssh as
 #          its admin, those for the laptop on this host, each on a terminal. It fails at a command that it doesn't know, doesn't find or
 #          can't place, and where one prints anything else than the page says. The page sends its reader to sections of two others, so their
 #          commands run too. The box builds its own task image, and Claude Code from it gets a tool call and writes a file. A task
@@ -82,7 +83,7 @@ check "the audit chain verifies" '$B audit verify'
 check "no task is left live, and no unit has failed" '[ "$($B task list | python3 -c "import json, sys; print(sum(\"end_reason\" not in t for t in json.load(sys.stdin)[\"tasks\"]))")" = 0 ] && [ -z "$(systemctl --failed --no-legend --plain | tee /dev/stderr)" ]'
 EOF
   log "the .vm directory takes $(du -sm "$VM" | cut -f1) MB"
-  grep -q 'PASS the clone has' "$OUT" && grep -q 'no unit has failed$' "$OUT" || log "FAIL the walk or the checks after it did not finish (see $LOG)" ;;
+  grep -q 'PASS the file with a blank in its name came back' "$OUT" && grep -q 'no unit has failed$' "$OUT" || log "FAIL the walk or the checks after it did not finish (see $LOG)" ;;
 *) die "unknown stage $s" ;;
 esac; done
 if grep -q -e ' FAIL ' -e ' ABORT ' "$OUT"; then log "first task gate: FAILED"; exit 1; fi

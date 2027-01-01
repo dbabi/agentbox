@@ -1205,6 +1205,8 @@
           "workbench.add_package",
           "workbench.plan",
           "workbench.rollback",
+          "workspace.get",
+          "workspace.put",
           "workspace.restore",
           "workspace.snapshot"
         ],

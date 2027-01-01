@@ -255,7 +255,7 @@ Right after your signature, the box checks that nothing changed since the review
 
 Then run the review again. If you read the last one less than 24 hours ago, the new page starts with what changed since then. If no file changed, it says only that, and lists the agent's tainted branches and its notes. You still type the number of changed control paths, if there are any, but their list isn't shown. To see the whole page again, for example a part that you skipped with `q`, run `sudo agentbox taint review claude`.
 
-**How long it lasts.** Until the workspace gets untrusted content again. A task that downloads a package or reads an issue taints it, and so does each session that you open with `agentbox attach`. The next review then shows only what changed since this clear.
+**How long it lasts.** Until the workspace gets untrusted content again. A task that downloads a package or reads an issue taints it, and so does each session that you open with `agentbox attach`, and each file that you [put there](Files.md). The next review then shows only what changed since this clear.
 
 **Disk space.** The box keeps the snapshot of your last clear, to compare the next review with. So a file that a task deletes still takes its disk space until your next clear. After an attach in which you accepted changes, the box [keeps one more snapshot](Architecture.md#interactive-sessions) until then.
 

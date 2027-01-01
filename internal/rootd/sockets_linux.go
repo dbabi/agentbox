@@ -208,6 +208,10 @@ func (s *server) serve(name string, c *net.UnixConn) {
 					s.importRepo(c, p, r, buf[i+1:])
 				case r.Op == opRepoExport:
 					s.exportRepo(c, p, r)
+				case r.Op == opPut:
+					s.putFiles(c, p, r, buf[i+1:])
+				case r.Op == opGet:
+					s.getFiles(c, p, r)
 				default:
 					s.attach(c, r, buf[i+1:])
 				}
