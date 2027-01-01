@@ -6,7 +6,7 @@ go 1.26.0
 toolchain go1.26.12
 
 require (
-	github.com/cedar-policy/cedar-go v1.9.4
+	github.com/cedar-policy/cedar-go v1.9.5
 	github.com/go-json-experiment/json v1.27.2
 	github.com/go-webauthn/webauthn v0.18.2
 	golang.org/x/crypto v0.62.0

@@ -631,7 +631,9 @@ sudo /var/lib/agentbox/current/bin/agentbox procedural show
   It prints `result_altered` when the result agentboxd passed on is not the one the task posted.
   The last lines name the tasks that it [sent to other agents](#the-agent-bus), each with its state.
   `--json` prints the same answer as JSON.
-- `agentbox task result --task <id>`, run as an admin on the box, prints what a task answered: the end of what its CLI printed.
+- `agentbox task result --task <id>`, run as an admin on the box, prints what a task answered: what its agent said at the end.
+  If the agent's CLI failed or said nothing, the end of its error messages comes after that.
+  If a task failed and the box had refused its request to the model, a line above the text says why, such as a budget that is used up.
   The first line says how the task ended, and how many bytes of how many you see.
   It also says [what the task cost](#what-the-agents-spend), and for the first task of a chain, what it cost with all the tasks that it started.
   The task wrote the text, so read it as untrusted. Control characters print escaped.

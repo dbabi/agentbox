@@ -16,6 +16,7 @@ import (
 	"agentbox/internal/gate"
 	"agentbox/internal/ids"
 	"agentbox/internal/keys"
+	"agentbox/internal/ops"
 	"agentbox/internal/rootd"
 	"agentbox/internal/secrets"
 	"agentbox/internal/task"
@@ -157,7 +158,8 @@ func taskShow(out io.Writer, id string, asJSON bool) error {
 // task, and before it what a task that another one sent said on the bus (#33). The task wrote all of it, so it stands below a
 // line that says so. Of an output that agentboxd dropped, for the task's canary in it (#292), it says that. A line for each
 // task that it sent comes last, and the first line says how many those are, because the text above them can look like one, and what
-// the task cost. A task with no answer gets one line on stderr.
+// the task cost. Of a task that failed, a line says why the box refused its model (refusedText). A task with no answer gets one line on
+// stderr.
 func taskResult(id string) error {
 	line, err := adminLineFor(map[string]any{"op": "task.result", "id": id}, "task result", time.Minute)
 	if err != nil {
@@ -203,6 +205,9 @@ func taskResult(id string) error {
 	if n := len(v.Children); n > 0 {
 		head += fmt.Sprintf(", child lines at the end: %d", n)
 	}
+	if r != nil && v.State == bus.Failed {
+		head += refusedText(r.Denials)
+	}
 	if r != nil && r.Withheld {
 		head += "\n\noutput withheld: it held a planted credential"
 	}
@@ -217,6 +222,17 @@ func taskResult(id string) error {
 	}
 	fmt.Print(printable(head + "\n" + text + sent))
 	return nil
+}
+
+// refusedText is a line with the newest refusal of a request to the task's model that it reports, in the box's own words, and "" if it
+// reports none. A CLI can leave them out: of a 429, Codex says only the status (#1137).
+func refusedText(reported []ops.Reported) string {
+	for _, e := range reported {
+		if c, ok := ops.LookupCode(e.Code); ok && strings.HasPrefix(e.Code, "KEYS_") {
+			return "\nthe task reports that the box refused a request to its model (" + e.Code + "): " + ops.Deny(c, e.What, ops.Slots{}).Msg
+		}
+	}
+	return ""
 }
 
 // costText is what a task cost, and what it cost with all that it started if that is more (#1132): "" for one that sent no request to a vendor. What

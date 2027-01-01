@@ -95,10 +95,11 @@
 #            a second task's cgroup is killed: once both units run again, `agentbox task result` prints the word (ROW13-23),
 #            and says no result (failed, agentboxd_restart) for the second (ROW13-24). It says how a canceled task, one
 #            past its deadline and an unknown id ended, and escapes each ESC byte of an answer. A task that prints 120 MB
-#            holds at most 51 MB of it. state/, memory/ and state.db have the owner, mode and attributes they need, also
-#            after a chown to root and `agentbox reconcile`; in agentboxd's mount namespace the rest of /var/lib/agentbox
-#            is read-only. On a disk so full that 2/0's limit is 1 byte, a task can't write its workspace, and agentboxd,
-#            killed then, starts again and takes the task's result;
+#            holds at most 51 MB of it, and so does one that writes them to its error stream and fails: its answer ends
+#            with the end of that, and the journal has none of it (#1137). state/, memory/ and state.db have the owner,
+#            mode and attributes they need, also after a chown to root and `agentbox reconcile`; in agentboxd's mount
+#            namespace the rest of /var/lib/agentbox is read-only. On a disk so full that 2/0's limit is 1 byte, a task
+#            can't write its workspace, and agentboxd, killed then, starts again and takes the task's result;
 #          - the end alert (#136): none of the gate's tasks before it sent one, as no phone is set up; with phone setup's
 #            record in place, a task that ends sends ntfy one alert, whose title and text are the gate's own bytes: the
 #            task's id and agent, how it ended (finished, failed, stopped by a person, at its deadline), the 2 commits it
@@ -1016,6 +1017,14 @@ check "  ... a task that prints 120 MB holds at most 51 MB of it in memory, and 
   [ "$s" = 120000015 ] && [ $((b * u)) -gt 0 ] && [ $((b * u)) -le 51000000 ] && answer $T &&
   n=$(sed -n "1s/^$T: completed, exit 0, the last \([1-9][0-9]*\) of 120000015 bytes$NC$/\1/p" /tmp/tg-ans) && [ "$n" -gt 60000 ] && [ "$n" -le 65536 ] &&
   { head -c $((n - 15)) /dev/zero | tr "\0" x; printf "\nthe last line\n"; } > /tmp/tg-end && sed 1,3d /tmp/tg-ans | cmp - /tmp/tg-end'
+cat > /tmp/tg-p <<'P'
+w=$(od -An -N8 -tx8 /dev/urandom | tr -d ' '); echo $w > /workspace/te.word; printf half
+{ head -c 120000000 /dev/zero | tr '\0' y; echo; echo $w; } >&2; sleep 1; stat -c '%s %b %B' $HOME/.agentbox/errors > /workspace/te.out; exit 3
+P
+check "  ... one that writes 120 MB to its error stream and fails holds as little of it, its answer ends with the last line of that, and the journal has none of it (#1137)" '
+  rm -f $W/te.*; T=$(new 2m < /tmp/tg-p) && wait_end $T 90 && [ "$(field $T end_reason)" = failed ] && read s b u < $W/te.out && w=$(cat $W/te.word) && echo "size $s, held $((b * u)), $w" &&
+  [ "$s" = 120000018 ] && [ $((b * u)) -gt 0 ] && [ $((b * u)) -le 51000000 ] && answer $T && [ "$(head -1 /tmp/tg-ans)" = "$T: failed, exit 3, the last 22 of 120000023 bytes$NC" ] &&
+  [ "$(sed 1,3d /tmp/tg-ans | xargs)" = "half $w" ] && { journalctl --sync 2>/dev/null || :; } && journalctl -b -o cat | grep -cF "task $T" && ! journalctl -b -o cat | grep -F "$w"'
 check "  ... state/ and memory/ are agentbox:agentbox 0700, state.db, its -wal and its -shm 0600; memory/ and a new file in it have the C of chattr +C" '
   rm -f /tmp/tg-attr; [ "$(stat -c "%U:%G %a" $V/state $V/memory | uniq -c | xargs)" = "2 agentbox:agentbox 700" ] &&
   [ "$(stat -c "%U %a" $V/state/state.db $V/state/state.db-wal $V/state/state.db-shm | uniq -c | xargs)" = "3 agentbox 600" ] &&

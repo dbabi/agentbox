@@ -196,10 +196,14 @@ func TestTaskShow(t *testing.T) {
 // counts them: a text can hold a line that looks like one.
 //
 // #1132: the first line says what the task cost, and what it cost with all that it started if rootd says that.
+//
+// #1137: of a failed task, a line has the newest refusal of a request to its model that it reports, in the box's own words.
 func TestTaskResult(t *testing.T) {
 	const id, kid1, kid2 = "task_01JF0000000000000000000005", "task_01JF0000000000000000000008", "task_01JF0000000000000000000009"
 	const kids = `"children":[{"task":"` + kid1 + `","agent":"codex","state":"completed"},{"task":"` + kid2 + `","agent":"abe","state":"working"}]`
 	const kidLines = "child " + kid1 + " agent=codex state=completed\nchild " + kid2 + " agent=abe state=working\n"
+	const refused = `{"id":"dn_01JF0000000000000000000001","code":"EGRESS_NOT_ALLOWLISTED","subject":{"host":"example.com","port":443}},` +
+		`{"id":"dn_01JF0000000000000000000002","code":"KEYS_BUDGET","what":"agent"}` // newest first
 	child := func(more string) string { // what agentboxd says of a child's row
 		return `"bus":{"id":"` + id + `","contextId":"trace_01JF0000000000000000000007","status":{"state":"TASK_STATE_COMPLETED",` +
 			`"timestamp":"2026-12-24T19:00:00.000Z"` + more + `,"metadata":{"agentbox.dev/provenance/v1":{"chain":["human","claude","codex"],"deadline":1798142400000}}}`
@@ -211,6 +215,19 @@ func TestTaskResult(t *testing.T) {
 			id + ": failed, exit 3, the last 4 of 4 bytes\nwritten by the task: read it as untrusted text\n\ndone\n", ""},
 		{"ESC, a bidi override, CR and a line that looks like the command's own", `{"ok":true,"state":"completed","result":{"output":"\u001b[2J\u202e\r` + id + `: completed","outputLen":48}}`,
 			id + ": completed, exit 0, the last 50 of 50 bytes\nwritten by the task: read it as untrusted text\n\n" + `\u001b[2J\u202e\u000d` + id + ": completed\n", ""},
+		{"a failed task that the box refused its model", `{"ok":true,"state":"failed","result":{"exit":1,"output":"429","outputLen":3,"denials":[` + refused +
+			`,{"id":"dn_01JF0000000000000000000003","code":"KEYS_UPSTREAM","what":"timeout"}]}}`,
+			id + ": failed, exit 1, the last 3 of 3 bytes\nthe task reports that the box refused a request to its model (KEYS_BUDGET): Today's LLM budget for this task has less left " +
+				"than this request may cost. It starts anew at 00:00 UTC. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set.\n" +
+				"written by the task: read it as untrusted text\n\n429\n", ""},
+		{"... whose output held its canary", `{"ok":true,"state":"failed","result":{"exit":1,"outputLen":3,"withheld":true,"denials":[{"id":"dn_01JF0000000000000000000003","code":"KEYS_UPSTREAM","what":"timeout"}]}}`,
+			id + ": failed, exit 1, the last 0 of 3 bytes\nthe task reports that the box refused a request to its model (KEYS_UPSTREAM): The LLM vendor could not be reached.\n\n" +
+				"output withheld: it held a planted credential\n", ""},
+		{"... and that ended well", `{"ok":true,"state":"completed","result":{"exit":0,"output":"done","outputLen":4,"denials":[` + refused + `]}}`,
+			id + ": completed, exit 0, the last 4 of 4 bytes\nwritten by the task: read it as untrusted text\n\ndone\n", ""},
+		{"a failed task that the box refused something else, and a word that this release doesn't know", `{"ok":true,"state":"failed","result":{"exit":1,"output":"done","outputLen":4,"denials":[` +
+			`{"id":"dn_01JF0000000000000000000003","code":"KEYS_NEW"},{"id":"dn_01JF0000000000000000000004","code":"EGRESS_NOT_ALLOWLISTED"}]}}`,
+			id + ": failed, exit 1, the last 4 of 4 bytes\nwritten by the task: read it as untrusted text\n\ndone\n", ""},
 		{"nothing printed", `{"ok":true,"state":"completed","result":{}}`,
 			id + ": completed, exit 0, the last 0 of 0 bytes\nwritten by the task: read it as untrusted text\n\n", ""},
 		{"an output that held the task's canary", `{"ok":true,"state":"completed","result":{"exit":0,"output":"","outputLen":70000,"withheld":true,"sha256":"ab","len":90,"denials":[]}}`,

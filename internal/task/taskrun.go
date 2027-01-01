@@ -14,7 +14,9 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -30,12 +32,19 @@ import (
 // GateSock is the task's gate socket inside the container.
 const GateSock = "/run/agentbox/gate/gate.sock"
 
-// MaxResultOutput is how much of the CLI's stdout the result carries: the tail, where a CLI gives its answer. fit cuts it
-// further, as the post is one gate line.
+// MaxResultOutput is how much of what the CLI printed the result carries: the tail, where a CLI gives its answer. fit cuts
+// it further, as the post is one gate line.
 const MaxResultOutput = 64 << 10
 
-// maxHeld is how much of the CLI's stdout its file holds: the newest 50 MB. HOME, where the file is, is memory.
+// maxErrors is how much of the CLI's stderr can be a part of that (run).
+const maxErrors = 8 << 10
+
+// maxHeld is how much the file of the CLI's stdout holds, and that of its stderr: the newest 50 MB. HOME, where they are,
+// is memory.
 const maxHeld = 50_000_000
+
+// color is a terminal's escape for a color or a font.
+var color = regexp.MustCompile("\x1b\\[[0-9;]*m")
 
 // MaxResultDenials is how many logged denials the result carries (§4.2 Inside the container, step 5).
 const MaxResultDenials = ops.MaxReported
@@ -392,20 +401,28 @@ func fit(res Result) []byte {
 }
 
 // run starts the CLI in its own process group in Work and reaps every child until it exits: as PID 1, taskrun inherits
-// the CLI's orphans. stdout goes to a file in HOME, not a pipe, so an orphan holding it open can't stall the post. The file
-// stays open, and holds the newest maxHeld bytes, for as long as taskrun runs: an orphan may write on while the post waits.
+// the CLI's orphans. stdout and stderr go to files in HOME, not pipes, so an orphan holding one open can't stall the post.
+// The files stay open, and hold the newest maxHeld bytes each, for as long as taskrun runs: an orphan may write on while the
+// post waits.
+//
+// It returns the CLI's exit code, the end of what it printed, and how much that was. That is stdout alone, if the CLI ended
+// well and said something there. Else the end of stderr comes after it, without colors: there Codex and opencode say why a
+// run failed (#1137).
 func (r *Runner) run(argv []string, prompt string) (int, string, int64) {
-	outPath := filepath.Join(r.Home, ".agentbox", "output")
-	f, err := os.OpenFile(outPath, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o600)
-	if err != nil {
-		return 127, err.Error(), 0
+	var files [2]*os.File // stdout's and stderr's
+	for i, name := range []string{"output", "errors"} {
+		f, err := os.OpenFile(filepath.Join(r.Home, ".agentbox", name), os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o600)
+		if err != nil {
+			return 127, err.Error(), 0
+		}
+		files[i] = f
 	}
 	in, w, err := os.Pipe()
 	if err != nil {
 		return 127, err.Error(), 0
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = r.Work, in, f, os.Stderr
+	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = r.Work, in, files[0], files[1]
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
@@ -425,10 +442,10 @@ func (r *Runner) run(argv []string, prompt string) (int, string, int64) {
 	go func() {
 		for range time.Tick(250 * time.Millisecond) {
 			mu.Lock()
-			err := freeOldest(f, maxHeld)
+			err := errors.Join(freeOldest(files[0], maxHeld), freeOldest(files[1], maxHeld))
 			mu.Unlock()
 			if err != nil {
-				fmt.Fprintln(os.Stderr, "taskrun: the output file keeps all that the CLI prints:", err)
+				fmt.Fprintln(os.Stderr, "taskrun: the files of the CLI's output keep all that it prints:", err)
 				return
 			}
 		}
@@ -436,14 +453,39 @@ func (r *Runner) run(argv []string, prompt string) (int, string, int64) {
 	code := reap(cmd.Process.Pid)
 	mu.Lock()
 	defer mu.Unlock()
-	fi, err := f.Stat() // never a seek: the CLI and its orphans write at the one offset of the file they share with it
+	out, n, err := endOf(files[0], MaxResultOutput)
 	if err != nil {
 		return code, err.Error(), 0
 	}
-	n := fi.Size()
-	b := make([]byte, min(n, MaxResultOutput))
-	m, _ := f.ReadAt(b, n-int64(len(b)))
-	return code, string(b[:m]), n
+	if code == 0 && strings.TrimSpace(out) != "" {
+		return code, out, n
+	}
+	errs, of, err := endOf(files[1], maxErrors)
+	if err != nil {
+		return code, err.Error(), 0
+	}
+	if i := strings.IndexByte(errs, '\n') + 1; int64(len(errs)) < of && i < len(errs) {
+		errs = errs[i:] // from the first whole line on
+	}
+	plain := color.ReplaceAllString(errs, "")
+	n += of - int64(len(errs)-len(plain))
+	if out != "" && !strings.HasSuffix(out, "\n") && plain != "" {
+		out, n = out+"\n", n+1
+	}
+	out += plain
+	return code, out[max(0, len(out)-MaxResultOutput):], n
+}
+
+// endOf is the newest most bytes of f, and how many it has. It never seeks: the CLI and its orphans write at the one offset
+// of the file they share with it.
+func endOf(f *os.File, most int64) (string, int64, error) {
+	fi, err := f.Stat()
+	if err != nil {
+		return "", 0, err
+	}
+	b := make([]byte, min(fi.Size(), most))
+	m, _ := f.ReadAt(b, fi.Size()-int64(len(b)))
+	return string(b[:m]), fi.Size(), nil
 }
 
 // reap waits for any child until pid exits, and returns pid's exit code (128+signal if killed).
