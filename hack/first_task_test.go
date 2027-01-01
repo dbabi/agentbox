@@ -66,6 +66,7 @@ func TestFirstTaskPage(t *testing.T) {
 		{"no link to the page on files", "First-Task.md", "[Files in and out](Files.md)", "Files in and out", "FAIL First-Task.md links to Files.md"},
 		{"another command on the page on files", "Files.md", "workspace get --agent claude summary.txt |", "workspace fetch --agent claude summary.txt |", "FAIL Files.md has the 6 commands"},
 		{"no word on where a command of it runs", "Files.md", "On your laptop, in the folder that has it:", "Here:", "FAIL Files.md says of each command where it runs"},
+		{"no word on the folder of a command of it", "Files.md", "On your laptop, in that folder:", "On your laptop:", "FAIL Files.md says in which folder of the laptop each command runs"},
 	} {
 		if out, err := firstTask(t, c.page, c.old, c.new); err == nil || !strings.Contains(out, c.fail) {
 			t.Errorf("%s: %v, want %q in\n%s", c.name, err, c.fail, out)

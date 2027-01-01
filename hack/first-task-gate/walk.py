@@ -129,6 +129,8 @@ def check():
         say(not odd, "%s has the %d commands that the walk knows, in their order" % (name, len(want)), "\n".join(odd))
         nowhere = [c.text for c in got if c.box is None]
         say(not nowhere, "%s says of each command where it runs" % name, "\n".join(nowhere))
+    loose = [c.text for c in files.commands if not c.box and c.dir != "folder"]  # tar takes the files of the folder that it runs in, and writes there
+    say(not loose, "Files.md says in which folder of the laptop each command runs", "\n".join(loose))
     # an agent does what the tasks ask for, and the stand-in does the same whatever they ask for
     for page, words in ((first, (FILE + ". ", "Clone " + URL + " to " + COPY + ". Add a file NOTES.md ", "to the branch " + BRANCH + ". ")), (files, (REPORT + " ", TEXT + "."))):
         tasks = " ".join(prompt(c) for c in page.commands if c.text.startswith('echo "'))
