@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"testing/iotest"
+
+	"golang.org/x/sys/unix"
 )
 
 // treeOf is all that is below root: a folder's path ends with a slash, a link has where it leads, and a file what it holds.
@@ -112,7 +114,11 @@ report.txt 0644 a report`
 
 // Close leaves nothing of a delivery that wasn't placed: no name, and no open file.
 func TestDeliveryClosed(t *testing.T) {
-	d, root := delivery(t, false, nil)
+	root := t.TempDir()
+	d, err := NewDelivery(root, false) // not delivery's, which would close it once more
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := range 20 {
 		file(t, d, fmt.Sprintf("dir/%d", i), "text")
 	}
@@ -125,6 +131,10 @@ func TestDeliveryClosed(t *testing.T) {
 		if _, err := f.Stat(); !errors.Is(err, os.ErrClosed) {
 			t.Errorf("%s is open: %v", f.Name(), err)
 		}
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(d.root, &st); !errors.Is(err, unix.EBADF) {
+		t.Errorf("the tree's folder is open: %v", err)
 	}
 }
 

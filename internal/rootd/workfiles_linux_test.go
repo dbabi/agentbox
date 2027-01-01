@@ -133,7 +133,7 @@ func TestWorkFilesPut(t *testing.T) {
 	pdf := make([]byte, 300<<10)
 	rand.Read(pdf)
 	b := archiveOf(t, inTar{name: "./"}, inTar{name: "./._report.pdf", text: "macOS"}, inTar{name: "./report.pdf", text: string(pdf), mode: 0o600},
-		inTar{name: "data/", mode: 0o700}, inTar{name: "data/b.csv", text: "3,4\n"}, inTar{name: "data/a.csv", text: "1,2\n"}, inTar{name: "tools/bin/run.sh", text: "#!/bin/sh\n", mode: 0o755},
+		inTar{name: "data/", mode: 0o700}, inTar{name: "data/b.csv", text: "3,4\n"}, inTar{name: "data/a.csv", text: "1,2\n"}, inTar{name: "tools/bin/run.sh", text: "#!/bin/sh\n", mode: 0o744},
 		inTar{name: "old/new.txt"}, inTar{name: "empty/"})
 	sums := ""
 	for _, f := range [][2]string{{"data/a.csv", "1,2\n"}, {"data/b.csv", "3,4\n"}, {"old/new.txt", ""}, {"report.pdf", string(pdf)}, {"tools/bin/run.sh", "#!/bin/sh\n"}} {
@@ -262,6 +262,8 @@ func TestWorkFilesPutRefused(t *testing.T) {
 		{"a second one after the end", append(slices.Clone(good), good...), "bad_archive", "more comes after the end of the archive, so nothing was put. Send one archive at a time"},
 		{"a link", archiveOf(t, inTar{name: "a", text: "a"}, inTar{name: "l", kind: tar.TypeSymlink, link: "/etc/passwd"}), "bad_archive",
 			"l is a link, and the box takes only files and folders. With tar chf - in place of tar cf - your laptop sends what a link leads to"},
+		{"a credential in a name", archiveOf(t, inTar{name: "ghp_0123456789abcdefghijABCDEFGHIJ012345", kind: tar.TypeFifo}), "bad_archive",
+			"(a name holding a github-pat) is neither a file nor a folder, and the box takes nothing else"},
 		{"a second name", archiveOf(t, inTar{name: "a", text: "a"}, inTar{name: "l", kind: tar.TypeLink, link: "a"}), "bad_archive",
 			"l is a second name of a (a hard link), and the box takes only files and folders. Make a copy of the folder with cp -R, and send that"},
 		{"a device", archiveOf(t, inTar{name: "null", kind: tar.TypeChar}), "bad_archive", "null is neither a file nor a folder, and the box takes nothing else"},
@@ -459,6 +461,19 @@ func TestWorkFilesPutEnds(t *testing.T) {
 		if got := has(t, r.ws); got != "" || len(records) > 0 {
 			t.Errorf("%s: the workspace has\n%s\nand the audit %q", name, got, records)
 		}
+	}
+	// a stop once all has come, before a name is there
+	r.fb.before = func(string) {
+		r.s.reviews.mu.Lock()
+		defer r.s.reviews.mu.Unlock()
+		for v := range r.s.reviews.open {
+			v.end(errStopping)
+		}
+	}
+	var got string
+	_, records := r.did(func() { got = r.put(t, "claude", false, big).last() })
+	if r.fb.before = nil; got != jsonOf(cutOff) || has(t, r.ws) != "" || len(records) > 0 {
+		t.Errorf("a stop before the names: %s\nthe workspace has\n%s\nand the audit %q", got, has(t, r.ws), records)
 	}
 	if got := r.put(t, "claude", false, big).last(); !strings.Contains(got, `"files":2,`) {
 		t.Errorf("the next one: %s", got)
@@ -673,12 +688,22 @@ func TestWorkFilesGetChanges(t *testing.T) {
 		if e.Name == "a" { // the agent changes it after the walk has listed it
 			must(t, os.Remove(filepath.Join(r.ws, "d/a")))
 			must(t, g.add(w, e, "."))
-			must(t, os.Symlink("/etc/passwd", filepath.Join(r.ws, "d/a")))
+			must(t, os.Mkdir(filepath.Join(r.ws, "d/a"), 0o700))
+			must(t, g.add(w, e, "."))
+			must(t, os.Remove(filepath.Join(r.ws, "d/a")), os.Symlink("/etc/passwd", filepath.Join(r.ws, "d/a")))
 		}
 		return g.add(w, e, ".")
 	})
-	if must(t, err); g.files != 0 || !slices.Equal(g.left, []string{"/workspace/d/a"}) {
+	if must(t, err); g.files != 0 || !slices.Equal(g.left, []string{"/workspace/d/a", "/workspace/d/a"}) {
 		t.Errorf("%+v", g)
+	}
+	r.undoRig.put(t, "text", "a")
+	err = under(t.Context(), r.ws, "text", func(e wsfs.Entry) error { // and before show opens it
+		must(t, os.Remove(filepath.Join(r.ws, "text")), os.Mkdir(filepath.Join(r.ws, "text"), 0o700))
+		return showText(reply{}, e)
+	})
+	if no := (*reviewRefusal)(nil); !errors.As(err, &no) || no.word != "changed" {
+		t.Errorf("a file that show finds as a folder: %v", err)
 	}
 	for _, put := range []func(p string) error{os.Remove, func(p string) error { return errors.Join(os.Remove(p), os.Symlink("/", p)) }, func(p string) error { return errors.Join(os.Remove(p), os.WriteFile(p, nil, 0o600)) }} {
 		sub := filepath.Join(r.ws, "d/sub")
