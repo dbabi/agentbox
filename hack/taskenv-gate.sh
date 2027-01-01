@@ -3,16 +3,15 @@
 # §5.6, §8 Exports, Appendix C) on the local QEMU VM, none mode.
 #   hack/taskenv-gate.sh [install|checks ...]   default: both, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so rootd, the CLI and the units arrive
-#          the real way.
-# checks   builds hack/gate-image on the box and loads it into two agents' podman (`agentbox agent add`, rootd's
-#          agent.add); rootd launches it for them, not the stub image (AGENTBOX_TEST_TASK_IMAGE). Every task is started
+#          the real way. Last, the box builds its own task image (#970).
+# checks   adds two agents (`agentbox agent add`, rootd's agent.add) and waits for their copies of that image. Every task is started
 #          with `agentbox task new`, dispatched by agentboxd, launched by rootd's task.start with the task env, and run as a
 #          sh script (AGENTBOX_TEST_CLI=sh) by taskrun after it starts the in-task forwarders. No --dns=none: podman
 #          refuses it with --network=none, and leaves the image's resolv.conf as it is (taskenv).
 #          A-G1: the Go, proxy and quiet npm/pip env for an agent with and without proxy.golang.org:443; GOPROXY=off
 #          fails at once with 0 CONNECTs; with it, go asks taskrun's Go module filter first and, when the filter answers
-#          404, proxy.golang.org over the egress forwarder; GOPRIVATE from go.private.set; the image's GOFLAGS, GONOSUMDB, GONOPROXY,
-#          GOINSECURE, HTTP_PROXY and ALL_PROXY never reach the task; the pinned Go; no cache survives into the next
+#          404, proxy.golang.org over the egress forwarder; GOPRIVATE from go.private.set; GOFLAGS, GONOSUMDB, GONOPROXY, GOINSECURE,
+#          HTTP_PROXY and ALL_PROXY, which podman gives each container here, never reach the task; the pinned Go; no cache survives into the next
 #          task; npm test and pip list open 0 CONNECTs. A-G2: a go.mod that needs a newer Go fails with go's own
 #          toolchain error and 0 CONNECTs. C-G2: direct lookups fail in under 1 s; resolv.conf names only 127.0.0.1; the
 #          proxy env; a broker down 3 s is reconnected, down for good gives 503 BROKER_UNAVAILABLE within 6 s, which
@@ -22,9 +21,6 @@
 #          the same for two agents and in the CLIs' HOME files; the witness FIFO from task.start to task.stop
 #          (write-only for the task, closed to uid agentbox, 1 MiB kept at 64 KiB, and 1 MiB of END lines or with no
 #          newline counted the same (#222), removed at stop, incomplete after a rootd restart, with no alert).
-#          Last, rootd goes back to a test box's image, the stub skeleton and the host's /usr (#522): in a task
-#          there, /etc/ssl/certs/ca-certificates.crt reads as the host's file, from a read-only mount of the host's
-#          /etc/ssl/certs, the task can't write it, and /etc/ssl holds nothing else.
 # Stand-in until its area lands: stub brokers (python3, until the proxy and keys brokers of milestone 5) on
 # svc-proxy.sock and svc-keys.sock, which bind each task's proxy.sock and keys.sock on rootd's register.
 # PASS/FAIL lines go to .vm/taskenv-gate.txt, command output to .vm/taskenv-gate.log; exit 1 on any FAIL.
@@ -57,49 +53,43 @@ guest() {
 
 for s; do case $s in
 install)
-  hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
+  OWN_IMAGE=1 hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 checks)
   up
-  # the image's Containerfile and its build context, and the nine fixed lines as ARCHITECTURE.md §8 states them
-  tar -cf - -C "$ROOT/image" task -C "$ROOT/hack" gate-image | hack/vm.sh ssh 'rm -rf /tmp/gate-image && mkdir /tmp/gate-image && tar -C /tmp/gate-image -xf -'
+  # the nine fixed lines as ARCHITECTURE.md §8 states them
   sed -n 's/^  [1-9]\. `\(.*\)`$/\1/p' docs/design/ARCHITECTURE.md | hack/vm.sh ssh 'cat > /tmp/gate-fixed'
   guest <<'EOF'
 fails=0
 cd / # runuser keeps the working dir, and the agent can't enter the admin's home
 check() { if (eval "$2") >>/tmp/gate-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
 B=/var/lib/agentbox/current/bin/agentbox
+GO=$(sed -n 's/^go = "\(.*\)"/\1/p' /var/lib/agentbox/current/image/task/mise.toml) # the image's pinned Go
 A=/var/lib/agentbox/audit
 E=/var/lib/agentbox/control/egress
 X=/var/lib/agentbox/control/exports
 WS=/var/lib/agentbox/data/workspaces
-IMG=localhost/agentbox-task:gate
+CC=/etc/containers/containers.conf.d/50-taskenv-gate.conf
 W=/run/agentbox-witness/t
 RS=/run/systemd/system
 G=/var/tmp/gate
 mkdir -p $G && chmod 0755 $G
 
-# --- setup: the task image, two agents, the test CLI and image, stub brokers ---
-# the build's RUN steps use the box's own resolver (--network=host): on some host networks slirp answers DNS over
-# IPv6 only, and a build container gets the IPv4 server
-check "hack/gate-image builds on the box (ubuntu:26.04, apt tools, mise with the pinned Go)" '
-  podman build -q --network=host -t $IMG -f /tmp/gate-image/gate-image/Containerfile /tmp/gate-image/task </dev/null'
-# the image sets what taskrun must unset, so the env checks see them removed, not merely absent
-printf 'FROM %s\nENV GOFLAGS=-mod=mod GONOSUMDB=corp.example GONOPROXY=corp.example GOINSECURE=corp.example HTTP_PROXY=http://10.9.9.9:3128 http_proxy=http://10.9.9.9:3128 ALL_PROXY=socks5://10.9.9.9:1080 all_proxy=socks5://10.9.9.9:1080\n' $IMG > $G/Containerfile
-# podman save won't write over the archive an earlier run on this box left
-podman build -q -t $IMG-env -f $G/Containerfile $G </dev/null >/dev/null && rm -f $G/image.tar && podman save -o $G/image.tar $IMG-env && chmod 0644 $G/image.tar
-# podman load runs through the agent's user manager, as rootd's ensureImage does, so podman's pause process gets its
-# own scope there, not a root session's. Its page cache has the bound of rootd's loads (#757)
+# --- setup: two agents, the test CLI, stub brokers ---
+# podman gives each container what taskrun must unset, so the env checks see it removed, not merely absent
+mkdir -p ${CC%/*} && printf '[containers]\nenv = ["GOFLAGS=-mod=mod", "GONOSUMDB=corp.example", "GONOPROXY=corp.example", "GOINSECURE=corp.example", "HTTP_PROXY=http://10.9.9.9:3128", "http_proxy=http://10.9.9.9:3128", "ALL_PROXY=socks5://10.9.9.9:1080", "all_proxy=socks5://10.9.9.9:1080", {append=true}]\n' > $CC
+# equipped AGENT: it has its copy of the box's own task image. That takes a minute or two, and a start waits 30 s for it
+equipped() { i=0; until $B status | grep -q "^  agents: .*\"$1\""; do i=$((i+1)); [ $i -lt 600 ] || return 1; sleep 1; done; }
 for a in ga gb; do
-  check "agent add $a (rootd's agent.add), and the task image in its podman" '{ $B agent add --name $a || $B agent list | grep -q "\"name\":\"$a\""; } && u=$(id -u ag-$a) &&
-    i=0; until systemctl is-active -q user@$u.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done &&
-    systemd-run --user -M ag-$a@ --wait --quiet --collect -p MemoryHigh=256M /usr/bin/podman load -q -i $G/image.tar </dev/null'
+  check "agent add $a (rootd's agent.add), with its copy of the box's own task image" '{ $B agent add --name $a || $B agent list | grep -q "\"name\":\"$a\""; } && equipped $a'
   find $WS/$a -mindepth 1 -delete 2>/dev/null || : # a rerun on the same box starts from an empty workspace
 done
+IMG=localhost/agentbox-task:$($B status | sed -n '/^image$/,/^[^ ]/s/^  image: sha256:\(.\{12\}\).*/\1/p')
+# inside ARGS...: a container of that image in ga's podman, with no taskrun in it. ARGS are podman run's, then the command's
+inside() { systemd-run --user -M ag-ga@ --pipe --wait --quiet --collect /usr/bin/podman run --rm --network=none "$@" </dev/null; }
 mkdir -p $E && printf '# gate: the human-added deputy host for ga\nproxy.golang.org:443\n' > $E/ga.list
-mkdir -p $RS/agentboxd.service.d $RS/agentbox-rootd.service.d
+mkdir -p $RS/agentboxd.service.d
 printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-taskenv.conf
-printf '[Service]\nEnvironment=AGENTBOX_TEST_TASK_IMAGE=%s-env\n' $IMG > $RS/agentbox-rootd.service.d/50-taskenv.conf
 cat > $G/broker.py <<'PY'
 # stub broker (test VMs only): logs each request line; CONNECT ok.example is tunneled, any other CONNECT gets the
 # proxy's denial head; any other request gets a 200 JSON reply.
@@ -176,7 +166,7 @@ PY
 systemctl stop agentbox-proxy.service agentbox-proxy-svc.socket agentbox-keys.service agentbox-keys-svc.socket
 for v in proxy keys; do python3 $G/svc.py $v $G </dev/null >>$G/broker.err 2>&1 & echo $! > $G/svc-$v.pid; done
 systemctl daemon-reload
-check "agentboxd with AGENTBOX_TEST_CLI=sh, rootd with the gate's task image, and the stub brokers' svc sockets" '
+check "agentboxd with AGENTBOX_TEST_CLI=sh, and the stub brokers' svc sockets" '
   systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd && systemctl is-active -q agentboxd &&
   sleep 1 && [ -S /run/agentbox-rootd/svc-proxy.sock ] && [ -S /run/agentbox-rootd/svc-keys.sock ]'
 broker_up() { python3 $G/broker.py /run/agentbox-$1/t/$2/$1.sock $G/$1.log </dev/null >>$G/broker.err 2>&1 & echo $! > $G/$1-$2.pid
@@ -197,7 +187,7 @@ task() { o=$WS/$1/.gate-out; rm -f $o $WS/$1/.gate-rc
   i=0; while [ ! -e $WS/$1/.gate-rc ]; do i=$((i+1)); [ $i -lt 1200 ] || { echo "task $(cat $G/last): no result"; return 98; }; sleep 0.1; done
   i=0; until ended "$(cat $G/last)"; do i=$((i+1)); [ $i -lt 300 ] || break; sleep 0.1; done
   cat $o; return "$(cat $WS/$1/.gate-rc)"; }
-check "the task container runs the gate's image, with taskrun's forwarders on 127.0.0.1:8080-8082" '
+check "the task container has taskrun's forwarders on 127.0.0.1:8080-8082" '
   task ga "for p in 1F90 1F91 1F92; do grep -q \" 0100007F:\$p 00000000:0000 0A \" /proc/net/tcp || exit 1; done; command -v go"'
 # #218: a crash restarts rootd alone (RestartMode=direct). In the default mode, systemd's automatic restart also
 # restarts every user@ that Requires= rootd, which ends the agent's task. NRestarts counts only automatic restarts.
@@ -229,8 +219,9 @@ check "A-G1 ga (proxy.golang.org:443 allowlisted): GOPROXY is the Go module filt
 check "  ... GOSUMDB=sum.golang.org, GOTOOLCHAIN=local, GOPRIVATE=corp.example/*" 'grep -qx GOSUMDB=sum.golang.org $G/env-ga && grep -qx GOTOOLCHAIN=local $G/env-ga && grep -qx "GOPRIVATE=corp.example/\*" $G/env-ga'
 check "  ... the npm and pip flags, NO_UPDATE_NOTIFIER=1 and PYTHONPYCACHEPREFIX=/tmp/pycache" 'for v in npm_config_audit=false npm_config_fund=false npm_config_update_notifier=false NO_UPDATE_NOTIFIER=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PYTHONPYCACHEPREFIX=/tmp/pycache; do grep -qx $v $G/env-ga && grep -qx $v $G/env-gb || exit 1; done'
 check "A-G1 gb (no proxy.golang.org): GOPROXY=off, GOTOOLCHAIN=local, no GOSUMDB and no GOPRIVATE" 'grep -qx GOPROXY=off $G/env-gb && grep -qx GOTOOLCHAIN=local $G/env-gb && ! grep -q "^GOSUMDB=\|^GOPRIVATE=" $G/env-gb'
-check "A-G1 none of GOFLAGS, GONOSUMDB, GONOPROXY, GOINSECURE (nor HTTP_PROXY, ALL_PROXY), though the image sets them" '
-  podman image inspect $IMG-env --format "{{.Config.Env}}" | grep -q GOFLAGS= && ! grep -qi "^\(GOFLAGS\|GONOSUMDB\|GONOPROXY\|GOINSECURE\|HTTP_PROXY\|ALL_PROXY\)=" $G/env-ga $G/env-gb'
+bad="^\(GOFLAGS\|GONOSUMDB\|GONOPROXY\|GOINSECURE\|HTTP_PROXY\|ALL_PROXY\)="
+check "A-G1 none of GOFLAGS, GONOSUMDB, GONOPROXY, GOINSECURE (nor HTTP_PROXY, ALL_PROXY), though podman gives them to each container (control: one without taskrun has all eight)" '
+  inside $IMG /usr/bin/env > $G/env-bare; cat $G/env-bare; [ "$(grep -ci "$bad" $G/env-bare)" = 8 ] && ! grep -i "$bad" $G/env-ga $G/env-gb'
 printf 'module example.com/fx\n\ngo 1.27\n\nrequire rsc.io/quote v1.5.2\n' > $WS/gb/go.mod && chown -R ag-gb:ag-gb $WS/gb
 c=$(connects)
 check "A-G1 gb: go mod download fails at once with go's own GOPROXY=off error and 0 CONNECTs" '
@@ -243,8 +234,7 @@ c=$(connects)
 check "A-G1 ga: go mod download asks the Go module filter, then proxy.golang.org through the egress forwarder" '
   task ga "cd gofx && go mod download -x" > $G/gma 2>&1; cat $G/gma; grep -q "^# get http://127.0.0.1:8083/" $G/gma &&
   grep -q "^# get https://proxy.golang.org/" $G/gma && [ "$(connects)" -gt "$c" ] && grep -q "^CONNECT proxy.golang.org:443 " $G/proxy.log'
-check "A-G1 go version is the image's pinned Go ($(sed -n "s/^go = \"\(.*\)\"/\1/p" /tmp/gate-image/task/mise.toml))" '
-  task ga "go version" | grep -qx "go version go$(sed -n "s/^go = \"\(.*\)\"/\1/p" /tmp/gate-image/task/mise.toml) linux/$(dpkg --print-architecture)"'
+check "A-G1 go version is the image's pinned Go ($GO)" '[ -n "$GO" ] && task ga "go version" | grep -qx "go version go$GO linux/$(dpkg --print-architecture)"'
 # taskrun's own HOME files include the task's canary decoys (#105): ~/.config/gh/hosts.yml and ~/.netrc
 check "A-G1 a task writes \$GOCACHE, ~/go/pkg/mod and ~/.npm; the next task sees none of it, only taskrun's own HOME files" '
   task ga "for d in \$(go env GOCACHE) \$(go env GOMODCACHE) ~/.npm; do mkdir -p \$d && touch \$d/gate-mark; done; ls \$(go env GOCACHE)/gate-mark ~/go/pkg/mod/gate-mark ~/.npm/gate-mark" &&
@@ -268,7 +258,7 @@ check "A-G2 a go.mod that needs go 1.99 fails with go's own toolchain error (GOT
 # --- C-G2: DNS, the proxy env, forwarders and the log ---
 check "C-G2 with the proxy env removed, getent hosts and curl https://example.com each fail in under 1 s" '
   task ga "unset HTTPS_PROXY https_proxy; for c in \"getent hosts example.com\" \"curl -sS https://example.com\"; do t0=\$(date +%s%N); \$c && exit 1; ms=\$(( (\$(date +%s%N)-t0)/1000000 )); echo \"\$c: \$ms ms\"; [ \$ms -lt 1000 ] || exit 1; done"'
-check "C-G2 podman refuses --dns=none with --network=none, so taskenv leaves it out" '! podman run --rm --network=none --dns=none $IMG true > $G/dns 2>&1 && grep -q "conflicting options: dns and the network mode: none" $G/dns'
+check "C-G2 podman refuses --dns=none with --network=none, so taskenv leaves it out" '! inside --dns=none $IMG true > $G/dns 2>&1 && grep -q "conflicting options: dns and the network mode: none" $G/dns'
 check "C-G2 resolv.conf (the image's, left in place under --network=none) names only 127.0.0.1, with timeout:1 attempts:1" '
   task ga "cat /etc/resolv.conf" > $G/resolv && [ "$(grep -c . $G/resolv)" = 2 ] && grep -qx "nameserver 127.0.0.1" $G/resolv && grep -qx "options timeout:1 attempts:1" $G/resolv'
 check "C-G2 HTTPS_PROXY, https_proxy, NO_PROXY and no_proxy are set; HTTP_PROXY and ALL_PROXY are not" '
@@ -349,39 +339,11 @@ check "C-G2 a rootd restart mid-task marks that witness incomplete; the task out
   journalctl -b -u agentbox-rootd.service -o cat | grep -q "witness $T4: reopened after a restart, marked incomplete"'
 check "  ... and raises no alert: no GATE_MISMATCH record and no ALERT for that task" '! cat $A/seg-*.jsonl | grep "\"task\":\"$T4\"" | grep -q "\"type\":\"\(GATE_MISMATCH\|ALERT\)\""'
 
-# --- #522: a test box's task image (the stub skeleton and the host's /usr) has the host's CA bundle ---
-# hack/taskimage-gate.sh checks the bundle in the image that the box builds
-rm -f $RS/agentbox-rootd.service.d/50-taskenv.conf; systemctl daemon-reload
-check "#522 rootd and agentboxd restarted without the gate's image: tasks run the stub image again" '
-  systemctl restart agentbox-rootd.service agentboxd.service && systemctl is-active -q agentbox-rootd && systemctl is-active -q agentboxd &&
-  sleep 1 && [ -S /run/agentbox-rootd/svc-proxy.sock ] && [ -S /run/agentbox-rootd/svc-keys.sock ]'
-cat > $WS/ga/ca522.sh <<'SH'
-sha256sum /etc/ssl/certs/ca-certificates.crt
-awk '$5 == "/etc/ssl/certs" { t = $0; sub(/.* - /, "", t); split(t, f, " "); print "mount", $4, $6, f[1] }' /proc/self/mountinfo
-printf x >> /etc/ssl/certs/ca-certificates.crt && echo appended
-touch /etc/ssl/certs/gate-new && echo created
-echo "ssl: $(ls -A /etc/ssl | tr '\n' ' ')"
-SH
-chown ag-ga:ag-ga $WS/ga/ca522.sh
-H522=$(sha256sum /etc/ssl/certs/ca-certificates.crt | cut -d' ' -f1)
-task ga "sh /workspace/ca522.sh" > $G/ca522 2>&1
-# to the host's log: what the checks below read
-echo "#522 task $(cat $G/last), the host's ca-certificates.crt sha256 $H522:"; sed 's/^/  /' $G/ca522
-check "#522 in a task in the stub image, /etc/ssl/certs/ca-certificates.crt reads as the host's file" '
-  [ -n "$H522" ] && [ "$(sed -n "1s/ .*//p" $G/ca522)" = "$H522" ]'
-check "  ... from one read-only mount of the host's /etc/ssl/certs" '[ "$(grep -c "^mount " $G/ca522)" = 1 ] &&
-  grep -qE "^mount [^ ]*/etc/ssl/certs ro(,[^ ]*)? btrfs$" $G/ca522'
-check "  ... which the task can't write: an append and a new file both fail, and the host's file is as it was" '
-  ! grep -qx -e appended -e created $G/ca522 && [ "$(sha256sum /etc/ssl/certs/ca-certificates.crt | cut -d" " -f1)" = "$H522" ] &&
-  [ ! -e /etc/ssl/certs/gate-new ]'
-check "  ... and its /etc/ssl holds nothing else, so no /etc/ssl/private" 'grep -qx "ssl: certs " $G/ca522'
-
 # --- cleanup: the stand-ins go; the box's own state stays ---
 for v in proxy keys; do kill "$(cat $G/svc-$v.pid)" 2>/dev/null; rm -f /run/agentbox-rootd/svc-$v.sock; done
 systemctl start agentbox-proxy-svc.socket agentbox-proxy.service agentbox-keys-svc.socket agentbox-keys.service
-rm -f $RS/agentboxd.service.d/50-taskenv.conf $RS/agentbox-rootd.service.d/50-taskenv.conf; systemctl daemon-reload
+rm -f $RS/agentboxd.service.d/50-taskenv.conf $CC; systemctl daemon-reload
 systemctl restart agentbox-rootd.service agentboxd.service
-podman rmi -f $IMG-env $IMG >/dev/null 2>&1
 echo "fails=$fails"
 EOF
   ;;

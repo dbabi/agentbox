@@ -346,7 +346,7 @@ echo "$1 $2 from" $(grep -o '//[a-z.]*' "$SRC")
 		t.Fatal(err)
 	}
 	fs, err := filepath.Glob("*/Containerfile")
-	if err != nil || len(fs) < 3 {
+	if err != nil || len(fs) < 2 {
 		t.Fatal(fs, err)
 	}
 	const lists, files = "update --error-on=any from ", "install -y from "
@@ -355,9 +355,6 @@ echo "$1 $2 from" $(grep -o '//[a-z.]*' "$SRC")
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
-		}
-		if strings.Contains(string(b), "\nCOPY ubuntu.sources ") {
-			continue // hack/gate-image: a dated snapshot of the archive, which never syncs
 		}
 		m := regexp.MustCompile(`(?ms)^RUN (get\(\) \{ apt-get update .*?&& get; \}) \\$`).FindSubmatch(b)
 		if m == nil {

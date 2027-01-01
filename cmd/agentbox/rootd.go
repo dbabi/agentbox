@@ -80,11 +80,6 @@ func cmdRootd(args []string) error {
 	if os.Getenv("AGENTBOX_TEST_NO_IMAGE_BUILD") == "1" {
 		cfg.Tasks.StubImage()
 	}
-	// hack/taskenv-gate.sh: tasks run an image the gate builds, with the pinned Go, and loads into each agent's podman,
-	// instead of either. Test VMs only.
-	if img := os.Getenv("AGENTBOX_TEST_TASK_IMAGE"); img != "" {
-		cfg.Tasks.Image, cfg.Tasks.HostUsr, cfg.Tasks.EnsureImage = img, nil, nil // the gate loads the image
-	}
 	cfg.Tailscale = os.Getenv("AGENTBOX_TEST_TAILSCALE") // hack/phone-gate.sh's stand-in CLI; test VMs only
 	// hack/apply-gate.sh proposed and hack/osplan-gate.sh: test origins the planner adds to the release's (#739); test
 	// VMs only, as hookGuard checked
