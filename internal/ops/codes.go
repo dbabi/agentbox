@@ -247,8 +247,8 @@ var CodeTable = []CodeDef{
 	{Name: "KEYS_BUDGET", Next: Human, By: []string{"keys"}, HTTP: 429, Msg: "Your LLM budget is spent.", Whats: ws(Human, "agent", "trace"),
 		Slots: []string{slotWhat, slotResetsAt}, Remedy: rhuman, Admin: "agentbox budget set", Note: "`agent`: the day share that pays for the task, its chain's first agent's (#1013); names no agent",
 		WhatMsg: map[string]string{
-			"agent": "The LLM budget that pays for this task is spent for today. It starts anew at 00:00 UTC. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set.",
-			"trace": "The LLM budget of this task and all that it started is spent. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set."}},
+			"agent": "Today's LLM budget for this task has less left than this request may cost. It starts anew at 00:00 UTC. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set.",
+			"trace": "The LLM budget of this task and all that it started has less left than this request may cost. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set."}},
 	{Name: "KEYS_UPSTREAM", Next: Retry, By: []string{"keys"}, HTTP: 502, Msg: "The LLM vendor could not be reached.",
 		Whats: cat(ws(Retry, "unreachable", "timeout"), ws(Human, "auth", "reflect", "login", "not_allowlisted")), Slots: []string{slotWhat, slotAfterMs}, Remedy: rretry,
 		WhatRemedy: map[string][]RemedyKind{"auth": rhuman, "reflect": rhuman, "login": rhuman, "not_allowlisted": rhuman}, Admin: "agentbox secret set",

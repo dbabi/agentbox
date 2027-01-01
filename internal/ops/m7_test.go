@@ -102,8 +102,8 @@ func TestLoginDenials(t *testing.T) {
 	}{
 		"auth":            {KeysUpstream, "agentbox secret set", "agentbox secret set --name anthropic-api-key (for OpenAI: openai-api-key)"},
 		"not_allowlisted": {KeysUpstream, "agentbox egress allow", "agentbox egress allow --svc keys --entry api.anthropic.com:443 (for OpenAI: api.openai.com:443)"},
-		"agent":           {KeysBudget, "agentbox budget set", "is spent for today. It starts anew at 00:00 UTC. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set."},
-		"trace":           {KeysBudget, "agentbox budget set", "this task and all that it started is spent. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set."},
+		"agent":           {KeysBudget, "agentbox budget set", "has less left than this request may cost. It starts anew at 00:00 UTC. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set."},
+		"trace":           {KeysBudget, "agentbox budget set", "this task and all that it started has less left than this request may cost. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set."},
 	} {
 		d := Deny(c.code, what, Slots{By: "keys"})
 		if len(d.Remedy) != 1 || d.Remedy[0].Kind != RemHuman || d.Remedy[0].Admin != c.admin || !strings.HasSuffix(d.Msg, c.msg) || d.Next != Human {

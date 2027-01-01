@@ -123,6 +123,8 @@ func TestSecretSetUnlisted(t *testing.T) {
 		{"git github.com:443\n", "github-token", []string{"api.github.com:443"}},
 		{"git github.com:443\ngit api.github.com:443\n", "github-token", nil},
 		{"keys\n", "anthropic-api-key", nil}, // no list that loads
+		{"", "anthropic-api-key", []string{"api.anthropic.com:443"}}, // as at first: a host that was listed once isn't forgotten
+		{"", "github-token", []string{"github.com:443", "api.github.com:443"}},
 	} {
 		if err := os.WriteFile(filepath.Join(dir, "service.list"), []byte(c.list), 0o644); err != nil {
 			t.Fatal(err)
