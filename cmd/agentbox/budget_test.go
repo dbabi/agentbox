@@ -341,8 +341,8 @@ func TestDollars(t *testing.T) {
 		k    string
 		v    int64
 		want string
-	}{{"keys.trace_cents", 0, "0"}, {"keys.trace_cents", 5, "5 ($0.05)"}, {"keys.day_cap_cents", 922337203685, "922337203685 ($9223372036.85)"}, {"bus.keep_days", 30, "30"},
-		{"bus.artifact_bytes", 1536, "1536 (0.0 MiB)"}, {"cas.max_bytes", 3 << 29, "1610612736 (1.5 GiB)"}, {"memory.bound_stale_ms", 90_000, "90000 (1m30s)"}} {
+	}{{"keys.trace_cents", 0, "0 (no limit)"}, {"alerts.task_ends_hour", 0, "0"}, {"cas.max_bytes", 0, "0"}, {"keys.trace_cents", 5, "5 ($0.05)"}, {"keys.day_cap_cents", 922337203685, "922337203685 ($9223372036.85)"}, {"bus.keep_days", 30, "30"},
+		{"bus.artifact_bytes", 1536, "1536 (1.5 KiB)"}, {"cas.max_bytes", 3 << 29, "1610612736 (1.5 GiB)"}, {"memory.bound_stale_ms", 90_000, "90000 (1m30s)"}} {
 		if got := limitOf(c.k, c.v); got != c.want {
 			t.Errorf("%s at %d: %s, want %s", c.k, c.v, got, c.want)
 		}
