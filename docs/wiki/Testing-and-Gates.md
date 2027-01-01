@@ -2285,6 +2285,7 @@ Milestone 9 has had no full run yet. Each row here ran on the branch of its chan
 | A database package installs in a workbench, and a task runs PostgreSQL, Redis and MariaDB from it (#142, #1121) | `m7-workbench` 41, `m4-tasks` 149 | 52906625762 |
 | A person brings in a project from their own clone (#974) | `m9-repo-import` 27, `m5-git` 119, `m6-batch` 60, `m6-floor` 26, `m9-import` 63, `w3-rootd` 120, `m4-attach` 127, `m5-keys` 135, `m8-clear` 249, `w4-registry` 21 | 53039109800 for the last four, 53045330449 for the others |
 | The review of packages reads the lockfiles of yarn, pnpm and bun (#1068) | `m8-clear` 249, `m5-gocache` 129, `m4-attach` 127, `w3-rootd` 120, `m7-workspace` 60 | 53062954197 |
+| A package from another registry is an update, not another source (#1126) | `m8-clear` 249, `m5-gocache` 129, `m4-attach` 127, `w3-rootd` 120, `m7-workspace` 60 | 53073754517 |
 
 1. The same suite with the code before the change failed the checks that are new.
 2. The first try of `m4-attach` failed one check, because of #1115.
