@@ -315,13 +315,14 @@ func TestTaskWatch(t *testing.T) {
 		err    string
 	}{
 		{"new lines, no new line, and more of them", []string{`{"ok":true,"state":"working","at":0,"text":"$ make\n"}`, `{"ok":true,"state":"working","at":7,"text":""}`,
-			`{"ok":true,"state":"working","at":7,"text":"\u001b[2J\u202eok\n"}`, `{"ok":true,"state":"completed","endedAt":1796119200000}`}, done,
-			"0 7 7 17", "$ make\n" + `\u001b[2J\u202eok` + "\n\n" + result, first, "<nil>"},
+			`{"ok":true,"state":"working","at":7,"text":"\u001b[2J\u202eok\n"}`, `{"ok":true,"state":"completed","endedAt":1796119200000,"at":17,"text":"the last step\n"}`}, done,
+			"0 7 7 17", "$ make\n" + `\u001b[2J\u202eok` + "\nthe last step\n\n" + result, first, "<nil>"},
 		{"more lines than are kept", []string{`{"ok":true,"state":"working","at":70001,"text":"two\n"}`, `{"ok":true,"state":"working","at":70006,"text":"three\n"}`,
 			`{"ok":true,"state":"completed","endedAt":1796119200000}`}, done, "0 70005 70012", "two\nthree\n\n" + result,
 			first + "(70001 bytes before this left out)\n(1 byte before this left out)\n", "<nil>"},
 		{"a task that printed nothing", []string{`{"ok":true,"state":"working","at":0,"text":""}`, `{"ok":true,"state":"completed","endedAt":1796119200000}`}, done, "0 0", result, first, "<nil>"},
 		{"a task that has ended", []string{`{"ok":true,"state":"completed","endedAt":1796119200000}`}, done, "0", result, "", "<nil>"},
+		{"... just now", []string{`{"ok":true,"state":"completed","endedAt":1796119200000,"at":0,"text":"$ make\n"}`}, done, "0", result, "", "<nil>"},
 		{"... with no answer", []string{`{"ok":true,"state":"failed","endedAt":1796119200000}`}, `{"ok":true,"state":"failed","reason":"deadline"}`, "0", "", id + ": no result (failed, deadline)\n", "exit status 1"},
 		{"a box that doesn't answer for a while, twice", []string{`{"ok":true,"state":"working","at":0,"text":"one\n"}`, "", "", `{"error":"agentboxd: connection refused","ok":false}`,
 			`{"ok":true,"state":"working","at":4,"text":"two\n"}`, "", `{"ok":true,"state":"completed","endedAt":1796119200000}`}, done,
@@ -409,8 +410,30 @@ func TestTaskWatchWaits(t *testing.T) {
 		}
 	}
 
+	// after a time with no answer it waits as long as ever before it says that nothing is new: nobody knows what there was to see
+	const down = `{"error":"agentboxd: connection refused","ok":false}` + "\n"
+	var start, back, asked time.Time
+	_, errOut, _ := watch(func(op string) string {
+		switch {
+		case op == "task.result" && asked.IsZero():
+			asked = time.Now()
+		case start.IsZero():
+			start = time.Now()
+		case !asked.IsZero():
+			return `{"ok":true,"state":"completed","endedAt":1796119200000}` + "\n"
+		case time.Since(start) < 5*watchQuiet:
+			return down
+		case back.IsZero():
+			back = time.Now()
+		}
+		return working
+	})
+	if asked.Sub(back) < watchQuiet || !regexp.MustCompile(`(?m)^\(nothing new for \d+s\)$`).MatchString(errOut) {
+		t.Errorf("it says that nothing is new %v after the box is back: %q", asked.Sub(back), errOut)
+	}
+
 	watchQuiet, watchTry = time.Minute, 50*time.Millisecond
-	first, down := true, `{"error":"agentboxd: connection refused","ok":false}`+"\n"
+	first := true
 	out, errOut, err := watch(func(string) string {
 		if first {
 			first = false

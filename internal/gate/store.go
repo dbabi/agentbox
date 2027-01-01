@@ -399,15 +399,18 @@ func (s *Server) retire(agent string, n int, gaveUp func() bool) error {
 	return nil
 }
 
-// output is rootd's task.output{task, from}, for `agentbox task watch` (#1143): task's state and, while it runs, what its CLI has printed
-// from the place from on. at is where that begins: later than from if some is gone.
-func (s *Server) output(task string, from int64) map[string]any {
-	row, err := bus.Get(s.state.Read(), task)
+// keepPrinted is how long what the CLI of an ended task has printed is still there: who watches it asks once a second. Tests shorten it.
+var keepPrinted = time.Minute
+
+// output is rootd's task.output{task, from}, for `agentbox task watch` (#1143): task's state and, while it runs and for keepPrinted more, what
+// its CLI has printed from the place from on. at is where that begins: later than from if some is gone.
+func (s *Server) output(id string, from int64) map[string]any {
+	row, err := bus.Get(s.state.Read(), id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return map[string]any{"ok": false, "reason": "no_task"}
 	}
 	if err != nil {
-		log.Printf("task.output %s: %v", task, err)
+		log.Printf("task.output %s: %v", id, err)
 		return map[string]any{"ok": false, "error": err.Error()}
 	}
 	rep := map[string]any{"ok": true, "state": row.State}
@@ -415,8 +418,11 @@ func (s *Server) output(task string, from int64) map[string]any {
 		rep["endedAt"] = row.Ended
 	}
 	s.mu.Lock()
-	t := s.tasks[task]
+	t := s.tasks[id]
 	s.mu.Unlock()
+	if old, ok := s.past.Load(id); ok {
+		t = old.(*task)
+	}
 	if t != nil {
 		t.mu.Lock()
 		rep["at"], rep["text"] = t.printed.From(max(0, from))

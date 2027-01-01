@@ -947,7 +947,7 @@ func TestResultCall(t *testing.T) {
 }
 
 // #1143: rootd's task.output{task, from}, for `agentbox task watch`: what the task's CLI has printed from that place on, as taskrun sent it. Each
-// task has its own, no call but a right one changes it, and it is gone once the task has ended or agentboxd starts again.
+// task has its own, and no call but a right one changes it. It is there for a while after the task's end, and gone once agentboxd starts again.
 func TestOutputCall(t *testing.T) {
 	fwd := func(map[string]any) ([]byte, error) { return []byte(okReply), nil }
 	s, tk := newServer(t, fwd)
@@ -990,10 +990,21 @@ func TestOutputCall(t *testing.T) {
 
 	call(t, s, tk, post(`{"exit":0,"output":"done","outputLen":4}`))
 	s.revoke("T1") // as rootd does at the task's stop
-	is("after the end", regexp.MustCompile(`"endedAt":\d{13}`).ReplaceAllString(ask(s, "T1", "0"), `"endedAt":T`), `{"endedAt":T,"ok":true,"state":"completed"}`)
+	ended := func(task string) string {
+		return regexp.MustCompile(`"endedAt":\d{13}`).ReplaceAllString(ask(s, task, "4"), `"endedAt":T`)
+	}
+	is("after the end", ended("T1"), `{"at":4,"endedAt":T,"ok":true,"state":"completed","text":"`+two+`"}`)
 	if got := s.call(tk, []byte(`{"jsonrpc":"2.0","id":1,"method":"task.output","params":{"at":0,"text":"x"}}`)); !strings.Contains(string(got), `"message":"TASK_ENDED"`) {
 		t.Errorf("the ended task prints on: %s", got)
 	}
+	is("after that", ended("T1"), `{"at":4,"endedAt":T,"ok":true,"state":"completed","text":"`+two+`"}`)
+	defer func(d time.Duration) { keepPrinted = d }(keepPrinted)
+	keepPrinted = time.Millisecond
+	third := addTask(t, s, "T3")
+	prints(third, `{"at":0,"text":"one\ntwo\n"}`)
+	call(t, s, third, post(`{"exit":0,"output":"done","outputLen":4}`))
+	s.revoke("T3")
+	eventually(t, "the lines of a task that ended long ago to go", func() bool { return ended("T3") == `{"endedAt":T,"ok":true,"state":"completed"}` })
 
 	s = restart(t, s, fwd)
 	if err := s.Rebind([]byte(`{"ok":true,"tasks":[{"task":"T2","agent":"claude","chain":["agent:claude"]}]}`)); err != nil {

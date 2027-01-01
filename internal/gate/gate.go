@@ -150,6 +150,7 @@ type Server struct {
 	mu    sync.Mutex // every request takes it, so no query of state runs while it is held
 	tasks map[string]*task
 	ends  map[string]bus.Ending // the end that a revoke or a failed start named, until the task's row has it
+	past  sync.Map              // each task that ended less than keepPrinted ago, for what its CLI printed last
 
 	starts sync.Map // of each task whose start rootd hasn't answered yet: a channel that closes once its row has the answer
 	// retired has each agent (executor) that agent.retire came for since the start: a send that waited for rootd meanwhile stores no
@@ -229,7 +230,7 @@ type task struct {
 // the same for an app's egress socket (Apps); dispatch{request, human, agent, cli, prompt} and setup{request, human, agent,
 // prompt} start a task; agent.retire{agent, n} ends what is open of a removed agent;
 // task.result{task} answers what the task's row keeps of its end, what it said on the bus and which tasks it sent;
-// task.output{task, from} what its CLI has printed from the place from on, while it runs;
+// task.output{task, from} what its CLI has printed from the place from on, while it runs and for a minute more;
 // cache.purge{agent} goes to Purge; policy.reload, after a policy.set, loads custom.cedar again and answers the new set's
 // policyDigest, or its error with the old set kept; decide answers what is known of this box's speed (Speed); memory.list,
 // memory.get, memory.counts, memory.release, memory.reject and memory.purge are what a person does with facts, and memory.bound
@@ -556,6 +557,10 @@ func (t *task) String() string {
 func (s *Server) revoke(id string) bool {
 	s.mu.Lock()
 	t := s.tasks[id]
+	if t != nil {
+		s.past.Store(id, t)
+		time.AfterFunc(keepPrinted, func() { s.past.Delete(id) })
+	}
 	delete(s.tasks, id)
 	s.mu.Unlock()
 	if t == nil {

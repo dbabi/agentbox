@@ -15,36 +15,64 @@ import (
 // form prints nothing before the end.
 const eventForm = "stream-json"
 
-// events reads them. answer is what the text form would have printed.
+// events reads them. answer is what the text form would have printed. Only of a run that ends in an error of Claude Code's own it says more.
 type events struct {
 	answer taskrun.Tail
 	ended  bool // a result has come
 }
 
-// line takes one line, and returns what a person who watches gets to read of it.
-func (e *events) line(l []byte) string {
-	var v struct {
-		Type, Subtype string
-		Message       struct{ Content json.RawMessage }
-		Result        *string
-		Errors        []string
-		// of an api_retry
-		Attempt int
-		Of      int     `json:"max_retries"`
-		DelayMS float64 `json:"retry_delay_ms"`
-		Status  int     `json:"error_status"`
-		Error   any
-	}
-	err := json.Unmarshal(l, &v)
+type event struct {
+	Type, Subtype string
+	Message       struct{ Content json.RawMessage }
+	Result        *string
+	Errors        []string
+	// of an api_retry
+	Attempt int
+	Of      int     `json:"max_retries"`
+	DelayMS float64 `json:"retry_delay_ms"`
+	Status  int     `json:"error_status"`
+	Error   any
+}
+
+// read is the JSON object that l is.
+func read(l []byte) (v event, err error) {
+	err = json.Unmarshal(l, &v)
 	if errors.As(err, new(*json.UnmarshalTypeError)) { // another release may have a field in another form. The others are read
 		err = nil
 	}
-	if err != nil && bytes.HasPrefix(l, []byte(`{"`)) { // the start of an event: Claude Code was killed while it wrote that
-		return ""
+	return v, err
+}
+
+var object = []byte(`{"`) // how one begins
+
+// second is where the last event of l begins if something else stands before it, and 0 if it doesn't.
+func second(l []byte) int {
+	for i := 1; ; i++ {
+		next := bytes.Index(l[i:], object)
+		if next < 0 {
+			return 0
+		}
+		i += next
+		if v, err := read(l[i:]); err == nil && v.Type != "" {
+			return i
+		}
+	}
+}
+
+// line takes one line, and returns what a person who watches gets to read of it.
+func (e *events) line(l []byte) string {
+	v, err := read(l)
+	if err != nil {
+		if i := second(l); i > 0 { // the write before it was cut short, as it is in a full home, so there was no new line
+			return e.line(l[:i]) + e.line(l[i:])
+		}
+		if bytes.HasPrefix(l, object) { // the start of an event: Claude Code was killed while it wrote that, or its home was full
+			return ""
+		}
 	}
 	if err != nil || v.Type == "" { // it is no event, so Claude Code has said it in another way
 		e.say(string(l))
-		return string(l)
+		return shown(string(l))
 	}
 	switch v.Type {
 	case "assistant", "user":
@@ -115,7 +143,7 @@ func (p part) lines() string {
 				text += c.Text
 			}
 		}
-		if text == "" {
+		if text = shown(text); text == "" {
 			return ""
 		}
 		return "  " + strings.ReplaceAll(strings.TrimSuffix(few(text), "\n"), "\n", "\n  ") + "\n"

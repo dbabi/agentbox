@@ -34,7 +34,8 @@ func openPrinted(t *testing.T) *printed {
 	return p
 }
 
-// #1143: each look takes the whole lines that came since the last one, from both files, as a person can read them.
+// #1143: each look takes the whole lines that came since the last one, from both files, as a person can read them. The last one takes what no
+// new line ends too.
 func TestPrintedLook(t *testing.T) {
 	p := openPrinted(t)
 	var from int64
@@ -44,16 +45,21 @@ func TestPrintedLook(t *testing.T) {
 		gone            int64
 		want            string
 	}{
-		{"both files", "an answer\n", "a step\n", 0, "an answer\na step\n"},
+		{"both files", "an answer\n", "a step\n", 0, "a step\nan answer\n"},
 		{"nothing new", "", "", 0, ""},
 		{"a line that isn't whole", "half", "", 0, ""},
 		{"its end", " a line\nand", "", 0, "half a line\n"},
-		{"a file that was emptied", "", "0again\n", 0, "again\n"},
+		{"a file that was emptied", "", "0step 1\n", 0, "step 1\n"},
+		{"... and has as much in it again", "", "0step 2\n", 0, "step 2\n"},
+		{"... and more", "", "0Running the migrations\n", 0, "Running the migrations\n"},
+		{"... and nothing", "", "0", 0, ""},
+		{"... and something later", "", "a\n", 0, "a\n"},
 		{"colors", "", "\x1b[0m\n> build\n\x1b[91;1mError: \x1b[0mno\n", 0, "\n> build\nError: no\n"},
-		{"a bar that shows progress", "", "10%\r20%\r\ndone\n", 0, "10%\n20%\ndone\n"},
+		{"a bar that shows progress", "", "10%\r20%\r\n\r  \rdone\r\r\n", 0, "20%\ndone\n"},
 		{"bytes that are no text", "", "a\xff\xfeb\n", 0, "a\uFFFDb\n"},
-		{"more than the tail takes", "", long, 160_000 - taskrun.TailMax + 16, long[:taskrun.TailMax-16]},
-		{"the next line after it, and the end of one that began in an earlier look", " so on\n", "next\n", 0, "and so on\nnext\n"},
+		{"more than the tail takes", "", long, 160_000 - taskrun.TailMax, long[:taskrun.TailMax]},
+		{"the next line after it, and the end of one that began in an earlier look", " so on\n", "next\n", 0, "next\nand so on\n"},
+		{"the end", "the answer", "a step\nbad key", 0, "a step\nbad key\nthe answer\n"},
 	} {
 		for i, s := range []string{c.out, c.errs} {
 			if rest, ok := strings.CutPrefix(s, "0"); ok && i == 1 && len(s) < 100 {
@@ -66,7 +72,7 @@ func TestPrintedLook(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := p.look(); err != nil {
+		if err := p.look(c.name == "the end"); err != nil {
 			t.Fatal(err)
 		}
 		at, got := p.tail.From(from)
@@ -92,18 +98,18 @@ func TestPrintedLookLong(t *testing.T) {
 		if _, err := p.files[0].WriteString(s); err != nil {
 			t.Fatal(err)
 		}
-		if err := p.look(); err != nil {
+		if err := p.look(false); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if out, n, err := p.answer(); out != "Done.\n" || n != 6 || err != nil || p.tail.End() != 0 {
-		t.Errorf("%d bytes: %.99q, %v, and %d to watch", n, out, err, p.tail.End())
+	if out, n := p.said(0); out != "Done.\n" || n != 6 || p.tail.End() != 0 {
+		t.Errorf("%d bytes: %.99q, and %d to watch", n, out, p.tail.End())
 	}
 	if _, err := p.files[0].WriteString(strings.Repeat("x", 100)); err != nil {
 		t.Fatal(err)
 	}
 	p.cut = true // as a look leaves it if such an event is the last thing that the CLI prints
-	if out, _, _ := p.answer(); out != "Done.\n" {
+	if out, _ := p.said(0); out != "Done.\n" {
 		t.Errorf("the rest of such an event is in the answer: %.99q", out)
 	}
 }
@@ -125,14 +131,14 @@ func TestPrintedLookNotFreed(t *testing.T) {
 	if _, err := p.files[1].WriteString("a step\n"); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.look(); err == nil {
+	if err := p.look(false); err == nil {
 		t.Error("it says nothing of what it can't free")
 	}
 	if at, s := p.tail.From(0); at != 0 || s != "a step\n" {
 		t.Errorf("the lines: %q at %d", s, at)
 	}
-	if out, n, err := p.answer(); out != "Done.\n" || n != 6 || err != nil {
-		t.Errorf("the answer: %q, %d bytes, %v", out, n, err)
+	if out, n := p.said(0); out != "Done.\n" || n != 6 {
+		t.Errorf("the answer: %q, %d bytes", out, n)
 	}
 }
 
@@ -152,9 +158,11 @@ func TestRunEvents(t *testing.T) {
 		{"it failed", `echo '` + ends + `'; echo why >&2; exit 1`, 1, "Done.\nwhy\n", 10},
 		{"it was killed", `echo '` + says + `'; echo why >&2; kill -9 $$`, 137, "why\n", 4},
 		{"half an event", `echo '` + ends + `'; printf '{"type":"result"'`, 0, "Done.\n", 6},
+		{"half an event, and the answer on its line", `printf '{"type":"assistant","message":{"content":[{"type":"te'; echo '` + ends + `'`, 0, "Done.\n", 6},
 		{"no events", `echo the answer`, 0, "the answer\n", 11},
 		{"its last words have no new line", `echo '` + ends + `'; printf 'bad key'; exit 1`, 1, "Done.\nbad key", 13},
 		{"a long answer", `printf '{"type":"result","result":"'; head -c 70000 /dev/zero | tr '\0' x; echo '"}'`, 0, strings.Repeat("x", MaxResultOutput-1) + "\n", 70001},
+		{"... with no new line", `printf '{"type":"result","result":"'; head -c 70000 /dev/zero | tr '\0' x; printf '"}'`, 0, strings.Repeat("x", MaxResultOutput-1) + "\n", 70001},
 	} {
 		home := t.TempDir()
 		if err := os.Mkdir(filepath.Join(home, ".agentbox"), 0o700); err != nil {
@@ -262,7 +270,7 @@ func TestTell(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g, p := newFakeGate(t, c.answer), new(printed)
-			over, left := make(chan struct{}), make(chan struct{})
+			over, left := make(chan string), make(chan struct{})
 			go func() { (&Runner{Sock: g.sock}).tell(p, 5*time.Millisecond, over); close(left) }()
 			for i, s := range c.prints {
 				p.mu.Lock()
@@ -292,7 +300,7 @@ func TestTellAway(t *testing.T) {
 	if err := os.Rename(g.sock, away); err != nil {
 		t.Fatal(err)
 	}
-	p, over := new(printed), make(chan struct{})
+	p, over := new(printed), make(chan string)
 	defer close(over)
 	go (&Runner{Sock: g.sock}).tell(p, 5*time.Millisecond, over)
 	for _, s := range []string{"one\n", "two\n", "three\n"} {
@@ -312,7 +320,31 @@ func TestTellAway(t *testing.T) {
 	}
 }
 
-// #1143: a whole run: the gate has a step before the CLI goes on.
+// #1143: what the CLI printed last goes out once, before the result. What the result says of it stays out, if that is the end and begins a line.
+func TestTellEnds(t *testing.T) {
+	for _, c := range []struct{ name, prints, said, want string }{
+		{"a step, and the answer", "$ make\n  ok\nDone.\n", "Done.\n", "task.output 0 $ make\n  ok\n"},
+		{"an answer with no new line, and with colors", "a step\nDone.\n", "\x1b[1mDone.", "task.output 0 a step\n"},
+		{"the answer alone", "Done.\n", "Done.\n", ""},
+		{"no answer", "a step\n", "", "task.output 0 a step\n"},
+		{"an answer that isn't the end", "Done.\na step\n", "Done.\n", "task.output 0 Done.\na step\n"},
+		{"an answer that looks like the end of a line", "  17\n", "7\n", "task.output 0   17\n"},
+		{"nothing", "", "Done.\n", ""},
+	} {
+		for _, answer := range []string{`{"jsonrpc":"2.0","id":1,"result":{}}`, ""} { // and a gate that hangs up
+			g, p, over := newFakeGate(t, func(int, int64, string) string { return answer }), new(printed), make(chan string, 1)
+			p.add(0, c.prints)
+			over <- c.said
+			(&Runner{Sock: g.sock}).tell(p, time.Hour, over)
+			if got := strings.Join(g.calls(t, 0), "|"); got != c.want {
+				t.Errorf("%s, the gate says %q: calls %q, want %q", c.name, answer, got, c.want)
+			}
+		}
+	}
+}
+
+// #1143: a whole run: the gate has each step before the CLI goes on, though a shell's "> /dev/stderr" empties the file each time. It has the last
+// one before the result.
 func TestRunTells(t *testing.T) {
 	t.Cleanup(func() { signal.Reset(syscall.SIGTERM, syscall.SIGINT) })
 	home := t.TempDir()
@@ -320,16 +352,34 @@ func TestRunTells(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := newFakeGate(t, func(_ int, _ int64, text string) string {
-		if strings.Contains(text, "step 1\n") {
-			if err := os.WriteFile(filepath.Join(home, "seen"), nil, 0o600); err != nil {
-				t.Error(err)
-			}
+		if err := os.WriteFile(filepath.Join(home, strings.TrimSpace(text)), nil, 0o600); err != nil {
+			t.Error(err)
 		}
 		return `{"jsonrpc":"2.0","id":1,"result":{}}`
 	})
-	code, out, _ := (&Runner{Sock: g.sock, Home: home, Work: home}).run([]string{"sh", "-c", `echo step 1 >&2; i=0
-		while [ ! -e seen ]; do sleep 0.05; i=$((i + 1)); [ $i -lt 400 ] || exit 3; done; echo the answer`}, "")
-	if got := g.calls(t, 1); code != 0 || out != "the answer\n" || got[0] != "task.output 0 step 1\n" {
+	code, out, _ := (&Runner{Sock: g.sock, Home: home, Work: home}).run([]string{"sh", "-c", `for s in "step 1" "step 2" "a longer step"; do
+			echo "$s" > /dev/stderr; i=0
+			while [ ! -e "$s" ]; do sleep 0.05; i=$((i + 1)); [ $i -lt 400 ] || exit 3; done
+		done; echo the last step >&2; echo the answer`}, "")
+	if got := g.calls(t, 0); code != 0 || out != "the answer\n" ||
+		!slices.Equal(got, []string{"task.output 0 step 1\n", "task.output 7 step 2\n", "task.output 14 a longer step\n", "task.output 28 the last step\n"}) {
 		t.Errorf("exit %d, %q, the calls %q", code, out, got)
+	}
+}
+
+// #1143: a gate that takes a call and doesn't answer it holds the result up for 2 seconds, not for replyWait.
+func TestRunGateHangs(t *testing.T) {
+	t.Cleanup(func() { signal.Reset(syscall.SIGTERM, syscall.SIGINT) })
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, ".agentbox"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	over := make(chan struct{})
+	defer close(over)
+	g := newFakeGate(t, func(int, int64, string) string { <-over; return "" })
+	start := time.Now()
+	code, out, _ := (&Runner{Sock: g.sock, Home: home, Work: home}).run([]string{"sh", "-c", "echo a step >&2; echo the answer"}, "")
+	if took := time.Since(start); code != 0 || out != "the answer\n" || took < 2*time.Second || took > replyWait/2 || len(g.calls(t, 1)) != 1 {
+		t.Errorf("exit %d, %q after %v, the calls %q", code, out, took, g.calls(t, 1))
 	}
 }

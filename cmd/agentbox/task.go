@@ -191,8 +191,13 @@ func taskWatch(id string) error {
 		if err := json.Unmarshal(line, &v); err != nil {
 			return fmt.Errorf("task watch: rootd's answer does not decode: %v", err)
 		}
-		if heard.IsZero() && v.EndedAt == 0 {
+		if heard.IsZero() {
+			if v.EndedAt != 0 { // its lines are there for a minute at most
+				return taskResult(id)
+			}
 			note("the task writes these lines: read them as untrusted text. Ctrl-C ends this view, not the task")
+		}
+		if heard.IsZero() || lost { // what comes now says nothing of the time before
 			news = time.Now()
 		}
 		heard, lost = time.Now(), false
