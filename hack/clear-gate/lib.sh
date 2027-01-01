@@ -9,7 +9,10 @@ cd / # runuser keeps the working dir, and no agent can enter the admin's home
 # within SECONDS CMD...: until CMD is true, at most SECONDS
 within() { left=$(($1 * 5)); shift; until "$@"; do left=$((left-1)); [ $left -gt 0 ] || return 1; sleep 0.2; done; }
 # renew NAME [OPTION...]: a new agent NAME, in place of one that an earlier run left
-renew() { { ! $B agent list | grep -q "\"name\":\"$1\",\"active\":true" || $B agent remove --name "$1" >/dev/null; } && $B agent add --name "$@" >/dev/null && [ "$(taint "$(wsub "$1")")" = 0 ]; }
+renew() {
+  { ! $B agent list | grep -q "\"name\":\"$1\",\"active\":true" || $B agent remove --name "$1" >/dev/null; } && $B agent add --name "$@" >/dev/null &&
+    [ "$(taint "$(wsub "$1")")" = 0 ] && { [ ! -e /run/gc/ca.pem ] || trusts "$1"; }
+}
 # dirty AGENT NAME TEXT: a task of AGENT taints itself, and so the workspace, writes TEXT to the file NAME there, and ends
 dirty() { t=$(tnew "$1") && [ -n "$t" ] && taintself "$1" "$t" && put "$1" "$2" "$3" && tdone "$1" "$t" && [ "$(taint "$(wsub "$1")")" = 1 ]; }
 # live AGENT TASK: TASK of AGENT has not ended, and its gate answers; over TASK: it has ended
@@ -183,11 +186,13 @@ roomy() { proxytaint | grep -qF '"ok":true'; }
 # --- depcheck, for deps (#35) ---
 # packages: the page's part about them, up to the project's own files
 packages() { sed -n '/^== dependency packages: /,/^== files ==$/p' $RV | head -n 80; }
-# trusts: every container trusts the CA of the fake proxy.golang.org too, which taskrun asks from inside a task before the proxy's cache
-# may serve a module: podman mounts the box's own CA bundle with that one in it over the image's
+# trusts AGENT: each container of AGENT trusts the CA of the fake proxy.golang.org too, which taskrun asks from inside a task before the
+# proxy's cache may serve a module: AGENT's podman mounts the box's own CA bundle, with that one in it, over the image's. The setting is
+# AGENT's alone, since the root of an app's ingress shim has no place for such a mount
 trusts() {
-  cat /etc/ssl/certs/ca-certificates.crt /run/gc/ca.pem > /etc/containers/gate-ca.crt && chmod 0644 /etc/containers/gate-ca.crt && mkdir -p /etc/containers/containers.conf.d &&
-    printf '[containers]\nvolumes = ["/etc/containers/gate-ca.crt:/etc/ssl/certs/ca-certificates.crt:ro"]\n' > /etc/containers/containers.conf.d/50-clear-gate.conf
+  confd=$M/control/xdg/$1/config/containers/containers.conf.d
+  cat /etc/ssl/certs/ca-certificates.crt /run/gc/ca.pem > /etc/containers/gate-ca.crt && chmod 0644 /etc/containers/gate-ca.crt && mkdir -p "$confd" &&
+    printf '[containers]\nvolumes = ["/etc/containers/gate-ca.crt:/etc/ssl/certs/ca-certificates.crt:ro"]\n' > "$confd/50-clear-gate.conf"
 }
 # flips AGENT MODULE@VERSION: another bit in the middle of the first file of that module's zip in AGENT's cache. A second call puts it back
 flips() { python3 - "$M/data/cache/$1/blobs" "$2" <<'PY'
