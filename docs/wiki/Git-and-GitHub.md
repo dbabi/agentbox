@@ -92,8 +92,7 @@ Then a task of that agent can clone `http://127.0.0.1:8082/website`.
 The box refuses a branch when one of these holds. The command then says why, and nothing has changed:
 
 - **It lacks a part of its history.** Git calls such a clone shallow. Run `git fetch --unshallow` in it, then send the branch again.
-- **`main` on the box has a commit that your branch lacks,** such as a merge that you approved. Have a task push that commit to GitHub. Then fetch it, merge it in your clone and send the branch again.
-  There is no way yet to get it into your clone without GitHub.
+- **`main` on the box has a commit that your branch lacks,** such as a merge that you approved. [Get it into your clone](#get-the-work-into-your-clone), then send the branch again.
 - **`main` on the box is tainted.** [Review it](#review-a-tainted-branch) first.
 - **Its name has a character** other than letters, digits, dots, slashes, `-` and `_`. `git branch NEW OLD` gives it a second name. Send it under that one.
 - **It has more than 512 MiB.** That is the limit for a push too.
@@ -101,6 +100,51 @@ The box refuses a branch when one of these holds. The command then says why, and
 - **Git's own check refuses one of its objects,** or its commit ids are SHA-256 ones. The box has no way to take such a project.
 
 After your signature, `agentbox pending get` with the pending id shows how the import ended. If it failed, the line `error` says why, and `main` is as it was.
+
+## Get the work into your clone
+
+**Status:** Built (milestone 9). A gate has run it on an installed box in a VM ([Testing and Gates](Testing-and-Gates.md#milestone-9-gates)).
+
+The box can give you a branch of an agent's repo as one file, also for a project that is in no GitHub repo.
+That can be `main`, with the merges that you approved, or a branch that a task pushed.
+Nothing on the box changes, so nobody has to sign.
+
+You need: SSH to the box as its admin, and on your laptop a clone of the project.
+Use your box's SSH name in place of `box`, your agent's name in place of `claude`, and the repo's name on the box in place of `website`.
+
+1. On your laptop, in the clone, get the file:
+   ```sh
+   ssh box agentbox repo export --agent claude --repo website > website.bundle
+   ```
+   The box says which commit comes:
+   ```text
+   main of claude/website is at 9c27...
+   the file is whole. In your clone on the laptop, run this with its name in place of FILE:
+     git fetch FILE main
+   ```
+   If the last two lines are missing, the command has ended with an error. Then delete the file. Git doesn't take a file that is cut short either.
+2. On your laptop, in the same clone, fetch the branch from the file:
+   ```sh
+   git fetch website.bundle main
+   ```
+   This changes none of your branches and files. Git's name for the commit that came is `FETCH_HEAD`.
+3. On your laptop, in the same clone, read what is new:
+   ```sh
+   git log -p HEAD..FETCH_HEAD
+   ```
+4. On your laptop, in the same clone, switch to the branch that should get it, and merge it:
+   ```sh
+   git merge FETCH_HEAD
+   ```
+
+You can delete `website.bundle` now.
+
+- **You have no clone,** because an agent began the project. Do step 1 in any directory. Then `git clone -b main website.bundle website` makes the clone.
+- **Another branch.** Add `--branch agent/claude/fix` in step 1, and name that branch in place of `main` in step 2. If the box has no branch of that name, it lists the ones that it has.
+- **A tainted branch.** The box says so in step 1, and prints the command for the review. A tainted task wrote a part of it, and nobody has reviewed that yet. [Review it](#review-a-tainted-branch) before you run anything of it, such as its build or its tests.
+- **What comes along.** The branch with its whole history, each time. Other branches and tags stay behind.
+- **Who took what.** The audit log has your name, the branch and its commit.
+- **Your own commits** go back to the box with the steps in [Bring in a project you have](#bring-in-a-project-you-have).
 
 ## Set up GitHub access
 

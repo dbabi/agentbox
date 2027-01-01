@@ -141,7 +141,13 @@
 #          git/.incoming is empty after rootd's next sweep. A task clones it: it has the Mac's commit and the bytes of the
 #          files, and stays clean. The task's own commit goes to the stub under a standing push policy with no ask. Then
 #          the Mac commits once more, sends and signs again, and the next task's clone has that commit too. The same
-#          command once more finds nothing to do.
+#          command once more finds nothing to do. Then the way back (#1127): a task's commit becomes main by a signed
+#          merge, and the Mac commits too, so the box refuses the clone's main and names agentbox repo export. That
+#          command, git fetch and git merge bring the task's commit into the clone, and git clone makes a new one of the
+#          same file. The merged branch goes in as before. An export whose ssh ends in the middle leaves a file that git
+#          refuses, the clone as it was and RESULT failed, and the next one is whole. Of a branch that a tainted task
+#          pushed, the command says so and names its review. A branch that isn't there gets the list of those that are. A
+#          task and its agent's user get nothing. The audit log has who took each commit.
 # Not covered: a real GitHub repo and token: the one request to GitHub itself carries the stub's fake token.
 # PASS/FAIL lines go to .vm/git-gate.txt, command output to .vm/git-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
@@ -219,8 +225,8 @@ heads() { cat "$L/approved"; [ "$(grep -c ' vm$' "$L/approved")" -ge 14 ] && [ "
 # each, naming its row
 bheads() { cat "$L/approved"; [ "$(grep -c ' vm$' "$L/approved")" = 5 ] || return 1
   while read -r id _; do [ "$(grep -c "\"id\":\"$id\"" "$L/home/.agentbox/heads")" = 1 ] || return 1; done < "$L/approved"; }
-# The import stage's half on the Mac (#974). $W is a clone that no other place has. made FILE: a commit of FILE in it
-made() { head -c 100000 /dev/urandom > "$W/$1" && git -C "$W" add "$1" && git -C "$W" -c user.name=t -c user.email=t@example.com commit -qm "$1"; }
+# The import stage's half on the Mac (#974). $W is a clone that no other place has. made FILE [BYTES]: a commit of FILE in it
+made() { head -c "${2:-100000}" /dev/urandom > "$W/$1" && git -C "$W" add "$1" && git -C "$W" -c user.name=t -c user.email=t@example.com commit -qm "$1"; }
 tip() { git -C "$W" rev-parse refs/heads/main; }
 # sends CLONE REPO: main of CLONE goes to the box as gg's REPO by the wiki's command; $L/import.out has what it printed
 sends() { git -C "$1" bundle create - refs/heads/main | ssh -F "$L/ssh.conf" ggbox agentbox repo import --agent gg --repo "$2" > "$L/import.out" 2>&1; rc=$?
@@ -236,6 +242,28 @@ types() { printf '%s\n' "$1" | env -i PATH=/usr/bin:/bin HOME="$L/home" TERM=dum
     --key "$VM/id_vm" "$P" > "$L/$P.out" 2>&1; rc=$?; cat "$L/$P.out"; return $rc; }
 short() { ! types "$(tip | cut -c 1-8)" && grep -qF "$(tip)" "$L/$P.out" && grep -qF "git rev-parse refs/heads/main in your own clone must print the same id" "$L/$P.out"; }
 same() { sends "$W" website && grep -qF "main of gg/website has $(tip) already, " "$L/import.out" && ! grep -q pnd_ "$L/import.out"; }
+# The way back (#1127). takes [--branch B]: main of gg's website, or B, comes as $L/website.bundle by the wiki's command.
+# $L/export.out has what it printed
+takes() { ssh -F "$L/ssh.conf" ggbox agentbox repo export --agent gg --repo website "$@" > "$L/website.bundle" 2> "$L/export.out"; rc=$?
+  cat "$L/export.out"; return $rc; }
+# fetches BRANCH OID: git fetch takes BRANCH at OID from that file into $W
+fetches() { grep -qxF "$1 of gg/website is at $2" "$L/export.out" && grep -qF "the file is whole. " "$L/export.out" &&
+  git -C "$W" fetch -q "$L/website.bundle" "$1" && [ "$(git -C "$W" rev-parse FETCH_HEAD)" = "$2" ]; }
+lacks() { ! sends "$W" website && grep -qF "Get main with agentbox repo export --agent gg --repo website, merge it into your branch" "$L/import.out" &&
+  ! grep -q pnd_ "$L/import.out"; }
+merges() { takes && fetches main "$1" && ! grep -q tainted "$L/export.out" && [ ! -e "$W/task" ] &&
+  git -C "$W" -c user.name=t -c user.email=t@example.com merge -q -m merge FETCH_HEAD && [ "$(cat "$W/task")" = "a task's" ]; }
+anew() { git clone -q -b main "$L/website.bundle" "$L/new" && [ "$(git -C "$L/new" rev-parse HEAD)" = "$1" ] && [ "$(cat "$L/new/task")" = "a task's" ]; }
+# halves: the ssh of an export ends after 1 MB of it
+halves() { refs=$(git -C "$W" for-each-ref)
+  ssh -F "$L/ssh.conf" ggbox agentbox repo export --agent gg --repo website | head -c 1000000 > "$L/half.bundle"
+  [ "$(wc -c < "$L/half.bundle")" -eq 1000000 ] && ! git -C "$W" fetch -q "$L/half.bundle" main && [ "$(git -C "$W" for-each-ref)" = "$refs" ]; }
+whole() { takes && fetches main "$(tip)"; }
+reads() { takes --branch agent/gg/read && fetches agent/gg/read "$1" && grep -qF "a tainted task wrote a part of it, and nobody has reviewed that. " "$L/export.out" &&
+  grep -qxF "  agentbox taint review ref:gg/website:refs/heads/agent/gg/read" "$L/export.out"; }
+nosuch() { ! takes --branch master && [ ! -s "$L/website.bundle" ] && grep -qF "gg/website has no branch master. It has: agent/gg/read, agent/gg/site, agent/gg/work, main" "$L/export.out"; }
+# tipof BRANCH: its commit in gg's website on the box
+tipof() { echo "git -c safe.directory='*' -C /var/lib/agentbox/git/gg/website.git rev-parse 'refs/heads/$1'" | root; }
 imports() {
   W="$L/website" P=
   git init -q -b main "$W" && made a && made b && made main || die "make the Mac's clone"
@@ -249,6 +277,22 @@ imports() {
   hcheck "  ... and what git rev-parse prints now signs it" types "$(tip)"
   guest import again "$P" "$(tip)" "$(cd "$W" && git hash-object -- * | tr '\n' ' ')"
   hcheck "  ... the same command once more: main is there already, and nothing waits" same
+
+  guest export merge
+  m=$(tipof main) && made e 30000000 || die "one more commit in the Mac's clone, and main on the box"
+  hcheck "#1127: with a commit of a task in main on the box, and one of the Mac's in the clone, the box refuses the clone's main and names the command that gets its own" lacks
+  hcheck "#1127: ssh BOX agentbox repo export > website.bundle, git fetch and git merge bring the task's commit and its file into the clone" merges "$m"
+  hcheck "  ... git clone makes a new clone of that file" anew "$m"
+  hcheck "  ... and now the box takes the clone's main: its commit and the merge are new" asks 2 6
+  hcheck "  ... what git rev-parse prints signs it" types "$(tip)"
+  guest import again "$P" "$(tip)" "$(cd "$W" && git hash-object -- * | tr '\n' ' ')"
+  hcheck "#1127: an export whose ssh ends in the middle leaves a file that git fetch refuses, and the clone as it was" halves
+  hcheck "  ... the next one is whole" whole
+  guest export read
+  r=$(tipof agent/gg/read) || die "the tainted branch on the box"
+  hcheck "#1127: with --branch a tainted branch comes too, and the command says that nobody has reviewed it, and how to" reads "$r"
+  hcheck "  ... a branch that isn't there gets the names of those that are, and no file" nosuch
+  guest export took "$m" "$(tip)" "$r"
 }
 # laptop: in $L, the Mac's agentbox, built from this checkout (so its registry is the box's), an ssh config with the VM
 # key, a HOME of its own for the heads file, and the throwaway keys the box half adds as approvers, never the operator's

@@ -199,7 +199,7 @@ func TestBundleRefused(t *testing.T) {
 			}
 			return sent(t, b.s, w, "--branches")
 		}},
-		{"beside main", "not_ahead", "main of claude/app is at " + c2, aside("-b", "beside", c1)},
+		{"beside main", "not_ahead", "main of claude/app is at " + c2 + ", which isn't in the history of your branch. Get main with agentbox repo export --agent claude --repo app, ", aside("-b", "beside", c1)},
 		{"another project's", "not_ahead", "main of claude/app is at " + c2, aside("--orphan", "another")},
 		{"one byte is wrong", "bad_bundle", "git doesn't take the bundle: ", file(func(b []byte) []byte { b[len(b)-40] ^= 1; return b })},
 		{"its end is missing", "bad_bundle", "git doesn't take the bundle: ", file(func(b []byte) []byte { return b[:len(b)-40] })},

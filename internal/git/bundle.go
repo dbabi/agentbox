@@ -129,7 +129,8 @@ func (s *Server) lookInto(ctx context.Context, r ctlReq) (map[string]any, error)
 		if in, err := Contains(from, main, "refs/heads/main"); err != nil {
 			return nil, err
 		} else if !in {
-			return nil, &notTaken{"not_ahead", "main of " + name + " is at " + main + ", which isn't in the history of your branch. Get that commit into your clone, merge it there, and send the branch again"}
+			return nil, &notTaken{"not_ahead", "main of " + name + " is at " + main + ", which isn't in the history of your branch. " +
+				"Get main with agentbox repo export --agent " + r.Agent + " --repo " + r.Project + ", merge it into your branch, and send that again"}
 		}
 		not = []string{"--not", main}
 	}
