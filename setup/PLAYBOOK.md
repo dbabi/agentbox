@@ -202,6 +202,6 @@ Then tell the owner:
 - **The stick** holds that hash too, and a PC that starts from it offers to install again. Keep it in a safe place. Before you use it for something else, overwrite it: step 6's command with `if=/dev/zero` and `bs=4m count=750` (Linux: `bs=4M`), and without the `cmp` part.
 - **The recovery key:** move `recovery.key` and `recovery.bin` off this computer, for example to another stick in a drawer. Keep the passphrase in another place. If the PC's TPM breaks, they are the only way to its data.
 - **To log in:** `ssh boxadmin@ADDRESS`. The router may give the PC another address one day. The PC's screen always shows the present one.
-- **What comes next:** the guides at `https://github.com/dbabi/agentbox/tree/vVERSION/docs/wiki`, where `VERSION` is the number from step 1.
+- **What comes next:** the first task for an agent, at `https://github.com/dbabi/agentbox/blob/vVERSION/docs/wiki/First-Task.md`, where `VERSION` is the number from step 1. The other guides are beside it.
 
 Last, write a short report for the owner: the PC's model and processor, UEFI or BIOS if they know it, encrypted or not, how long each step took, and each place where one of you got stuck. Leave out addresses, serial numbers and keys. The owner can post it at `https://github.com/dbabi/agentbox/issues`. Don't post it yourself.

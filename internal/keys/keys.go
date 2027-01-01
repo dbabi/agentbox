@@ -358,8 +358,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, t *broker.Task) {
 	if err != nil {
 		what := "unreachable"
 		var ne net.Error
-		if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout() {
+		var off *resolve.Refused
+		switch {
+		case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout():
 			what = "timeout"
+		case errors.As(err, &off) && off.Reason == resolve.NotAllowlisted:
+			what = "not_allowlisted" // a new box before its egress allow: no retry helps, an admin's command does (#1131)
 		}
 		log.Printf("task %s: %s %s: %v", t.ID, ep.vendor, ep.path, err)
 		if !wrote {

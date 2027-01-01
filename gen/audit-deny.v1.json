@@ -963,6 +963,7 @@
               "enum": [
                 "auth",
                 "login",
+                "not_allowlisted",
                 "reflect",
                 "timeout",
                 "unreachable"
@@ -1328,6 +1329,7 @@
           "no_commits",
           "no_such_name",
           "non_public",
+          "not_allowlisted",
           "not_cancelable",
           "not_found",
           "other",

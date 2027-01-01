@@ -878,7 +878,7 @@ func TestOpenAI(t *testing.T) {
 	}
 	f.s.Key = func(string) string { return "" }
 	resp, b := f.do(t, "POST", "/openai/v1/responses", `{"model":"gpt-5.5","input":"hi"}`)
-	if code, _, _ := denial(t, resp, b); code != "KEYS_UPSTREAM{auth}" || f.vendor.count() != 2 {
+	if code, _, msg := denial(t, resp, b); code != "KEYS_UPSTREAM{auth}" || f.vendor.count() != 2 || !strings.Contains(msg, "agentbox secret set --name") {
 		t.Errorf("no key: %s", b)
 	}
 }
