@@ -224,6 +224,7 @@ func FuzzCall(f *testing.F) {
 	// own, with a failed probe, with a CLI below its floor, and with text that needs escapes
 	f.Add([]byte(`{"jsonrpc":"2.0","id":14,"method":"task.fetch","params":{}}`), []byte(`{"ok":true}`))
 	f.Add([]byte(`{"jsonrpc":"2.0","id":14,"method":"task.probed","params":{"cli":"claude","version":"2.1.90"}}`), []byte(`{"ok":true}`))
+	f.Add([]byte(`{"jsonrpc":"2.0","id":14,"method":"task.output","params":{"at":0,"text":"$ make\n"}}`), []byte(`{"ok":true}`))
 	many := strings.TrimSuffix(strings.Repeat(string(d)+",", 25), ",")
 	itsOwn := strings.Replace(string(d), `"msg":"`, `"msg":"x `, 1)
 	for _, p := range []string{`{"exit":0,"output":"done","outputLen":4,"probeMs":3,"denials":[` + string(d) + `]}`, `{"exit":3,"output":"","outputLen":0,"denials":[` + itsOwn + `,` + many + `]}`,
@@ -587,7 +588,7 @@ func FuzzControl(f *testing.F) {
 		// #950: an end's reason, a removed agent, and a task's result
 		`{"call":"revoke","task":"T1","reason":"parent_stopped"}`, `{"call":"revoke","task":"T9","reason":"x"}`,
 		`{"call":"agent.retire","agent":"claude","n":1}`, `{"call":"agent.retire","agent":"claude","n":-1}`,
-		`{"call":"task.result","task":"T1"}`, `{"call":"task.result","task":"T9"}`} {
+		`{"call":"task.result","task":"T1"}`, `{"call":"task.result","task":"T9"}`, `{"call":"task.output","task":"T1","from":3}`} {
 		f.Add([]byte(l))
 	}
 	// written waits until state.db has each end that a revoke named. agentboxd writes those in the background. Thousands of revokes in a
@@ -617,7 +618,7 @@ func FuzzControl(f *testing.F) {
 		case r.Call == "agent.retire" && r.Agent == "claude" && r.N == 1: // its note goes with it, even if the answer is an error
 			stock(t, note)
 		case !ok, r.Call == "list" && has("tasks"), r.Call == "agent.retire" && agentRe.MatchString(r.Agent) && r.N >= 0,
-			r.Call == "task.result" && r.Task == "T1" && rep["state"] != "",
+			(r.Call == "task.result" || r.Call == "task.output") && r.Task == "T1" && rep["state"] != "",
 			r.Call == "memory.list" && has("facts") && (r.Agent == "" || agentRe.MatchString(r.Agent)), r.Call == "memory.counts" && has("authors"),
 			r.Call == "memory.bound" && agentRe.MatchString(r.Agent) && r.N >= 1 && r.N <= 999 && r.Epoch >= 1 && has("facts"),
 			r.Call == "memory.digest" && agentRe.MatchString(r.Agent) && r.N >= 1 && r.N <= 999 && (r.After == "" || ops.KindFact.Valid(r.After)) && has("count") && has("facts"),

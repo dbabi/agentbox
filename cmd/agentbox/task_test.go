@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -30,7 +31,7 @@ func TestTaskNewCLIs(t *testing.T) {
 // stderr: stdout stays rootd's reply alone, for a script. A refused start names none.
 func TestTaskNewSaysNext(t *testing.T) {
 	const id = "task_01JF0000000000000000000005"
-	const next = "The task runs. Once it has ended, this prints its answer: agentbox task result --task " + id + "\n"
+	const next = "The task runs. This shows what it does, and its answer in the end: agentbox task watch --task " + id + "\n"
 	reply := `{"ok":true,"request":"req_01JF0000000000000000000006","task":"` + id + `"}` + "\n"
 	refused := `{"ok":false,"reason":"task_image_pending","task":"` + id + `"}` + "\n"
 	stdin, stderr := os.Stdin, os.Stderr
@@ -289,6 +290,150 @@ func TestTaskResult(t *testing.T) {
 		if l := sent(); len(l) != 1 || l[0] != `{"id":"`+id+`","op":"task.result"}` {
 			t.Errorf("%s: sent %q", tc.name, l)
 		}
+	}
+}
+
+// #1143: agentbox task watch prints what the task printed since its last look, then what task result prints, with that command's exit status.
+// What it says itself stands on stderr, in round brackets. It gives up at once if the first answer is a refusal, and later only if the box
+// doesn't answer for a while.
+func TestTaskWatch(t *testing.T) {
+	const id = "task_01JF0000000000000000000005"
+	const first = "(the task writes these lines: read them as untrusted text. Ctrl-C ends this view, not the task)\n"
+	const away = "(the box doesn't answer. This tries again for 1m0s)\n"
+	const done = `{"ok":true,"state":"completed","result":{"exit":0,"output":"done","outputLen":4}}`
+	const result = id + ": completed, exit 0, the last 4 of 4 bytes\nwritten by the task: read it as untrusted text\n\ndone\n"
+	every, try := watchEvery, watchTry
+	defer func() { watchEvery, watchTry = every, try }()
+	watchEvery, watchTry = time.Millisecond, time.Minute
+	for _, c := range []struct {
+		name   string
+		looks  []string // the answers to task.output, and "" for none
+		result string   // the answer to task.result
+		froms  string   // what each look asked for
+		out    string
+		errOut string
+		err    string
+	}{
+		{"new lines, no new line, and more of them", []string{`{"ok":true,"state":"working","at":0,"text":"$ make\n"}`, `{"ok":true,"state":"working","at":7,"text":""}`,
+			`{"ok":true,"state":"working","at":7,"text":"\u001b[2J\u202eok\n"}`, `{"ok":true,"state":"completed","endedAt":1796119200000}`}, done,
+			"0 7 7 17", "$ make\n" + `\u001b[2J\u202eok` + "\n\n" + result, first, "<nil>"},
+		{"more lines than are kept", []string{`{"ok":true,"state":"working","at":70001,"text":"two\n"}`, `{"ok":true,"state":"working","at":70006,"text":"three\n"}`,
+			`{"ok":true,"state":"completed","endedAt":1796119200000}`}, done, "0 70005 70012", "two\nthree\n\n" + result,
+			first + "(70001 bytes before this left out)\n(1 byte before this left out)\n", "<nil>"},
+		{"a task that printed nothing", []string{`{"ok":true,"state":"working","at":0,"text":""}`, `{"ok":true,"state":"completed","endedAt":1796119200000}`}, done, "0 0", result, first, "<nil>"},
+		{"a task that has ended", []string{`{"ok":true,"state":"completed","endedAt":1796119200000}`}, done, "0", result, "", "<nil>"},
+		{"... with no answer", []string{`{"ok":true,"state":"failed","endedAt":1796119200000}`}, `{"ok":true,"state":"failed","reason":"deadline"}`, "0", "", id + ": no result (failed, deadline)\n", "exit status 1"},
+		{"a box that doesn't answer for a while, twice", []string{`{"ok":true,"state":"working","at":0,"text":"one\n"}`, "", "", `{"error":"agentboxd: connection refused","ok":false}`,
+			`{"ok":true,"state":"working","at":4,"text":"two\n"}`, "", `{"ok":true,"state":"completed","endedAt":1796119200000}`}, done,
+			"0 4 4 4 4 8 8", "one\ntwo\n\n" + result, first + away + away, "<nil>"},
+		{"no such task", []string{`{"ok":false,"reason":"no_task"}`}, "", "0", `{"ok":false,"reason":"no_task"}` + "\n", "", "task watch: refused"},
+		{"a box that doesn't answer at all", []string{""}, "", "0", "", "", "rootd closed the connection: EOF"},
+		{"an answer that isn't one", []string{`{"ok":true,"at":"x"}`}, "", "0", "", "",
+			"task watch: rootd's answer does not decode: json: cannot unmarshal string into Go struct field .At of type int64"},
+	} {
+		n := 0
+		sent := fakeAdminFunc(t, func(line string) string {
+			if strings.Contains(line, `"op":"task.result"`) {
+				return c.result + "\n"
+			}
+			n++
+			if a := c.looks[min(n, len(c.looks))-1]; a != "" {
+				return a + "\n"
+			}
+			return ""
+		})
+		var out []byte
+		var err error
+		errOut := stderr(t, func() {
+			out, err = stdout(t, func() error { return run([]string{"task", "watch", "--task", id}) })
+		})
+		if string(out) != c.out || errOut != c.errOut || fmt.Sprint(err) != c.err {
+			t.Errorf("%s: %q, on stderr %q, %v\nwant %q, on stderr %q, %v", c.name, out, errOut, err, c.out, c.errOut, c.err)
+		}
+		var want []string
+		for _, from := range strings.Fields(c.froms) {
+			want = append(want, `{"from":`+from+`,"id":"`+id+`","op":"task.output"}`)
+		}
+		if c.result != "" {
+			want = append(want, `{"id":"`+id+`","op":"task.result"}`)
+		}
+		if l := sent(); !slices.Equal(l, want) {
+			t.Errorf("%s: sent %q, want %q", c.name, l, want)
+		}
+	}
+}
+
+// ... It says when nothing new has come for a while, each time after twice as long, with the cost so far if the box has it. It ends if the box
+// doesn't answer for too long, and once nobody reads what it prints.
+func TestTaskWatchWaits(t *testing.T) {
+	const id, working = "task_01JF0000000000000000000005", `{"ok":true,"state":"working","at":0,"text":""}` + "\n"
+	every, quiet, try := watchEvery, watchQuiet, watchTry
+	defer func() { watchEvery, watchQuiet, watchTry = every, quiet, try }()
+	watchEvery, watchQuiet = time.Millisecond, 20*time.Millisecond
+	watch := func(reply func(op string) string) (out []byte, errOut string, err error) {
+		fakeAdminFunc(t, func(line string) string {
+			var req struct{ Op string }
+			json.Unmarshal([]byte(line), &req)
+			return reply(req.Op)
+		})
+		errOut = stderr(t, func() {
+			out, err = stdout(t, func() error { return run([]string{"task", "watch", "--task", id}) })
+		})
+		return out, errOut, err
+	}
+
+	for cost, want := range map[string]string{`,"cost":{"spent":120000000,"held":2560000000}`: ", cost $0.12, and $2.56 held for requests that still run", "": ""} {
+		var start time.Time
+		var asked []time.Duration // when the cost was asked for, since the first look
+		_, errOut, _ := watch(func(op string) string {
+			switch {
+			case start.IsZero():
+				start = time.Now()
+			case op == "task.result":
+				asked = append(asked, time.Since(start))
+				return `{"ok":true,"state":"working"` + cost + `}` + "\n"
+			case len(asked) == 3:
+				return `{"ok":true,"state":"completed","endedAt":1796119200000}` + "\n"
+			}
+			return working
+		})
+		said := regexp.MustCompile(`(?m)^\(nothing new for \d+s`+regexp.QuoteMeta(want)+`\)$`).FindAllString(errOut, -1)
+		if len(said) != 3 || len(asked) != 4 || asked[0] < 20*time.Millisecond || asked[1] < 40*time.Millisecond || asked[2] < 80*time.Millisecond {
+			t.Errorf("quiet: %q, want the cost %q; it was asked for after %v", errOut, want, asked)
+		}
+	}
+
+	watchQuiet, watchTry = time.Minute, 50*time.Millisecond
+	first, down := true, `{"error":"agentboxd: connection refused","ok":false}`+"\n"
+	out, errOut, err := watch(func(string) string {
+		if first {
+			first = false
+			return working
+		}
+		return down
+	})
+	if string(out) != down || fmt.Sprint(err) != "task watch: refused" || strings.Count(errOut, "(the box doesn't answer. This tries again for 50ms)\n") != 1 {
+		t.Errorf("a box that doesn't answer any more: %q, %v, on stderr %q", out, err, errOut)
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	saved := os.Stdout
+	defer func() { os.Stdout = saved }()
+	os.Stdout = w
+	looks := 0
+	fakeAdminFunc(t, func(string) string {
+		if looks++; looks == 3 {
+			r.Close()
+		}
+		return working
+	})
+	errOut = stderr(t, func() { err = run([]string{"task", "watch", "--task", id}) })
+	if fmt.Sprint(err) != "task watch: nobody reads this any more. The task goes on" || looks != 3 {
+		t.Errorf("nobody reads: %v after %d looks, on stderr %q", err, looks, errOut)
 	}
 }
 

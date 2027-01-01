@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -942,6 +943,69 @@ func TestResultCall(t *testing.T) {
 	s.state.Close()
 	if got := ask("T1"); got["ok"] != false || got["error"] == nil {
 		t.Errorf("with no database: %v", got)
+	}
+}
+
+// #1143: rootd's task.output{task, from}, for `agentbox task watch`: what the task's CLI has printed from that place on, as taskrun sent it. Each
+// task has its own, no call but a right one changes it, and it is gone once the task has ended or agentboxd starts again.
+func TestOutputCall(t *testing.T) {
+	fwd := func(map[string]any) ([]byte, error) { return []byte(okReply), nil }
+	s, tk := newServer(t, fwd)
+	other := addTask(t, s, "T2")
+	ask := func(s *Server, task, from string) string {
+		b, _ := json.Marshal(s.Control([]byte(`{"call":"task.output","task":"` + task + `","from":` + from + `}`)))
+		return string(b)
+	}
+	prints := func(tk *task, params string) int {
+		if r := call(t, s, tk, `{"jsonrpc":"2.0","id":1,"method":"task.output","params":`+params+`}`); r.Error != nil {
+			return r.Error.Code
+		}
+		return 0
+	}
+	is := func(when, got, want string) {
+		t.Helper()
+		if got != want {
+			t.Errorf("%s: %s, want %s", when, got, want)
+		}
+	}
+	is("nothing yet", ask(s, "T1", "0"), `{"at":0,"ok":true,"state":"working","text":""}`)
+	for _, p := range []string{`{"at":0,"text":"one\n"}`, `{"at":4,"text":"<two>\u202e\n"}`} {
+		if c := prints(tk, p); c != 0 {
+			t.Fatalf("%s: %d", p, c)
+		}
+	}
+	prints(other, `{"at":0,"text":"theirs\n"}`)
+	for _, p := range []string{`{"at":-1,"text":"x"}`, `{"at":9007199254740993,"text":"x"}`, `{"at":0,"text":"x","task":"T2"}`, `{"at":"0","text":"x"}`, `{"at":0,"text":7}`, `{"at":0}`, `null`} {
+		if c := prints(tk, p); c != -32602 {
+			t.Errorf("%s: %d", p, c)
+		}
+	}
+	const two = `\u003ctwo\u003e` + "\u202e" + `\n`
+	is("all", ask(s, "T1", "0"), `{"at":0,"ok":true,"state":"working","text":"one\n`+two+`"}`)
+	is("from a place before the start", ask(s, "T1", "-5"), `{"at":0,"ok":true,"state":"working","text":"one\n`+two+`"}`)
+	is("what is new", ask(s, "T1", "4"), `{"at":4,"ok":true,"state":"working","text":"`+two+`"}`)
+	is("nothing new", ask(s, "T1", "13"), `{"at":13,"ok":true,"state":"working","text":""}`)
+	is("another task's", ask(s, "T2", "0"), `{"at":0,"ok":true,"state":"working","text":"theirs\n"}`)
+	is("an unknown task's", ask(s, "T9", "0"), `{"ok":false,"reason":"no_task"}`)
+
+	call(t, s, tk, post(`{"exit":0,"output":"done","outputLen":4}`))
+	s.revoke("T1") // as rootd does at the task's stop
+	is("after the end", regexp.MustCompile(`"endedAt":\d{13}`).ReplaceAllString(ask(s, "T1", "0"), `"endedAt":T`), `{"endedAt":T,"ok":true,"state":"completed"}`)
+	if got := s.call(tk, []byte(`{"jsonrpc":"2.0","id":1,"method":"task.output","params":{"at":0,"text":"x"}}`)); !strings.Contains(string(got), `"message":"TASK_ENDED"`) {
+		t.Errorf("the ended task prints on: %s", got)
+	}
+
+	s = restart(t, s, fwd)
+	if err := s.Rebind([]byte(`{"ok":true,"tasks":[{"task":"T2","agent":"claude","chain":["agent:claude"]}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	other = s.tasks["T2"]
+	is("after agentboxd's start", ask(s, "T2", "7"), `{"at":7,"ok":true,"state":"working","text":""}`)
+	prints(other, `{"at":20,"text":"on\n"}`)
+	is("its next lines", ask(s, "T2", "7"), `{"at":20,"ok":true,"state":"working","text":"on\n"}`)
+	s.state.Close()
+	if got := ask(s, "T2", "0"); !strings.Contains(got, `"ok":false`) || !strings.Contains(got, `"error":"`) {
+		t.Errorf("with no database: %s", got)
 	}
 }
 

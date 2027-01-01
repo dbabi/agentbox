@@ -407,12 +407,12 @@ var DeniedFlags = []string{"--dangerously-bypass-hook-trust", "--trust"}
 // tools to Bash, Read and Edit, which --tools can't widen. hack/cli-gate.sh checks the instructions canary and the tool
 // list against each pinned Claude Code, in case a release makes bare the -p default (#120). opencode's --standalone gives
 // the run a server of its own, on 127.0.0.1 in the task, and --auto approves its tool calls, as the others' flags do.
-// Each prints text, which is its agent's answer and nothing else (#1137). Codex and opencode write their steps, and why a run
-// failed, to stderr (run).
+// What each prints to stdout is its agent's answer and nothing else (#1137). Codex and opencode write their steps, and why a run
+// failed, to stderr (run). Claude Code does that in none of its forms, so it prints events, which have both (#1143).
 func CLIArgv(cli string) ([]string, error) {
 	switch cli {
 	case "claude":
-		return []string{"claude", "-p", "--output-format", "text", "--dangerously-skip-permissions", "--setting-sources", "user",
+		return []string{"claude", "-p", "--output-format", eventForm, "--verbose", "--dangerously-skip-permissions", "--setting-sources", "user",
 			"--strict-mcp-config", "--settings", "/opt/agentbox/exports/claude-settings.json", "--mcp-config", "/opt/agentbox/exports/mcp.json"}, nil
 	case "codex":
 		return []string{"codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "-C", "/workspace", "-"}, nil

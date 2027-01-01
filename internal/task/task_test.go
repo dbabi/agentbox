@@ -117,7 +117,7 @@ func TestHostMounts(t *testing.T) {
 func TestCLIArgv(t *testing.T) {
 	a, _ := CLIArgv("claude")
 	s := strings.Join(a, " ")
-	for _, want := range []string{"claude -p --output-format text ", "--setting-sources user", "--strict-mcp-config", "--settings /opt/agentbox/exports/claude-settings.json",
+	for _, want := range []string{"claude -p --output-format stream-json --verbose ", "--setting-sources user", "--strict-mcp-config", "--settings /opt/agentbox/exports/claude-settings.json",
 		"--mcp-config /opt/agentbox/exports/mcp.json"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("claude argv lacks %q", want)

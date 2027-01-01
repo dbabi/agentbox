@@ -15,9 +15,9 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -95,8 +95,7 @@ func (r *Runner) Call(method string, params, out any) error {
 	wait := time.Second
 	for {
 		err := r.call(req, out)
-		if err == nil || !(errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) || errors.Is(err, errBusy) ||
-			errors.Is(err, errUnanswered)) {
+		if !later(err) {
 			return err
 		}
 		if r.Now().Add(wait).After(r.Deadline.Add(-60 * time.Second)) {
@@ -105,6 +104,11 @@ func (r *Runner) Call(method string, params, out any) error {
 		r.Sleep(wait)
 		wait = min(2*wait, 30*time.Second)
 	}
+}
+
+// later is whether the call that failed with err may get through later on (Call).
+func later(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) || errors.Is(err, errBusy) || errors.Is(err, errUnanswered)
 }
 
 // errBusy is a denial that says the gate can't take the call now, and names no fault of the call's (Call).
@@ -407,22 +411,25 @@ func fit(res Result) []byte {
 //
 // It returns the CLI's exit code, the end of what it printed, and how much that was. That is stdout alone, if the CLI ended
 // well and said something there. Else the end of stderr comes after it, without colors: there Codex and opencode say why a
-// run failed (#1137).
+// run failed (#1137). Of a CLI that prints events, it is the text in them (events).
 func (r *Runner) run(argv []string, prompt string) (int, string, int64) {
-	var files [2]*os.File // stdout's and stderr's
+	var p printed
+	if slices.Contains(argv, eventForm) {
+		p.events = new(events)
+	}
 	for i, name := range []string{"output", "errors"} {
 		f, err := os.OpenFile(filepath.Join(r.Home, ".agentbox", name), os.O_CREATE|os.O_TRUNC|os.O_RDWR|os.O_APPEND, 0o600)
 		if err != nil {
 			return 127, err.Error(), 0
 		}
-		files[i] = f
+		p.files[i] = f
 	}
 	in, w, err := os.Pipe()
 	if err != nil {
 		return 127, err.Error(), 0
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = r.Work, in, files[0], files[1]
+	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = r.Work, in, p.files[0], p.files[1]
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
@@ -438,29 +445,31 @@ func (r *Runner) run(argv []string, prompt string) (int, string, int64) {
 			syscall.Kill(-cmd.Process.Pid, s.(syscall.Signal))
 		}
 	}()
-	var mu sync.Mutex // held for a free, and for the read of the end: an orphan's next 50 MB must not free it in between
 	go func() {
 		for range time.Tick(250 * time.Millisecond) {
-			mu.Lock()
-			err := errors.Join(freeOldest(files[0], maxHeld), freeOldest(files[1], maxHeld))
-			mu.Unlock()
+			p.mu.Lock()
+			err := p.look()
+			p.mu.Unlock()
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "taskrun: the files of the CLI's output keep all that it prints:", err)
 				return
 			}
 		}
 	}()
+	ended := make(chan struct{})
+	go r.tell(&p, time.Second, ended)
 	code := reap(cmd.Process.Pid)
-	mu.Lock()
-	defer mu.Unlock()
-	out, n, err := endOf(files[0], MaxResultOutput)
+	close(ended)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out, n, err := p.answer()
 	if err != nil {
 		return code, err.Error(), 0
 	}
 	if code == 0 && strings.TrimSpace(out) != "" {
 		return code, out, n
 	}
-	errs, of, err := endOf(files[1], maxErrors+1) // one more, to see if a line begins there
+	errs, of, err := endOf(p.files[1], maxErrors+1) // one more, to see if a line begins there
 	if err != nil {
 		return code, err.Error(), 0
 	}
