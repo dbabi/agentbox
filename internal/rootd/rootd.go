@@ -933,6 +933,10 @@ type request struct {
 	Patterns *string `json:"patterns,omitempty"`
 	// budget.set (§5.3): the whole budgets.toml, which rootd parses into the op's budgets arg, an integer per key
 	Budgets *string `json:"budgets,omitempty"`
+	// budget.set (#1132): in place of budgets, the keys to change, each with its new value or null for its default
+	Limits map[string]*int64 `json:"limits,omitempty"`
+	// budget.show (#1132): how many UTC days, today included
+	Days int `json:"days,omitempty"`
 	// secret.set (#108): the value, which rootd encrypts and never logs or audits; attach.login (#370): the Claude login
 	Value *string `json:"value,omitempty"`
 	// task new --ack-secrets (#104), and workbench setup's: the credential count the admin acknowledges
@@ -1132,6 +1136,8 @@ func (s *server) admin(r request, p peer) reply {
 		return s.attachLogout(r)
 	case "budget.set":
 		return s.budgetSet(r)
+	case "budget.show":
+		return s.budgetShow(r.Days)
 	case "remote.set":
 		if rep := s.fenceDeny(r.Op); rep != nil { // its lookup and repo.create run in agentbox-git, which the fence freezes
 			return rep
