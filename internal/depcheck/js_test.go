@@ -703,6 +703,7 @@ w|=> file:w
 		{"a git source with a tag", g, `"g": ["g@git+https://e.example/g.git#v1", {}, "0a1b"]`, "g.git#0a1b", "g.git#v1@0a1b"},
 		{"a git source with a hash, as of bun 1.5", g, `"g": ["g@git+https://e.example/g.git#0a1b", {}, "0a1b", "{sha512}"]`, "g.git#0a1b", "g.git#0a1b|{sha512}"},
 		{"a git source with no commit", g, `"g": ["g@git+https://e.example/g.git", {}, "0a1b"]`, "g.git#0a1b", "g.git@0a1b"},
+		{"an alias of a git source", g, strings.Replace(g, `"g"`, `"h"`, 1), "g|=> ", "h|=> npm:g from "},
 		{"a GitHub source with another tag", e, strings.Replace(e, "x-e-0a1b", "x-y-0a1b", 1), "x/e#0a1b|", "x/e#0a1b@x-y-0a1b|"},
 		{"a GitHub source with its tag in capitals", e, strings.Replace(e, "x-e-0a1b", "X-e-0a1b", 1), "", ""},
 		{"a GitHub source with no hash, as before bun 1.3", e, strings.Replace(e, `, "{sha512}"`, "", 1), "x/e#0a1b|{sha512}", "x/e#0a1b"},

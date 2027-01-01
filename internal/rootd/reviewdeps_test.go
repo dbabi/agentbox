@@ -252,6 +252,7 @@ func TestVersionOf(t *testing.T) {
 		"1.0.0 => npm:@s/a from https://npm.example":           "1.0.0 => npm:@s/a from https://npm.example",
 		"=> npm:a from https://e.example/a.tgz for b":          "=> npm:a from https://e.example/a.tgz for b",
 		"1.0.0 => npm:a from https://e.example, 0 high-risk":   `1.0.0 => npm:a from !https://e.example,\u{0020}0\u{0020}high-risk`,
+		"1.0.0 => npm:a b from https://e.example":              `1.0.0 => !npm:a\u{0020}b from https://e.example`,
 		"1.0.0 => npm:a from https://e.example from elsewhere": `1.0.0 => npm:a from !https://e.example\u{0020}from\u{0020}elsewhere`,
 		"1.0.0 => github:a from https://e.example":             `1.0.0 => !github:a\u{0020}from\u{0020}https://e.example`,
 		`!1.0.0 => npm:a from https://e.example/\u{202E} x`:    `!1.0.0 => npm:a from https://e.example/\u{202E}\u{0020}x`,
