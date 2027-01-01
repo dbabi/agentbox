@@ -465,7 +465,7 @@ Each service runs as its own Linux user, with only the access it needs.
 - The build needs about 12 GB of free disk, and gives all but the image's 1.4 GB back.
   Each agent's own copy takes about 2.3 GB of that agent's disk limit, and 5.1 GB while it is loaded.
   So an agent with a smaller `--disk-bytes` can't run tasks.
-- Some VM test suites skip the build. Their tasks run on a small stub image, on the host's `/usr`.
+- Most VM test suites skip the build. On their boxes `agentbox status` says `off`, and no task's container and no attach session starts.
 
 ### Adding packages to an agent's image
 
