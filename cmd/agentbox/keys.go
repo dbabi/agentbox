@@ -32,7 +32,8 @@ const (
 // rootd's register it binds the task's keys.sock in the dir rootd made, and at start it rebinds rootd's live tasks, so
 // a running task survives a keys restart (§2.1), the restart a secret.set makes. rootd's budget.left there reads the
 // spend a trace and the agent that pays for it have left, Cedar's budgetLeftCents (#348), and its agent.retire books a
-// removed agent's spend to <name>#<N>, so a new agent of the name starts its day with none (#480).
+// removed agent's spend to <name>#<N>, so a new agent of the name starts its day with none (#480). Its spend.days and
+// spend.trace are for a person: what each agent spent, and what a task cost (#1132).
 func cmdKeys(args []string) error {
 	if err := hookGuard("keys"); err != nil {
 		return err
@@ -83,6 +84,7 @@ func cmdKeys(args []string) error {
 	}
 	s := &broker.Server{Name: "keys", Dir: keysDir, By: "keys", Handler: ks.Handler, Format: ks.Format,
 		AgentIDs: func(a string) (uint32, uint32, error) { return uidOf("ag-" + a) }, BudgetLeft: ks.BudgetLeft, Retire: ledger.Retire,
+		Spend: ks.Spend, TraceSpend: ks.TraceSpend,
 		Deny: deny.Deny, Revoked: deny.Flush}
 	if err := rebindLive(keysResolveSock, 10*time.Second, s.Rebind); err != nil {
 		return err

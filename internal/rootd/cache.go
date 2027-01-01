@@ -251,20 +251,41 @@ func (s *server) sweepCaches() {
 // budgetSet is the admin op budget.set{budgets}: the whole budgets.toml, checked (known keys, integers, explicit day
 // shares no more than the box cap), INTENT, then the file, the caches' limits and the day shares, RESULT. The INTENT
 // carries the file as rootd renders it, an integer per key, not the text it was sent, which can pass the sink's 1 KiB
-// keep cap. budget.set{task, asks} sets one live task's ask budget instead (taskBudgetSet).
+// keep cap. budget.set{limits} changes only these keys of the file, and its reply's was has the values that the file had for them, and for a day
+// share also the day cap that it is a part of (#1132).
+// budget.set{task, asks} sets one live task's ask budget instead (taskBudgetSet).
 func (s *server) budgetSet(r request) reply {
 	if r.Task != "" || r.Asks != nil {
 		return s.taskBudgetSet(r)
 	}
-	if r.Budgets == nil {
-		return reply{"ok": false, "error": "budget.set needs budgets, or task and asks"}
+	if (r.Budgets == nil) == (len(r.Limits) == 0) {
+		return reply{"ok": false, "error": "budget.set needs budgets, or limits, or task and asks"}
 	}
-	b, err := budgets.Parse(*r.Budgets)
+	s.agentMu.Lock() // the day shares follow the last file, whatever agent.add or agent.remove runs beside it, and no change of a key is lost
+	defer s.agentMu.Unlock()
+	rep := reply{"ok": true}
+	var b budgets.Budgets
+	var err error
+	if r.Budgets != nil {
+		b, err = budgets.Parse(*r.Budgets)
+	} else if b, err = budgets.Read(s.budgetsPath()); err == nil {
+		was := map[string]int64{}
+		for k := range r.Limits {
+			if v, set := b[k]; set {
+				was[k] = v
+			}
+			if v, set := b["keys.day_cap_cents"]; set && strings.HasPrefix(k, budgets.SharePrefix) {
+				was["keys.day_cap_cents"] = v
+			}
+		}
+		rep["was"] = was
+		if err = s.sharesHaveAgents(r.Limits); err == nil {
+			b, err = b.With(r.Limits)
+		}
+	}
 	if err != nil {
 		return reply{"ok": false, "error": err.Error()}
 	}
-	s.agentMu.Lock() // the day shares follow the last file, whatever agent.add or agent.remove runs beside it
-	defer s.agentMu.Unlock()
 	id := ids.New(ids.Op)
 	if err := s.audit(map[string]any{"type": "INTENT", "opId": id, "name": "budget.set", "origin": "admin",
 		"args": map[string]any{"budgets": b}}); err != nil {
@@ -272,7 +293,9 @@ func (s *server) budgetSet(r request) reply {
 	}
 	err = gens.WriteAtomic(s.budgetsPath(), []byte(b.Render()), 0o644)
 	if err == nil {
-		err = s.applyBudgets(b)
+		if err = s.applyBudgets(b); err != nil {
+			err = fmt.Errorf("the budgets changed, but not everything follows them yet, and the next budget.set tries that again: %w", err)
+		}
 	}
 	status, detail := "executed", ""
 	if err != nil {
@@ -285,14 +308,14 @@ func (s *server) budgetSet(r request) reply {
 	if aerr != nil {
 		return reply{"ok": false, "error": "the budgets changed, but the audit RESULT was not ACKed: " + aerr.Error()}
 	}
-	return reply{"ok": true}
+	return rep
 }
 
 // taskBudgetSet is budget.set{task, asks} (§4.2, #349): a live task's ask budget, from what it used and granted up to
 // 10. INTENT, then one UPDATE that checks the task and the range again, RESULT.
 func (s *server) taskBudgetSet(r request) reply {
-	if r.Budgets != nil || r.Asks == nil || !ids.Is(ids.Task, r.Task) {
-		return reply{"ok": false, "error": "budget.set takes budgets, or a task id and asks"}
+	if r.Budgets != nil || r.Limits != nil || r.Asks == nil || !ids.Is(ids.Task, r.Task) {
+		return reply{"ok": false, "error": "budget.set takes budgets, or limits, or a task id and asks"}
 	}
 	n := *r.Asks
 	var used, granted int

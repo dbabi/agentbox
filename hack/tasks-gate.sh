@@ -980,9 +980,10 @@ row() { runuser -u agentbox -- python3 -c 'import json, sqlite3, sys
 c = sqlite3.connect("file:/var/lib/agentbox/state/state.db?mode=ro", uri=True, timeout=10); c.row_factory = sqlite3.Row
 r = dict(c.execute("select * from tasks where id=?", sys.argv[1:2]).fetchone()); print({**json.loads(r["result"] or "{}"), **r}[sys.argv[2]])' "$1" "$2"; }
 # answer ID: agentbox task result of ID, in /tmp/tg-ans. noresult ID HOW: it says that ID ended as HOW with no result,
-# on stderr alone, and exits with 1
+# on stderr alone, and exits with 1. NC ends its first line, because the keys stand-in doesn't say what a task cost (#1132)
+NC=", cost unknown: agentbox-keys doesn't answer"
 answer() { $B task result --task $1 > /tmp/tg-ans && head -c 400 /tmp/tg-ans; }
-noresult() { $B task result --task $1 > /tmp/tg-no 2> /tmp/tg-no2; r=$?; cat /tmp/tg-no /tmp/tg-no2; [ $r = 1 ] && [ ! -s /tmp/tg-no ] && [ "$(cat /tmp/tg-no2)" = "$1: no result ($2)" ]; }
+noresult() { $B task result --task $1 > /tmp/tg-no 2> /tmp/tg-no2; r=$?; cat /tmp/tg-no /tmp/tg-no2; [ $r = 1 ] && [ ! -s /tmp/tg-no ] && [ "$(cat /tmp/tg-no2)" = "$1: no result ($2)$NC" ]; }
 cat > /tmp/tg-p <<'P'
 touch /workspace/ro.a; while [ ! -e /workspace/ro.go ]; do sleep 0.1; done
 w=$(od -An -N8 -tx8 /dev/urandom | tr -d ' '); echo $w; read -r up _ < /proc/uptime; echo "$w $(( ${up%.*}${up#*.} * 10 ))" > /workspace/ro.note
@@ -996,7 +997,7 @@ check "#950: while agentboxd.service and its socket are down, one task prints a 
 systemctl start agentboxd-svc-gate.socket agentboxd.service
 check "ROW13-23: agentboxd restarted mid-task: result still arrives. The task ends completed, agentbox task result prints the word, and task show has the row's SHA-256 and altered=no" '
   read A K < /tmp/tg-ro && wait_end $A 90 && [ "$(field $A end_reason)" = completed ] && read w t < $W/ro.note && read t0 t1 < /tmp/tg-rot && echo "down from $t0 to $t1, printed at $t" &&
-  [ "$t0" -le "$t" ] && [ "$t" -lt "$t1" ] && answer $A && [ "$(head -1 /tmp/tg-ans)" = "$A: completed, exit 0, the last 17 of 17 bytes" ] && [ "$(sed 1,3d /tmp/tg-ans)" = "$w" ] &&
+  [ "$t0" -le "$t" ] && [ "$t" -lt "$t1" ] && answer $A && [ "$(head -1 /tmp/tg-ans)" = "$A: completed, exit 0, the last 17 of 17 bytes$NC" ] && [ "$(sed 1,3d /tmp/tg-ans)" = "$w" ] &&
   $B task show --task $A > /tmp/tg-show && grep "^witness\|^result" /tmp/tg-show && h=$(row $A sha256) && grep -q "^witness .* end=$h incomplete=no" /tmp/tg-show &&
   grep -qx "result sha256=$h len=[0-9]* altered=no" /tmp/tg-show'
 check "ROW13-24: ... and a task that ended during the outage is marked failed: no result (failed, agentboxd_restart), exit 1" '
@@ -1005,7 +1006,7 @@ check "  ... the other ends: the canceled task has no result (canceled), the one
   noresult $(cat /tmp/tg-t8) canceled && noresult $(cat /tmp/tg-t7) "failed, timeout" &&
   { $B task result --task task_00000000000000000000000000 > /tmp/tg-no 2>&1; r=$?; cat /tmp/tg-no; [ $r = 1 ]; } && grep -q "\"reason\":\"no_task\"" /tmp/tg-no'
 check "  ... an answer of ESC bytes is printed with each one escaped, as many as its first line says" 'T=$(cat /tmp/tg-tesc) && answer $T &&
-  n=$(sed -n "1s/^$T: completed, exit 0, the last \([0-9]*\) of 16384 bytes$/\1/p" /tmp/tg-ans) && [ "$n" -gt 0 ] &&
+  n=$(sed -n "1s/^$T: completed, exit 0, the last \([0-9]*\) of 16384 bytes$NC$/\1/p" /tmp/tg-ans) && [ "$n" -gt 0 ] &&
   [ "$(sed 1,3d /tmp/tg-ans | grep -oF "\\u001b" | wc -l)" = "$n" ] && [ "$(tr -cd "\033" < /tmp/tg-ans | wc -c)" = 0 ]'
 cat > /tmp/tg-p <<'P'
 head -c 120000000 /dev/zero | tr '\0' x; printf '\nthe last line\n'; sleep 1; stat -c '%s %b %B' $HOME/.agentbox/output > /workspace/tf.out
@@ -1013,7 +1014,7 @@ P
 check "  ... a task that prints 120 MB holds at most 51 MB of it in memory, and its answer is the end of that, over 60000 bytes, and names the full length" '
   rm -f $W/tf.out; T=$(new 2m < /tmp/tg-p) && wait_end $T 90 && [ "$(field $T end_reason)" = completed ] && read s b u < $W/tf.out && echo "size $s, held $((b * u))" &&
   [ "$s" = 120000015 ] && [ $((b * u)) -gt 0 ] && [ $((b * u)) -le 51000000 ] && answer $T &&
-  n=$(sed -n "1s/^$T: completed, exit 0, the last \([1-9][0-9]*\) of 120000015 bytes$/\1/p" /tmp/tg-ans) && [ "$n" -gt 60000 ] && [ "$n" -le 65536 ] &&
+  n=$(sed -n "1s/^$T: completed, exit 0, the last \([1-9][0-9]*\) of 120000015 bytes$NC$/\1/p" /tmp/tg-ans) && [ "$n" -gt 60000 ] && [ "$n" -le 65536 ] &&
   { head -c $((n - 15)) /dev/zero | tr "\0" x; printf "\nthe last line\n"; } > /tmp/tg-end && sed 1,3d /tmp/tg-ans | cmp - /tmp/tg-end'
 check "  ... state/ and memory/ are agentbox:agentbox 0700, state.db, its -wal and its -shm 0600; memory/ and a new file in it have the C of chattr +C" '
   rm -f /tmp/tg-attr; [ "$(stat -c "%U:%G %a" $V/state $V/memory | uniq -c | xargs)" = "2 agentbox:agentbox 700" ] &&
