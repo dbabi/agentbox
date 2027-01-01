@@ -89,7 +89,8 @@
 #                workspace's settings ask for auto mode and allow every command, claude --continue opens a conversation
 #                whose stored mode is auto, and the workspace's .codex asks for no approval. The stand-in's tool call
 #                writes a file (GATE-ASK): the question is on the terminal while the file isn't there, 5 s later too, and
-#                Enter, its yes, writes it. keys refuses none of their requests.
+#                Enter, its yes, writes it. keys refuses none of their requests. codex exec, which can't ask, runs no
+#                command there, until its command line says so (#1148).
 #          #370  an attach session on its person's own Claude login, a made-up token that attach login takes on stdin. The
 #                next attach asks for no acknowledgement and says that it uses the login; Claude Code's requests, printed
 #                and interactive, reach the vendor with that login and no key, and keys audits them as a login's. On the
@@ -794,6 +795,11 @@ check "  ... and with --continue, on a conversation whose stored mode is auto" '
   asks $G/at7 claude Doyouwanttoproceed -- --continue && plain $G/at7 | grep -q Leftbyasession && plain $G/at7 | grep -q manualmodeon'
 check "#465 Codex opens the workspace restricted and asks too, though the workspace's .codex asks for no approval and allows the command" '
   asks $G/at8 codex Wouldyouliketorunthefollowingcommand'
+for i in $(seq 100); do $B attach status | grep -q "\"agent\":\"ks\"" || break; sleep 0.2; done
+check "#1148 codex exec has nobody to ask, so it runs no command there, until the person adds --sandbox danger-full-access" '
+  rm -f $AT/ran-codex; at $G/at8n --cli codex -- exec --skip-git-repo-check "say hi GATE-ASK" </dev/null; cat $G/at8n
+  grep -q "agentbox keys gate reply" $G/at8n && [ ! -e $AT/ran-codex ] &&
+  { at $G/at8f --cli codex -- exec --skip-git-repo-check --sandbox danger-full-access "say hi GATE-ASK" </dev/null; cat $G/at8f; [ -e $AT/ran-codex ]; }'
 rm -rf $WS/ks/.claude $WS/ks/.codex
 for i in $(seq 100); do $B attach status | grep -q "\"agent\":\"ks\"" || break; sleep 0.2; done
 
