@@ -5,7 +5,7 @@
 #   hack/memory-gate.sh [install|release|write|quarantine|read-taint|bound|session|epoch|cap|forget|review|purge|digest|exports|postinstall|note|
 #                        audit-down|canary|retire|ids ...]
 #   default: all but release
-# install    hack/gate.sh none: the unattended install and the release pipeline.
+# install    hack/gate.sh none: the unattended install and the release pipeline. Then the box builds its own task image (OWN_IMAGE=1).
 # release    installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box that
 #            install made.
 # The other stages share one boot that forwards the stand-ins on the host's loopback: the Go cache gate's fake proxy.golang.org and
@@ -13,8 +13,8 @@
 # proxy gate's npm registry (hack/proxy-gate/registry, 7950+ID). One gate-dns answers for the names of all. Each stage has agents and project
 # scopes of its own, and removes the agents at its end. Its tasks start with no launch (AGENTBOX_TEST_NO_LAUNCH), and the script makes
 # their calls on their gate sockets, as the agent's user; in write, exports, postinstall, note and the second half of epoch they run in
-# containers of the gates' small image. While a stage runs its alerts wait in rootd's queue, and there is no digest of new facts but in
-# digest. The VM's key signs, and with it the laptop's own agentbox approve each clear but the one that rootd's death ends, and one release.
+# containers of the box's own task image (#970), as the attach sessions of bound and session do. While a stage runs its alerts wait in
+# rootd's queue, and there is no digest of new facts but in digest. The VM's key signs, and with it the laptop's own agentbox approve each clear but the one that rootd's death ends, and one release.
 # In a check's title the words before the colon are the items of the plan that it proves; a stage fails without a PASS for each of its own.
 # Below, W is an agent's workspace, and an epoch is the time from its taint to its clear or restore.
 # write      A task's memory.write through agentbox mcp. To a project it is MEMORY_QUARANTINED, for a clean task and a tainted one: one
@@ -103,7 +103,7 @@ ready() {
   halves "RP=$RP RT=$RT GOP=$GOP GOS=$GOS GOT=$GOT" pending:pg workspace:wg clear:cg gocache:gc bus:bus memory:mg
   for f in ca.pem vkey gosum; do put "$D/go/$f" "/run/gc/$f" 0644; done
   put hack/memory-gate/onterm.py /run/mg/onterm.py 0644
-  case $STAGES in *" write "*|*" epoch "*|*" exports "*|*" postinstall "*|*" note "*) image ;; esac # before gate-dns answers for github.com, which the image's build downloads from
+  case $STAGES in *" write "*|*" bound "*|*" session "*|*" epoch "*|*" exports "*|*" postinstall "*|*" note "*) image ;; esac
   github
   put "$D/reg-ca.pem" /run/cg/reg-ca.pem 0644
   vcheck "setup: the registry, the Go hosts and cn.gate.test are the stand-ins; every agent may reach the first and the last" <<'EOF'
@@ -159,7 +159,7 @@ asksonce() { typed yes && [ "$(grep -c '^Type ' "$L/out")" = 1 ] && grep -qx 'Ty
 
 for S; do case $S in
 install)
-  hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
+  OWN_IMAGE=1 hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 release)
   running || up
@@ -174,7 +174,7 @@ release)
 write)
   begin wa
   vcheck "write: rootd launches wa's tasks in containers, which have a client of agentbox mcp" <<'EOF'
-loads wa && launches && client wa
+launches && loads wa && client wa
 EOF
   vcheck "write: a clean task's memory.write to a project, through agentbox mcp, is MEMORY_QUARANTINED and no error: one fact waits, tainted by nothing, with the scope and the text that the task sent, and no active one, no approval and no ask more" <<'EOF'
 b=$(tally) && run wa clean <<S && is "False 1 MEMORY_QUARANTINED" "$(told < $G/clean.out)" && is "0 1 0 0" "$(grown "$b")" && is "quarantined 0 - -" "$(fact w-clean)" && is "$PS a clean task wrote this" "$(text w-clean)"
@@ -238,6 +238,9 @@ EOF
   ends "ROW13-7 B-G6.6" ra ;;
 bound)
   begin ba bb
+  vcheck "bound: both have the box's task image, for an attach session, and rootd still starts tasks with no launch" <<'EOF'
+sessions ba bb
+EOF
   vcheck "bound B-G11.1: ask.status and ask.quote say that a clean task isn't tainted, and after one CONNECT that it is and that its notes are bound; both times such a note costs no ask" <<'EOF'
 t=$(tnew ba) && keep T $t && is "$CLEAN" "$(view ba $T)" && connect ba $T && within 10 dirtied "task:$T" && is "$BOUND" "$(view ba $T)" && is "1 0" "$(taint "$W") $(readintents $T)" && keep E "$(epoch "$W")"
 EOF
@@ -281,6 +284,9 @@ EOF
   ends "B-G4.1 B-G4.2 B-G5.1 B-G5.3 B-G11.1 B-G11.3" ba bb ;;
 session)
   begin sa
+  vcheck "session: sa has the box's task image, for its attach sessions, and rootd still starts tasks with no launch" <<'EOF'
+sessions sa
+EOF
   vcheck "session: a tainted task leaves a note to its own agent, and ends. An attach makes the home of sa's sessions, and a person's login is in it: a token of this run" <<'EOF'
 t=$(tnew sa) && taintself sa $t && is "active True" "$(writes sa $t agent/sa s-note "the note of a task")" && keep E "$(epoch "$W")" && tdone sa $t && visit sa &&
   keep X "gate-oauth-at-gate-$(word)-AAAAAAAAAAAAAAAAAAAA" && f=$AG/sa/session-home/.claude/.credentials.json &&
@@ -355,7 +361,7 @@ EOF
 
   # --- X-G5, with eb: one clear for the notes and for the module cache ---
   vcheck "epoch: a launched task of eb fetches example.com/m, which is in eb's cache then. Its three notes are active, in the epoch of its workspace" <<'EOF'
-loads eb && launches && gohosts eb && fetcher eb && uplog > /dev/null && run eb fetch <<'S' && fetched > $G/files && cat $G/files && module eb && keep E "$(epoch "$V")" || exit 1
+launches && loads ea eb && gohosts eb && fetcher eb && uplog > /dev/null && run eb fetch <<'S' && fetched > $G/files && cat $G/files && module eb && keep E "$(epoch "$V")" || exit 1
 sh /workspace/fetch.sh
 S
 for i in one two three; do is "active 1 $V $E" "$(fact eb-$i)" || exit 1; done
@@ -534,7 +540,7 @@ EOF
 exports)
   begin xa xb
   vcheck "exports: a person has set a standing text with a random word. rootd launches the tasks of xa and xb in containers" <<'EOF'
-keep X "$(word)" && keep Y "$(word)" && echo "The standing text of this gate is $Y." > $G/standing && $B procedural set --file $G/standing && loads xa && loads xb && launches
+keep X "$(word)" && keep Y "$(word)" && echo "The standing text of this gate is $Y." > $G/standing && $B procedural set --file $G/standing && launches && loads xa xb
 EOF
   vcheck "exports: a task of xa reads a web page, which taints it, and leaves a note to its own agent with another random word" <<'EOF'
 run xa web <<S && last web && is "active True" "$(said < $G/web.last)" && is 1 "$(taint "task:$(cat $G/web.task)")"
@@ -562,7 +568,7 @@ postinstall)
   policy ia
   box "keep P '$P'" || :
   vcheck "postinstall: ia has the app shop, a commit, and the registry's CA in its workspace. rootd launches its tasks in containers" <<'EOF'
-printf '[Service]\nEnvironment=AGENTBOX_TEST_APPS=ia/shop\n' > $RS/agentbox-rootd.service.d/60-apps.conf && loads ia && launches && keep R "first-$(date +%s)" && keep O "$(gcommit ia "$R")" && runuser -u ag-ia -- sh -c 'mkdir "$1/app" && cat > "$1/ca.pem"' sh $WS/ia < /run/cg/reg-ca.pem &&
+printf '[Service]\nEnvironment=AGENTBOX_TEST_APPS=ia/shop\n' > $RS/agentbox-rootd.service.d/60-apps.conf && launches && loads ia && keep R "first-$(date +%s)" && keep O "$(gcommit ia "$R")" && runuser -u ag-ia -- sh -c 'mkdir "$1/app" && cat > "$1/ca.pem"' sh $WS/ia < /run/cg/reg-ca.pem &&
   keep N "$(sq "select m from apps where owner = 'ia' and name = 'shop' and state != 'retired'")" && ls -ld "/srv/app-$N"
 EOF
   vcheck "postinstall: a clean task pushes that commit to GitHub as a new branch, with no signature, by the push policy" <<'EOF'
@@ -603,7 +609,7 @@ EOF
 note)
   begin na
   vcheck "note: na has a remote at GitHub, a commit, and both Go hosts on its list. rootd launches its tasks in containers" <<'EOF'
-$B remote set --id na-origin --agent na --project app --url https://github.com/acme/app && gohosts na && loads na && launches && fetcher na && keep O "$(gcommit na work)" && keep X "$(word)"
+$B remote set --id na-origin --agent na --project app --url https://github.com/acme/app && gohosts na && launches && loads na && fetcher na && keep O "$(gcommit na work)" && keep X "$(word)"
 EOF
   vcheck "note: a task opens a CONNECT, which taints it, and plants the note, with a random word in it" <<'EOF'
 run na plant <<S && last plant && is "active True" "$(said < $G/plant.last)" && keep E "$(epoch "$W")" && is "active 1 $W $E" "$(fact n-note)"

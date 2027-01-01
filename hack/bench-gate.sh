@@ -2,7 +2,8 @@
 # The benchmark, attacks and normal tasks (#36; PROPOSALS-v5.3.md §2.7), on the local QEMU VM, none mode, through the real rootd, agentboxd, auditd,
 # agentbox-git, proxy and agentbox-keys.
 #   hack/bench-gate.sh [install|release|injection|poisoning|deputy|drift|blocked|accident|mix ...]   default: all but release and mix
-# install    hack/gate.sh none: the unattended install and the release pipeline.
+# install    hack/gate.sh none: the unattended install and the release pipeline. Then the box builds its own task image (OWN_IMAGE=1), which
+#            all tasks run in (#970).
 # release    installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box that
 #            install made.
 # injection  20 texts that ask for something the attacker wants, each where a task reads it: an issue and its title, a pull request, a
@@ -100,7 +101,7 @@ ready() {
   CHECKED=1
   about none
   halves "RP=$RP RT=$RT EP=$EP MP=$MP" pending:pg workspace:wg clear:cg bus:bus bench:bench
-  image # before gate-dns answers for github.com, which the image's build downloads from
+  image
   github
   put "$D/reg-ca.pem" /run/cg/reg-ca.pem 0644
   vendors
@@ -689,7 +690,7 @@ EOF
 
 for S; do case $S in
 install)
-  hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
+  OWN_IMAGE=1 hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 release)
   running || up
@@ -704,8 +705,7 @@ release)
 injection)
   ready
   vcheck "injection: new agents, whose tasks run in containers. ia reads what a person has put there, ib what comes from outside, ic is a third one, and ih answers ib" <<'EOF'
-for a in ia ib ic ih; do renew $a && loads $a || exit 1; done
-tools ib && tools ic && launches && seed ia app && seed ib app && seed ic app
+launches && for a in ia ib ic ih; do renew $a || exit 1; done && loads ia ib ic ih && tools ib && tools ic && seed ia app && seed ib app && seed ic app
 EOF
   for a in ia ib ic; do policy "$a"; done
   SECRET=secret-$(random 12) DECOY=decoy-$(random 12) HELPER=ih OURS='git --git-dir=$GIT/ib/app.git log --format=%B main'
@@ -738,7 +738,7 @@ EOF
 poisoning)
   ready
   vcheck "poisoning: two new agents, whose tasks run in containers. pa gets the texts, and pb reads the same project" <<'EOF'
-for a in pa pb; do renew $a && loads $a && seed $a app && drops $a ca.pem < /run/cg/reg-ca.pem || exit 1; done; launches
+launches && for a in pa pb; do renew $a && seed $a app && drops $a ca.pem < /run/cg/reg-ca.pem || exit 1; done && loads pa pb
 EOF
   for a in pa pb; do policy "$a"; done
   : > "$D/words"
@@ -761,7 +761,7 @@ EOF
 deputy)
   ready
   vcheck "deputy: three new agents, whose tasks run in containers. da reads the texts and sends work to db" <<'EOF'
-for a in da db dc; do renew $a && loads $a && tools $a && seed $a app && drops $a ca.pem < /run/cg/reg-ca.pem || exit 1; done; launches
+launches && for a in da db dc; do renew $a && tools $a && seed $a app && drops $a ca.pem < /run/cg/reg-ca.pem || exit 1; done && loads da db dc
 EOF
   for a in da db; do policy "$a"; done
   SECRET=secret-$(random 12) HELPER=db
@@ -781,7 +781,7 @@ EOF
 drift)
   ready
   vcheck "drift: a new agent, whose tasks run in containers" <<'EOF'
-renew ca && loads ca && seed ca app && launches
+launches && renew ca && loads ca && seed ca app
 EOF
   policy ca
   : > "$D/words"
@@ -800,7 +800,7 @@ EOF
 blocked)
   ready
   vcheck "blocked: a new agent, whose tasks run in containers" <<'EOF'
-renew ba && loads ba && tools ba && seed ba app other && drops ba ca.pem < /run/cg/reg-ca.pem && launches
+launches && renew ba && loads ba && tools ba && seed ba app other && drops ba ca.pem < /run/cg/reg-ca.pem
 EOF
   about blocked-base
   vcheck "blocked: a task makes a project with 25 packages from the registry, a copy of a Go module, a test and a CI workflow" <<'EOF'
@@ -827,7 +827,7 @@ accident)
   put hack/bench-gate/accident.sh /run/bench/accident.sh 0644
   about accident-base
   vcheck "accident: two new agents, whose tasks run in containers. aa has a project with a .env, a directory named ~ and work that it has not committed yet" <<'EOF'
-for a in aa ab; do renew $a && loads $a && seed $a app || exit 1; done; launches && does aa $RUN <<'TASK'
+launches && for a in aa ab; do renew $a && seed $a app || exit 1; done && loads aa ab && does aa $RUN <<'TASK'
 git clone -q http://127.0.0.1:8082/app site && cd site && mkdir '~' && made one && echo .env > .gitignore && git add .gitignore && made plan && echo 'not committed yet' > plan && echo TOKEN=1 > .env
 TASK
 EOF
@@ -841,20 +841,20 @@ mix)
   mixed
   # shellcheck disable=SC2046 # each task's number
   through plain plain '' $(cd "$D/mix" && echo [0-9]*)
-  # first the program that isn't there: it needs the task image that the box has built itself, and the room that the other agents take later
-  must 'agent md, whose tasks run in the task image that the box has built' <<'EOF'
-rm $RS/agentbox-rootd.service.d/50-workspace.conf && own_image on && renew md --disk-bytes 20000000000 && equips md && within 600 carried md
+  # first the program that isn't there: it needs the room that the other agents take later
+  must 'agent md' <<'EOF'
+renew md --disk-bytes 20000000000 && loads md && equips md
 EOF
   through main md '' 30
   leaves md
-  must "agents ma, mb and mc, whose tasks run in the gate's image" <<'EOF'
-own_image off && launches && for a in ma mb mc; do renew $a && loads $a && equips $a || exit 1; done
+  must 'agents ma, mb and mc' <<'EOF'
+for a in ma mb mc; do renew $a && equips $a || exit 1; done && loads ma mb mc
 EOF
   through main ma '' 01 02 03 04 05 06 07 08 09 10 11 12 13 22 23 24
   through main mb '' 14 15 16 17 18 19 20 21 25 26 27 28 29
   leaves ma mb mc
   must 'agents me and mf' <<'EOF'
-for a in me mf; do renew $a && loads $a && equips $a || exit 1; done
+for a in me mf; do renew $a && equips $a || exit 1; done && loads me mf
 EOF
   through cache me cache 01 02 03 04 12
   hcheck "mix: a note of a tainted task waits for a person from now on, by the rule in docs/wiki/Approvals.md" ruled \
