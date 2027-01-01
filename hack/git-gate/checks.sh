@@ -2,7 +2,8 @@
 # The box half of hack/git-gate.sh, run as root on the VM, with UP (the stub's forwarded port) and TOKEN (its fake
 # token) set before it, and the stub's CA in /run/gg/ca.pem. `setup` readies the box; `main`, `policy` (#303) and `last`
 # run the gate items, `floor` the floor's (#23), `admit` ask.batch admission's (#357), `batch` a batch's approval and
-# run (#358) and `import` the box's half of repo.import (#974). Every approval is the Mac's (laptop, below).
+# run (#358), and `import` and `export` the box's half of repo.import (#974) and repo.export (#1127). Every approval is
+# the Mac's (laptop, below).
 # Prints PASS/FAIL lines, then fails=N. Test VMs only.
 # shellcheck disable=SC2034 # the check strings read the variables set for them, in eval
 fails=0
@@ -1444,6 +1445,68 @@ check "#974: a task clones it, starts clean and ends clean: the clone has the Ma
 check "#974: git/.incoming is empty after rootd's next sweep, and the refused bundle made no repo" '
   i=0; while [ -n "$(ls -A $GIT/.incoming)" ]; do i=$((i+1)); [ $i -lt 90 ] || { ls -lR $GIT/.incoming; exit 1; }; sleep 1; done; [ ! -e $GIT/gg/shallow.git ]'
 [ $STEP = first ] || check "the audit chain verifies, agentbox-git's drop counters are 0, and no unit has failed" '$B audit verify && [ "$(drops)" = 0 ] && [ -z "$(systemctl --failed --no-legend --plain)" ]'
+;;
+
+export)
+# --- #1127: what the Mac takes back with agentbox repo export, and who took it. merge and read each have a task push a branch of
+# gg's website first ---
+WG=$WS/gg W=$GIT/gg/website.git
+# exports: each repo.export in the audit log: who, the branch, its commit, and how it ended
+exports() { python3 - $A <<'PY'
+import glob, json, sys
+got = {}
+for f in sorted(glob.glob(sys.argv[1] + "/seg-*.jsonl")):
+    for l in open(f, encoding="utf-8", errors="replace"):
+        try:
+            r = json.loads(l)
+        except ValueError:
+            continue  # torn bytes
+        b = r.get("body", {})
+        if r.get("type") == "INTENT" and b.get("name") == "repo.export":
+            got[b["opId"]] = [",".join(b["chain"]), b["args"]["branch"], b["args"]["oid"]]
+        elif r.get("type") == "RESULT" and b.get("opId") in got:
+            got[b["opId"]].append(b["status"])
+for v in got.values():
+    print(*v)
+PY
+}
+# pushes BRANCH FILE: the rest of a task that commits FILE on top of main and pushes it
+pushes() { printf 'b=%s f=%s\n' "$1" "$2"; cat <<'S'
+rm -rf /workspace/$b && git clone -q http://127.0.0.1:8082/website /workspace/$b && cd /workspace/$b && main=$(git rev-parse HEAD)
+echo "a task's" > $f && git add $f && git -c user.name=t -c user.email=t@t.example commit -qm $f && git rev-parse HEAD > ../$b.oid
+git push http://127.0.0.1:8082/website HEAD:refs/heads/agent/gg/$b > ../$b.out 2>&1
+S
+}
+case $2 in
+merge)
+{ pushes work task; cat <<'S'
+op repo.merge "{\"p\":\"website\",\"srcOid\":\"$(cat ../work.oid)\",\"dstOid\":\"$main\"}" op-work
+agentbox repo export --agent gg --repo website > ../work.bundle 2> ../work.err; echo $? > ../work.rc
+S
+} | script x-work
+T=$(new gg < $G/x-work)
+check "#1127: a clean task's commit becomes main of gg/website by a merge that the Mac signs" '
+  [ -n "$T" ] && wait_end $T 120; cat $WG/work.out $WG/op-work; p=$(pnd $WG/op-work) && [ -n "$p" ] && approve $p | grep -q "\"tainted\":false" &&
+  [ "$(git --git-dir=$W rev-parse refs/heads/main)" = "$(cat $WG/work.oid)" ]'
+check "#1127: agentbox repo export gives neither that task nor its agent's user anything, and the audit log has no export" '
+  ! runuser -u ag-gg -- $B repo export --agent gg --repo website > $G/work.bundle 2> $G/work.err; rc=$?; cat $WG/work.err $G/work.err
+  [ $rc = 0 ] && [ "$(cat $WG/work.rc)" != 0 ] && grep -q "rootd-admin.sock" $WG/work.err && grep -q "rootd-admin.sock: connect: permission denied" $G/work.err &&
+  [ ! -s $WG/work.bundle ] && [ ! -s $G/work.bundle ] && [ -z "$(exports)" ]' ;;
+read)
+{ printf '%s\n' 'op task.taint_self "{\"source\":\"cache:go\"}" op-read'; pushes read read; } | script x-read
+T=$(new gg < $G/x-read)
+check "#1127: a task that is tainted pushes a branch of gg/website, which is tainted then" '
+  [ -n "$T" ] && wait_end $T 120; cat $WG/op-read $WG/read.out; [ "$(git --git-dir=$W rev-parse refs/heads/agent/gg/read)" = "$(cat $WG/read.oid)" ] &&
+  [ "$(taint ref:gg/website:refs/heads/agent/gg/read)" = 1 ]' ;;
+took)
+check "#1127: the audit log has who took which commit of which branch, and that the one whose ssh ended failed" '
+  i=0; while exports > $G/exports; [ "$(grep -c "d$" $G/exports)" -lt 4 ]; do i=$((i+1)); [ $i -lt 60 ] || break; sleep 1; done; cat $G/exports
+  [ "$(cat $G/exports)" = "human:boxadmin main '$3' executed
+human:boxadmin main '$4' failed
+human:boxadmin main '$4' executed
+human:boxadmin agent/gg/read '$5' executed" ]'
+check "the audit chain verifies, agentbox-git's drop counters are 0, and no unit has failed" '$B audit verify && [ "$(drops)" = 0 ] && [ -z "$(systemctl --failed --no-legend --plain)" ]' ;;
+esac
 ;;
 esac
 echo "fails=$fails"

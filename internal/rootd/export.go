@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/rsa"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +21,7 @@ import (
 	"time"
 
 	"agentbox/internal/audit"
+	"agentbox/internal/broker"
 	"agentbox/internal/export"
 	"agentbox/internal/ids"
 	"agentbox/internal/ops"
@@ -359,9 +359,8 @@ func (s *server) approvedExport(x *boxExport) error {
 	}
 }
 
-// writeExport writes the file to x's client, up to the end of the frames, which goes out with the last message, also after an error: the
-// client then has a file that doesn't open.
-func (s *server) writeExport(x *boxExport, pub *rsa.PublicKey, manifest []byte, m *export.Manifest, parts []exportPart) (err error) {
+// writeExport writes the file to x's client. After an error the client has a file that doesn't open.
+func (s *server) writeExport(x *boxExport, pub *rsa.PublicKey, manifest []byte, m *export.Manifest, parts []exportPart) error {
 	var p, sig string
 	if err := s.reader().QueryRow(`SELECT op, coalesce(sig, '') FROM pending WHERE id=?`, x.id).Scan(&p, &sig); err != nil {
 		return err
@@ -370,44 +369,49 @@ func (s *server) writeExport(x *boxExport, pub *rsa.PublicKey, manifest []byte, 
 	if err := json.Unmarshal([]byte(sig), &by); err != nil || by.Kind != "ssh" {
 		return errors.New("only a signature on the laptop approves an export")
 	}
-	said := x.tell(reply{"ok": true, "stream": true})
+	return x.stream(reply{"ok": true, "stream": true}, func(to io.Writer) error {
+		w := bufio.NewWriterSize(to, exportFrame)
+		out, err := export.Seal(w, pub)
+		if err != nil {
+			return err
+		}
+		if err := export.WriteHead(out, export.Head{P: []byte(p), Sig: []byte(by.Armored), Manifest: manifest}); err != nil {
+			return err
+		}
+		for i, part := range parts {
+			if err := part.read(func(r io.Reader) error { return m.Parts[i].Copy(out, r) }); err != nil {
+				return err
+			}
+		}
+		return cmp.Or(out.Close(), w.Flush())
+	})
+}
+
+// stream sends first, and then in frames what write writes. The frame that ends them goes out with the last message, also after an error.
+func (v *openReview) stream(first reply, write func(io.Writer) error) (err error) {
+	said := v.tell(first)
 	defer func() {
-		if said == nil || len(x.cut) > 0 { // the client has that line, or gets the rest of it, and then reads frames
-			x.cut = append(x.cut, 0, 0, 0, 0)
+		if said == nil || len(v.cut) > 0 { // the client has that line, or gets the rest of it, and then reads frames
+			v.cut = append(v.cut, broker.Frame(nil)...)
 		}
 		if err != nil {
-			err = cmp.Or(context.Cause(x.ctx), err)
+			err = cmp.Or(context.Cause(v.ctx), err)
 		}
 	}()
 	if said != nil {
 		return said
 	}
-	w := bufio.NewWriterSize(frames{x.openReview}, exportFrame)
-	out, err := export.Seal(w, pub)
-	if err != nil {
-		return err
-	}
-	if err := export.WriteHead(out, export.Head{P: []byte(p), Sig: []byte(by.Armored), Manifest: manifest}); err != nil {
-		return err
-	}
-	for i, part := range parts {
-		if err := part.read(func(r io.Reader) error { return m.Parts[i].Copy(out, r) }); err != nil {
-			return err
-		}
-	}
-	return cmp.Or(out.Close(), w.Flush())
+	return write(frames{v})
 }
 
 // frames writes each piece as a frame.
 type frames struct{ *openReview }
 
-func (f frames) Write(b []byte) (int, error) { return len(b), f.frame(b) }
-
-func (v *openReview) frame(b []byte) error {
-	if err := v.within(v.c.SetWriteDeadline, reviewSend); err != nil {
-		return err
+func (f frames) Write(b []byte) (int, error) {
+	if err := f.within(f.c.SetWriteDeadline, reviewSend); err != nil {
+		return 0, err
 	}
-	return v.write(append(binary.BigEndian.AppendUint32(nil, uint32(len(b))), b...))
+	return len(b), f.write(broker.Frame(b))
 }
 
 // exportExec is box.export's executor. No agent asks for it.
