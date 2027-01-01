@@ -212,8 +212,8 @@ func cmdSecret(args []string) error {
 		Unlisted []string
 	}
 	if err == nil && json.Unmarshal(line, &rep) == nil {
-		for _, h := range rep.Unlisted { // without it the value is of no use yet (#1131)
-			fmt.Print(printable(fmt.Sprintf("%s may not reach %s yet. Allow it: agentbox egress allow --svc %s --entry %s\n",
+		for _, h := range rep.Unlisted { // without it the value is of no use yet (#1131). Not on stdout: scripts read the reply there
+			fmt.Fprint(os.Stderr, printable(fmt.Sprintf("%s may not reach %s yet. Allow it: agentbox egress allow --svc %s --entry %s\n",
 				rep.Service, h, strings.TrimPrefix(rep.Service, "agentbox-"), h)))
 		}
 	}

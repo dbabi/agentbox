@@ -98,9 +98,13 @@ func TestSecretSetSaysNext(t *testing.T) {
 		w.WriteString("not-a-real-one\n")
 		w.Close()
 		os.Stdin = r
+		p := stderrTo(t)
 		out, err := stdout(t, func() error { return run([]string{"secret", "set", "--name", "anthropic-api-key"}) })
-		if string(out) != answer+"\n"+want || (err == nil) != strings.HasPrefix(answer, `{"ok":true`) {
-			t.Errorf("%s: %v, printed %q, want %q after it", answer, err, out, want)
+		if string(out) != answer+"\n" || (err == nil) != strings.HasPrefix(answer, `{"ok":true`) {
+			t.Errorf("%s: %v, printed %q", answer, err, out)
+		}
+		if b, _ := os.ReadFile(p); string(b) != want {
+			t.Errorf("%s: stderr %q, want %q", answer, b, want)
 		}
 	}
 }

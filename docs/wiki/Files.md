@@ -9,7 +9,7 @@ If your files are in a git repo, [bring in the repo](Git-and-GitHub.md#bring-in-
 You need:
 
 - A box that you reach with `ssh box`, as its admin. See [step 1 of Your First Task](First-Task.md#step-1-of-8-log-in-to-the-box).
-- An agent on it, here `claude`.
+- An agent on it, here `claude`. If yours has another name, write that one.
 - `tar` on your laptop. macOS and Linux have it.
 
 In what the commands print, `...` stands for a part that differs.

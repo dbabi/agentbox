@@ -102,7 +102,7 @@ func TestLoginDenials(t *testing.T) {
 	// #1137: a task's answer shows only the message, so that names the commands
 	for what, msg := range map[string]string{"auth": "This box has no API key that the LLM vendor accepts. An admin stores one with: agentbox secret set --name anthropic-api-key (",
 		"reflect": "The LLM vendor's reply held the credential that the box sends with each request, so the box passed none of it on. "} {
-		if d := Deny(KeysUpstream, what, Slots{By: "keys"}); !strings.HasPrefix(d.Msg, msg) || !strings.Contains(d.Msg, "agentbox secret set") || d.Next != Human {
+		if d := Deny(KeysUpstream, what, Slots{By: "keys"}); !strings.HasPrefix(d.Msg, msg) || !strings.Contains(d.Msg, "agentbox secret set") || d.Next != Human || d.Remedy[0].Admin != "agentbox secret set" {
 			t.Errorf("%s: %s", what, d.JSON())
 		}
 	}
