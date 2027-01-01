@@ -2289,11 +2289,13 @@ Milestone 9 has had no full run yet. Each row here ran on the branch of its chan
 | A package from another registry is an update, not another source (#1126) | `m8-clear` 249, `m5-gocache` 129, `m4-attach` 127, `w3-rootd` 120, `m7-workspace` 60 | 53073754517 |
 | A person gets an agent's work into their own clone (#1127) | `m9-repo-import` 45, `m9-export` 43, `m5-gocache` 129, `m8-clear` 249, `w3-rootd` 120, `m5-git` 119, `m9-import` 63, `m6-batch` 60, `m6-floor` 26, `w4-registry` 21, `m4-tasks` 149, `m5-keys` 135, `m4-attach` 127, `m7-workspace` 60 [3] | 53088746777 for the first three, 53082930217 for the last four, 53082899415 for the others |
 | See what the agents spent, and change one limit by its name (#1132) | `m4-tasks` 149 [4], `m7-update` 101, `m5-keys` 144, `w3-rootd` 120, `m8-clear` 249, `m5-gocache` 129, `m6-asks` 68, `m7-workspace` 60 | 53099083526 for the first two, 53095508854 for the next four, 53086627285 and 53089057118 for the last two |
+| `agentbox task result` prints what the agent said (#1137) | `m4-tasks` 150 [1][5], `m5-keys` 146 [1], `m7-devcontainer` 27, `m7-taskimage` 61, `w4-registry` 21, `m9-bench-attacks` 256, `m8-bus` 131, `m4-taskenv` 49, `m6-mcp` 69, `m7-cli-floor` 19 | 53112704110 for the first three, 53110317091 for the next three, 53107386600 for the last four |
 
 1. The same suite with the code before the change failed the checks that are new.
 2. The first try of `m4-attach` failed one check, because of #1115.
 3. The first try of `m5-gocache` failed one check, because of a race in the gate, which the same change ends.
 4. The first try of `m4-tasks` failed five checks: the gate compared whole lines of `agentbox task result`, and one of them says more now.
+5. The first try of `m4-tasks` failed one check: the gate lists each file of a new task's home, and there is one more now.
 
 The results of the installer's disk question, of the USB stick and of the owner's secrets (#997, #1113) are in the table of [Milestone 1](#milestone-1).
 
