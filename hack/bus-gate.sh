@@ -3,12 +3,12 @@
 # and #136) on the local QEMU VM, none mode, through the real rootd, agentboxd, auditd, agentbox-git, proxy and agentbox-keys.
 #   hack/bus-gate.sh [install|release|chain|deputy|provenance|taint|audit-down|inbox|limits|cancel|restart|grants|canary|ids ...]
 #                    default: all but release
-# install    hack/gate.sh none: the unattended install and the release pipeline.
+# install    hack/gate.sh none: the unattended install and the release pipeline. Then the box builds its own task image (OWN_IMAGE=1).
 # release    installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box that
 #            install made.
 # The other stages share one boot that forwards two stand-ins on the host's loopback: the git gate's GitHub (hack/git-gate/stub,
 # port 7900+ID) and the keys gate's model server (hack/keys-gate/upstream, 7950+ID). Each stage has agents of its own. In chain,
-# cancel and restart the tasks run in containers of the gate's image with the test CLI sh, so a message to one is a script. In
+# cancel and restart the tasks run in containers of that image (#970) with the test CLI sh, so a message to one is a script. In
 # the others rootd starts them with no launch (AGENTBOX_TEST_NO_LAUNCH), and the script makes a task's calls on that task's own
 # sockets, as its agent's user.
 # chain      One agent sends work to a second, and that one to a third: each answer reaches its sender, with the word that this one
@@ -94,14 +94,14 @@ ready() {
   up "$GH_PORT" "$MP"
   CHECKED=1
   halves "MP=$MP" pending:pg workspace:wg clear:cg bus:bus
-  case $STAGES in *" chain "*|*" limits "*|*" cancel "*|*" restart "*) image ;; esac # before gate-dns answers for github.com, which the image's build downloads from
+  case $STAGES in *" chain "*|*" cancel "*|*" restart "*) image ;; esac
   github
   ! failed || die "the box setup failed; see $OUT and $LOG"
 }
 
 for S; do case $S in
 install)
-  hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
+  OWN_IMAGE=1 hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 release)
   running || up
@@ -115,9 +115,8 @@ release)
   log "installed release $V" ;;
 chain)
   begin ca cb cc
-  vcheck "chain: all three have the gate's task image, rootd starts each task in a container, and a phone is set up" <<'EOF'
-for a in ca cb cc; do loads $a && tools $a || exit 1; done
-(umask 077; echo '{"box":"bus.tail1234.ts.net"}' > $M/control/phone.json) && launches
+  vcheck "chain: all three have the box's own task image, rootd starts each task in a container, and a phone is set up" <<'EOF'
+(umask 077; echo '{"box":"bus.tail1234.ts.net"}' > $M/control/phone.json) && launches && loads ca cb cc && for a in ca cb cc; do tools $a || exit 1; done
 EOF
   vcheck "chain ROW13-2: ca sends to cb, and cb to cc. cc's answer is what it prints, cb's comes with bus.task.update. Each reaches its sender, with the word that this one had sent and a new one, and all three are completed" <<'EOF'
 put cb to-cc.sh '. ./bus.sh; x=$(word); echo $x > made; echo "@CB@ $x"'
@@ -332,8 +331,8 @@ EOF
   stop la lb lc ld le lf ;;
 cancel)
   begin ra rb pa
-  vcheck "cancel: pa has a repo with two branches for main, all three have the gate's task image, and rootd starts each task in a container" <<'EOF'
-( . /run/pg/lib.sh; setup ) && rm $RS/agentbox-rootd.service.d/50-pending.conf $RS/agentboxd.service.d/50-pending.conf && for a in ra rb pa; do loads $a && tools $a && burst $a || exit 1; done && launches
+  vcheck "cancel: pa has a repo with two branches for main, all three have the box's own task image, and rootd starts each task in a container" <<'EOF'
+( . /run/pg/lib.sh; setup ) && rm $RS/agentbox-rootd.service.d/50-pending.conf $RS/agentboxd.service.d/50-pending.conf && launches && loads ra rb pa && for a in ra rb pa; do tools $a && burst $a || exit 1; done
 EOF
   vcheck "cancel ROW13-20: ra's task sends T42 to pa, with 2 asks, and T42 sends a task that sleeps to its own agent. T42 asks for a merge" <<'EOF'
 p=$(script ra 'sleep 900') && served $p && t=$(child ra $p pa 'sleep 900' '"asks":2') && k=$(child pa $t pa 'sleep 900') && echo "$p $t $k" > $G/cancel && merge $t "$(cat /run/pg/f1)" "$(cat /run/pg/m0)" > $G/merge1 && cat $G/merge1
@@ -378,8 +377,8 @@ EOF
   stop ra rb pa ;;
 restart)
   begin sa sb
-  vcheck "restart: both have the gate's task image, and rootd starts each task in a container" <<'EOF'
-for a in sa sb; do loads $a && tools $a || exit 1; done && launches
+  vcheck "restart: both have the box's own task image, and rootd starts each task in a container" <<'EOF'
+launches && loads sa sb && for a in sa sb; do tools $a || exit 1; done
 EOF
   vcheck "restart: sa's task has sent two tasks to sb. While agentboxd and its socket are down, one prints a random word and ends, and the cgroup of the other one is killed. Both rows still say working right before the start" <<'EOF'
 p=$(script sa 'sleep 900') && served $p && r=$(child sa $p sb '. ./bus.sh; touch r.up; while [ ! -e r.go ]; do sleep 0.1; done; w=$(word); echo $w; echo "$w $(up)" > r.note') && k=$(child sa $p sb 'touch k.up; sleep 900') &&
