@@ -34,7 +34,7 @@ func (t *Tail) From(at int64) (int64, string) {
 		return at, ""
 	}
 	from := max(at, t.at, end-TailMax)
-	for from > at && from < end && !utf8.RuneStart(t.text[from-t.at]) {
+	for from < end && !utf8.RuneStart(t.text[from-t.at]) {
 		from++
 	}
 	return from, string(t.text[from-t.at:])

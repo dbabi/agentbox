@@ -26,6 +26,8 @@ func TestTail(t *testing.T) {
 		{"all of it", []put{{0, "one\n"}, {4, "two\n"}}, 0, 0, "one\ntwo\n", 8},
 		{"what is new", []put{{0, "one\n"}, {4, "two\n"}}, 4, 4, "two\n", 8},
 		{"from the middle of a line", []put{{0, "one\n"}, {4, "two\n"}}, 5, 5, "wo\n", 8},
+		{"from the middle of a letter", []put{{0, "aßb\n"}}, 2, 3, "b\n", 5},
+		{"from before the start", []put{{0, "one\n"}}, -7, 0, "one\n", 4},
 		{"nothing new", []put{{0, "one\n"}}, 4, 4, "", 4},
 		{"a place that it hasn't got to", []put{{0, "one\n"}}, 9, 9, "", 4},
 		{"a part that comes twice", []put{{0, "one\n"}, {4, "two\n"}, {4, "two\nthree\n"}}, 0, 0, "one\ntwo\nthree\n", 14},

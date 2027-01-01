@@ -100,10 +100,11 @@
 #            mode and attributes they need, also after a chown to root and `agentbox reconcile`; in agentboxd's mount
 #            namespace the rest of /var/lib/agentbox is read-only. On a disk so full that 2/0's limit is 1 byte, a task
 #            can't write its workspace, and agentboxd, killed then, starts again and takes the task's result;
-#          - agentbox task watch (#1143) prints a line of each stream while the task waits for a file, and at the end what
-#            agentbox task result prints. With agentboxd and its socket unit stopped for 10 seconds in the middle it says
-#            so, goes on afterwards, and prints no line twice. Of 200 MB it prints a part and says how much is missing.
-#            It ends by itself once nobody reads it. Of a task that has ended it prints the result alone;
+#          - agentbox task watch (#1143) prints a line of each stream while the task waits for a file, then what the task
+#            prints right before its end, then what agentbox task result prints. With agentboxd and its socket unit stopped
+#            for 10 seconds in the middle it says so, goes on afterwards, and prints no line twice. Of 200 MB it prints a
+#            part and says how much is missing. It ends by itself once nobody reads it. Of a task that has ended it prints
+#            the result alone;
 #          - the end alert (#136): none of the gate's tasks before it sent one, as no phone is set up; with phone setup's
 #            record in place, a task that ends sends ntfy one alert, whose title and text are the gate's own bytes: the
 #            task's id and agent, how it ended (finished, failed, stopped by a person, at its deadline), the 2 commits it
@@ -1077,13 +1078,13 @@ watch() { rm -f /tmp/tg-wr; { $B task watch --task $1 > /tmp/tg-w 2> /tmp/tg-w2;
 shows() { i=0; while ! grep -qxF -- "$2" /tmp/tg-w; do i=$((i+1)); [ $i -lt $(( $1 * 5 )) ] || { head -c 2000 /tmp/tg-w; cat /tmp/tg-w2; return 1; }; sleep 0.2; done; }
 watched() { wait_file /tmp/tg-wr $1; cat /tmp/tg-wr /tmp/tg-w2; [ "$(cat /tmp/tg-wr)" = 0 ] && answer $T && tail -n "$(wc -l < /tmp/tg-ans)" /tmp/tg-w | cmp - /tmp/tg-ans; }
 cat > /tmp/tg-p <<'P'
-echo "step 1"; printf '\033[2Jstep 2\n' >&2; while [ ! -e /workspace/tw.go ]; do sleep 0.1; done; echo "step 3"; sleep 4; echo "the answer"
+echo "step 1"; printf '\033[2Jstep 2\n' >&2; while [ ! -e /workspace/tw.go ]; do sleep 0.1; done; echo "the last step" >&2; echo "the answer"
 P
-check "#1143: agentbox task watch prints a line of each stream of a task that waits, then the next one, and at the end what task result prints" '
+check "#1143: agentbox task watch prints a line of each stream of a task that waits, then those from right before its end, then what task result prints" '
   rm -f $W/tw.go; T=$(new 2m < /tmp/tg-p) && echo $T > /tmp/tg-tw && watch $T && shows 20 "step 1" && shows 5 "\\u001b[2Jstep 2" && [ "$(wc -l < /tmp/tg-w)" = 2 ] && [ -z "$(field $T end_reason)" ] &&
-  touch $W/tw.go && shows 20 "step 3" && watched 60 && grep -q "read them as untrusted text" /tmp/tg-w2'
+  touch $W/tw.go && watched 60 && shows 1 "the last step" && grep -q "read them as untrusted text" /tmp/tg-w2'
 cat > /tmp/tg-p <<'P'
-n=0; while [ ! -e /workspace/tw.go ]; do n=$((n+1)); echo "line $n" >&2; sleep 0.5; done; sleep 3; echo "$n lines"
+n=0; while [ ! -e /workspace/tw.go ]; do n=$((n+1)); echo "line $n" >&2; sleep 0.5; done; echo "$n lines"
 P
 check "  ... agentboxd is down for 10 seconds in the middle: it says so once, goes on afterwards, and prints no line twice" '
   rm -f $W/tw.go; T=$(new 3m < /tmp/tg-p) && watch $T && shows 20 "line 3" && systemctl stop agentboxd.service agentboxd-svc-gate.socket && sleep 10 && n=$(grep -c "^line" /tmp/tg-w) &&
@@ -1091,7 +1092,7 @@ check "  ... agentboxd is down for 10 seconds in the middle: it says so once, go
   touch $W/tw.go && watched 60 && grep -q "^[0-9]* lines$" /tmp/tg-ans'
 cat > /tmp/tg-p <<'P'
 echo "the answer"; echo go >&2; while [ ! -e /workspace/tw.go ]; do sleep 0.1; done
-yes "$(printf '%099d' 7)" | head -c 200000000 >&2; echo "the last step" >&2; sleep 4
+yes "$(printf '%099d' 7)" | head -c 200000000 >&2; echo "the last step" >&2
 P
 check "  ... of a task that prints 200 MB it prints a part, and what it says it left out is the rest to the byte" '
   rm -f $W/tw.go; T=$(new 3m < /tmp/tg-p) && watch $T && shows 20 go && touch $W/tw.go && shows 60 "the last step" && watched 60 &&

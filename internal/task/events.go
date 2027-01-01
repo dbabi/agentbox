@@ -43,9 +43,13 @@ func read(l []byte) (v event, err error) {
 	return v, err
 }
 
-var object = []byte(`{"`) // how one begins
+var (
+	object = []byte(`{"`)                                      // how one begins
+	kinds  = []string{"assistant", "user", "result", "system"} // those that line reads
+)
 
-// second is where the last event of l begins if something else stands before it, and 0 if it doesn't.
+// second is where the last event of l begins if something else stands before it, and 0 if it doesn't. An error of the vendor's, which may stand
+// behind words, is an object with a type too.
 func second(l []byte) int {
 	for i := 1; ; i++ {
 		next := bytes.Index(l[i:], object)
@@ -53,7 +57,7 @@ func second(l []byte) int {
 			return 0
 		}
 		i += next
-		if v, err := read(l[i:]); err == nil && v.Type != "" {
+		if v, err := read(l[i:]); err == nil && slices.Contains(kinds, v.Type) {
 			return i
 		}
 	}

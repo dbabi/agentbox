@@ -541,9 +541,9 @@ func TestTaskrunFloor(t *testing.T) {
 		{"below the floor", "claude", "2.1.316 (Claude Code)", `"result":{}`, []string{"task.result"}, &taskrun.CLISeen{CLI: "claude", Version: "2.1.316"}},
 		{"no version", "claude", "oops", `"result":{}`, []string{"task.result"}, &taskrun.CLISeen{CLI: "claude"}},
 		{"not installed", "codex", "", `"result":{}`, []string{"task.result"}, &taskrun.CLISeen{CLI: "codex"}},
-		{"at the floor", "claude", taskrun.CLIFloors["claude"] + " (Claude Code)", `"result":{}`, []string{`task.probed {"cli":"claude","version":"` + taskrun.CLIFloors["claude"] + `"}`, "task.result"}, nil},
+		{"at the floor", "claude", taskrun.CLIFloors["claude"] + " (Claude Code)", `"result":{}`, []string{`task.probed {"cli":"claude","version":"` + taskrun.CLIFloors["claude"] + `"}`, "task.output", "task.result"}, nil},
 		{"at the floor, not recorded", "claude", taskrun.CLIFloors["claude"] + " (Claude Code)", `"error":{"code":-32001,"message":"probe state not recorded"}`, []string{`task.probed {"cli":"claude","version":"` + taskrun.CLIFloors["claude"] + `"}`}, nil},
-		{"sh", "sh", "", `"result":{}`, []string{`task.probed {"cli":"sh","version":""}`, "task.result"}, nil},
+		{"sh", "sh", "", `"result":{}`, []string{`task.probed {"cli":"sh","version":""}`, "task.output", "task.result"}, nil},
 	} {
 		// the fake writes down each run: --version alone, unless the task runs it
 		if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\necho \"$1\" >> \"$RAN\"\necho '"+c.version+"'\n"), 0o755); err != nil {

@@ -633,11 +633,12 @@ sudo /var/lib/agentbox/current/bin/agentbox procedural show
   `--json` prints the same answer as JSON.
 - `agentbox task watch --task <id>`, run as an admin on the box, shows what a task does while it runs.
   You see what the agent says, each command that it runs, and what the command printed. Of a long output from Claude Code you see the start and the end.
-  New lines come about once a second. If none come for 30 seconds, it says so, with what the task has cost so far.
-  Once the task has ended, it prints what `agentbox task result` prints.
+  New lines come about once a second, each once it is whole. So a progress bar shows only its last state.
+  If no line comes for 30 seconds, it says so, with what the task has cost so far.
+  Once the task has ended, it prints what `agentbox task result` prints. So the agent's last words show twice.
   Ctrl-C ends the view, not the task. You can watch a task again, from its newest 64 KiB on, and from two places at once.
   The task writes these lines too, so read them as untrusted. Control characters print escaped.
-  The box keeps them in memory, and only until the task ends or agentboxd restarts.
+  The box keeps them in memory only. They are gone a minute after the task's end, and after a restart of agentboxd.
 - `agentbox task result --task <id>`, run as an admin on the box, prints what a task answered: what its agent said at the end.
   If the agent's CLI failed or said nothing, the end of its error messages comes after that.
   If a task failed and the box had refused a request to its model, a line above the text has the box's reason for the newest such refusal, such as a budget that is used up.

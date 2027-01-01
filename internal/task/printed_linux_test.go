@@ -114,31 +114,53 @@ func TestPrintedLookLong(t *testing.T) {
 	}
 }
 
-// #1143: a file system that can't free a part of a file costs memory, and no word of the answer.
-func TestPrintedLookNotFreed(t *testing.T) {
+// #1143: an event that takes more than one look to come stays in the file until it is whole.
+func TestPrintedLookHalf(t *testing.T) {
 	p := openPrinted(t)
 	p.events = new(events)
-	name := p.files[0].Name()
-	if err := os.WriteFile(name, []byte(`{"type":"result","result":"Done."}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.Open(name) // a hole takes the right to write
+	answer := strings.Repeat("0123456789abcde\n", 10_000)
+	b, err := json.Marshal(map[string]string{"type": "result", "result": answer})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	p.files[0] = f
-	if _, err := p.files[1].WriteString("a step\n"); err != nil {
-		t.Fatal(err)
+	for part := range slices.Chunk(append(b, '\n'), 50_000) {
+		if _, err := p.files[0].Write(part); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.look(false); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := p.look(false); err == nil {
-		t.Error("it says nothing of what it can't free")
+	if out, n := p.said(0); out != answer[len(answer)-MaxResultOutput:] || n != int64(len(answer)) {
+		t.Errorf("%d bytes: %.99q", n, out)
 	}
-	if at, s := p.tail.From(0); at != 0 || s != "a step\n" {
-		t.Errorf("the lines: %q at %d", s, at)
-	}
-	if out, n := p.said(0); out != "Done.\n" || n != 6 {
-		t.Errorf("the answer: %q, %d bytes", out, n)
+}
+
+// #1143: a file system that can't free a part of either file costs memory, and no word of the answer.
+func TestPrintedLookNotFreed(t *testing.T) {
+	for i := range 2 {
+		p := openPrinted(t)
+		p.events = new(events)
+		for j, s := range []string{`{"type":"result","result":"Done."}` + "\n", strings.Repeat("x", maxHeld) + "\na step\n"} {
+			if _, err := p.files[j].WriteString(s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f, err := os.Open(p.files[i].Name()) // a hole takes the right to write
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		p.files[i] = f
+		if err := p.look(false); err == nil {
+			t.Errorf("file %d: it says nothing of what it can't free", i)
+		}
+		if _, s := p.tail.From(0); !strings.HasSuffix(s, "x\na step\n") {
+			t.Errorf("file %d: the lines end with %q", i, s[max(0, len(s)-20):])
+		}
+		if out, n := p.said(0); out != "Done.\n" || n != 6 {
+			t.Errorf("file %d: the answer: %q, %d bytes", i, out, n)
+		}
 	}
 }
 
@@ -270,7 +292,7 @@ func TestTell(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g, p := newFakeGate(t, c.answer), new(printed)
-			over, left := make(chan string), make(chan struct{})
+			over, left := make(chan struct{}), make(chan struct{})
 			go func() { (&Runner{Sock: g.sock}).tell(p, 5*time.Millisecond, over); close(left) }()
 			for i, s := range c.prints {
 				p.mu.Lock()
@@ -300,7 +322,7 @@ func TestTellAway(t *testing.T) {
 	if err := os.Rename(g.sock, away); err != nil {
 		t.Fatal(err)
 	}
-	p, over := new(printed), make(chan string)
+	p, over := new(printed), make(chan struct{})
 	defer close(over)
 	go (&Runner{Sock: g.sock}).tell(p, 5*time.Millisecond, over)
 	for _, s := range []string{"one\n", "two\n", "three\n"} {
@@ -320,31 +342,24 @@ func TestTellAway(t *testing.T) {
 	}
 }
 
-// #1143: what the CLI printed last goes out once, before the result. What the result says of it stays out, if that is the end and begins a line.
+// #1143: what the CLI printed last goes out once, and at once, also to a gate that hangs up.
 func TestTellEnds(t *testing.T) {
-	for _, c := range []struct{ name, prints, said, want string }{
-		{"a step, and the answer", "$ make\n  ok\nDone.\n", "Done.\n", "task.output 0 $ make\n  ok\n"},
-		{"an answer with no new line, and with colors", "a step\nDone.\n", "\x1b[1mDone.", "task.output 0 a step\n"},
-		{"the answer alone", "Done.\n", "Done.\n", ""},
-		{"no answer", "a step\n", "", "task.output 0 a step\n"},
-		{"an answer that isn't the end", "Done.\na step\n", "Done.\n", "task.output 0 Done.\na step\n"},
-		{"an answer that looks like the end of a line", "  17\n", "7\n", "task.output 0   17\n"},
-		{"nothing", "", "Done.\n", ""},
-	} {
-		for _, answer := range []string{`{"jsonrpc":"2.0","id":1,"result":{}}`, ""} { // and a gate that hangs up
-			g, p, over := newFakeGate(t, func(int, int64, string) string { return answer }), new(printed), make(chan string, 1)
-			p.add(0, c.prints)
-			over <- c.said
+	over := make(chan struct{})
+	close(over)
+	for _, answer := range []string{`{"jsonrpc":"2.0","id":1,"result":{}}`, ""} {
+		for prints, want := range map[string]int{"the last step\n": 1, "": 0} {
+			g, p := newFakeGate(t, func(int, int64, string) string { return answer }), new(printed)
+			p.add(0, prints)
 			(&Runner{Sock: g.sock}).tell(p, time.Hour, over)
-			if got := strings.Join(g.calls(t, 0), "|"); got != c.want {
-				t.Errorf("%s, the gate says %q: calls %q, want %q", c.name, answer, got, c.want)
+			if got := g.calls(t, 0); len(got) != want || want == 1 && got[0] != "task.output 0 "+prints {
+				t.Errorf("%q, and the gate says %q: calls %q", prints, answer, got)
 			}
 		}
 	}
 }
 
 // #1143: a whole run: the gate has each step before the CLI goes on, though a shell's "> /dev/stderr" empties the file each time. It has the last
-// one before the result.
+// lines before the result.
 func TestRunTells(t *testing.T) {
 	t.Cleanup(func() { signal.Reset(syscall.SIGTERM, syscall.SIGINT) })
 	home := t.TempDir()
@@ -362,7 +377,7 @@ func TestRunTells(t *testing.T) {
 			while [ ! -e "$s" ]; do sleep 0.05; i=$((i + 1)); [ $i -lt 400 ] || exit 3; done
 		done; echo the last step >&2; echo the answer`}, "")
 	if got := g.calls(t, 0); code != 0 || out != "the answer\n" ||
-		!slices.Equal(got, []string{"task.output 0 step 1\n", "task.output 7 step 2\n", "task.output 14 a longer step\n", "task.output 28 the last step\n"}) {
+		!slices.Equal(got, []string{"task.output 0 step 1\n", "task.output 7 step 2\n", "task.output 14 a longer step\n", "task.output 28 the last step\nthe answer\n"}) {
 		t.Errorf("exit %d, %q, the calls %q", code, out, got)
 	}
 }

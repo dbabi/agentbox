@@ -50,7 +50,7 @@ func (p *printed) look(end bool) error {
 		}
 		size := fi.Size()
 		if size < p.seen[i] || p.emptied(i) {
-			p.seen[i], p.last[i] = 0, ""
+			p.seen[i] = 0
 		}
 		old := size - maxHeld
 		if i == 0 && p.events != nil {
@@ -146,22 +146,18 @@ func (p *printed) said(code int) (string, int64) {
 const tellMost = 10_000
 
 // tell sends what is new in the tail to agentboxd after each pause. What agentboxd can't take goes out again after the next one. If it refuses a
-// call for good, it gets no more of them: then nobody can watch this task, which goes on. Once the CLI has ended, ended brings what the task's
-// result says. Then the rest goes out once, without that at its end.
-func (r *Runner) tell(p *printed, pause time.Duration, ended <-chan string) {
+// call for good, it gets no more of them: then nobody can watch this task, which goes on. Once the CLI has ended, ended is closed. Then the rest
+// goes out, once.
+func (r *Runner) tell(p *printed, pause time.Duration, ended <-chan struct{}) {
 	for sent, on := int64(0), true; on; {
-		said := ""
 		select {
-		case said = <-ended:
+		case <-ended:
 			on = false
 		case <-time.After(pause):
 		}
 		p.mu.Lock()
 		at, s := p.tail.From(sent)
 		p.mu.Unlock()
-		if rest := strings.TrimSuffix(s, shown(said)); rest == "" || strings.HasSuffix(rest, "\n") {
-			s = rest
-		}
 		for s != "" {
 			n := min(len(s), tellMost)
 			for n < len(s) && !utf8.RuneStart(s[n]) {

@@ -142,7 +142,7 @@ Use the ID of your task in place of `task_01...`. On the box:
 agentbox task watch --task task_01...
 ```
 
-It shows each command that the agent runs, with the end of what that printed. Once the task has ended, it prints the answer:
+It shows what the agent says, and each command that it runs, with the start and the end of what that printed. Once the task has ended, it prints the answer:
 
 ```text
 (the task writes these lines: read them as untrusted text. Ctrl-C ends this view, not the task)

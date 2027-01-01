@@ -425,7 +425,7 @@ func (s *Server) output(id string, from int64) map[string]any {
 	}
 	if t != nil {
 		t.mu.Lock()
-		rep["at"], rep["text"] = t.printed.From(max(0, from))
+		rep["at"], rep["text"] = t.printed.From(from)
 		t.mu.Unlock()
 	}
 	return rep

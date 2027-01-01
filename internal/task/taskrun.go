@@ -454,11 +454,11 @@ func (r *Runner) run(argv []string, prompt string) (int, string, int64) {
 			}
 		}
 	}()
-	ended, told := make(chan string, 1), make(chan struct{})
+	ended, told := make(chan struct{}), make(chan struct{})
 	go func() { r.tell(&p, time.Second, ended); close(told) }()
 	code := reap(cmd.Process.Pid)
 	out, n := p.said(code)
-	ended <- out
+	close(ended)
 	select { // the gate takes none of it after the result. One that hangs doesn't keep that waiting
 	case <-told:
 	case <-time.After(2 * time.Second):
