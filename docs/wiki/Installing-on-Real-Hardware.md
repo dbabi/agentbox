@@ -60,7 +60,7 @@ These parts of the path have not run in any test:
 
 Know these limits before the box joins your network:
 
-- No AI agent can do useful work on it yet: a task reaches a model only through the keys broker, which has never run with a real API key. Today agentbox is an installer, an OS layer, the first host services, the checks for agent requests, agent accounts, sealed task containers and the brokers.
+- No AI agent has done real work on it yet: a task reaches a model only through the keys broker, which has never run with a real API key. Today agentbox is an installer, an OS layer, the first host services, the checks for agent requests, agent accounts, sealed task containers and the brokers.
 - Inbound, the host firewall drops new connections, except SSH from the address ranges in the seed (`--ssh-from`) and Tailscale traffic: everything on `tailscale0`, and UDP port 41641 from any address. Put the box on a network you trust.
 - The host services (firewall, audit daemon, root daemon, quotas, ntfy) and the request checks have passed their gates in `none` mode only. They ran on arm64 and amd64 UEFI, and on amd64 BIOS in a weekly CI job. Agent accounts have passed theirs on arm64 and amd64 UEFI. The brokers' gates passed on arm64 and amd64 UEFI in `none` mode, against stand-ins for the services they reach. The keys broker's gate also passed in `tpm2` mode. The task container, agent CLI, keys broker and pinned dialing gates also passed on amd64 BIOS.
 - Nothing updates packages by itself until you sign a policy for [nightly updates](Generations-and-Updates.md#at-night). Until then, ask for each update with `agentbox os update` and sign it on the laptop.
@@ -570,6 +570,8 @@ One failed unit blocks every commit. Fix anything that `systemctl --failed` list
 
 7. Clean up. Delete `~/agentbox-keys/admin.hash`, `seed/` and `agentbox.iso`. The stick holds the password hash too: keep it private, or overwrite it. Do not leave the stick in the box: booting the box from it installs again.
 
+Next, give an agent something to do: [Your First Task](First-Task.md).
+
 ## Report your result
 
 No physical machine has run agentbox yet, so every report helps. Open an issue at `https://github.com/dbabi/agentbox/issues` with:
@@ -615,6 +617,7 @@ Each OS generation is a btrfs subvolume (`@gen-1`, `@gen-2`, ...). `/home`, `/va
 
 ## See also
 
+- [Your First Task](First-Task.md): from the new box to the first answer of an agent.
 - [Install Problems](Install-Problems.md): what you see, what to check, and what to do.
 - [Getting Started](Getting-Started.md): a test install in a QEMU VM, and a shorter version of this page.
 - [Encryption and Recovery](Encryption-and-Recovery.md): the three modes, Tang, and unlocking the disk by hand.

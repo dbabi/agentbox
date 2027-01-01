@@ -4,12 +4,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"agentbox/internal/ops"
+	"agentbox/internal/ptytest"
 	"agentbox/internal/rootd"
 	"agentbox/internal/taskrun"
 )
@@ -19,6 +23,89 @@ import (
 func TestTaskNewCLIs(t *testing.T) {
 	if want := " task new --agent A [--cli " + strings.Join(slices.Sorted(maps.Keys(taskrun.CLIFloors)), "|") + "] "; !strings.Contains(usage, want) {
 		t.Errorf("the help has no %q", want)
+	}
+}
+
+// #1131: on a terminal task new says that it waits for the task and how to end it. It names the command that reads the answer, on
+// stderr: stdout stays rootd's reply alone, for a script. A refused start names none.
+func TestTaskNewSaysNext(t *testing.T) {
+	const id = "task_01JF0000000000000000000005"
+	const next = "The task runs. Once it has ended, this prints its answer: agentbox task result --task " + id + "\n"
+	reply := `{"ok":true,"request":"req_01JF0000000000000000000006","task":"` + id + `"}` + "\n"
+	refused := `{"ok":false,"reason":"task_image_pending","task":"` + id + `"}` + "\n"
+	stdin, stderr := os.Stdin, os.Stderr
+	defer func() { os.Stdin, os.Stderr = stdin, stderr }()
+	for _, c := range []struct {
+		answer string
+		tty    bool
+		want   string // on stderr
+	}{{reply, false, next}, {reply, true, "Type what the agent should do. Then press Enter and Ctrl-D.\nFix the tests\n" + next}, {refused, false, ""}} {
+		got := fakeAdminBytes(t, []byte(c.answer))
+		var shown func() string
+		if c.tty {
+			m, s := ptytest.Open(t, 24, 100)
+			defer time.AfterFunc(30*time.Second, func() { m.Close() }).Stop() // a hangup ends a read that waits for more
+			screen := make(chan string)
+			go func() { b, _ := io.ReadAll(m); screen <- string(b) }() // until the slave closes
+			os.Stdin, os.Stderr = s, s
+			shown = func() string { s.Close(); return strings.ReplaceAll(<-screen, "\r\n", "\n") }
+			go func() { // once the question stands there, as a person would
+				time.Sleep(300 * time.Millisecond)
+				m.WriteString("Fix the tests\r\x04")
+			}()
+		} else {
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.WriteString("Fix the tests\n")
+			w.Close()
+			os.Stdin = r
+			p := stderrTo(t)
+			shown = func() string { b, _ := os.ReadFile(p); return string(b) }
+		}
+		out, err := stdout(t, func() error { return run([]string{"task", "new", "--agent", "claude"}) })
+		if err := (err != nil) != (c.answer == refused); err || string(out) != c.answer {
+			t.Errorf("tty %v: printed %q, want %q", c.tty, out, c.answer)
+		}
+		if s := shown(); s != c.want {
+			t.Errorf("tty %v: stderr %q, want %q", c.tty, s, c.want)
+		}
+		if l := got(); len(l) != 1 || !strings.Contains(l[0], `"prompt":"Fix the tests\n"`) {
+			t.Errorf("tty %v: rootd got %q", c.tty, l)
+		}
+	}
+}
+
+// #1131: secret set names the command that lets the value's service reach its host, if that is still missing.
+func TestSecretSetSaysNext(t *testing.T) {
+	stdin := os.Stdin
+	defer func() { os.Stdin = stdin }()
+	for answer, want := range map[string]string{
+		`{"ok":true,"restarted":true,"service":"agentbox-keys"}`: "",
+		`{"ok":true,"restarted":true,"service":"agentbox-keys","unlisted":["api.anthropic.com:443"]}`: "agentbox-keys may not reach api.anthropic.com:443 yet. " +
+			"Allow it: agentbox egress allow --svc keys --entry api.anthropic.com:443\n",
+		`{"ok":true,"restarted":true,"service":"agentbox-git","unlisted":["github.com:443","api.github.com:443"]}`: "agentbox-git may not reach github.com:443 yet. " +
+			"Allow it: agentbox egress allow --svc git --entry github.com:443\nagentbox-git may not reach api.github.com:443 yet. " +
+			"Allow it: agentbox egress allow --svc git --entry api.github.com:443\n",
+		`{"ok":false,"error":"no","service":"agentbox-keys","unlisted":["api.anthropic.com:443"]}`: "",
+	} {
+		fakeAdmin(t, answer)
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.WriteString("not-a-real-one\n")
+		w.Close()
+		os.Stdin = r
+		p := stderrTo(t)
+		out, err := stdout(t, func() error { return run([]string{"secret", "set", "--name", "anthropic-api-key"}) })
+		if string(out) != answer+"\n" || (err == nil) != strings.HasPrefix(answer, `{"ok":true`) {
+			t.Errorf("%s: %v, printed %q", answer, err, out)
+		}
+		if b, _ := os.ReadFile(p); string(b) != want {
+			t.Errorf("%s: stderr %q, want %q", answer, b, want)
+		}
 	}
 }
 

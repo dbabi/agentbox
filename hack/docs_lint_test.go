@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,7 +36,7 @@ func runDocsLint(t *testing.T, files ...string) []string {
 // Testing-and-Gates.md passes.
 func TestDocsLintRules(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "exists.md"), nil, 0o644)
+	os.WriteFile(filepath.Join(dir, "exists.md"), []byte("# A heading\n\n```sh\n# in code\n```\n\n## The `word` of [a link](x.md), and: two\n\n## A heading\n"), 0o644)
 	bad := []struct{ rule, line string }{
 		{"plan-version", "This follows design v5.3."},
 		{"staffing", "Two engineers build it."},
@@ -51,10 +52,16 @@ func TestDocsLintRules(t *testing.T) {
 		{"suite-id", "The w3-firewall suite runs it."},
 		{"gate-count", "All 54 checks passed."},
 		{"broken-link", "Read [the guide](missing.md)."},
+		{"broken-link", "Read [the guide](missing.md#a-heading)."},
+		{"broken-link", "Read [the guide](exists.md#in-code)."},
+		{"broken-link", "Read [the guide](exists.md#a-heading-2)."},
+		{"broken-link", "Go back to [the top](#the-top)."},
 	}
+	target := regexp.MustCompile(`\]\((.*)\)`)
 	good := []string{
 		"# A page",
-		"Read [the guide](exists.md#a-heading), [the site](https://example.com) and [the top](#a-page).",
+		"Read [the guide](exists.md#a-heading), [the site](https://example.com#no-heading) and [the top](#a-page).",
+		"Read [one](exists.md#the-word-of-a-link-and-two) and [the other](exists.md#a-heading-1).",
 		"<img src=\"exists.md\" alt=\"\">",
 		"Install Ubuntu Server 26.04.1 with agentbox v0.0.1. The taint ledger keeps every row.",
 		"```sh",
@@ -69,7 +76,7 @@ func TestDocsLintRules(t *testing.T) {
 		text = append(text, b.line)
 		f := filepath.Join(dir, "page.md") + ":" + strconv.Itoa(i+1) + ": " + b.rule
 		if b.rule == "broken-link" {
-			f += " missing.md"
+			f += " " + target.FindStringSubmatch(b.line)[1]
 		}
 		want = append(want, f)
 	}

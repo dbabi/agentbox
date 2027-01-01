@@ -205,5 +205,17 @@ func cmdSecret(args []string) error {
 	if err != nil {
 		return err
 	}
-	return adminCall(map[string]any{"op": "secret.set", "name": *name, "value": v}, "secret set")
+	line, err := adminLine(map[string]any{"op": "secret.set", "name": *name, "value": v}, "secret set")
+	fmt.Print(printable(string(line)))
+	var rep struct {
+		Service  string
+		Unlisted []string
+	}
+	if err == nil && json.Unmarshal(line, &rep) == nil {
+		for _, h := range rep.Unlisted { // without it the value is of no use yet (#1131). Not on stdout: scripts read the reply there
+			fmt.Fprint(os.Stderr, printable(fmt.Sprintf("%s may not reach %s yet. Allow it: agentbox egress allow --svc %s --entry %s\n",
+				rep.Service, h, strings.TrimPrefix(rep.Service, "agentbox-"), h)))
+		}
+	}
+	return err
 }

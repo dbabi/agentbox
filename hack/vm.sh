@@ -293,7 +293,8 @@ ssh)
 reset)
   running && die "a VM is running"
   pkill -F "$VM/tpm/pid" -x swtpm 2>/dev/null || :
-  rm -rf "$DISK" "$VM/disk2.qcow2" "$VM/disk2.serial" "$VM/vars.fd" "$VM/tpm" "$VM/tpm.on" "$VM/diskbus" "$VM/arch" "$VM/usb.iso" "$VM/vmlinuz" "$VM/initrd"
+  rm -rf "$DISK" "$VM/disk2.qcow2" "$VM/disk2.serial" "$VM/vars.fd" "$VM/tpm" "$VM/tpm.on" "$VM/diskbus" "$VM/arch" "$VM/usb.iso" "$VM/vmlinuz" "$VM/initrd" \
+    "$VM/known_hosts" # the next VM has another host key
   echo "reset: removed VM disk, UEFI vars and TPM state (ISOs and firmware kept)"
   ;;
 *) die "usage: vm.sh install <seed-dir> | boot | ssh [cmd] | tang up|down|thp | cut | slow <bytes> | arch | reset" ;;

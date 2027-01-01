@@ -126,10 +126,10 @@ func repoImport(args []string) error {
 		return err
 	}
 	fmt.Println("reading the branch from standard input. Then the box checks each object of it, which can take minutes for a large repo")
-	go func() {
-		io.Copy(c, os.Stdin) // if it fails, rootd's answer says why
+	go func(bundle io.Reader) {
+		io.Copy(c, bundle) // if it fails, rootd's answer says why
 		c.(*net.UnixConn).CloseWrite()
-	}()
+	}(os.Stdin)
 	line, err := bufio.NewReader(c).ReadBytes('\n')
 	if err != nil {
 		return fmt.Errorf("repo import: rootd has ended the call: %w. Look at agentbox pending list. If it doesn't show the import, run it again", err)

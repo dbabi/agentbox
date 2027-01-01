@@ -476,6 +476,7 @@
         "no_commits",
         "no_such_name",
         "non_public",
+        "not_allowlisted",
         "not_cancelable",
         "not_found",
         "other",
@@ -1098,6 +1099,7 @@
       "whats": {
         "auth": "human",
         "login": "human",
+        "not_allowlisted": "human",
         "reflect": "human",
         "timeout": "retry",
         "unreachable": "retry"

@@ -24,7 +24,6 @@ func TestRepoImportCommand(t *testing.T) {
 	if err := os.WriteFile(in, []byte(file), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	stdin(in)
 	oid := strings.Repeat("3f", 20)
 	const first = "reading the branch from standard input. Then the box checks each object of it, which can take minutes for a large repo\n"
 	const id = "pnd_01MB6GMNZCHWSH511751CMM6P2"
@@ -56,9 +55,7 @@ func TestRepoImportCommand(t *testing.T) {
 			}
 			io.WriteString(w, c.early+c.reply)
 		})
-		if _, err := os.Stdin.Seek(0, io.SeekStart); err != nil {
-			t.Fatal(err)
-		}
+		stdin(in) // opened anew: after a refusal the row before can still read from its own
 		out, err := stdout(t, func() error { return run([]string{"repo", "import", "--agent", "claude", "--repo", "website"}) })
 		if (err == nil) != (c.err == "") || err != nil && !strings.HasPrefix(err.Error(), c.err) || c.err == "" && string(out) != c.out {
 			t.Errorf("%s: %v\n%s\nwant %s\n%s", c.name, err, out, c.err, c.out)
