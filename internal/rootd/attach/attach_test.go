@@ -615,7 +615,7 @@ func TestPrepare(t *testing.T) {
 	}
 	// #90: the model route is keys, as a task's: the placeholder token (no approval prompt, no saved login sent), the
 	// task's ClaudeKeys, and the task proxy env with GOPROXY=off
-	for _, e := range append(slices.Concat(GitEnv, sessionEnv, task.ClaudeKeys, task.OpencodeQuiet), "TERM=screen", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CODEX_HOME="+CodexHome,
+	for _, e := range append(slices.Concat(GitEnv, sessionEnv, task.ClaudeKeys, task.OpencodeQuiet), "TERM=screen", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CODEX_HOME="+CodexHome, "EMAIL=at@localhost",
 		"DISABLE_UPDATES=1", "ANTHROPIC_BASE_URL=http://127.0.0.1:8081/anthropic", "ANTHROPIC_AUTH_TOKEN=agentbox-placeholder",
 		"HTTPS_PROXY=http://127.0.0.1:8080", "https_proxy=http://127.0.0.1:8080", "NO_PROXY=127.0.0.1,localhost,::1", "GOPROXY=off", "GOTOOLCHAIN=local") {
 		if !slices.Contains(s.Env, e) {
