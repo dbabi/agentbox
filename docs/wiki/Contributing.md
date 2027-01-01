@@ -231,7 +231,6 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `docker-mirror.conf` | Makes podman in CI pull from a mirror of Docker Hub first. |
 | `image-fixtures/` | Writes the task image archives that `image-gate.sh` swaps in for the release's. |
 | `taskimage/`, `taskimage-tools.sh` | `taskimage/` builds the task image as a box does, for the `task-image` workflow. `taskimage-tools.sh` runs in the image and tries each tool. |
-| `gate-image/` | A small task image with Go, npm, pip and uv, for the gates that need those tools but not the whole task image. |
 | `task-secret-scan.sh` | Checks from inside a task that the task can read no credential and has only its expected mounts. |
 | `verify-seed.py` | Checks a rendered seed. |
 | `docs-lint.sh` | Checks the reader-facing docs against `docs/STYLE.md`. CI runs it. |
