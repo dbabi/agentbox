@@ -98,6 +98,14 @@ func TestLoginDenials(t *testing.T) {
 	if d := Deny(KeysUpstream, "auth", Slots{By: "keys"}); d.Remedy[0].Admin != "agentbox secret set" {
 		t.Errorf("the box's own key: %s", d.JSON())
 	}
+	for what, msg := range map[string]string{ // #1137: a task's answer shows only the message, so that names the commands
+		"agent": "has less left than this request may cost. It starts anew at 00:00 UTC. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set.",
+		"trace": "this task and all that it started has less left than this request may cost. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set.",
+	} {
+		if d := Deny(KeysBudget, what, Slots{By: "keys"}); d.Remedy[0].Admin != "agentbox budget set" || !strings.HasSuffix(d.Msg, msg) || d.Next != Human {
+			t.Errorf("%s: %s", what, d.JSON())
+		}
+	}
 	i := slices.IndexFunc(CodeTable, func(d CodeDef) bool { return d.Name == "KEYS_UPSTREAM" })
 	c := slices.Clone(CodeTable)
 	c[i].WhatAdmin = map[string]string{"logon": "agentbox attach login"}
