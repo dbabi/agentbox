@@ -49,15 +49,15 @@ func TestRegistries(t *testing.T) {
 					end := strings.NewReplacer("NAME", own, "FILE", path.Base(own), "ESCAPED", strings.NewReplacer("@", "%40", "/", "%2F").Replace(own), "V", version).Replace(reg.end)
 					return fromRegistry(tool, name, own, version, registry+end, hash)
 				}
-				// as the report shows the pin, with the name that this tool's lockfile has for it
+				// as the report shows the pin: npm's goes by the package's own name, and the others' by the one in the project
 				pin := func(registry, own, version string) string {
-					switch isAlias := own != name; {
-					case tool == "package-lock.json" && registry == "https://registry.npmjs.org", !isAlias && registry == "https://registry.npmjs.org":
-						return version
-					case isAlias && (tool == "pnpm-lock.yaml" || registry == "https://registry.npmjs.org"):
+					switch isNPMs := registry == "https://registry.npmjs.org"; {
+					case own != name && tool != "package-lock.json" && isNPMs:
 						return version + " => npm:" + own
-					case isAlias && tool != "package-lock.json":
-						return version + " => " + registry + "/" + own
+					case own != name && tool != "package-lock.json":
+						return version + " => npm:" + own + " from " + registry
+					case isNPMs:
+						return version
 					}
 					return version + " => " + registry
 				}
@@ -74,7 +74,7 @@ func TestRegistries(t *testing.T) {
 				another := "anomaly, 2 changed (other source): npm " + shown(reg.other) + " " + before + " to " + pin(reg.registry, reg.other, "1.1.0") + ", " + at + ": FILES(" + at + ")\n"
 				if tool == "pnpm-lock.yaml" && reg.own != name { // there the package has a pin under its own name too, with the address
 					own := reg.own + " 1.0.0 => " + reg.registry
-					moved = "anomaly (other source): npm " + own + " to 1.1.0 => " + reg.elsewhere + ", LOCK\n" + upgrade
+					moved += "anomaly (other source): npm " + own + " to 1.1.0 => " + reg.elsewhere + ", LOCK\n"
 					alone = "routine (no code changed): npm " + own + " to 1.1.0 => " + reg.registry + ", LOCK\n" + alone
 					another += "routine (removed): npm " + own + ", LOCK\n"
 				}

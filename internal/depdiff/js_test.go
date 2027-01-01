@@ -757,7 +757,7 @@ func TestJSLocks(t *testing.T) {
 		}
 		if name == "yarn.lock" {
 			rows = append(rows, row{"from npm, with another name for one from another source", npms(entry("node_modules/my-a", `"name": "a", `, "https://e.example/a.tgz", sha512)), files{"package-lock.json": gone}.with(lock("\n\"my-a@https://e.example/a.tgz\":\n  version \"1.0.0\"\n  resolved \"https://e.example/a.tgz\"\n  integrity " + sha512 + "\n")),
-				"routine (removed): npm a 1.0.0 => https://e.example/a.tgz, package-lock.json\nroutine (no code changed): npm my-a 1.0.0 => https://e.example/a.tgz, LOCK\n"})
+				"routine (removed): npm a 1.0.0 => https://e.example/a.tgz, package-lock.json\nroutine (same pins): npm LOCK, LOCK\n"})
 
 			// it has no entry for what is a package of the project, only what asks for it
 			project := files{"packages/w/package.json": `{"name": "w", "version": "2.0.0"}`, "node_modules/w": link + "../packages/w"}
