@@ -2,7 +2,7 @@
 
 <img src="https://github.com/dbabi/agentbox/raw/main/mascot/agentbox-mascot.png" alt="The agentbox mascot, a pixel-art character" width="128">
 
-> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet. It has run only in QEMU virtual machines, never on real hardware.
+> **Early alpha. Not for production use.** No AI agent has done real work on agentbox yet. It has run only in QEMU virtual machines, never on real hardware.
 
 agentbox aims to be a headless operating system that is a home for AI coding agents.
 It is built on stock Ubuntu Server 26.04.
@@ -92,6 +92,7 @@ No real machine has run agentbox yet.
 | [FAQ](FAQ.md) | Short answers: why Ubuntu and btrfs, which agents it will run, whether it is ready for production. | n/a |
 | [Comparison](Comparison.md) | agentbox next to OpenShell, nono, bot-bottle, stereOS, t3os and three credential gateways: network, keys, approvals, and what they do better. | n/a |
 | [Installing on Real Hardware](Installing-on-Real-Hardware.md) | The install on a PC from a USB stick, with your own coding agent or by hand: a real seed, the question which disk to erase, BIOS or UEFI, Secure Boot. | Built, not yet run on real hardware |
+| [Your First Task](First-Task.md) | From a new box to an agent's first answer: a limit for the day, the API key, an agent, a task, its answer and its undo. Then a project of your own. | Built, not yet run with a real API key |
 | [Install Problems](Install-Problems.md) | What can go wrong during an install, what to check, and what to do. | n/a |
 | [Encryption and Recovery](Encryption-and-Recovery.md) | The three encryption modes, what each protects against, the recovery key, and what happens when Tang is down. | Built |
 | [Generations and Updates](Generations-and-Updates.md) | btrfs A/B generations, package and unit changes that you sign, rollbacks, trial boots, health checks, fallback and retention. | Built |
@@ -136,7 +137,8 @@ Try it in a VM first.
 2. [Getting Started](Getting-Started.md): install agentbox in a QEMU VM on an Apple Silicon Mac.
 3. [Encryption and Recovery](Encryption-and-Recovery.md): choose `tpm2+tang`, `tpm2` or `none`. For an encrypted mode, make the recovery key pair before you install.
 4. [Installing on Real Hardware](Installing-on-Real-Hardware.md): the install from a USB stick. It has not run on real hardware yet. If something goes wrong, see [Install Problems](Install-Problems.md).
-5. [Generations and Updates](Generations-and-Updates.md): change packages with `os plan`, not `apt`.
+5. [Your First Task](First-Task.md): give an agent something to do.
+6. [Generations and Updates](Generations-and-Updates.md): change packages with `os plan`, not `apt`.
 
 Before you install on a real machine:
 

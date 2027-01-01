@@ -36,7 +36,7 @@ EOF
 tab=$(printf '\t')
 bad=0 tests='' fuzz=''
 tmp=$(mktemp) || exit 2
-trap 'rm -f "$tmp" "$tmp.links" "$tmp.counts" "$tmp.rows" "$tmp.pkgs"' EXIT
+trap 'rm -f "$tmp" "$tmp.links" "$tmp.heads" "$tmp.counts" "$tmp.rows" "$tmp.pkgs"' EXIT
 
 # check <file> <scopes>: run the rules whose scope is in <scopes>
 check() {
@@ -56,7 +56,8 @@ $rules
 EOF
 }
 
-# links <file>: every relative link, image and reference definition must name a file that exists
+# links <file>: every relative link, image and reference definition must name a file that exists, and what stands after a #
+# a heading of that page, in the form that GitHub gives it
 links() {
 	dir=$(dirname "$1")
 	awk '{
@@ -73,7 +74,31 @@ links() {
 		echo "$1:$n: broken-link $target"
 		bad=1
 	done < "$tmp.links"
-	rm -f "$tmp.links"
+	LC_ALL=C awk -F "$tab" -v dir="$dir" -v page="$1" '
+		function headings(f,   s, code, n, r) {
+			while ((r = (getline s < f)) > 0) {
+				if (s ~ /^[[:space:]]*(```|~~~)/) { code = !code; continue }
+				if (code || s !~ /^#+[[:space:]]/) continue
+				sub(/^#+[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s)
+				while (match(s, /\]\([^)]*\)/)) s = substr(s, 1, RSTART - 1) substr(s, RSTART + RLENGTH)
+				s = tolower(s); gsub(/[^a-z0-9_ -]/, "", s); gsub(/ /, "-", s)
+				n = seen[f, s]++
+				has[f, n ? s "-" n : s] = 1
+			}
+			close(f)
+			return r < 0 ? 2 : 1 # 2: there is no such file, which is said above
+		}
+		i = index($2, "#") {
+			f = i > 1 ? dir "/" substr($2, 1, i - 1) : page
+			if (f !~ /\.md$/) next
+			if (!known[f]) known[f] = headings(f)
+			if (known[f] == 1 && !((f, substr($2, i + 1)) in has)) print
+		}' "$tmp.links" > "$tmp.heads"
+	while IFS=$tab read -r n target; do
+		echo "$1:$n: broken-link $target"
+		bad=1
+	done < "$tmp.heads"
+	rm -f "$tmp.links" "$tmp.heads"
 }
 
 # gofuncs <prefix> <type>: how many top-level tests of one kind the code under $root has, as go test finds them:
