@@ -202,6 +202,8 @@ func TestExportOverSSH(t *testing.T) {
 			`{"key":"-----BEGIN PUBLIC KEY-----\n`, `"op":"box.export"}`},
 		"repo export": {[]string{"--agent", "claude", "--repo", "website"}, `{"oid":"3f","ok":true,"stream":true,"tainted":false}` + "\n",
 			`{"agent":"claude","branch":"main"`, `"op":"repo.export","repo":"website"}`},
+		"workspace get": {[]string{"--agent", "claude", "report.pdf"}, `{"bytes":1,"files":1,"ok":true,"stream":true,"tainted":false}` + "\n",
+			`{"agent":"claude","op":"workspace.get"`, `"path":"report.pdf"}`},
 	} {
 		ended := make(chan string, 1)
 		r, w, err := os.Pipe()
@@ -217,7 +219,7 @@ func TestExportOverSSH(t *testing.T) {
 		os.Stdout = w
 		err = run(append(strings.Fields(cmd), c.args...))
 		w.Close()
-		if err == nil || err.Error() != cmd+": nobody reads the file any more, so the export has ended" {
+		if err == nil || err.Error() != cmd+": nobody reads the file any more, so the command has ended" {
 			t.Errorf("%s: a client whose ssh is gone: %v", cmd, err)
 		}
 		select {

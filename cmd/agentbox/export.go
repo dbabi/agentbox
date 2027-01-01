@@ -95,7 +95,7 @@ func adminFor(cmd string, out *os.File) (c net.Conn, ended func(err error) error
 		close(over)
 		c.Close()
 		if err != nil && unread.Load() {
-			return errors.New(cmd + ": nobody reads the file any more, so the export has ended")
+			return errors.New(cmd + ": nobody reads the file any more, so the command has ended")
 		}
 		return err
 	}, nil

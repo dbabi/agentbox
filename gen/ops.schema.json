@@ -1869,6 +1869,77 @@
       ],
       "additionalProperties": false
     },
+    "workspace.get": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "agent": {
+          "pattern": "^[a-z][a-z0-9-]{0,31}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "bytes": {
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "files": {
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "path": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "agent",
+        "path",
+        "files",
+        "bytes"
+      ],
+      "additionalProperties": false
+    },
+    "workspace.put": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "agent": {
+          "pattern": "^[a-z][a-z0-9-]{0,31}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "bytes": {
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "files": {
+          "type": "integer",
+          "x-agentbox-audit": "keep"
+        },
+        "names": {
+          "type": "array",
+          "x-agentbox-audit": "keep"
+        },
+        "replace": {
+          "type": "boolean",
+          "x-agentbox-audit": "keep"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "agent",
+        "names",
+        "files",
+        "bytes",
+        "sha256",
+        "replace"
+      ],
+      "additionalProperties": false
+    },
     "workspace.restore": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -3946,6 +4017,16 @@
       "additionalProperties": false
     },
     "workbench.rollback": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "workspace.get": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "workspace.put": {
       "type": "object",
       "properties": {},
       "additionalProperties": false
@@ -8299,6 +8380,18 @@
       "rootd": true
     },
     "workbench.rollback": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "workspace.get": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
+    },
+    "workspace.put": {
       "class": "admin",
       "sig": "none",
       "rollback": "n/a",
