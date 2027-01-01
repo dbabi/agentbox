@@ -18,13 +18,15 @@ import (
 
 // #1132: budget show prints what each agent spent, today beside its limit for the day, with what is held for its open requests apart, and all agents
 // together. An earlier day has the agents that spent something then. The limits stand below: the ones that budgets.toml sets, and the two on money
-// always, or with --all every one. It says how to change one, and how to set one for the day if there is none.
+// always, or with --all every one. A share of an agent that isn't there any more says so. It says how to change one, and how to set one for the day if
+// there is none: $10 for each agent, since a request of Claude Code alone holds more than $2.56.
 func TestBudgetShowPrints(t *testing.T) {
 	now := time.Date(2026, 12, 31, 20, 36, 30, 0, time.UTC)
 	d := now.Unix() / 86400
 	cents := func(c int64) int64 { return keys.Cents(c) }
+	agents := []string{"claude", "codex"}
 	answer := func(limits budgets.Budgets, spend *keys.Report) []byte {
-		b, err := json.Marshal(map[string]any{"ok": true, "limits": limits, "agents": []string{"claude", "codex"}, "spend": spend})
+		b, err := json.Marshal(map[string]any{"ok": true, "limits": limits, "agents": agents, "spend": spend})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -42,7 +44,8 @@ func TestBudgetShowPrints(t *testing.T) {
 		days int
 		want string
 	}{
-		{"a limit for the day, which an earlier day doesn't name, and one agent's own share", answer(budgets.Budgets{"keys.day_cap_cents": 1000, budgets.SharePrefix + "claude": 600, "cache.agent_max_bytes": 1 << 31, "cache.max_idle_days": 7},
+		{"a limit for the day, which an earlier day doesn't name, one agent's own share, and one of an agent that is gone", answer(budgets.Budgets{"keys.day_cap_cents": 1000,
+			budgets.SharePrefix + "claude": 600, budgets.SharePrefix + "gone": 5, "cache.agent_max_bytes": 1 << 31, "cache.max_idle_days": 7},
 			&keys.Report{Today: d, Days: days, May: map[string]int64{"claude": cents(600), "codex": cents(400)}}), 2,
 			`Spent today, 2026-12-31 in UTC, which ends in 3 h 23 min:
   claude             $1.23 of $6.00, and $0.48 held for requests that still run
@@ -57,7 +60,8 @@ Limits:
   cache.agent_max_bytes        2147483648 (2.0 GiB)  size of one agent's cache of Go modules (default: 8589934592 (8.0 GiB))
   cache.max_idle_days          7                     days that a Go module stays in the cache without use (default: 30)
   keys.agent_day_share.claude  600 ($6.00)           this agent's own part of keys.day_cap_cents; the others share the rest
-  keys.day_cap_cents           1000 ($10.00)         what all agents together may spend in a UTC day; 0 for no limit (default: 0)
+  keys.agent_day_share.gone    5 ($0.05)             for an agent that this box doesn't have; NAME=default takes it away
+  keys.day_cap_cents           1000 ($10.00)         what all agents together may spend in a UTC day; 0 for no limit (default: 0 (no limit))
   keys.trace_cents             2000 ($20.00)         what a task and all that it starts may spend, or a session; 0 for no limit
 ` + more},
 		{"no limit for the day, over three days", answer(budgets.Budgets{}, &keys.Report{Today: d, Days: days}), 3,
@@ -73,14 +77,23 @@ Limits:
   all agents  $0.00
 ` + prices + `
 Limits:
-  keys.day_cap_cents  0              what all agents together may spend in a UTC day; 0 for no limit
+  keys.day_cap_cents  0 (no limit)   what all agents together may spend in a UTC day; 0 for no limit
   keys.trace_cents    2000 ($20.00)  what a task and all that it starts may spend, or a session; 0 for no limit
-There is no limit for a day. This sets one of $10 for all agents together: agentbox budget set keys.day_cap_cents=1000
+There is no limit for a day. This sets one of $20 for all agents together: agentbox budget set keys.day_cap_cents=2000
 ` + more},
 	} {
 		var out bytes.Buffer
 		if err := printBudget(&out, c.line, c.days, false, now); err != nil || out.String() != c.want {
 			t.Errorf("%s: %v\n%s\nwant\n%s", c.name, err, out.String(), c.want)
+		}
+	}
+
+	for n, want := range map[int]string{0: "$10 for all agents together: agentbox budget set keys.day_cap_cents=1000\n", 1: "$10 for all agents together: agentbox budget set keys.day_cap_cents=1000\n",
+		4: "$40 for all agents together: agentbox budget set keys.day_cap_cents=4000\n"} {
+		agents = []string{"a", "b", "c", "d"}[:n]
+		var out bytes.Buffer
+		if err := printBudget(&out, answer(budgets.Budgets{}, &keys.Report{Today: d}), 1, false, now); err != nil || !strings.Contains(out.String(), "\nThere is no limit for a day. This sets one of "+want) {
+			t.Errorf("no limit for the day and %d agents: %v\n%s\nwant %s", n, err, out.String(), want)
 		}
 	}
 
@@ -166,8 +179,8 @@ memory.digest_interval_ms is now 3600000 (1h0m0s). It was the default, 86400000 
 		t.Errorf("budget set: %v\n%s\nwant\n%s", err, out, want)
 	}
 	asked := `{"limits":{"bus.keep_days":14,"cache.agent_max_bytes":1048576,"keys.agent_day_share.claude":600,"keys.agent_day_share.codex":null,"keys.day_cap_cents":1050,"keys.trace_cents":null,"memory.digest_interval_ms":3600000},"op":"budget.set"}`
-	if g := got(); len(g) != 1 || g[0] != asked {
-		t.Errorf("asked %q, want %s", g, asked)
+	if g := got(); !slices.Equal(g, []string{asked, `{"days":1,"op":"budget.show"}`}) {
+		t.Errorf("asked %q, want %s and then what is left", g, asked)
 	}
 
 	for _, c := range []struct {
@@ -204,8 +217,8 @@ memory.digest_interval_ms is now 3600000 (1h0m0s). It was the default, 86400000 
 	if out, err := set(); err == nil || out != "" || !strings.Contains(err.Error(), "expected NAME=N, such as keys.day_cap_cents=1000, or a budgets.toml with --file or on standard input. agentbox budget show --all lists the limits") {
 		t.Errorf("budget set with nothing: %v %q", err, out)
 	}
-	if len(got()) != 1 {
-		t.Errorf("wrong arguments reached rootd: %q", got()[1:])
+	if len(got()) != 2 {
+		t.Errorf("wrong arguments reached rootd: %q", got()[2:])
 	}
 	// a pipe is a file, as before, and an empty one puts every limit back
 	r, w, err := os.Pipe()
@@ -216,7 +229,7 @@ memory.digest_interval_ms is now 3600000 (1h0m0s). It was the default, 86400000 
 	io.WriteString(w, "keys.trace_cents = 7\n")
 	w.Close()
 	os.Stdin = r
-	if _, err := set(); err != nil || got()[1] != `{"budgets":"keys.trace_cents = 7\n","op":"budget.set"}` {
+	if _, err := set(); err != nil || got()[2] != `{"budgets":"keys.trace_cents = 7\n","op":"budget.set"}` {
 		t.Errorf("a budgets.toml on standard input: %v, asked %q", err, got())
 	}
 
@@ -227,6 +240,91 @@ memory.digest_interval_ms is now 3600000 (1h0m0s). It was the default, 86400000 
 	for _, bad := range [][]string{{}, {"list"}, {"get", "keys.day_cap_cents"}} {
 		if _, err := stdout(t, func() error { return run(append([]string{"budget"}, bad...)) }); !errors.Is(err, errUsage) && (err == nil || !strings.Contains(err.Error(), "expected show or set")) {
 			t.Errorf("budget %q: %v", bad, err)
+		}
+	}
+}
+
+// #1132: what an agent without a share of its own has depends on the day's limit: an equal part of it, or none. A limit of 0 says what 0 means, where
+// that is no limit: a shell makes that of keys.day_cap_cents=$10. A small size isn't 0.0 MiB.
+func TestBudgetSetWas(t *testing.T) {
+	for _, c := range []struct{ was, args, want string }{
+		{`{}`, "keys.agent_day_share.ga=600 keys.day_cap_cents=1000", "keys.agent_day_share.ga is now 600 ($6.00). It was off (no limit).\nkeys.day_cap_cents is now 1000 ($10.00). It was the default, 0 (no limit).\n"},
+		{`{"keys.day_cap_cents":1000,"keys.agent_day_share.ga":600}`, "keys.agent_day_share.ga=default keys.day_cap_cents=0", "keys.agent_day_share.ga is now off (no limit). It was 600 ($6.00).\nkeys.day_cap_cents is now 0 (no limit). It was 1000 ($10.00).\n"},
+		{`{"keys.day_cap_cents":1000,"keys.agent_day_share.ga":600}`, "keys.agent_day_share.ga=default keys.day_cap_cents=default", "keys.agent_day_share.ga is now off (no limit). It was 600 ($6.00).\nkeys.day_cap_cents is now the default, 0 (no limit). It was 1000 ($10.00).\n"},
+		{`{"keys.day_cap_cents":1000}`, "keys.agent_day_share.ga=600", "keys.agent_day_share.ga is now 600 ($6.00). It was an equal part of the rest.\n"},
+		{`{"keys.day_cap_cents":1000,"keys.agent_day_share.ga":600}`, "keys.agent_day_share.ga=default", "keys.agent_day_share.ga is now an equal part of the rest. It was 600 ($6.00).\n"},
+		{`{}`, "keys.agent_day_share.ga=default", "keys.agent_day_share.ga is now off (no limit). It was off (no limit).\n"},
+		{`{"keys.trace_cents":0}`, "keys.trace_cents=300", "keys.trace_cents is now 300 ($3.00). It was 0 (no limit).\n"},
+		{`{"bus.artifact_bytes":1048575}`, "bus.artifact_bytes=1023 memory.agent_max_bytes=1024", "bus.artifact_bytes is now 1023. It was 1048575 (1024.0 KiB).\nmemory.agent_max_bytes is now 1024 (1.0 KiB). It was the default, 4194304 (4.0 MiB).\n"},
+	} {
+		fakeAdmin(t, `{"ok":true,"was":`+c.was+`}`)
+		out, err := stdout(t, func() error { return run(append([]string{"budget", "set"}, strings.Fields(c.args)...)) })
+		if err != nil || string(out) != c.want {
+			t.Errorf("budget set %s: %v\n%s\nwant\n%s", c.args, err, out, c.want)
+		}
+	}
+}
+
+// #1132: a request of Claude Code holds what its longest answer costs, $2.56, and the price of its input until its answer is there. So the box refuses
+// each one of an agent with less left today, though it has spent nothing, and budget show names that agent. budget set does after a change of a limit on
+// money. What is still held counts as spent, an earlier day doesn't, and neither does a removed agent, or one with no limit for the day. A limit for one
+// task that is that low counts for every agent.
+func TestBudgetTooLittle(t *testing.T) {
+	now := time.Date(2026, 12, 31, 20, 36, 30, 0, time.UTC)
+	d := now.Unix() / 86400
+	const need = 2_560_000_000 // 128,000 tokens at $20 a million
+	spend := func(may map[string]int64, days ...keys.DaySpend) *keys.Report {
+		return &keys.Report{Today: d, Days: days, May: may}
+	}
+	on := func(day int64, agent string, spent, held int64) keys.DaySpend {
+		return keys.DaySpend{Day: day, Agent: agent, Cost: keys.Cost{Spent: spent, Held: held}}
+	}
+	const refused = "Less is left today than one request of Claude Code may cost, $2.56 and its input. So the box refuses it for: "
+	const each = "keys.trace_cents is less than one request of Claude Code may cost, $2.56 and its input. So the box refuses each one.\n"
+	for _, c := range []struct {
+		name string
+		rep  budgetReport
+		want string
+	}{
+		{"nothing spent of $2", budgetReport{Agents: []string{"claude"}, Spend: spend(map[string]int64{"claude": keys.Cents(200)})}, refused + "claude\n"},
+		{"just enough", budgetReport{Agents: []string{"claude"}, Spend: spend(map[string]int64{"claude": need})}, ""},
+		{"a nanodollar less", budgetReport{Agents: []string{"claude"}, Spend: spend(map[string]int64{"claude": need - 1})}, refused + "claude\n"},
+		{"two of four, by what they spent and hold", budgetReport{Agents: []string{"a", "b", "c", "d"}, Spend: spend(map[string]int64{"a": 2 * need, "b": 2 * need, "c": 2 * need, "d": 2 * need},
+			on(d, "a", need+1, 0), on(d, "b", 0, need+1), on(d, "c", need/2, need/2), on(d-1, "d", 2*need, 0))}, refused + "a, b\n"},
+		{"a removed agent of the same name", budgetReport{Agents: []string{"claude"}, Spend: spend(map[string]int64{"claude": need}, on(d, "claude#2", need, 0))}, ""},
+		{"no limit for the day", budgetReport{Agents: []string{"claude"}, Spend: spend(nil, on(d, "claude", 90*need, 0))}, ""},
+		{"a name with a control character", budgetReport{Agents: []string{"c\x1b"}, Spend: spend(map[string]int64{"c\x1b": 0})}, refused + `c\u001b` + "\n"},
+		{"$2.55 for a task", budgetReport{Limits: budgets.Budgets{"keys.trace_cents": 255}, Agents: []string{"claude"}, Spend: spend(nil)}, each},
+		{"$2.56 for a task", budgetReport{Limits: budgets.Budgets{"keys.trace_cents": 256}, Agents: []string{"claude"}, Spend: spend(nil)}, ""},
+		{"no limit for a task", budgetReport{Limits: budgets.Budgets{"keys.trace_cents": 0}, Agents: []string{"claude"}, Spend: spend(nil)}, ""},
+		{"both, and keys doesn't answer", budgetReport{Limits: budgets.Budgets{"keys.trace_cents": 1, "keys.day_cap_cents": 1}, Agents: []string{"claude"}}, each},
+	} {
+		if got := c.rep.tooLittle(); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+
+	// budget show has it above the limits, and budget set below what it changed
+	left := `{"ok":true,"limits":{"keys.day_cap_cents":200},"agents":["claude"],"spend":{"today":20818,"days":[],"may":{"claude":2000000000}}}`
+	var out bytes.Buffer
+	if err := printBudget(&out, []byte(left), 1, false, now); err != nil || !strings.Contains(out.String(), "The vendor's bill can differ.\n"+refused+"claude\n\nLimits:\n") {
+		t.Errorf("budget show: %v\n%s", err, out.String())
+	}
+	for _, c := range []struct{ arg, left, want string }{
+		{"keys.day_cap_cents=200", left, "keys.day_cap_cents is now 200 ($2.00). It was the default, 0 (no limit).\n" + refused + "claude\n"},
+		{"keys.day_cap_cents=200", `{"ok":false,"error":"busy"}`, "keys.day_cap_cents is now 200 ($2.00). It was the default, 0 (no limit).\n"},
+		{"keys.day_cap_cents=200", "no JSON", "keys.day_cap_cents is now 200 ($2.00). It was the default, 0 (no limit).\n"},
+		{"bus.keep_days=8", left, "bus.keep_days is now 8. It was the default, 7.\n"},
+	} {
+		got := fakeAdminFunc(t, func(line string) string {
+			if strings.Contains(line, "budget.show") {
+				return c.left + "\n"
+			}
+			return `{"ok":true,"was":{}}` + "\n"
+		})
+		b, err := stdout(t, func() error { return run([]string{"budget", "set", c.arg}) })
+		if err != nil || string(b) != c.want || (len(got()) == 2) != strings.HasPrefix(c.arg, "keys.") {
+			t.Errorf("budget set %s: %v\n%s\nwant\n%s\nasked %q", c.arg, err, b, c.want, got())
 		}
 	}
 }

@@ -251,7 +251,8 @@ func (s *server) sweepCaches() {
 // budgetSet is the admin op budget.set{budgets}: the whole budgets.toml, checked (known keys, integers, explicit day
 // shares no more than the box cap), INTENT, then the file, the caches' limits and the day shares, RESULT. The INTENT
 // carries the file as rootd renders it, an integer per key, not the text it was sent, which can pass the sink's 1 KiB
-// keep cap. budget.set{limits} changes only these keys of the file, and its reply's was has the values that the file had for them (#1132).
+// keep cap. budget.set{limits} changes only these keys of the file, and its reply's was has the values that the file had for them, and for a day
+// share also the day cap that it is a part of (#1132).
 // budget.set{task, asks} sets one live task's ask budget instead (taskBudgetSet).
 func (s *server) budgetSet(r request) reply {
 	if r.Task != "" || r.Asks != nil {
@@ -273,9 +274,14 @@ func (s *server) budgetSet(r request) reply {
 			if v, set := b[k]; set {
 				was[k] = v
 			}
+			if v, set := b["keys.day_cap_cents"]; set && strings.HasPrefix(k, budgets.SharePrefix) {
+				was["keys.day_cap_cents"] = v
+			}
 		}
 		rep["was"] = was
-		b, err = b.With(r.Limits)
+		if err = s.sharesHaveAgents(r.Limits); err == nil {
+			b, err = b.With(r.Limits)
+		}
 	}
 	if err != nil {
 		return reply{"ok": false, "error": err.Error()}
@@ -287,7 +293,9 @@ func (s *server) budgetSet(r request) reply {
 	}
 	err = gens.WriteAtomic(s.budgetsPath(), []byte(b.Render()), 0o644)
 	if err == nil {
-		err = s.applyBudgets(b)
+		if err = s.applyBudgets(b); err != nil {
+			err = fmt.Errorf("the budgets changed, but not everything follows them yet, and the next budget.set tries that again: %w", err)
+		}
 	}
 	status, detail := "executed", ""
 	if err != nil {

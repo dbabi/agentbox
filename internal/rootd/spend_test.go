@@ -2,6 +2,7 @@ package rootd
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -137,12 +138,15 @@ func TestBudgetSetLimits(t *testing.T) {
 	}
 	for _, c := range []struct{ name, limits, was, file string }{
 		{"no file yet", `"limits":{"keys.day_cap_cents":1000}`, `{}`, "keys.day_cap_cents = 1000\n"},
-		{"two more", `"limits":{"keys.agent_day_share.ga":600,"cache.agent_max_bytes":1073741824}`, `{}`,
+		{"two more, a share with the cap that it is a part of", `"limits":{"keys.agent_day_share.ga":600,"cache.agent_max_bytes":1073741824}`, `{"keys.day_cap_cents":1000}`,
 			"cache.agent_max_bytes = 1073741824\nkeys.agent_day_share.ga = 600\nkeys.day_cap_cents = 1000\n"},
+		{"no share, so nothing of the cap", `"limits":{"keys.trace_cents":40}`, `{}`,
+			"cache.agent_max_bytes = 1073741824\nkeys.agent_day_share.ga = 600\nkeys.day_cap_cents = 1000\nkeys.trace_cents = 40\n"},
+		{"back from that", `"limits":{"keys.trace_cents":null}`, `{"keys.trace_cents":40}`, "cache.agent_max_bytes = 1073741824\nkeys.agent_day_share.ga = 600\nkeys.day_cap_cents = 1000\n"},
 		{"new values", `"limits":{"keys.day_cap_cents":2000,"keys.trace_cents":50}`, `{"keys.day_cap_cents":1000}`,
 			"cache.agent_max_bytes = 1073741824\nkeys.agent_day_share.ga = 600\nkeys.day_cap_cents = 2000\nkeys.trace_cents = 50\n"},
-		{"back to the default", `"limits":{"keys.trace_cents":null,"keys.agent_day_share.ga":null}`, `{"keys.agent_day_share.ga":600,"keys.trace_cents":50}`,
-			"cache.agent_max_bytes = 1073741824\nkeys.day_cap_cents = 2000\n"},
+		{"back to the default, also the share of an agent that isn't there", `"limits":{"keys.trace_cents":null,"keys.agent_day_share.ga":null,"keys.agent_day_share.gz":null}`,
+			`{"keys.agent_day_share.ga":600,"keys.day_cap_cents":2000,"keys.trace_cents":50}`, "cache.agent_max_bytes = 1073741824\nkeys.day_cap_cents = 2000\n"},
 	} {
 		rep := set(c.limits)
 		if jsonOf(rep) != `{"ok":true,"was":`+c.was+`}` || file() != c.file {
@@ -165,6 +169,9 @@ func TestBudgetSetLimits(t *testing.T) {
 	for _, c := range []struct{ name, limits, err string }{
 		{"a typo", `"limits":{"keys.day_cap":5}`, "budgets: unknown key keys.day_cap"},
 		{"a good one and a typo", `"limits":{"keys.trace_cents":5,"keys.day_cap":5}`, "budgets: unknown key keys.day_cap"},
+		{"a typo in an agent's name", `"limits":{"keys.agent_day_share.gz":600}`, "budgets: keys.agent_day_share.gz: there is no agent gz. agentbox agent list shows their names"},
+		{"a removed agent", `"limits":{"keys.agent_day_share.ga":600,"keys.agent_day_share.gc":600}`, "there is no agent gc."},
+		{"two of them, past the cap too", `"limits":{"keys.agent_day_share.gz":2001,"keys.agent_day_share.gy":5}`, "there is no agent gy."},
 		{"out of range", `"limits":{"bus.keep_days":0}`, "bus.keep_days is out of range: 1 to 365"},
 		{"a share past the cap", `"limits":{"keys.agent_day_share.ga":2001}`, "day shares sum above keys.day_cap_cents 2000"},
 		{"a share without a cap", `"limits":{"keys.agent_day_share.ga":5,"keys.day_cap_cents":null}`, "day shares need keys.day_cap_cents"},
@@ -189,6 +196,47 @@ func TestBudgetSetLimits(t *testing.T) {
 	}
 	if rep := set(`"limits":{"keys.trace_cents":5}`); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "line 2: not key = <integer>") || file() != "keys.day_cap_cents = a lot\n" {
 		t.Errorf("a broken file: %s, and it is now %q", jsonOf(rep), file())
+	}
+}
+
+// #1132: a whole budgets.toml may name an agent that isn't there yet, as before. If a step after the file fails, the answer and the RESULT say that the
+// limits changed, and the next change does that step again.
+func TestBudgetSetSteps(t *testing.T) {
+	x := newCacheFix(t)
+	set := func(req string) map[string]any {
+		t.Helper()
+		x.recs = nil
+		var rep map[string]any
+		if err := json.Unmarshal(x.s.line(sockAdmin, []byte(`{"op":"budget.set",`+req+`}`)), &rep); err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	if rep := set(`"budgets":"keys.day_cap_cents = 1000\nkeys.agent_day_share.later = 600\n"`); rep["ok"] != true || rep["was"] != nil {
+		t.Errorf("a file with an agent that isn't there yet: %s", jsonOf(rep))
+	}
+	good := x.s.limitCache
+	x.s.limitCache = func(string, uint64) error { return errors.New("no such quota group") }
+	const said = "the budgets changed, but not everything follows them yet, and the next budget.set tries that again: ga: no such quota group"
+	for _, req := range []string{`"limits":{"keys.day_cap_cents":2000}`, `"budgets":"keys.day_cap_cents = 2000\n"`} {
+		rep := set(req)
+		b, err := budgets.Read(x.s.cfg.Budgets)
+		sh, _ := budgets.ReadShares(x.s.cfg.Shares)
+		if rep["ok"] != false || !strings.HasPrefix(fmt.Sprint(rep["error"]), said) || err != nil || b.Get("keys.day_cap_cents") != 2000 || sh.CapCents != 2000 {
+			t.Errorf("%s, and a cache's limit fails: %s, with the file %v and the shares %+v", req, jsonOf(rep), b, sh)
+		}
+		if x.types() != "INTENT RESULT" || x.recs[1]["status"] != "failed" || !strings.HasPrefix(fmt.Sprint(x.recs[1]["detail"]), said) {
+			t.Errorf("%s: the records %v", req, x.recs)
+		}
+	}
+	x.s.limitCache = good
+	if rep := set(`"limits":{"bus.keep_days":8}`); rep["ok"] != true || len(x.limits) != 2 {
+		t.Errorf("the next change: %s, and the caches' limits %v", jsonOf(rep), x.limits)
+	}
+	// the file itself can't be written: nothing changed, and nothing says that it did
+	x.s.cfg.Budgets = filepath.Join(x.s.cfg.Budgets, "no-dir", "budgets.toml")
+	if rep := set(`"budgets":"bus.keep_days = 9\n"`); rep["ok"] != false || strings.Contains(fmt.Sprint(rep["error"]), "changed") || x.recs[1]["status"] != "failed" {
+		t.Errorf("no file: %s, %v", jsonOf(rep), x.recs)
 	}
 }
 
@@ -223,7 +271,7 @@ func TestBudgetSetLimitsSerialized(t *testing.T) {
 }
 
 // #1132: agentbox task result gets what the task cost, and for the task that started others the cost of all of them. A task that asked no vendor has
-// none, and keys that is away or refuses leaves the answer as it is.
+// none. If keys is away, the answer says that the cost isn't known, and is the same but for that.
 func TestTaskCost(t *testing.T) {
 	r := newRig(t)
 	s := &server{db: r.db, tasks: r.t}
@@ -285,7 +333,13 @@ func TestTaskCost(t *testing.T) {
 		return map[string]any{"ok": true, "state": "completed"}, nil
 	}
 	stop()
-	if got := result(first); got != ok {
-		t.Errorf("agentbox-keys is down: %s", got)
+	for name, c := range map[string]struct{ id, want string }{
+		"a task that asked":                  {first, `{"noCost":true,"ok":true,"state":"completed"}`},
+		"one that didn't, as far as we know": {silent, `{"noCost":true,"ok":true,"state":"completed"}`},
+		"no row, a task of an imported box":  {ids.New(ids.Task), ok},
+	} {
+		if got := result(c.id); got != c.want {
+			t.Errorf("agentbox-keys is down, %s: %s, want %s", name, got, c.want)
+		}
 	}
 }

@@ -633,7 +633,7 @@ sudo /var/lib/agentbox/current/bin/agentbox procedural show
   `--json` prints the same answer as JSON.
 - `agentbox task result --task <id>`, run as an admin on the box, prints what a task answered: the end of what its CLI printed.
   The first line says how the task ended, and how many bytes of how many you see.
-  It also says [what the task cost](#what-the-agents-spend), and what it cost with all the tasks that it started.
+  It also says [what the task cost](#what-the-agents-spend), and for the first task of a chain, what it cost with all the tasks that it started.
   The task wrote the text, so read it as untrusted. Control characters print escaped.
   Of a task that another one sent, it also prints the message and the artifacts with which the task answered.
   The last lines name the tasks that it sent itself. The first line says how many those are, because the text above them can look the same.
@@ -1349,13 +1349,13 @@ It prints what each agent spent today, and the limits:
 
 ```text
 Spent today, 2026-12-31 in UTC, which ends in 3 h 23 min:
-  claude      $1.23 of $5.00, and $0.48 held for requests that still run
-  codex       $0.00 of $5.00
-  all agents  $1.23 of $10.00, and $0.48 held for requests that still run
+  claude      $1.23 of $10.00, and $2.61 held for requests that still run
+  codex       $0.00 of $10.00
+  all agents  $1.23 of $20.00, and $2.61 held for requests that still run
 The box counts tokens at the list prices that this release knows. The vendor's bill can differ.
 
 Limits:
-  keys.day_cap_cents  1000 ($10.00)  what all agents together may spend in a UTC day; 0 for no limit (default: 0)
+  keys.day_cap_cents  2000 ($20.00)  what all agents together may spend in a UTC day; 0 for no limit (default: 0 (no limit))
   keys.trace_cents    2000 ($20.00)  what a task and all that it starts may spend, or a session; 0 for no limit
 agentbox budget show --all lists every limit. agentbox budget set NAME=N changes one.
 ```
@@ -1363,23 +1363,30 @@ agentbox budget show --all lists every limit. agentbox budget set NAME=N changes
 - `--days 7` also prints the six days before today. It goes up to 31.
 - The agent at the start of a chain pays for all the work in it. So its line also has what other agents did for it.
 - What a session costs on [your own Claude login](#your-own-claude-login) isn't in it.
-- `agentbox task result --task <id>` prints what one task cost.
+- `agentbox task result --task <id>` prints what one task cost, and apart from that what is held for its requests that still run.
 
 At first there is no limit for a day, and a task may spend $20 with all that it starts.
-This sets a limit of $10 a day for all agents together:
+This sets a limit of $20 a day for all agents together:
 
 ```sh
-agentbox budget set keys.day_cap_cents=1000
+agentbox budget set keys.day_cap_cents=2000
 ```
 
-Each agent gets an equal part of it. To give the agent `claude` $6 of the $10, set its own part. The others share the rest:
+Each agent gets an equal part of it. If one has already spent more than its part on the day of the change, the others share what is left of that day.
+
+To give the agent `claude` $12 of the $20, set its own part. The others share the rest:
 
 ```sh
-agentbox budget set keys.agent_day_share.claude=600
+agentbox budget set keys.agent_day_share.claude=1200
 ```
 
-An agent at its limit gets no more answers from a model until the next UTC day. The refusal that its tasks see says `Your LLM budget is spent.`
+**Give each agent $10 a day or more.** Until a request ends, it counts with the most that it can cost.
+For one of Claude Code that is about $2.60, because it asks for room for a very long answer.
+An agent with less than that left gets no answer, even if it has spent nothing. `budget show` and `budget set` name such agents.
+
+The refusal that the agent's tasks see says `Your LLM budget is spent.` Its next answer comes on the next UTC day, or once you raise the limit.
 A higher limit counts from the next request on. Nothing has to restart.
+The box's own model, and a session on [your own Claude login](#your-own-claude-login), don't count and go on.
 
 `agentbox budget set` changes any other limit of the box in the same way, and leaves the rest as they are.
 `NAME=default` takes one back to its default.
