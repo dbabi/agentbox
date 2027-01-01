@@ -384,7 +384,7 @@ Also know:
 - `hack/vm.sh` checks each ISO against `hack/SHA256SUMS` on every install.
 - Both download URLs worked at the time of writing. When the next point release ships, both ISOs move to `https://old-releases.ubuntu.com/releases/26.04.1/`, with the same file names.
 - The VM installs packages from the Ubuntu archive, so it needs a network. The first arm64 install also downloads the pinned UEFI firmware.
-- At the time of writing, `.vm/` grows to about 12 GB.
+- At the time of writing, `.vm/` grows to about 12 GB, or to about 24 GB if the box builds its task image.
 - Each `gate.sh` run deletes the old VM disk and installs from scratch. So does the `install` scenario of `apply-gate.sh`.
 
 ### Pick the gate
