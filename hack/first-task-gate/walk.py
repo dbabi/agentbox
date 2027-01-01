@@ -124,7 +124,21 @@ def check():
         say(not odd, "%s has the %d commands that the walk knows, in their order" % (name, len(want)), "\n".join(odd))
         nowhere = [c.text for c in got if c.box is None]
         say(not nowhere, "%s says of each command where it runs" % name, "\n".join(nowhere))
+    # an agent does what the two tasks ask for, and the stand-in does the same whatever they ask for
+    tasks = " ".join(prompt(c) for c in first.commands if c.text.startswith('echo "'))
+    other = [w for w in (FILE + ". ", "Clone " + URL + " to " + COPY + ". Add a file NOTES.md ", "to the branch " + BRANCH + ". ") if w not in tasks]
+    say(not other, "First-Task.md asks the agent for what the stand-in does", "\n".join(other))
+    own = first.sections.get("work-on-a-project-of-your-own", "")
+    say("`--branch %s`" % BRANCH in own and "`%s` in place of `main`" % BRANCH in own, "First-Task.md fetches the branch that it asks the agent for")
     return [first] + [got for _, got, _ in parts[1:]]
+
+
+FILE = "/workspace/haiku.txt"
+URL, COPY, BRANCH = "http://127.0.0.1:8082/website", "/workspace/website", "agent/claude/notes"
+
+
+def prompt(c):
+    return re.match(r'echo "([^"]*)" \|', c.text)[1]
 
 
 # ---- a command, as a person runs it ----
@@ -152,7 +166,7 @@ def run(argv, cwd, answers, limit):
             os._exit(127)
     out, seen, left, end = b"", 0, list(answers), time.monotonic() + limit
     while True:
-        if not select.select([fd], [], [], max(0, end - time.monotonic()))[0]:
+        if time.monotonic() > end or not select.select([fd], [], [], max(0, end - time.monotonic()))[0]:
             os.killpg(pid, signal.SIGKILL)
             out += b"\n(killed after %d s)\n" % limit
             break
@@ -235,10 +249,6 @@ HAIKU = "Quiet fans at dusk\nA cursor blinks, then it rests\nSnow on silent keys
 NOTES = "Run make to build it.\n"
 
 
-def prompt(c):
-    return re.match(r'echo "([^"]*)" \|', c.text)[1]
-
-
 def walk():
     global ENV, WHERE
     first, start, bring, get = check()
@@ -252,7 +262,7 @@ def walk():
         os.makedirs(d, mode=0o700)
     config = lap + "/home/.ssh/config"
     with contextlib.suppress(FileNotFoundError):
-        os.remove(vm + "/known_hosts")  # so that the first login asks
+        os.remove(vm + "/known_hosts")  # an earlier walk on this VM left it: the first login must ask
     with open(lap + "/bin/ssh", "w", encoding="utf-8") as f:  # ssh asks the user list for the home, not $HOME
         f.write('#!/bin/sh\nexec /usr/bin/ssh -F "$HOME/.ssh/config" "$@"\n')
     os.chmod(lap + "/bin/ssh", 0o755)
@@ -277,7 +287,7 @@ def walk():
     limit_, allow, store, agent, status, task, answer, cat, spent, undo, approve, gone, project, pending = page
     typed = (r"\(not shown\):", key)
     vendor("/play", json.dumps([
-        {"Prompt": prompt(task), "Run": "printf '%s' > /workspace/haiku.txt && cat /workspace/haiku.txt" % HAIKU.replace("\n", "\\n"), "Say": "Here is the haiku:\n\n" + HAIKU},
+        {"Prompt": prompt(task), "Run": "printf '%s' > %s && cat %s" % (HAIKU.replace("\n", "\\n"), FILE, FILE), "Say": "Here is the haiku:\n\n" + HAIKU},
         {"Prompt": prompt(project), "Run": PROJECT, "Say": "I pushed NOTES.md and asked to merge it into main."}]))
     # steps 2 to 4, then step 6 too early
     do(limit_)
@@ -287,8 +297,9 @@ def walk():
     got = do(task, status=1, want=False, quiet=True)
     say("this box has not built its first task image yet" in got and status.text in got, "a task before the image is built is refused, and the refusal names " + status.text, got)
     # steps 5 to 8
-    say("`building`" in first.sections[status.section], "the page says to run %s again while it prints building" % status.text)
-    do(status, again=r"(?m)^image\n(?:  .*\n)*?  state: (?:building|checking)\n", limit=5400)
+    says = first.sections[status.section]
+    say("`building`" in says and "`agents` has your agent's name" in says, "the page says to run %s again until the image is ready and the agent has it" % status.text)
+    do(status, limit=5400, again=r'(?m)^image\n(?:  .*\n)*?  (?:state: (?:building|checking)|agents: (?!.*"claude").*\n(?:  .*\n)*?  state: ready)\n')
     wait = "no result (working)"
     say("`%s`" % wait in first.sections[answer.section], "the page says to run %s again while it prints %s" % (answer.text, wait))
 
@@ -350,10 +361,9 @@ def walk():
     do(sign, (r"Paste [^\n]*:", commit), text=signs)
     ended("the project's import")
     asks(project)
-    branch = re.search(r"branch (agent/\S+)\.", prompt(project))[1]
     for c in (copy.copy(fetch_file), copy.copy(fetch)):  # as the page and the section both say: --branch in step 1, the branch in place of main in step 2
-        c.text = c.text.replace(" > ", " --branch %s > " % branch).replace(" main:", " %s:" % branch)
-        c.want = c.want and c.want.replace("main", branch)
+        c.text = c.text.replace(" > ", " --branch %s > " % BRANCH).replace(" main:", " %s:" % BRANCH)
+        c.want = c.want and c.want.replace("main", BRANCH)
         do(c)
     got = do(read)
     new = re.findall(r"(?m)^commit ([0-9a-f]{40})", got)
@@ -369,9 +379,9 @@ def walk():
     say(got == new + "\n" + NOTES, "the clone has the agent's commit", got)
 
 
-PROJECT = r"""cd /workspace && git clone -q http://127.0.0.1:8082/website && cd website && echo 'Run make to build it.' > NOTES.md && git add NOTES.md &&
-git -c user.name=claude -c user.email=claude@example.invalid commit -qm 'Notes for a newcomer' && git push -q origin HEAD:refs/heads/agent/claude/notes &&
-agentbox gate call --socket /run/agentbox/gate/gate.sock "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"repo.merge\",\"params\":{\"p\":\"website\",\"srcOid\":\"$(git rev-parse HEAD)\",\"dstOid\":\"$(git rev-parse origin/main)\"}}"
+PROJECT = rf"""git clone -q {URL} {COPY} && cd {COPY} && echo 'Run make to build it.' > NOTES.md && git add NOTES.md &&
+git -c user.name=claude -c user.email=claude@example.invalid commit -qm 'Notes for a newcomer' && git push -q origin HEAD:refs/heads/{BRANCH} &&
+agentbox gate call --socket /run/agentbox/gate/gate.sock "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"repo.merge\",\"params\":{{\"p\":\"website\",\"srcOid\":\"$(git rev-parse HEAD)\",\"dstOid\":\"$(git rev-parse origin/main)\"}}}}"
 """
 
 

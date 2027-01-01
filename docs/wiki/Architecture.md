@@ -272,7 +272,7 @@ They are not on the disk, where they would sit outside every quota.
 
 ### OS operations for agents
 
-- **Package changes** (*built, milestone 7*). An agent may request `os.pkg.install` and `os.pkg.remove`. Each one needs a signature on the laptop, as an admin's `agentbox os plan` does. rootd then builds the change as a new generation, reboots into it once, and records how the trial ended ([Generations and Updates](Generations-and-Updates.md#package-changes-that-an-agent-asks-for)).
+- **Package changes** (*built, milestone 7*). An agent may request `os.pkg.install` and `os.pkg.remove`. Each one needs a signature on the laptop, as an admin's `agentbox os plan` does. rootd then builds the change as a new generation, reboots into it once, and records how the trial ended ([Generations and Updates](Generations-and-Updates.md#changes-that-an-agent-asks-for)).
 - **Unit changes and rollbacks** (*built, milestone 7*). An agent may also request `os.unit.enable` and `os.unit.disable`, which change one systemd unit in a new generation, and `os.rollback`, which boots an older one. They need the same signature, and take the same trial ([units](Generations-and-Updates.md#enable-or-disable-a-unit), [rollbacks](Generations-and-Updates.md#roll-back-to-an-older-generation)).
 - **A protected floor** (*built, milestone 7*). `os.pkg` operations can't touch protected packages, even when signed or started by root. These include the kernel, systemd, GRUB, shim, cryptsetup, clevis, nftables, podman, openssh-server and sudo. `os.unit` operations can't touch protected units, such as `nftables.service`, `ssh.service` and agentbox's own. rootd refuses such a request before a human sees it. Only `os.update` upgrades protected packages, and no agent can request it.
 - **A limit on the kernel's age** (*built, milestone 7*). All tasks share one kernel. The box alerts you once it is 7 days behind Ubuntu's newest signed one, and past 14 days it starts no new task. Each release also names the oldest kernel its agents may run on. After a boot into an older one, such as a fallback, the agents stay stopped ([An old kernel](Generations-and-Updates.md#an-old-kernel)).
@@ -1386,7 +1386,7 @@ agentbox budget set keys.agent_day_share.claude=1200
 ```
 
 **Give each agent $10 a day or more.** Until a request ends, it counts with the most that it can cost.
-For one of Claude Code that is about $2.60, because it asks for room for a very long answer.
+For one of Claude Code that is almost $3, because it asks for room for a very long answer.
 An agent with less than that left gets no answer, even if it has spent nothing. `budget show` and `budget set` name such agents.
 
 Its task then ends with `Today's LLM budget for this task has less left than this request may cost.` The next answer comes on the next UTC day, or once you raise the limit.

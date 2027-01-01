@@ -264,7 +264,7 @@ Do this first, while the VM runs as in step 8:
 
 Then begin with `ssh box` in step 1 of that page. It reaches only the VM on your Mac, so type `yes` when it asks about the key.
 In place of `~/.ssh/id_ed25519`, use `.vm/id_vm`.
-Once you have reset the VM, take the lines from `Host box` on out of `~/.ssh/config`.
+Once you have reset the VM, delete the six lines that begin with `Host box` from `~/.ssh/config`.
 
 ### Step 10: clean up
 

@@ -129,6 +129,7 @@ Use your box's SSH name in place of `box`, your agent's name in place of `claude
    git fetch website.bundle main:from-box
    ```
    Git makes a new branch for it, `from-box`. Your own branches and files stay as they are.
+   If git says `[rejected]`, an older `from-box` with other commits is in the way. `git branch -D from-box` deletes your copy of them. Then repeat this step.
 3. On your laptop, in the same clone, read what is new:
    ```sh
    git log -p HEAD..from-box

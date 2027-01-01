@@ -53,7 +53,11 @@ func TestFirstTaskPage(t *testing.T) {
 		{"one command less", "First-Task.md", login, "", "FAIL First-Task.md has the 16 commands"},
 		{"the last command gone", "First-Task.md", "   ```sh\n   agentbox pending list\n   ```\n", "", "FAIL First-Task.md has the 16 commands"},
 		{"one command more", "First-Task.md", "agentbox pending list\n   ```\n", "agentbox pending list\n   ```\n   ```sh\n   agentbox status\n   ```\n", "FAIL First-Task.md has the 16 commands"},
-		{"no word on where it runs", "First-Task.md", "here `claude`. On the box:", "here `claude`:", "FAIL First-Task.md says of each command where it runs"},
+		{"no word on where it runs", "First-Task.md", "also in `agent/claude/notes`. On the box:", "also in `agent/claude/notes`:", "FAIL First-Task.md says of each command where it runs"},
+		{"another file in the first task", "First-Task.md", "to /workspace/haiku.txt. Then", "to /workspace/poem.txt. Then", "FAIL First-Task.md asks the agent for what the stand-in does"},
+		{"another address in the second", "First-Task.md", "Clone http://127.0.0.1:8082/website to", "Clone http://127.0.0.1:8080/website to", "FAIL First-Task.md asks the agent for what the stand-in does"},
+		{"another branch in the second", "First-Task.md", "to the branch agent/claude/notes. Then", "to the branch agent/claude/note. Then", "FAIL First-Task.md asks the agent for what the stand-in does"},
+		{"another branch to fetch", "First-Task.md", "add `--branch agent/claude/notes`", "add `--branch agent/claude/note`", "FAIL First-Task.md fetches the branch that it asks the agent for"},
 		{"a link to a section that isn't there", "Git-and-GitHub.md", "# Get the work into your clone", "# Get the work", "FAIL First-Task.md links to Git-and-GitHub.md#get-the-work-into-your-clone"},
 		{"another command in a section of another page", "Getting-Started.md", "sudo sh -c 'rm /etc/", "sudo rm '/etc/", "FAIL Getting-Started.md#step-9-optional-give-an-agent-a-first-task has the 2 commands"},
 	} {

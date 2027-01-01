@@ -81,6 +81,7 @@ B=/var/lib/agentbox/current/bin/agentbox
 check "the audit chain verifies" '$B audit verify'
 check "no task is left live, and no unit has failed" '[ "$($B task list | python3 -c "import json, sys; print(sum(\"end_reason\" not in t for t in json.load(sys.stdin)[\"tasks\"]))")" = 0 ] && [ -z "$(systemctl --failed --no-legend --plain | tee /dev/stderr)" ]'
 EOF
+  log "the .vm directory takes $(du -sm "$VM" | cut -f1) MB"
   grep -q 'PASS the clone has' "$OUT" && grep -q 'no unit has failed$' "$OUT" || log "FAIL the walk or the checks after it did not finish (see $LOG)" ;;
 *) die "unknown stage $s" ;;
 esac; done

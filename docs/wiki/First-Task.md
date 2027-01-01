@@ -24,7 +24,11 @@ On your laptop, with the address from the box's screen in place of `<box-ip>`:
 printf '\nHost box\n  HostName <box-ip>\n  User boxadmin\n' >> ~/.ssh/config
 ```
 
-If you gave the seed another name with `--admin`, write that one in place of `boxadmin`.
+Three things can be different for you:
+
+- You gave the seed another name with `--admin`: write that one in place of `boxadmin`.
+- The file has a `Host box` already: change that one by hand instead, because `ssh` takes the first that it finds.
+- Your key isn't in `~/.ssh/id_ed25519`: add a line below these three, `  IdentityFile ` and the path of your key. Use that path in step 8 too.
 
 Then log in. On your laptop:
 
@@ -47,7 +51,7 @@ agentbox budget set keys.day_cap_cents=1000
 keys.day_cap_cents is now 1000 ($10.00). It was the default, 0 (no limit).
 ```
 
-- Don't go far below $10. Until a request of Claude Code ends, it counts with about $2.60 ([why](Architecture.md#what-the-agents-spend)).
+- Don't go far below $10. Until a request of Claude Code ends, it counts with almost $3 ([why](Architecture.md#what-the-agents-spend)).
 - The box counts at list prices, and the bill can differ. So set a limit at the vendor too.
 
 ## Step 3 of 8: store your API key
@@ -75,11 +79,12 @@ value for anthropic-api-key (not shown):
 {"ok":true,"restarted":true,"service":"agentbox-keys"}
 ```
 
-For Codex and an OpenAI key, use `api.openai.com:443` and `openai-api-key` in this step, and add `--cli codex` in step 6.
+For Codex and an OpenAI key, use `api.openai.com:443` and `openai-api-key` in this step, and add `--cli codex` to each `agentbox task new` below.
 
 ## Step 4 of 8: add an agent
 
-An agent is an account on the box. It has its own files, its own limits and a name that you choose, here `claude`. On the box:
+An agent is an account on the box. It has its own files, its own limits and a name that you choose, here `claude`.
+If you choose another, write it in place of `claude` everywhere below, also in `agent/claude/notes`. On the box:
 
 ```sh
 agentbox agent add --name claude
@@ -102,8 +107,8 @@ agentbox status
 Look at the line `state` under `image`:
 
 - `checking` or `building`: it isn't done. Run the command again in a few minutes.
-- `failed`: the line `error` says why, and `nextTry` says when the box tries again.
-- `ready`: go on with step 6.
+- `failed` or `held`: the line `error` says why, and `nextTry` says when the box tries again.
+- `ready`, and the line `agents` has your agent's name: go on with step 6. An agent that you add later gets its copy of the image within a few minutes.
 
 ```text
 ...
