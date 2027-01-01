@@ -327,7 +327,7 @@ func (s *Server) sendBundle(ctx context.Context, r ctlReq, c net.Conn) error {
 		var repos []string
 		es, _ := os.ReadDir(filepath.Join(s.Root, r.Agent)) // none if it never had a repo
 		for _, e := range es {
-			if p, is := strings.CutSuffix(e.Name(), ".git"); is && ValidProject(p) {
+			if p, is := strings.CutSuffix(e.Name(), ".git"); is {
 				repos = append(repos, p)
 			}
 		}

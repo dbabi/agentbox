@@ -776,6 +776,7 @@ func TestBundleSent(t *testing.T) {
 	}
 	commit(t, w, "b.txt", "b\n")
 	push("clean", false)
+	push("same", true)
 	bad := commit(t, w, "c.txt", "c\n")
 	push("read", true)
 	push("points-there", false)
@@ -815,6 +816,7 @@ func TestBundleSent(t *testing.T) {
 	}
 	check("main", "main", false)
 	check("a clean branch", "agent/claude/clean", false)
+	check("a tainted push of the same commit", "agent/claude/same", true)
 	check("a tainted branch", "agent/claude/read", true)
 	check("a clean push of a commit from a tainted one", "agent/claude/points-there", true)
 	check("a clean commit on top of it", "agent/claude/on-top", true)
@@ -841,6 +843,13 @@ func TestBundleNotSent(t *testing.T) {
 	w := work(t, "a.txt", "a\n")
 	gitIn(t, w, "push", "-q", Repo(b.s.Root, "claude", "app"), "main", "main:refs/heads/agent/claude/x")
 	testRepo(t, b.s.Root, "claude", "empty")
+	testRepo(t, b.s.Root, "claude", "many")
+	many, branches := Repo(b.s.Root, "claude", "many"), ""
+	gitIn(t, w, "push", "-q", many, "main")
+	for i := range 30 {
+		branches += fmt.Sprintf("agent/claude/b%d, ", i+10)
+		gitIn(t, many, "update-ref", fmt.Sprintf("refs/heads/agent/claude/b%d", i+10), "main")
+	}
 	if err := os.MkdirAll(filepath.Join(b.s.Root, "claude", unmade("half")+"1"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -848,14 +857,15 @@ func TestBundleNotSent(t *testing.T) {
 	c := conn()
 	defer c.Close()
 	for _, x := range []struct{ project, branch, word, text string }{
-		{"apps", "main", "no_repo", "claude has no repo apps. It has: app, empty"},
-		{"../other/secret", "main", "no_repo", "claude has no repo ../other/secret. It has: app, empty"},
+		{"apps", "main", "no_repo", "claude has no repo apps. It has: app, empty, many"},
+		{"../other/secret", "main", "no_repo", "claude has no repo ../other/secret. It has: app, empty, many"},
 		{"app", "trunk", "no_branch", "claude/app has no branch trunk. It has: agent/claude/x, main"},
 		{"app", "mai", "no_branch", "claude/app has no branch mai. It has: agent/claude/x, main"},
 		{"app", "agent", "no_branch", "claude/app has no branch agent. It has: agent/claude/x, main"},
 		{"app", "--all", "no_branch", "claude/app has no branch --all. It has: agent/claude/x, main"},
 		{"app", "", "no_branch", "claude/app has no branch . It has: agent/claude/x, main"},
 		{"empty", "main", "no_branch", "claude/empty has no branch main. It has none"},
+		{"many", "x", "no_branch", "claude/many has no branch x. It has: " + branches[:400]},
 	} {
 		first, _, _ := gets(t, asksFor(c, x.project, x.branch))
 		if want := map[string]any{"ok": false, "refused": x.word, "detail": x.text}; fmt.Sprint(first) != fmt.Sprint(want) {
@@ -943,6 +953,24 @@ func TestBundleSentInTurn(t *testing.T) {
 		t.Errorf("the one after a hang-up: %q", got)
 	}
 
+	// one that takes nothing more ends too, though it doesn't hang up, and what it has then isn't a whole bundle
+	defer func(d time.Duration) { bundleTime = d }(bundleTime)
+	bundleTime = 2 * time.Second
+	c = conn()
+	in = asksFor(c, "app", "main")
+	if first := lineOf(t, in); first["ok"] != true {
+		t.Fatalf("the fifth: %v", first)
+	}
+	if got := within(t, next(), "the sixth"); got != whole {
+		t.Errorf("the one after a client that takes nothing: %q", got)
+	}
+	c.SetReadDeadline(time.Now().Add(20 * time.Second))
+	if err := broker.CopyFrames(io.Discard, in); err != io.EOF && err != io.ErrUnexpectedEOF {
+		t.Errorf("the client that took nothing: %v, want an early end", err)
+	}
+	c.Close()
+	bundleTime = time.Minute
+
 	pids := slowGitAt(t, "*'bundle create'*) sleep 60 & echo $! $$ >\"$0.pids\"; wait;;")
 	c = conn()
 	asksFor(c, "app", "main")
@@ -1021,7 +1049,7 @@ func TestBundleSentSlowly(t *testing.T) {
 	next := commit(t, w, "b.txt", "b\n")
 	gitIn(t, w, "push", "-q", app, "main:refs/heads/next")
 	conn := refConns(t, b.s)
-	slowGitAt(t, "*'bundle create'*refs/heads/main*) git -C '"+app+"' update-ref refs/heads/main "+next+";;")
+	slowGitAt(t, "*'"+strings.Join(packConfig, " ")+" bundle create'*refs/heads/main*) git -C '"+app+"' update-ref refs/heads/main "+next+";;") // with its limits
 	defer func(d time.Duration) { bundleTime = d }(bundleTime)
 	bundleTime = 2 * time.Second
 	c := conn()

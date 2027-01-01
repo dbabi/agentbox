@@ -110,6 +110,8 @@ func TestRepoExportCommand(t *testing.T) {
 		{name: "rootd goes at the end", reply: line + framed(file), err: "repo export: rootd has ended the call: EOF. The file is cut short, so delete it", out: file, said: "main of claude/website is at " + oid + "\n"},
 		{name: "rootd goes at once", err: "repo export: rootd has ended the call: EOF"},
 		{name: "no such line", reply: "hello\n", err: "repo export: rootd answers with a line that this agentbox doesn't know"},
+		{name: "no such last line", reply: line + framed(file) + "{}\n", err: "repo export: rootd answers with a line that this agentbox doesn't know. The file is cut short, so delete it", out: file,
+			said: "main of claude/website is at " + oid + "\n"},
 	} {
 		got := fakeAdminBytes(t, []byte(c.reply))
 		text := stderrTo(t)
