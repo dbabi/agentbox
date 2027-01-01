@@ -433,8 +433,8 @@ func (s *server) keysRetire(a accounts.Agent) {
 // syncDir is gens.SyncDir; a var, so a test can fail it.
 var syncDir = gens.SyncDir
 
-// looseWait bounds agent.remove's wait for the workspace's lock: a clear can hold that while it waits for the lock of the account steps,
-// which agent.remove has (holdAgent). Tests shorten it.
+// looseWait bounds how long agent.remove and workspace.put wait for the workspace's lock: a clear can hold that while it waits for the lock of
+// the account steps, which they have (holdAgent). Tests shorten it.
 var looseWait = 5 * time.Second
 
 // forgetAccepted drops the accepted state of a retired agent, also while an attach of it is live, so a new agent of the name has none. Its

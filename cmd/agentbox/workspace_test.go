@@ -35,7 +35,8 @@ func TestWorkspacePut(t *testing.T) {
 			"That came from outside, so the workspace is tainted from now on: almost everything that claude asks for needs your signature. To clear it, run this on the box:\n" +
 			"  agentbox taint review claude\n"},
 		{name: "many", reply: `{"bytes":7000,"files":70,"left":3,"more":1,"ok":true,"paths":["/workspace/a","/workspace/b\u202e"],"wasClean":false}` + "\n",
-			out: "70 files are in the workspace of claude now, 7000 bytes:\n  /workspace/a\n  /workspace/b\\u202e\n  and 1 more\nLeft out: 3 whose names begin with ._, which macOS's tar adds\n"},
+			out: "70 files are in the workspace of claude now, 7000 bytes:\n  /workspace/a\n  /workspace/b\\u202e\n  and 1 more\nLeft out: 3 files that macOS adds, with names that begin with ._\n"},
+		{name: "from a Mac", reply: strings.Replace(one, `"left":0`, `"left":1`, 1), out: now + "Left out: 1 file that macOS adds, with a name that begins with ._\n"},
 		{name: "rootd refuses the archive", reply: `{"error":"the archive has no file","ok":false,"reason":"bad_archive"}` + "\n", err: "workspace put: the archive has no file"},
 		{name: "rootd refuses at once", early: `{"error":"no such active agent","ok":false,"reason":"no_agent"}` + "\n", err: "workspace put: no such active agent"},
 		{name: "a reason alone", early: `{"ok":false,"reason":"quota_fence"}` + "\n", err: "workspace put: quota_fence"},
@@ -98,7 +99,7 @@ func TestWorkspaceGet(t *testing.T) {
 		{name: "one file of a tainted workspace", reply: `{"bytes":5,"files":1,"ok":true,"stream":true,"tainted":true}` + "\n" + framed(file) + `{"bytes":5,"files":1,"left":null,"more":0,"ok":true}` + "\n", out: file,
 			said: "data of claude has 1 file, 5 bytes\nthe workspace is tainted, so what somebody outside wrote may be in there. Read a file before you run it\nthe box has sent 1 file, 5 bytes\n"},
 		{name: "not all", reply: line + framed(file) + `{"bytes":4,"files":1,"left":["/workspace/data/link","/workspace/data/\\x1b"],"more":3,"ok":true}` + "\n", out: file,
-			said: says + "not sent, as these are links, or have names that a terminal can't show:\n  /workspace/data/link\n  /workspace/data/\\x1b\n  and 3 more\nthe box has sent 1 file, 4 bytes\n"},
+			said: says + "not sent, as these are links or other things that aren't files, or have names that a terminal can't show:\n  /workspace/data/link\n  /workspace/data/\\x1b\n  and 3 more\nthe box has sent 1 file, 4 bytes\n"},
 		{name: "no such file", reply: `{"error":"/workspace/data isn't there","ok":false,"reason":"no_file"}` + "\n", err: "workspace get: /workspace/data isn't there"},
 		{name: "a reason alone", reply: `{"ok":false,"reason":"no_agent"}` + "\n", err: "workspace get: no_agent"},
 		{name: "it fails in the middle", reply: line + framed(file[:9000]) + `{"error":"/workspace/data/a got shorter","ok":false,"reason":"changed"}` + "\n", err: "workspace get: /workspace/data/a got shorter" + cut,

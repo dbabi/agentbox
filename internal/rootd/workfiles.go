@@ -86,9 +86,9 @@ func (s *server) runPut(v *openReview, p peer, agent string, replace bool, in io
 		return nil, cmp.Or[error](err, &reviewRefusal{word: "no_agent"})
 	}
 	ws := accounts.WorkspaceSubject(acct.Name, int(acct.UID))
-	unlock := s.tasks.wsLock(ws, restoreWait)
+	unlock := s.tasks.wsLock(ws, looseWait) // a clear that has it can wait for agentMu
 	if unlock == nil {
-		return nil, &reviewRefusal{"holder", "a snapshot, an undo or a clear of it runs"}
+		return nil, &reviewRefusal{"busy", "a snapshot, an undo or a clear of the workspace runs, so nothing was put. Run the command again in a minute"}
 	}
 	defer unlock()
 	if err := cmp.Or(context.Cause(v.ctx), d.Check(acct.Workspace)); err != nil {
@@ -108,7 +108,8 @@ func (s *server) runPut(v *openReview, p peer, agent string, replace bool, in io
 	if err = s.audit(map[string]any{"type": "TAINT", "subject": ws, "source": opPut}); err != nil { // before the agent can see any of it
 		err = fmt.Errorf("audit: the TAINT was not ACKed, nothing was put: %v", err)
 	} else if n, err = d.Place(); err != nil {
-		err = fmt.Errorf("only %d of %s got into the workspace: %w", n, many(got.files, "file"), err)
+		err = fmt.Errorf("only %d of %s got into the workspace, which is tainted now: %w. agentbox workspace show lists what is there. To send all of them again, add --replace",
+			n, many(got.files, "file"), err)
 	} else if err = s.tasks.cfg.Btrfs.Sync(acct.Workspace); err != nil {
 		err = fmt.Errorf("all is in the workspace, but a power cut may take it back: %w", err)
 	}
@@ -166,10 +167,10 @@ type unpacked struct {
 	files, bytes int64
 	left         int             // files that macOS's tar adds for what only macOS has
 	all          map[string]bool // each path, and whether it is a folder
-	sums         []string        // "SHA256  PATH\n" of each file, as sha256sum prints it
+	sums         []string        // "SHA256  PATH\n" of each file
 }
 
-// sum is the SHA-256 of the lines that sha256sum prints for the files, in the order of their paths' bytes.
+// sum is the SHA-256 of the files' lines, in the order of their paths' bytes.
 func (u *unpacked) sum() string {
 	slices.SortFunc(u.sums, func(a, b string) int { return cmp.Compare(a[2*sha256.Size:], b[2*sha256.Size:]) })
 	h := sha256.Sum256([]byte(strings.Join(u.sums, "")))
@@ -258,13 +259,19 @@ func unpackFrom(d *wsfs.Delivery, in *watched) (*unpacked, error) {
 				return nil, err
 			}
 			u.add(rel, true)
-		case tar.TypeReg, tar.TypeGNUSparse:
+		case tar.TypeReg, tar.TypeGNUSparse, tar.TypeLink:
 			if strings.HasPrefix(path.Base(rel), "._") {
 				u.left++
 				break
 			}
+			from := io.Reader(t)
+			if h.Typeflag == tar.TypeLink { // a second name of a file, which gets a copy. GNU tar with h makes one of a link beside its file
+				if from = d.Sent(path.Clean(h.Linkname)); from == nil {
+					return nil, bad("%s is a second name of %s (a hard link), which the archive doesn't have before it", told(h.Name), told(h.Linkname))
+				}
+			}
 			sum := sha256.New()
-			n, err := d.File(rel, h.Mode&0o100 != 0, io.TeeReader(t, sum))
+			n, err := d.File(rel, h.Mode&0o100 != 0, io.TeeReader(from, sum))
 			if errors.Is(err, io.ErrUnexpectedEOF) {
 				return nil, bad("the archive ends in the middle of %s, so nothing was put. %s", told(rel), onLaptop)
 			} else if err != nil {
@@ -275,10 +282,7 @@ func unpackFrom(d *wsfs.Delivery, in *watched) (*unpacked, error) {
 			u.sums = append(u.sums, hex.EncodeToString(sum.Sum(nil))+"  "+rel+"\n")
 			u.add(rel, false)
 		case tar.TypeSymlink:
-			return nil, bad("%s is a link, and the box takes only files and folders. With tar chf - in place of tar cf - your laptop sends what a link leads to", told(h.Name))
-		case tar.TypeLink:
-			return nil, bad("%s is a second name of %s (a hard link), and the box takes only files and folders. Make a copy of the folder with cp -R, and send that",
-				told(h.Name), told(h.Linkname))
+			return nil, bad("%s is a link, and the box takes only files and folders. With tar chf - in place of tar cf - your laptop sends what it leads to. If it leads nowhere, remove it", told(h.Name))
 		default:
 			return nil, bad("%s is neither a file nor a folder, and the box takes nothing else", told(h.Name))
 		}
@@ -331,7 +335,7 @@ func whyNot(err error) error {
 	case errors.As(err, &full):
 		return no("too_many", "the archive has more than %d files and folders, and the box takes no more at once. Put them into one file with tar, and send that", full.Limit)
 	case errors.Is(err, wsfs.ErrMoved):
-		return no("moved", "an undo has put another workspace in the place of this one meanwhile, so nothing was put. Run the command again")
+		return no("moved", "an undo or a clear has put another workspace in the place of this one meanwhile, so nothing was put. Run the command again")
 	case quota.Full(err) || errors.Is(err, syscall.ENOSPC):
 		return no("disk_full", "the disk limit of the agent is too small for this, or the box's disk is full, so nothing was put")
 	}

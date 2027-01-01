@@ -434,6 +434,7 @@ files)
   head -c 200000000 /dev/urandom > "$F/src/big.bin" && ln "$F/src/big.bin" "$F/src/other.bin" && head -c 20000000 "$F/src/big.bin" > "$F/src/part.bin"
   echo one > "$F/src/docs/a note.txt"; echo two > "$F/src/docs/größe.txt"; echo three > "$F/new/docs/a note.txt"; echo four > "$F/src/out/agentbox-gate"
   printf '#!/bin/sh\necho ran\n' > "$F/src/docs/run.sh"; chmod 0755 "$F/src/docs/run.sh"; ln -s /etc/passwd "$F/src/link"; echo five > "$F/src/theirs"
+  mkdir "$F/src/rules" && echo six > "$F/src/rules/AGENTS.md" && ln -s AGENTS.md "$F/src/rules/CLAUDE.md"
   i=0; while [ $i -lt 1000 ]; do i=$((i+1)); echo $i > "$F/src/docs/many/$i"; done
   # give AGENT [--replace]: what comes on stdin goes to agentbox workspace put; take AGENT PATH: that comes on stdout. What the box says is in
   # $F/said, and shown. says TEXT: it holds TEXT. sends FOLDER NAME...: this host's tar of those in $F/FOLDER
@@ -548,6 +549,11 @@ EOF
   shows() { hack/vm.sh ssh "$A workspace show --agent wx 'docs/a note.txt'" | grep -qx three && hack/vm.sh ssh "$A workspace show --agent wx" | tee "$F/list" &&
     grep -qx 'file      200000000  big.bin' "$F/list" && grep -qx 'folder               docs' "$F/list" && grep -qx 'link                 out' "$F/list"; }
   hcheck "files: agentbox workspace show prints a text and lists a folder" shows
+  rules() { tar chf - -C "$F/src" rules | give wx && says '2 files are in the workspace of wx now, 8 bytes:'; }
+  hcheck "files: a folder with a link beside its own file gets in with tar chf -" rules
+  vcheck "  ... as two files of their own" <<'EOF'
+cd $WS/wx/rules && stat -c '%F %h %U' * && [ "$(stat -c '%F %h %U' * | sort -u)" = "regular file 1 ag-wx" ] && [ "$(cat AGENTS.md CLAUDE.md | tr '\n' ' ')" = "six six " ]
+EOF
   { take wx big.bin | { head -c 1000000 > /dev/null; sleep 25; cat > /dev/null; }; } &
   p=$!
   vcheck "files, by accident: rootd is killed while it sends a file, and starts again" <<'EOF'

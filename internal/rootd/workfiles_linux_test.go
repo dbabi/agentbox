@@ -139,9 +139,10 @@ func TestWorkFilesPut(t *testing.T) {
 	b := archiveOf(t, inTar{name: "pax_global_header", kind: tar.TypeXGlobalHeader, text: strings.Repeat("0f", 20)}, // git archive begins with one
 		inTar{name: "./"}, inTar{name: "./._report.pdf", text: "macOS"}, inTar{name: "./report.pdf", text: string(pdf), mode: 0o600},
 		inTar{name: "data/", mode: 0o700}, inTar{name: "data/b.csv", text: "3,4\n"}, inTar{name: "data/a.csv", text: "1,2\n"}, inTar{name: "tools/bin/run.sh", text: "#!/bin/sh\n", mode: 0o744},
-		inTar{name: "old/new.txt"}, inTar{name: "empty/"})
+		inTar{name: "old/new.txt"}, inTar{name: "empty/"},
+		inTar{name: "data/c.csv", kind: tar.TypeLink, link: "./data/b.csv", mode: 0o755})
 	sums := ""
-	for _, f := range [][2]string{{"data/a.csv", "1,2\n"}, {"data/b.csv", "3,4\n"}, {"old/new.txt", ""}, {"report.pdf", string(pdf)}, {"tools/bin/run.sh", "#!/bin/sh\n"}} {
+	for _, f := range [][2]string{{"data/a.csv", "1,2\n"}, {"data/b.csv", "3,4\n"}, {"data/c.csv", "3,4\n"}, {"old/new.txt", ""}, {"report.pdf", string(pdf)}, {"tools/bin/run.sh", "#!/bin/sh\n"}} {
 		sums += sha(f[1]) + "  " + f[0] + "\n"
 	}
 	ack, seen := r.s.audit, []string{}
@@ -157,10 +158,10 @@ func TestWorkFilesPut(t *testing.T) {
 	calls, records := r.did(func() { last = r.put(t, "claude", false, b).last() })
 	r.s.audit = ack
 	const paths = `"/workspace/data","/workspace/empty","/workspace/old/new.txt","/workspace/report.pdf","/workspace/tools/bin/run.sh"`
-	if want := fmt.Sprintf(`{"bytes":%d,"files":5,"left":1,"more":0,"ok":true,"paths":[%s],"wasClean":true}`, len(pdf)+18, paths); last != want {
+	if want := fmt.Sprintf(`{"bytes":%d,"files":6,"left":1,"more":0,"ok":true,"paths":[%s],"wasClean":true}`, len(pdf)+22, paths); last != want {
 		t.Errorf("the answer: %s\nwant %s", last, want)
 	}
-	want := strings.Join([]string{"data drwxr-xr-x", "data/a.csv -rw-r--r-- " + sha("1,2\n"), "data/b.csv -rw-r--r-- " + sha("3,4\n"), "empty drwxr-xr-x", "old drwxr-xr-x",
+	want := strings.Join([]string{"data drwxr-xr-x", "data/a.csv -rw-r--r-- " + sha("1,2\n"), "data/b.csv -rw-r--r-- " + sha("3,4\n"), "data/c.csv -rwxr-xr-x " + sha("3,4\n"), "empty drwxr-xr-x", "old drwxr-xr-x",
 		"old/new.txt -rw-r--r-- " + sha(""), "old/note.txt -rw-r--r-- " + sha("mine"), "report.pdf -rw-r--r-- " + sha(string(pdf)), "tools drwxr-xr-x", "tools/bin drwxr-xr-x",
 		"tools/bin/run.sh -rwxr-xr-x " + sha("#!/bin/sh\n")}, "\n")
 	if got := has(t, r.ws); got != want {
@@ -169,14 +170,14 @@ func TestWorkFilesPut(t *testing.T) {
 	if want := []string{"INTENT workspace.put admin", "TAINT " + undoWS + " workspace.put", "RESULT executed"}; !slices.Equal(records, want) {
 		t.Errorf("the audit has %q, want %q", records, want)
 	}
-	if want := []string{"INTENT 2", "TAINT 2", "RESULT 11"}; !slices.Equal(seen, want) { // old and its note were there
+	if want := []string{"INTENT 2", "TAINT 2", "RESULT 12"}; !slices.Equal(seen, want) { // old and its note were there
 		t.Errorf("at each record the workspace has: %q, want %q", seen, want)
 	}
 	if want := []string{"sync claude", "sync claude"}; !slices.Equal(calls, want) { // the files before their names, and then the names
 		t.Errorf("btrfs ran %q, want %q", calls, want)
 	}
 	if b := r.of("INTENT"); b["agent"] != "claude" || jsonOf(b["chain"]) != jsonOf([]string{"human:" + me.Username}) || jsonOf(b["args"]) != fmt.Sprintf(
-		`{"agent":"claude","bytes":%d,"files":5,"names":["data","empty","old/new.txt","report.pdf","tools/bin/run.sh"],"replace":false,"sha256":"%s"}`, len(pdf)+18, sha(sums)) {
+		`{"agent":"claude","bytes":%d,"files":6,"names":["data","empty","old/new.txt","report.pdf","tools/bin/run.sh"],"replace":false,"sha256":"%s"}`, len(pdf)+22, sha(sums)) {
 		t.Errorf("its INTENT: %v", b)
 	}
 
@@ -194,6 +195,71 @@ func TestWorkFilesPut(t *testing.T) {
 	}
 	if b := r.of("INTENT"); jsonOf(b["args"]) != `{"agent":"claude","bytes":5,"files":1,"names":["report.pdf"],"replace":true,"sha256":"`+sha(sha("newer")+"  report.pdf\n")+`"}` {
 		t.Errorf("its INTENT: %v", b)
+	}
+}
+
+// A laptop's tar sends a folder that has a link beside its own file with h. Each name then is a file of its own.
+func TestWorkFilesLinkBesideItsFile(t *testing.T) {
+	r := newFilesRig(t)
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, "project", name) }
+	must(t, os.Mkdir(at(""), 0o755), os.WriteFile(at("AGENTS.md"), []byte("rules\n"), 0o644), os.Symlink("AGENTS.md", at("CLAUDE.md")), os.Link(at("AGENTS.md"), at("NOTES.md")))
+	send := func(how string) string {
+		b, err := exec.Command("tar", how, "-", "-C", dir, "project").Output()
+		must(t, err)
+		return r.put(t, "claude", false, b).last()
+	}
+	if got, want := send("cf"), "project/CLAUDE.md is a link, and the box takes only files and folders. With tar chf - in place of tar cf - your laptop sends what it leads to."; !strings.Contains(got, want) {
+		t.Errorf("without h: %s\nwant %s", got, want)
+	}
+	if got, want := send("chf"), `{"bytes":18,"files":3,"left":0,"more":0,"ok":true,"paths":["/workspace/project"],"wasClean":true}`; got != want {
+		t.Errorf("with h: %s\nwant %s", got, want)
+	}
+	rules := " -rw-r--r-- " + sha("rules\n")
+	if got, want := has(t, r.ws), "project drwxr-xr-x\nproject/AGENTS.md"+rules+"\nproject/CLAUDE.md"+rules+"\nproject/NOTES.md"+rules; got != want {
+		t.Errorf("the workspace has\n%s\nwant\n%s", got, want)
+	}
+	must(t, os.WriteFile(filepath.Join(r.ws, "project/CLAUDE.md"), []byte("other rules\n"), 0o644))
+	if got := string(mustRead(t, filepath.Join(r.ws, "project/AGENTS.md"))); got != "rules\n" {
+		t.Errorf("a change of one name changes another: %q", got)
+	}
+}
+
+// A clear that a person has signed goes through beside a put: the put doesn't wait long for the workspace, and can be run again.
+func TestWorkFilesPutGivesWay(t *testing.T) {
+	r := newClearRig(t)
+	f := &filesRig{r.reviewRig}
+	id, _ := r.waits(t)
+	lower(t, &looseWait, 500*time.Millisecond)
+	b := archiveOf(t, inTar{name: "report.pdf", text: "pdf"})
+	var put *reviewer
+	nested := r.s.tasks.nested
+	r.s.tasks.nested = func(p string) ([]string, error) { // the clear has the workspace's lock by now, and waits for agentMu next
+		if put == nil {
+			put = f.put(t, "claude", false, b)
+			if !eventually(func() bool {
+				if r.s.agentMu.TryLock() {
+					r.s.agentMu.Unlock()
+					return false
+				}
+				return true
+			}) {
+				t.Error("the put doesn't get as far as its locks")
+			}
+		}
+		return nested(p)
+	}
+	if rep := r.approve(t, id); rep["state"] != "executed" {
+		t.Errorf("the clear: %v", rep)
+	}
+	if put == nil {
+		t.Fatal("the clear looked for no nested subvolume")
+	}
+	if got, want := put.last(), refusal("busy", "a snapshot, an undo or a clear of the workspace runs, so nothing was put. Run the command again in a minute"); got != want {
+		t.Errorf("the put: %s\nwant %s", got, want)
+	}
+	if got, want := f.put(t, "claude", false, b).last(), `{"bytes":3,"files":1,"left":0,"more":0,"ok":true,"paths":["/workspace/report.pdf"],"wasClean":true}`; got != want {
+		t.Errorf("the same put after the clear: %s\nwant %s", got, want)
 	}
 }
 
@@ -270,11 +336,16 @@ func TestWorkFilesPutRefused(t *testing.T) {
 		{"more after the end", append(slices.Clone(good), 'x'), "bad_archive", "more comes after the end of the archive, so nothing was put. Send one archive at a time"},
 		{"a second one after the end", append(slices.Clone(good), good...), "bad_archive", "more comes after the end of the archive, so nothing was put. Send one archive at a time"},
 		{"a link", archiveOf(t, inTar{name: "a", text: "a"}, inTar{name: "l", kind: tar.TypeSymlink, link: "/etc/passwd"}), "bad_archive",
-			"l is a link, and the box takes only files and folders. With tar chf - in place of tar cf - your laptop sends what a link leads to"},
+			"l is a link, and the box takes only files and folders. With tar chf - in place of tar cf - your laptop sends what it leads to. If it leads nowhere, remove it"},
 		{"a credential in a name", archiveOf(t, inTar{name: "ghp_0123456789abcdefghijABCDEFGHIJ012345", kind: tar.TypeFifo}), "bad_archive",
 			"(a name holding a github-pat) is neither a file nor a folder, and the box takes nothing else"},
-		{"a second name", archiveOf(t, inTar{name: "a", text: "a"}, inTar{name: "l", kind: tar.TypeLink, link: "a"}), "bad_archive",
-			"l is a second name of a (a hard link), and the box takes only files and folders. Make a copy of the folder with cp -R, and send that"},
+		{"a second name of a later file", archiveOf(t, inTar{name: "l", kind: tar.TypeLink, link: "a"}, inTar{name: "a", text: "a"}), "bad_archive",
+			"l is a second name of a (a hard link), which the archive doesn't have before it"},
+		{"a second name of a folder", archiveOf(t, inTar{name: "a/"}, inTar{name: "l", kind: tar.TypeLink, link: "a"}), "bad_archive",
+			"l is a second name of a (a hard link), which the archive doesn't have before it"},
+		{"a second name of the agent's file", archiveOf(t, inTar{name: "l", kind: tar.TypeLink, link: "report.pdf"}), "bad_archive",
+			"l is a second name of report.pdf (a hard link), which the archive doesn't have before it"},
+		{"a file that GNU tar got twice", archiveOf(t, inTar{name: "a", text: "a"}, inTar{name: "a", kind: tar.TypeLink, link: "a"}), "bad_archive", twice},
 		{"a device", archiveOf(t, inTar{name: "null", kind: tar.TypeChar}), "bad_archive", "null is neither a file nor a folder, and the box takes nothing else"},
 		{"a FIFO", archiveOf(t, inTar{name: "p", kind: tar.TypeFifo}), "bad_archive", "p is neither a file nor a folder, and the box takes nothing else"},
 		{"a way out", archiveOf(t, inTar{name: "a", text: "a"}, inTar{name: "a/../../x", text: "x"}), "bad_name", "../x" + outsideIt},
@@ -329,11 +400,11 @@ func TestWorkFilesPutRefused(t *testing.T) {
 		"no agent":  {"codex", nil, refusal("no_agent", "")},
 		"the fence": {"claude", func() func() { r.s.fenced.Store(true); return func() { r.s.fenced.Store(false) } }, refusal("quota_fence", "")},
 		"the lock is held": {"claude", func() func() {
-			was := restoreWait
-			restoreWait = 50 * time.Millisecond
+			was := looseWait
+			looseWait = 50 * time.Millisecond
 			unlock := r.s.tasks.wsLock(undoWS, time.Second)
-			return func() { restoreWait = was; unlock() }
-		}, refusal("holder", "a snapshot, an undo or a clear of it runs")},
+			return func() { looseWait = was; unlock() }
+		}, refusal("busy", "a snapshot, an undo or a clear of the workspace runs, so nothing was put. Run the command again in a minute")},
 		"a name is taken meanwhile": {"claude", func() func() {
 			r.fb.before = func(string) { r.undoRig.put(t, "b.txt", "the agent's") }
 			return func() { r.fb.before = nil; must(t, os.Remove(filepath.Join(r.ws, "b.txt"))) }
@@ -341,7 +412,7 @@ func TestWorkFilesPutRefused(t *testing.T) {
 		"an undo meanwhile": {"claude", func() func() {
 			r.fb.before = func(string) { must(t, os.Rename(r.ws, r.ws+".old"), os.Mkdir(r.ws, 0o700)) }
 			return func() { r.fb.before = nil; must(t, os.Remove(r.ws), os.Rename(r.ws+".old", r.ws)) }
-		}, refusal("moved", "an undo has put another workspace in the place of this one meanwhile, so nothing was put. Run the command again")},
+		}, refusal("moved", "an undo or a clear has put another workspace in the place of this one meanwhile, so nothing was put. Run the command again")},
 		"another agent of the name meanwhile": {"claude", func() func() {
 			r.fb.before = func(string) {
 				_, err := accounts.Retire(r.s.db, "claude", time.Now(), retireRows("claude"))
@@ -411,10 +482,11 @@ func TestWorkFilesPutRecords(t *testing.T) {
 		}
 		return ack(m)
 	}
-	if got, want := r.put(t, "claude", false, good).last(), `{"error":"only 1 of 2 files got into the workspace: link d: file exists","ok":false}`; got != want {
+	const part = "only 1 of 2 files got into the workspace, which is tainted now: link d: file exists. agentbox workspace show lists what is there. To send all of them again, add --replace"
+	if got, want := r.put(t, "claude", false, good).last(), `{"error":"`+part+`","ok":false}`; got != want {
 		t.Errorf("a name that is taken at the end: %s\nwant %s", got, want)
 	}
-	if got := r.of("RESULT"); got["status"] != "failed" || got["detail"] != "only 1 of 2 files got into the workspace: link d: file exists" {
+	if got := r.of("RESULT"); got["status"] != "failed" || got["detail"] != part {
 		t.Errorf("its RESULT: %v", got)
 	}
 	r.s.audit = ack
@@ -586,6 +658,9 @@ func TestWorkFilesGet(t *testing.T) {
 		if c.path == "data/2026" {
 			if fi, err := os.Stat(filepath.Join(dir, "2026/a.csv")); err != nil || fi.ModTime().Unix() != 1580702706 {
 				t.Errorf("a.csv is of %v, %v", fi.ModTime(), err)
+			}
+			if fi, err := os.Stat(filepath.Join(dir, "2026")); err != nil || time.Since(fi.ModTime()) > time.Hour { // the agent made it just now
+				t.Errorf("the folder is of %v, %v", fi.ModTime(), err)
 			}
 		}
 	}

@@ -103,8 +103,9 @@ func workspacePut(args []string) error {
 	if m.More > 0 {
 		fmt.Printf("  and %d more\n", m.More)
 	}
-	if left := string(m.Left); left != "0" && left != "" {
-		fmt.Printf("Left out: %s whose names begin with ._, which macOS's tar adds\n", left)
+	var left int64
+	if json.Unmarshal(m.Left, &left); left > 0 {
+		fmt.Printf("Left out: %s\n", countOf(left, "file that macOS adds, with a name that begins with ._", "files that macOS adds, with names that begin with ._"))
 	}
 	if m.WasClean {
 		fmt.Printf("That came from outside, so the workspace is tainted from now on: almost everything that %s asks for needs your signature. To clear it, run this on the box:\n  agentbox taint review %[1]s\n", *agent)
@@ -193,7 +194,7 @@ func workspaceGet(args []string) (err error) {
 	var left []string
 	json.Unmarshal(m.Left, &left)
 	if len(left) > 0 {
-		say("not sent, as these are links, or have names that a terminal can't show:\n  %s", printable(strings.Join(left, "\n  ")))
+		say("not sent, as these are links or other things that aren't files, or have names that a terminal can't show:\n  %s", printable(strings.Join(left, "\n  ")))
 	}
 	if m.More > 0 {
 		say("  and %d more", m.More)

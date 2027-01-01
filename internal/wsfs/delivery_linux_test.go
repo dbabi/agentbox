@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -87,6 +88,19 @@ func TestDelivery(t *testing.T) {
 	}
 	if n, err := d.File("data/run", true, strings.NewReader("#!/bin/sh\n")); n != 10 || err != nil {
 		t.Fatal(n, err)
+	}
+	for _, c := range [][2]string{{"report.txt", "a report"}, {"report.txt", "a report"}, {"old/new", ""}, {"old/note", "nothing"}, {"data/2026", "nothing"}, {"report", "nothing"}} {
+		got := "nothing"
+		if r := d.Sent(c[0]); r != nil {
+			b, err := io.ReadAll(r)
+			if err != nil {
+				t.Error(err)
+			}
+			got = string(b)
+		}
+		if got != c[1] {
+			t.Errorf("of %s it has %q, want %q", c[0], got, c[1])
+		}
 	}
 	if err := d.Check(root); err != nil {
 		t.Fatal(err)
@@ -313,6 +327,48 @@ func TestDeliveryPart(t *testing.T) {
 	}
 	if now := treeOf(t, root); now != "1 0644 new\n2 0600 the agent's" {
 		t.Errorf("the tree has\n%s", now)
+	}
+}
+
+// A file that can't take the place of another one leaves nothing under the name that it has just before.
+func TestDeliveryReplaceRace(t *testing.T) {
+	root := t.TempDir()
+	x, other := filepath.Join(root, "x"), filepath.Join(root, "other")
+	if err := errors.Join(os.WriteFile(x, nil, 0o600), os.Mkdir(other, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() { // the agent: x is a file and a folder in turn
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				unix.Renameat2(unix.AT_FDCWD, x, unix.AT_FDCWD, other, unix.RENAME_EXCHANGE)
+			}
+		}
+	}()
+	met := 0
+	for end := time.Now().Add(30 * time.Second); met < 5 && time.Now().Before(end); {
+		d, err := NewDelivery(root, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = d.File("x", false, strings.NewReader("new")); err == nil {
+			if _, err = d.Place(); errors.Is(err, unix.EISDIR) { // x was a file until the rename
+				met++
+			}
+		}
+		d.Close()
+	}
+	close(stop)
+	<-stopped
+	if left, err := filepath.Glob(filepath.Join(root, ".agentbox-*")); len(left) > 0 || err != nil {
+		t.Errorf("after %d renames that failed there is %q, %v", met, left, err)
+	}
+	if met == 0 {
+		t.Error("no rename failed in 30 s")
 	}
 }
 

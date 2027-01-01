@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path"
 	"slices"
@@ -95,6 +96,16 @@ func (d *Delivery) File(rel string, exec bool, r io.Reader) (int64, error) {
 		mode = 0o755
 	}
 	return n, errors.Join(f.Chown(d.uid, d.gid), f.Chmod(mode))
+}
+
+// Sent is what the file rel of the delivery has, or nil if it has no such file.
+func (d *Delivery) Sent(rel string) io.Reader {
+	for _, f := range d.files {
+		if f.Name() == rel {
+			return io.NewSectionReader(f, 0, math.MaxInt64)
+		}
+	}
+	return nil
 }
 
 // add takes rel in, and the folders above it, if the delivery can have that name and the tree has room for it now.
