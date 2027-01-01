@@ -3,10 +3,11 @@
 # QEMU VM, none mode, through the real rootd, auditd and ntfy.
 #   hack/attach-gate.sh [install|checks|attach-deps|readonly ...]   default: install checks attach-deps, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so rootd's agent.attach arrives the
-#          real way (make release, install.sh).
-# checks   An agent (agentbox agent add, which makes session-home) and the real Claude Code CLI (hack/clis.sh's
-#          pin, fetched with npm pack into .vm). Each session runs in the agent's rootless podman with a
-#          task's hardening: no network, no capabilities, the task seccomp profile. Planted in the workspace: a
+#          real way (make release, install.sh). The box then builds its own task image (#970).
+# checks   An agent (agentbox agent add, which makes session-home) and the real Claude Code CLI: a session has the
+#          task image's, and the control outside has hack/clis.sh's pin, fetched with npm pack into .vm. Each session
+#          runs in the agent's rootless podman with a task's hardening: no network, no capabilities, the task
+#          seccomp profile. Planted in the workspace: a
 #          SessionStart hook in .claude/settings.json and settings.local.json, a .mcp.json server, a git pre-commit
 #          hook and a repo-local core.pager; in session-home: a SessionStart hook in ~/.claude/settings.json, a
 #          ~/.claude.json that trusts the workspace and enables the planted server, and ~/.profile, ~/.bashrc and a
@@ -57,7 +58,8 @@
 #          naming it; with that link gone the attach and its token scan finish clean within 120 s (#107). Past 50
 #          changed control paths the refusal names the first 50 and prints no digest; attach status --changes lists
 #          them all with it, and that digest starts the attach, whose INTENT records it (#210). big, an agent with 1 GiB
-#          of disk, has more in its workspace than rootd holds of a tree (#914): 300,000 empty files with 255-byte names
+#          of disk beside its copy of the task image, has more in its workspace than rootd holds of a tree
+#          (#914): 300,000 empty files with 255-byte names
 #          refuse its first task, as 8,000 files of 16 MiB that are all hole did before, which the credential scan can't
 #          read in its 45 s. A session that fills the disk with such names leaves tasks blocked, and as many symlinks
 #          with 4,094-byte targets as fit refuse its attach, as do 30,000 in its session-home. Each refusal gives the
@@ -126,7 +128,7 @@ guest() {
 
 for s; do case $s in
 install)
-  hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
+  OWN_IMAGE=1 hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 checks)
   up
@@ -142,6 +144,9 @@ TOK=gate-oauth-at-gate-old-$$-AAAAAAAAAAAAAAAAAAAA NEW=gate-oauth-at-gate-new-$$
 as() { runuser -u ag-at -- "$@"; }
 markers() { ls $M | tr '\n' ' '; }
 none() { [ -z "$(ls $M)" ]; }
+# equipped AGENT: it has its copy of the box's own task image. That takes a minute or two for a new agent and some seconds
+# after a restart of rootd, and a start waits 30 s for it
+equipped() { for i in $(seq 600); do $B status | grep -q "^  agents: .*\"$1\"" && return; sleep 1; done; return 1; }
 attach() { timeout 180 $B attach --agent at "$@"; }
 # started: 3 s after rootd started a session: what is typed before its terminal is set up is lost. rootd's checks can take seconds before
 # that, and an attach that they refuse is gone without one
@@ -164,7 +169,8 @@ check "agent add: ag-at, its workspace, and its user manager" '$B agent add --na
   i=0; until systemctl is-active -q user@$U.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done'
 U=$(id -u ag-at)
 check "  ... and session-home: a subvolume owned by ag-at, 0700 (hack/accounts-gate.sh checks its qgroup)" '[ "$(stat -c "%i %u %a" $H)" = "256 $U 700" ]'
-# in /usr/bin, which the stub task image mounts from the host
+check "  ... and its copy of the box's own task image (#970)" 'equipped at'
+# on the host, for the control: a session has the task image's own
 mkdir -p /tmp/cc && tar -xzf /tmp/claude.tgz -C /tmp/cc package/claude && install -m 0755 /tmp/cc/package/claude /usr/bin/claude
 rm -rf /tmp/cc /tmp/claude.tgz
 ln -sfn $W /workspace && install -d -o ag-at -g ag-at -m 1777 $W/.gate-m
@@ -321,6 +327,7 @@ check "  ... each rescan that changed the block is an INTENT with the ack and a 
 # #224: a credential file the token scan can't read is not "no login": a CLI still follows a link
 printf 'cd ~/.claude && mv .credentials.json c2.json && ln -s c2.json .credentials.json; echo "linked=$?"\nexit\n' > /tmp/gate-in5
 printf 'exit\n' > /tmp/gate-in5b
+equipped at # rootd was restarted
 typed /tmp/gate-in5b | attach --cli bash >/tmp/gate-a5b 2>&1 # a refusal's digest, if attach 3 changed a control path
 check "#224 a session that leaves its credential file a symlink fails the token scan: tasks stay blocked, with an alert" '
   typed /tmp/gate-in5 | attach --cli bash --ack-control-changes=$(digest /tmp/gate-a5b) >/tmp/gate-a5 2>&1; cat -v /tmp/gate-a5;
@@ -413,6 +420,7 @@ check "  ... a clean rescan keeps the block until --ack-restart, which lifts it"
 # #464: a session idle at its prompt writes nothing, so no failed write tells rootd that its admin is gone: the hang-up
 # of the admin's connection does. The admin's input stays open, so no half-close comes first.
 printf 'touch %s/hup\n' $M > /tmp/gate-hup-in
+equipped at # rootd was restarted
 ( { typed /tmp/gate-hup-in; sleep 60; } | attach --cli bash >/tmp/gate-hup 2>&1 & )
 for i in $(seq 300); do [ -e $M/hup ] && break; sleep 0.2; done
 S3=$(ses bash)
@@ -563,7 +571,8 @@ check "#213 a session that exits 3: its end line says so, attach exits 1, and no
   [ -z "$d" ] || { typed /tmp/gate-x3-in | attach --cli bash --ack-control-changes=$d >/tmp/gate-x3 2>&1; r=$?; }; cat -v /tmp/gate-x3; echo "attach-exit=$r";
   [ $r = 1 ] && grep -qF "[agentbox] session ended; token scan: clean, tasks may start; session exited 3" /tmp/gate-x3 &&
   grep -qF "agentbox: attach: the session failed or tasks stay blocked" /tmp/gate-x3 && $B attach status | grep -qF "\"blocks\":[]"'
-# #914: rootd holds a bounded part of the trees that agents fill. big has 1 GiB of disk; tasks run as sh scripts here
+# #914: rootd holds a bounded part of the trees that agents fill. big has 1 GiB of disk beside its copy of the task image;
+# tasks run as sh scripts here
 BW=/var/lib/agentbox/data/workspaces/big BH=/var/lib/agentbox/data/agents/big/session-home
 cat > /tmp/gate-fill.py <<'PY'
 # gate-fill.py DIR NAMELEN TARGETLEN MAX: MAX empty files in DIR, or symlinks with targets so long, or as many as the quota takes
@@ -592,7 +601,7 @@ newtask() { $B task new --agent "$1" --cli sh --deadline 10m; }  # the script on
 tid() { sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' "$1"; }
 ended() { $B task list | python3 -c 'import json,sys; print(next((t.get("end_reason") or "" for t in json.load(sys.stdin)["tasks"] if t["task"] == sys.argv[1]), ""))' "$1"; }
 # ran AGENT: a task of AGENT's starts, writes the workspace and completes
-ran() { w=/var/lib/agentbox/data/workspaces/$1; rm -f $w/.gate-ran; echo 'touch /workspace/.gate-ran' | newtask $1 >/tmp/gate-ran 2>&1; cat /tmp/gate-ran
+ran() { equipped $1 || return 1; w=/var/lib/agentbox/data/workspaces/$1; rm -f $w/.gate-ran; echo 'touch /workspace/.gate-ran' | newtask $1 >/tmp/gate-ran 2>&1; cat /tmp/gate-ran
   for i in $(seq 300); do [ "$(ended "$(tid /tmp/gate-ran)")" = completed ] && [ -e $w/.gate-ran ] && return; sleep 0.2; done; return 1; }
 # way FILE: the command that the refusal in FILE gives
 way() { sed -n "s/.*also while the agent's tasks are blocked: \(.*\) (if it says permission denied.*/\1/p" "$1" | tail -1; }
@@ -601,8 +610,12 @@ peak0() { echo 5 > /proc/$RP/clear_refs; } # rootd's peak memory counts from her
 peak() { p=$(awk '/^VmHWM/ {print int($2 / 1024)}' /proc/$RP/status); echo "rootd's peak: $p MiB"; [ "$p" -lt 384 ]; }
 mkdir -p /run/systemd/system/agentboxd.service.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > /run/systemd/system/agentboxd.service.d/50-gate.conf
 systemctl daemon-reload && systemctl restart agentboxd.service
-check "#914 agent add: a second agent, big, with 1 GiB of disk" '$B agent add --name big --disk-bytes 1073741824 &&
-  i=0; until systemctl is-active -q user@$(id -u ag-big).service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done'
+# holds AGENT: the bytes that only its own trees hold, once two looks agree: btrfs frees what the load of the image left some time later
+holds() { a=; for i in $(seq 60); do b=$a; sleep 5; btrfs filesystem sync /var/lib/agentbox >/dev/null
+  a=$(btrfs --format=json qgroup show /var/lib/agentbox | python3 -c 'import json,sys; print(*(q["exclusive"] for q in json.load(sys.stdin)["qgroup-show"] if q["qgroupid"] == sys.argv[1]))' 1/$(($(id -u ag-$1) - 70000)))
+  [ "$a" != "$b" ] || break; done; echo $a; }
+check "#914 agent add: a second agent, big, which gets 1 GiB of disk beside its copy of the task image" '$B agent add --name big && equipped big && n=$(holds big) &&
+  echo "big holds $n bytes" && [ $n -gt 1000000000 ] && $B agent add --name big --disk-bytes $((n + 1073741824))'
 WAY="sudo -u ag-big rm -rf -- '$BW/a dir'"
 CTL=$(printf 'c\033[2J') # a name that clears a terminal
 check "#914 8,000 files of 16 MiB that are all hole: the credential scan before big's first task doesn't end within its 45 s, and task new gives the commands that find and delete them; the one that finds them shows a name's terminal controls as text" '
@@ -752,7 +765,7 @@ check "#979 rootd starts with such a chain in each of the four dirs that it clea
   t=$(date +%s) && systemctl restart agentbox-rootd.service && e=$(( $(date +%s) - t )) && echo "ready after $e s, and after $T0 s without" && [ $e -le $((T0 + 5)) ] &&
   p=$(systemctl show -P MainPID agentbox-rootd.service) && ran at && i=0 && while left | grep .; do i=$((i+1)); n=$(ls /proc/$p/fd | wc -l); echo "$n files open"; [ $i -lt 120 ] && [ "$n" -lt 1000 ] || exit 1; sleep 1; done'
 systemctl restart agentbox-rootd.service; RP=$(systemctl show -P MainPID agentbox-rootd.service)
-for a in at big; do for i in $(seq 50); do systemctl is-active -q user@$(id -u ag-$a).service && break; sleep 0.2; done; done
+equipped at && equipped big
 echo 'while :; do date +%s > /workspace/.gate-beat; sleep 1; done' | newtask big >/tmp/gate-m1 2>&1; T1=$(tid /tmp/gate-m1)
 fill "$BW/a dir" 20 4094 20000 >/dev/null
 typed /tmp/gate-k0-in | attach --cli bash >/tmp/gate-m0 2>&1 # a refusal's digest, if a session above changed a control path
@@ -773,9 +786,9 @@ check "audit: each attach is an INTENT, a tainted session writer of workspace:at
   [ "$(grep "\"type\":\"TAINT\"" /tmp/gate-audit | grep "session:ses_" | grep -c "\"source\":\"attach\"")" -ge 3 ] &&
   [ "$(grep WRITER_DEL /tmp/gate-audit | grep -c "session:ses_")" -ge 3 ]'
 check "#979 agent remove of big, with such a chain in its workspace and in its session-home, ends within a minute; a task of at's starts meanwhile" '
-  deep $BW/x && deep $BH/x || exit 1; t=$(date +%s); $B agent remove --name big & p=$!; ran at; r=$?; wait $p && e=$(( $(date +%s) - t )) && echo "removed after $e s" && [ $e -le 60 ] && [ $r = 0 ]'
+  deep $BW/x && deep $BH/x && equipped at || exit 1; t=$(date +%s); $B agent remove --name big & p=$!; ran at; r=$?; wait $p && e=$(( $(date +%s) - t )) && echo "removed after $e s" && [ $e -le 60 ] && [ $r = 0 ]'
 # #1084: big's session-home has a login, so the end of its session looks for that in a workspace that is gone
-$B agent add --name big >/tmp/gate-g0 2>&1
+{ $B agent add --name big && equipped big; } >/tmp/gate-g0 2>&1
 mkdir -p $BH/.claude && printf '{"claudeAiOauth":{"accessToken":"%s"}}\n' $TOK > $BH/.claude/.credentials.json && chmod 0600 $BH/.claude/.credentials.json && chown -R ag-big:ag-big $BH/.claude
 printf 'touch /workspace/.gate-open\n' > /tmp/gate-g1-in
 ( { { typed /tmp/gate-g1-in; sleep 90; } | { $B attach --agent big --cli bash; echo "attach-exit=$?"; }; } >/tmp/gate-g1 2>&1 & )
@@ -789,7 +802,7 @@ check "the audit chain verifies" '$B audit verify'
 check "no session unit or container is left and no unit failed" '[ -z "$(systemctl --user -M ag-at@ list-units --all --no-legend "agentbox-attach-*")" ] &&
   ! ls /sys/fs/cgroup/user.slice/user-$U.slice/user@$U.service/app.slice | grep -q attach && [ -z "$(systemctl --failed --no-legend --plain)" ]'
 journalctl -b -u agentbox-rootd -o short-precise --no-pager | grep -i attach | tail -40
-tail -c 20000 /tmp/gate-check.log
+tail -c 60000 /tmp/gate-check.log
 rm -rf $M /tmp/gate-* /usr/bin/claude; rm -f /workspace; for a in at big; do $B agent remove --name $a >/dev/null 2>&1 || :; done
 echo "fails=$fails"
 EOF
@@ -802,6 +815,7 @@ check() { if (eval "$2") >>$G/log 2>&1; then echo "PASS $1"; else echo "FAIL $1"
 B=/var/lib/agentbox/current/bin/agentbox G=/run/gate-deps L=/var/lib/agentbox
 W=$L/data/workspaces/deps S=$L/data/agents/deps/snapshots CI=/run/systemd/system/agentboxd.service.d/50-gate.conf
 mkdir -p $G ${CI%/*} && printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $CI && systemctl daemon-reload && systemctl restart agentboxd.service
+equipped() { for i in $(seq 600); do $B status | grep -q "^  agents: .*\"$1\"" && return; sleep 1; done; return 1; } # as in checks
 # task FILE: a task of deps's runs the script FILE and completes
 task() { $B task new --agent deps --cli sh --deadline 5m <$G/$1 >$G/task 2>&1; cat $G/task; t=$(sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' $G/task); [ -n "$t" ] || return 1
   for i in $(seq 300); do e=$($B task list | python3 -c 'import json,sys; print(next((t.get("end_reason") or "" for t in json.load(sys.stdin)["tasks"] if t["task"] == sys.argv[1]), ""))' $t); [ -z "$e" ] || break; sleep 0.2; done
@@ -848,8 +862,7 @@ S
 for n in 3 4 5; do byte $n > $G/byte$n; done
 { byte 8; echo "echo '{\"mcpServers\":{\"gate\":{\"command\":\"true\"}}}' > /workspace/.mcp.json"; } > $G/both
 
-check "#453 agent add: an agent, deps, whose first task installs left-pad" '$B agent add --name deps &&
-  i=0; until systemctl is-active -q user@$(id -u ag-deps).service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done; task install && ls -l $W/node_modules/left-pad $W/package-lock.json $W/go.mod'
+check "#453 agent add: an agent, deps, whose first task installs left-pad" '$B agent add --name deps && equipped deps && task install && ls -l $W/node_modules/left-pad $W/package-lock.json $W/go.mod'
 check "#453 its first attach is refused: there is no accepted snapshot yet, so left-pad is a high-risk change. No control path is one, and the refusal leaves no snapshot and no block" '
   snaps >$G/before; refused a0 && [ "$(parts a0)" = packages ] && grep -qF "\"left-pad\" 1.3.0 (new code)" $G/a0 && grep -qF "there is no accepted snapshot that agentbox can compare with" $G/a0 && [ -z "$(digest control a0)" ] &&
   ! grep -F "taint review" $G/a0 && snaps | cmp - $G/before && $B attach status | grep -qF "\"blocks\":[]"'
@@ -876,7 +889,7 @@ check "A-G18.3 a task changes both, .mcp.json and left-pad: each flag alone, wit
   starts d3 --ack-control-changes=$C --ack-dependency-changes=$D && intent | grep -F "\"ackControlChanges\":\"$C\"" | grep -F "\"ackDependencyChanges\":\"$D\""'
 check "#453 a restart of rootd keeps the reviewed snapshot and deletes one that no row names; the next attach needs no flag" '
   R=$(reviewed) M=snap_00000000000000000000GATE53; btrfs subvolume snapshot -r $W $S/$M && [ -d "$S/$M" ] && systemctl restart agentbox-rootd.service &&
-  for i in $(seq 150); do systemctl is-active -q user@$(id -u ag-deps).service && systemctl is-active -q agentboxd.service && [ ! -e "$S/$M" ] && break; sleep 0.2; done
+  for i in $(seq 150); do systemctl is-active -q agentboxd.service && [ ! -e "$S/$M" ] && break; sleep 0.2; done; equipped deps
   snaps; [ ! -e "$S/$M" ] && [ -d "$S/$R" ] && starts e0 && compared && [ "$(compared)" = "$R: 0 control paths, 0 high-risk, 0 routine" ]'
 # ask.py OUT NUMBER CMD...: CMD on a terminal. It gets NUMBER once it asks for one, and then exit every 2 s until it ends, since rootd
 # says nothing there when the session's shell is ready
@@ -917,7 +930,7 @@ check "#453 on a box that an older release left there is no accepted snapshot ye
   systemctl stop agentbox-rootd.service agentbox-rootd-admin.socket agentbox-rootd-gate.socket agentbox-audit-seal.socket
   python3 -c "import sqlite3; c = sqlite3.connect(\"$L/rootd.db\"); c.execute(\"ALTER TABLE attach_baseline DROP COLUMN snapshot\"); c.commit(); print(*c.execute(\"SELECT * FROM attach_baseline WHERE agent = \x27deps\x27\"))"
   systemctl start agentbox-rootd-admin.socket agentbox-rootd-gate.socket agentbox-audit-seal.socket agentbox-rootd.service agentboxd.service "user@$(id -u ag-deps).service"
-  for i in $(seq 150); do systemctl is-active -q user@$(id -u ag-deps).service && systemctl is-active -q agentboxd.service && break; sleep 0.2; done
+  for i in $(seq 150); do systemctl is-active -q agentboxd.service && break; sleep 0.2; done; equipped deps
   [ -z "$(reviewed)" ] && refused u0 && [ "$(parts u0)" = packages ] && grep -qF "\"left-pad\" 1.3.0 (new code)" $G/u0 && grep -qF "there is no accepted snapshot that agentbox can compare with" $G/u0 && ! grep -F .mcp.json $G/u0 &&
   starts u1 --ack-dependency-changes=$(digest dependency u0) && R=$(reviewed) && [ -n "$R" ] && [ -d "$S/$R" ] && starts u2 && [ "$(compared)" = "$R: 0 control paths, 0 high-risk, 0 routine" ]'
 check "#453 agent remove leaves no row, and in its archive no reviewed snapshot" 'R=$(reviewed) n=$(( $(id -u ag-deps) - 70000 )); [ -n "$R" ] && $B agent remove --name deps && [ -z "$(reviewed)" ] &&
