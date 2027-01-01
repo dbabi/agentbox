@@ -423,7 +423,24 @@ A line starts with the kind of the change. `direct` means that your project name
 
 **If the check fails,** the list says `check failed` and has every package that changed, and one more item for the failure. Run the review again. If it fails again, `sudo journalctl -g depcheck` on the box says why. Only `check failed: size` stays as it is: more than about 250,000 files of packages are new or changed, and the check can't list so many. You can still clear the workspace.
 
-The box looks for packages in three kinds of folder: `node_modules`, `vendor`, and a Python virtual environment, which is a folder with a `pyvenv.cfg`. It reads the lockfiles of npm, Go, uv and cargo, and each `requirements*.txt` with the files that it includes. Which files belong to a Python package it knows from the lists that the installer left in the environment. It can't read the lockfiles of yarn, pnpm and bun yet, so with them an upgrade can show as `drift`. Installing the same packages again adds no line, because their bytes are the same. `report` is a hash of this list, which the approval on the laptop shows too.
+The box looks for packages in three kinds of folder: `node_modules`, `vendor`, and a Python virtual environment, which is a folder with a `pyvenv.cfg`. It reads the lockfiles of npm, yarn 1, pnpm from version 9 on, bun, Go, uv and cargo, and each `requirements*.txt` with the files that it includes. Which files belong to a Python package it knows from the lists that the installer left in the environment. It can't read the lockfiles of yarn 2 and later, or bun's older `bun.lockb`, so with these an upgrade can show as `drift`. Installing the same packages again adds no line, because their bytes are the same. Only pnpm's own files in `node_modules`, such as `.modules.yaml`, are `new` each time. `report` is a hash of this list, which the approval on the laptop shows too.
+
+**With yarn, pnpm or bun** the list also has the links and the small scripts that these tools put beside the packages. `only links to it changed` and `same files as another copy of it` mean that the package has no new code. A normal install can still show `drift`, mostly for one of these reasons:
+
+- The project has the lockfile of a second tool too, such as an old `package-lock.json`. Delete the one that you don't use.
+- The project patches a package. Its files aren't those of its version then.
+- The install script of a package ran later than the install, as with `pnpm approve-builds`. It changed the files of a version that was there already.
+- A package comes from a folder of the project, and somebody changed the files there.
+- pnpm is newer than your version of agentbox, and writes its scripts in `node_modules/.bin` in another way. Each of them shows once.
+- pnpm or bun still keeps a version that a task installed and then replaced. `pnpm prune` removes it, and so does `bun prune` from bun 1.5 on. With an older bun, delete the folder of that version in `node_modules/.bun`.
+
+**If you change from one tool to another,** the new lockfile has one routine line, `same pins`. pnpm keeps the packages in a folder of its own, `node_modules/.pnpm`, and bun can do that too, in `node_modules/.bun`. If they move to such a folder or out of it, most of them show as `same files as another copy of it`. If they don't, a package that stays the same has no line. Such a change can show more than another install:
+
+- One tool ran the install script of a package, and the other one didn't, as with `esbuild`. That package shows as `drift`.
+- The project changed to bun 1.3, or away from it. bun 1.3 gives the files of commands other permissions, so each package with a command shows as `drift` once.
+- The project has a registry of its own, and changed to pnpm or away from it. pnpm's lockfile doesn't name that registry. A package that got a new version in the same step shows as `anomaly`, with `other source`. So change the tool first, and upgrade later.
+- A package comes from GitHub and not from a registry. npm, bun and the other two each write its address in another way. It shows as `anomaly`, with `other source`.
+- A package comes from the address of an archive, and the project changed from npm or pnpm to yarn 1. yarn's lockfile has only a weaker hash for it. It shows as `anomaly`, with `same version, other hash`.
 
 ### Limits
 

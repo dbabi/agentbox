@@ -56,7 +56,7 @@ func (l *list) cargoLock(b []byte) error {
 		case source != cratesIO:
 			version = from(version, source)
 		}
-		if err := l.once(b, p, Pin{Name: name, Version: version, Hash: hash, Direct: direct[name]}); err != nil {
+		if err := l.onceAt(b, p, Pin{Name: name, Version: version, Hash: hash, Direct: direct[name]}); err != nil {
 			return err
 		}
 	}
@@ -84,20 +84,13 @@ func lockTables(b []byte, good func(version int64, there bool) bool, names ...st
 	return *packages, root, nil
 }
 
-// once adds p, which the table t of the file b names, if the list hasn't got it.
-func (l *list) once(b []byte, t *table, p Pin) error {
-	if p.Eco = l.eco; l.seen[p] {
-		return nil
-	}
-	if err := l.add(0, p); err != nil {
+// onceAt is once for a pin that the table t of the file b names.
+func (l *list) onceAt(b []byte, t *table, p Pin) error {
+	err := l.once(0, p)
+	if err != nil {
 		err.(*Error).Line = lineAt(b, t.at)
-		return err
 	}
-	if l.seen == nil {
-		l.seen = map[Pin]bool{}
-	}
-	l.seen[p] = true
-	return nil
+	return err
 }
 
 // only is whether t has no other names than these. The tools read more names than they write: one that was skipped here could hide a

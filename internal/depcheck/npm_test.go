@@ -587,6 +587,100 @@ func TestNPMSources(t *testing.T) {
 	}
 }
 
+// TestInstalled: what the package.json of an installed package says of itself (#1068). npm, yarn and pnpm take a file with much that is wrong in it.
+func TestInstalled(t *testing.T) {
+	for _, r := range []struct{ name, text, is, commands string }{
+		{"one command", `{"name": "a", "version": "1.0.0", "bin": "./bin/a.js", "scripts": {"x": 1}}`, "a 1.0.0", "a=bin/a.js"},
+		{"one command of a package with a scope", `{"name": "@s/a", "version": "1.0.0", "bin": "a.js"}`, "@s/a 1.0.0", "a=a.js"},
+		{"more", `{"name": "a", "version": "1.0.0", "bin": {"x": "x.js", "@s/y": "./lib/../y.js"}}`, "a 1.0.0", "x=x.js y=y.js"},
+		{"none", `{"name": "a", "version": "1.0.0"}`, "a 1.0.0", ""},
+		{"no version", `{"name": "a"}`, "a ", ""},
+		{"a version that is no text", `{"version": {"x": "1.0.0"}}`, " ", ""},
+		{"commands that are no text", `{"version": "1", "bin": {"x": 1, "y": "y.js"}}`, " 1", "y=y.js"},
+		{"files that begin with / or ..", `{"version": "1", "bin": {"x": "/x.js", "y": "../../y.js"}}`, " 1", "x=x.js y=y.js"},
+		{"two names for one command", `{"version": "1", "bin": {"x": "x.js", "a/x": "a.js", "b/x": "x.js"}}`, " 1", "x=a.js x=x.js x=x.js"},
+		{"commands in a list", `{"version": "1", "bin": ["x.js"]}`, " 1", ""},
+		{"a name twice", `{"version": "1", "version": "2"}`, " 2", ""},
+		{"a byte order mark", "\ufeff" + `{"version": "1"}`, " 1", ""},
+		{"a byte that is no UTF-8", "{\"version\": \"1\", \"x\": \"\xff\"}", " 1", ""},
+		{"no JSON", `{"version": "1"`, " ", "not read"},
+		{"a list", `["1"]`, " ", "not read"},
+		{"nothing", "", " ", "not read"},
+	} {
+		m, ok := Installed([]byte(r.text))
+		var all []string
+		for name, files := range m.Commands {
+			for _, file := range files {
+				all = append(all, name+"="+file)
+			}
+		}
+		slices.Sort(all)
+		got := strings.Join(all, " ")
+		if !ok {
+			got = "not read"
+		}
+		if is := m.Name + " " + m.Version; is != r.is || got != r.commands {
+			t.Errorf("%s: %q, %q; want %q, %q", r.name, is, got, r.is, r.commands)
+		}
+	}
+}
+
+// TestHas: the commands of an installed package, each with its file (#1068). All files of a directory can be some.
+func TestHas(t *testing.T) {
+	for _, r := range []struct {
+		name, text, command, file string
+		want                      bool
+	}{
+		{"its name", `{"name": "a", "bin": "a.js"}`, "a", "a.js", true},
+		{"another name", `{"name": "a", "bin": "a.js"}`, "b", "a.js", false},
+		{"another file", `{"name": "a", "bin": "a.js"}`, "a", "b.js", false},
+		{"no file", `{"name": "a", "bin": {"b": 1}}`, "b", "", false},
+		{"no command, and no file", `{"name": "a"}`, "b", "", false},
+		{"in a directory", `{"directories": {"bin": "./cli"}}`, "x.js", "cli/x.js", true},
+		{"below it", `{"directories": {"bin": "cli/"}}`, "x.js", "cli/in/x.js", true},
+		{"beside it", `{"directories": {"bin": "cli"}}`, "x.js", "cli2/x.js", false},
+		{"in it, by another name", `{"directories": {"bin": "cli"}}`, "x", "cli/x.js", false},
+		{"the directory", `{"directories": {"bin": "cli"}}`, "cli", "cli", false},
+		{"in it, and it names commands too", `{"bin": {"y": "y.js"}, "directories": {"bin": "cli"}}`, "x.js", "cli/x.js", false},
+		{"no directories", `{"directories": "cli"}`, "x.js", "cli/x.js", false},
+		{"in a directory that begins with ..", `{"directories": {"bin": "../cli"}}`, "x.js", "cli/x.js", true},
+		{"the first of two names for it", `{"bin": {"b": "2.js", "x/b": "1.js"}}`, "b", "1.js", true},
+		{"the other one", `{"bin": {"b": "2.js", "x/b": "1.js"}}`, "b", "2.js", true},
+	} {
+		if m, _ := Installed([]byte(r.text)); m.Has(r.command, r.file) != r.want {
+			t.Errorf("%s: want %v", r.name, r.want)
+		}
+	}
+}
+
+// TestBundled: which other packages an installed one says are in its archive, and which it needs (#1068). npm takes both names, and true for all that it needs.
+func TestBundled(t *testing.T) {
+	const needs = `"dependencies": {"d": "1", "@s/c": "npm:x@1"}, "optionalDependencies": {"a": "1"}, "devDependencies": {"v": "1"}, "peerDependencies": {"p": "1"}`
+	for _, c := range []struct{ text, bundled, needs string }{
+		{`{"bundleDependencies": ["b"]}`, "b", ""},
+		{`{"bundledDependencies": ["b", "@s/c"]}`, "b @s/c", ""},
+		{`{"bundleDependencies": true, ` + needs + `}`, "@s/c d a", "@s/c d a"},
+		{`{"bundledDependencies": true, ` + needs + `}`, "@s/c d a", "@s/c d a"},
+		{`{"bundleDependencies": ["d"], ` + needs + `}`, "d", "@s/c d a"},
+		{`{"bundleDependencies": true}`, "", ""},
+		{`{"bundleDependencies": [], "bundledDependencies": ["b"]}`, "b", ""},
+		{`{"bundleDependencies": false, "bundledDependencies": ["b"]}`, "b", ""},
+		{`{"bundleDependencies": ["b", 1, null, ["c"], "../c", ".c", ""]}`, "b", ""},
+		{`{"bundleDependencies": []}`, "", ""},
+		{`{"bundleDependencies": false, ` + needs + `}`, "", "@s/c d a"},
+		{`{"bundleDependencies": {"b": "1"}}`, "", ""},
+		{`{"bundleDependencies": "b"}`, "", ""},
+		{`{"bundleDependencies": null}`, "", ""},
+		{`{"dependencies": {"b": "1", "../c": "1", ".c": "1", "": "1", "b": "2"}}`, "", "b"},
+		{`{"dependencies": ["b"], "optionalDependencies": "b"}`, "", ""},
+	} {
+		m, ok := Installed([]byte(c.text))
+		if bundled, needs := strings.Join(m.Bundled, " "), strings.Join(m.Needs, " "); !ok || bundled != c.bundled || needs != c.needs {
+			t.Errorf("%s: it has %q in its archive and needs %q, %v", c.text, bundled, needs, ok)
+		}
+	}
+}
+
 // TestPackageJSON: the names that a package.json depends on, each once (#952).
 func TestPackageJSON(t *testing.T) {
 	sample{"npm", PackageJSON, `{

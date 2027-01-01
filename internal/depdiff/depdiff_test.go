@@ -517,6 +517,7 @@ func TestNPM(t *testing.T) {
 			"changed, 1 changed (new version, changed code): npm a 1.2.0 to 1.3.0, node_modules/a: node_modules/a/index.js\n"},
 		{"npm's own list alone", base.with(files{"node_modules/.package-lock.json": "{}"}), files{"node_modules/.package-lock.json": "{ }"},
 			"drift, 1 changed (files changed, in no lockfile): npm .package-lock.json, node_modules/.package-lock.json: node_modules/.package-lock.json\n"},
+		{"npm's own list goes", base.with(files{"node_modules/.package-lock.json": "{}"}), files{"node_modules/.package-lock.json": gone}, ""},
 	} {
 		r.check(t, t.TempDir())
 	}
@@ -546,12 +547,17 @@ func TestNPMPins(t *testing.T) {
 		{"new", lock(a), lock(a, b), "routine (no code changed): npm b 1.0.0, package-lock.json\n"},
 		{"new, in a new lockfile", files{}, lock(a), "routine (no code changed): npm a 1.2.0, package-lock.json\n"},
 		{"changed", lock(a), lock("node_modules/a 1.3.0 3"), "routine (no code changed): npm a 1.2.0 to 1.3.0, package-lock.json\n"},
+		{"changed, in npm's other lockfile", lock(a), files{"package-lock.json": gone, "npm-shrinkwrap.json": npm("node_modules/a 1.3.0 3")},
+			"routine (no code changed): npm a 1.2.0 to 1.3.0, npm-shrinkwrap.json\n"},
 		{"gone", lock(a, b), lock(a), "routine (removed): npm b 1.0.0, package-lock.json\n"},
 		{"gone with the lockfile", lock(a), files{"package-lock.json": gone}, "routine (removed): npm a 1.2.0, package-lock.json\n"},
 		{"of a direct package", lock(a).with(files{"package.json": `{"dependencies": {"b": "1"}}`}), lock(a, b, "node_modules/c 1.0.0 3"),
 			"routine, direct (no code changed): npm b 1.0.0, package-lock.json\n" +
 				"routine (no code changed): npm c 1.0.0, package-lock.json\n"},
 		{"a downgrade", lock(a), lock("node_modules/a 1.1.9 3"), "anomaly (downgrade): npm a 1.2.0 to 1.1.9, package-lock.json\n"},
+		{"another hash at the same address, and no version", lock(fmt.Sprintf(`"node_modules/a": {"version": "1.2.0", "resolved": "https://e.example/a.tgz", "integrity": "sha512-%s"}`, digest('1', 64))),
+			lock(fmt.Sprintf(`"node_modules/a": {"resolved": "https://e.example/a.tgz", "integrity": "sha512-%s"}`, digest('2', 64))),
+			"anomaly (versions can't be compared): npm a 1.2.0 => https://e.example/a.tgz to => https://e.example/a.tgz, package-lock.json\n"},
 		{"another hash", lock(a), lock("node_modules/a 1.2.0 3"), "anomaly (same version, other hash): npm a 1.2.0, package-lock.json\n"},
 		{"no hash any more", lock(a), lock("node_modules/a 1.2.0 0"), "anomaly (no hash): npm a 1.2.0, package-lock.json\n"},
 		{"new, with no hash", lock(a), lock(a, "node_modules/b 1.0.0 0"), "anomaly (no hash): npm b 1.0.0, package-lock.json\n"},
@@ -1286,6 +1292,8 @@ func TestPython(t *testing.T) {
 				site + "node/node_modules/npm/node_modules/b/x.js " + site + "node/node_modules/npm/node_modules/c/x.js " + site + "node/node_modules/npm/x.js " + site + "node/node_modules/y.js " + site + "node/node_modules/z.js\n"},
 		{"an edit in its node_modules/", base.with(node), files{site + "node/node_modules/npm/x.js": "planted"},
 			"drift, 1 changed (files changed, same version): python node 1.0, .venv: " + site + "node/node_modules/npm/x.js\n"},
+		{"edits in its node_modules/, below a yarn.lock", base.with(node, dist("node", "1.0", "node/node_modules/npm/x.js", "node/node_modules/.bin/npm"), files{"yarn.lock": yarnLock("a 1.0.0 1")}), files{site + "node/node_modules/npm/x.js": "planted", site + "node/node_modules/.bin/npm": "planted"},
+			"drift, 2 changed (files changed, same version): python node 1.0, .venv: " + site + "node/node_modules/.bin/npm " + site + "node/node_modules/npm/x.js\n"},
 		{"new code there that its list doesn't name", base.with(node), files{site + "node/node_modules/npm/y.js": "planted", site + "node/node_modules/npm/node_modules/c/x.js": "planted", site + "node/node_modules/x.js": "planted"},
 			"drift, 1 added (files changed, in no lockfile): npm npm, " + site + "node/node_modules/npm: " + site + "node/node_modules/npm/y.js\n" +
 				"drift, 1 added (files changed, in no lockfile): npm c, " + site + "node/node_modules/npm/node_modules/c: " + site + "node/node_modules/npm/node_modules/c/x.js\n" +
@@ -1382,8 +1390,10 @@ func TestLockfiles(t *testing.T) {
 		{"a yarn.lock beside one that is gone", base, files{"yarn.lock": "x", "package-lock.json": gone},
 			"changed (no reader for it yet): npm yarn.lock, yarn.lock\n" +
 				"routine (removed): npm a 1.2.0, package-lock.json\n"},
-		{"one that is gone", base.with(files{"yarn.lock": "x"}), files{"yarn.lock": gone}, "changed (no reader for it yet): npm yarn.lock, yarn.lock\n"},
-		{"kinds that nothing here reads", base, files{"y/yarn.lock": "x", "pnpm-lock.yaml": "x", "poetry.lock": "x", "Pipfile.lock": "x", "Gemfile.lock": "x", "composer.lock": "x", "bun.lockb": "x", "requirements.in": "x", "notes.txt": "x"}, ""},
+		{"one with no reader, and it is gone", base.with(files{"yarn.lock": "x"}), files{"yarn.lock": gone}, ""},
+		{"files that are none of bun, pnpm and yarn 1", base, files{"bun.lock": "x", "pnpm-lock.yaml": "x", "y/yarn.lock": "x"},
+			"anomaly (doesn't parse): npm bun.lock, bun.lock\nchanged (no reader for it yet): npm pnpm-lock.yaml, pnpm-lock.yaml\nchanged (no reader for it yet): npm yarn.lock, y/yarn.lock\n"},
+		{"kinds that nothing here reads", base, files{"poetry.lock": "x", "Pipfile.lock": "x", "Gemfile.lock": "x", "composer.lock": "x", "bun.lockb": "x", "requirements.in": "x", "notes.txt": "x"}, ""},
 		{"a project that is a venv", base.with(files{"pyvenv.cfg": "home = /usr/bin\nversion_info = 3.14.2\n"}), files{"package-lock.json": "{", "uv.lock": "x"},
 			"drift, 1 added, 1 changed (files changed, same version): python . 3.14.2 => /usr/bin, .: package-lock.json uv.lock\n" +
 				"anomaly (doesn't parse): npm package-lock.json, package-lock.json\n" +

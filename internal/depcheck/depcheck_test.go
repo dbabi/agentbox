@@ -608,6 +608,11 @@ func TestLimits(t *testing.T) {
 		{"RECORD", recordOf("a-1.0.dist-info"), "", "", "/", ",,\n", func(i int) string { return fmt.Sprintf("%d,,\n", i) }},
 		{"requirements.txt", Requirements, "", "", "# ", "\n", func(i int) string { return fmt.Sprintf("a%d\n", i) }},
 		{"pyvenv.cfg", PyVenv, "home = /usr/bin\n", "", "# ", "\n", nil},
+		{"yarn.lock", YarnLock, "# yarn lockfile v1\n", "", "# ", "\n", func(i int) string { return fmt.Sprintf("a%d@1:\n  version \"1\"\n", i) }},
+		{"pnpm-lock.yaml", PnpmLock, "lockfileVersion: '9.0'\nsettings:\n  a: |2\n", "packages: {}\n", "", "\n", nil},
+		{"pnpm-lock.yaml with aliases", PnpmLock, expand.Replace("lockfileVersion: '9.0'\npackages:\n  b@1.0.0:\n    resolution: {integrity: {sha1}}\nimporters:\n  x: |2\n"), "", "", "\n",
+			func(i int) string { return fmt.Sprintf("  p%[1]d: {dependencies: {a%[1]d: {version: b@1.0.0}}}\n", i) }},
+		{"bun.lock", BunLock, `{"lockfileVersion":1,"packages":{`, `"a":["a@file:a",{}],}}`, "", "\n", nil},
 	} {
 		small, err := c.read([]byte(c.head + c.tail))
 		if err != nil {
@@ -702,7 +707,9 @@ func TestReader(t *testing.T) {
 		"vendor/modules.txt": nil, "RECORD": nil, "pyvenv.cfg": nil, "x.go": nil,
 		"Cargo.lock": CargoLock, "a/Cargo.lock": CargoLock, "uv.lock": UVLock, "a/b/uv.lock": UVLock,
 		"requirements.txt": Requirements, "a/requirements.txt": Requirements, "requirements-dev.txt": Requirements, "requirements_3.txt": Requirements,
-		"cargo.lock": nil, "Cargo.toml": nil, "x.py.lock": nil, "poetry.lock": nil, "yarn.lock": nil, "requirements.in": nil, "requirements": nil, "dev-requirements.txt": nil, "requirements/dev.txt": nil, "requirements.txt/x": nil,
+		"yarn.lock": YarnLock, "a/yarn.lock": YarnLock, "pnpm-lock.yaml": PnpmLock, "a/b/pnpm-lock.yaml": PnpmLock, "bun.lock": BunLock, "a/bun.lock": BunLock,
+		"bun.lockb": nil, "pnpm-lock.yml": nil, "pnpm-workspace.yaml": nil, "Yarn.lock": nil, ".yarn.lock": nil,
+		"cargo.lock": nil, "Cargo.toml": nil, "x.py.lock": nil, "poetry.lock": nil, "requirements.in": nil, "requirements": nil, "dev-requirements.txt": nil, "requirements/dev.txt": nil, "requirements.txt/x": nil,
 	} {
 		if got := Reader(path); reflect.ValueOf(got).Pointer() != reflect.ValueOf(want).Pointer() {
 			t.Errorf("%q has another reader", path)
@@ -829,6 +836,7 @@ func TestNeedsHash(t *testing.T) {
 		{"npm", "=> file:lib", false}, {"npm", "1.0.0 => file:lib", false}, {"npm", "=> file:a.tgz", true}, {"npm", "1.0.0 => file:a.tar.gz", true},
 		{"npm", "1.0.0 => bundled", false}, {"npm", "=> bundled", false}, {"npm", "=> bundled for node_modules/a", true}, {"npm", "1.0.0 => file:bundled.tgz", true},
 		{"npm", "=> file:lib for node_modules/a", false}, {"npm", "=> file:a.tgz for node_modules/a", true}, {"npm", "=> file:x for y.tgz", true}, {"npm", "=> * for node_modules/a", true},
+		{"npm", "=> github:x/a#0123", true}, {"npm", "1.0.0 => npm:b", true}, {"npm", "=> file:lib&path:s", false}, {"npm", "=> https://e.example/a.tgz&path:s", true},
 		{"cargo", "1.0.0", true}, {"cargo", "1.0.0 => git+https://e.example/a", true}, {"cargo", "1.0.0 => path", true}, {"cargo", "=> path", false},
 		{"python", "1.0", true}, {"python", "1.0 => https://e.example/simple", true}, {"python", "=> git+https://e.example/a", true}, {"python", "=> https://e.example/a.zip", true},
 		{"python", "1.0 => file:a.whl", true}, {"python", "=> file:.", false}, {"python", "=> file:../a", false},

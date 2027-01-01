@@ -21,7 +21,7 @@ func equal(x, y pin) bool {
 		return true
 	}
 	python := x.eco == "python"
-	return x.name == y.name && (x.version == y.version || python && keyOf(x) == keyOf(y)) &&
+	return x.name == y.name && (x.version == y.version || keyOf(x) == keyOf(y)) &&
 		(x.hash == "" || y.unsure || python && within(y.hash, x.hash)) && (y.followed || !x.followed)
 }
 
@@ -95,14 +95,14 @@ func fault(x *pin, y pin, files bool) string {
 		return depreport.NoHash
 	}
 	// without a version there is no order. But if a line that takes more than one has a hash now, that can be the hash of an older one. A venv's
-	// own version has no order either: it can have another form than a package's
-	if x == nil || v == "" || version == "" && y.hash == "" || ofVenv && source != "" {
+	// own version has no order either: it can have another form than a package's. bun.lock has no version of a package from an address of its own
+	if x == nil || v == "" || version == "" && (y.hash == "" || y.eco == "npm" && !isNPMs(y.at)) || ofVenv && source != "" {
 		return ""
 	}
 	switch order, ok := depcheck.Compare(y.eco, v, version); {
 	case !ok:
 		return depreport.NoOrder
-	case order > 0:
+	case order > 0 && (source != "bundled" || isNPMs(x.at) == isNPMs(y.at)): // npm has the version in the archive, and bun the one that it would fetch
 		return depreport.Downgrade
 	}
 	return ""
@@ -158,12 +158,17 @@ func (d *diff) goNames() error {
 
 // packages puts each package with changed files into the first class that fits.
 func (d *diff) packages() error {
-	for _, g := range d.pkgs {
-		if err := d.pack(g); err != nil {
+	for _, i := range d.inOrder() {
+		if err := d.pack(d.pkgs[i]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// inOrder are the packages with changed files, by their folders. What one run reads of them has limits (js.go), and each run has to spend it on the same.
+func (d *diff) inOrder() []id {
+	return slices.SortedFunc(maps.Keys(d.pkgs), func(a, b id) int { return strings.Compare(a.dir, b.dir) })
 }
 
 // toolLists adds each list of a tool that says what no item of a package does.
@@ -180,6 +185,8 @@ func (d *diff) toolLists() error {
 				return err
 			}
 			told = told || some
+		} else if c.verb == deleted { // npm makes it again, and the other tools have none
+			continue
 		}
 		switch {
 		case odd, !told && c.verb != added:
@@ -312,6 +319,9 @@ func (d *diff) goVersions(p string) (odd bool, err error) {
 }
 
 func (d *diff) pack(g *pkg) error {
+	if d.isJS(g.id) {
+		return d.packJS(g)
+	}
 	base, now := d.pins[0][g.id], d.pins[1][g.id]
 	isModule := g.eco == "go" && !g.file
 	had, less, lost := d.goCode[0][g.id], true, 0 // the base has code of it, nothing of it is new, and how many files are gone
@@ -545,6 +555,10 @@ func (d *diff) isDirect(i id) bool {
 		return d.names[i.dir][i.name]
 	case i.eco == "npm":
 		dir, name := folder(i.dir)
+		if top, in := folder(dir); strings.HasPrefix(in, ".") { // an entry of a store: which one the project uses is what its link says
+			link := path.Join(top, "node_modules", name)
+			return d.names[top][name] && path.Join(path.Dir(link), d.js.links[1][link]) == i.dir
+		}
 		return d.names[dir][name]
 	}
 	return d.direct[i]
@@ -590,7 +604,17 @@ func (d *diff) pinsAlone() {
 				continue
 			}
 			seen[key] = true
-			d.alone(i, base, now, y)
+			was := base
+			if i.eco == "npm" && d.from(y.at) != y.at { // the base has another tool's lockfile there
+				x, isNew := d.js.fresh[freshKey(byFolder(y, i.dir))]
+				if !isNew {
+					continue
+				}
+				if x != nil {
+					was = []pin{*byOwn(x)}
+				}
+			}
+			d.alone(i, was, now, y)
 		}
 	}
 	for i, base := range d.pins[0] {
@@ -616,18 +640,26 @@ func (d *diff) isBroken(p pin) bool {
 
 // requests adds an entry for each pin of npm that goes with no folder and is new, changed or gone: what a package asks for by a source of
 // its own. If nobody asks for a package from there any more, npm can take the registry's in place of the one that the lockfile still
-// has, which is odd (#993).
+// has, which is odd (#993). Another tool's lockfile has the package from there, and not who asks for it.
 func (d *diff) requests() {
-	source := func(p pin) string {
-		_, s := depcheck.Split(p.version)
+	source := func(version string) string {
+		_, s := depcheck.Split(version)
 		s, _, _ = strings.Cut(s, " for ")
 		return s
 	}
-	asked := map[[3]string]bool{} // in the lockfile of a directory, for a name, from a source: by any package of S
+	asked := [2]map[[3]string]bool{{}, {}} // in the lockfile of a directory, for a name, from a source: by any package of S; and of the base what another tool had
+	for _, f := range d.sortedFiles(1, npmLocks...) {
+		if from := d.from(f.path); from != f.path {
+			for _, l := range d.files[0][from].pins {
+				asked[0][[3]string{path.Dir(from), l.Name, source(l.Version)}] = true
+			}
+		}
+	}
 	for a, now := range d.asks[1] {
 		for _, y := range now {
-			asked[[3]string{a.dir, a.name, source(y)}] = true
-			if !slices.ContainsFunc(d.asks[0][a], func(x pin) bool { return equal(x, y) }) {
+			from := [3]string{a.dir, a.name, source(y.version)}
+			asked[1][from] = true
+			if !asked[0][from] && !slices.ContainsFunc(d.asks[0][a], func(x pin) bool { return equal(x, y) }) {
 				d.alone(id{eco: "npm", dir: a.dir, name: a.name}, d.asks[0][a], now, y)
 			}
 		}
@@ -638,7 +670,7 @@ func (d *diff) requests() {
 		}
 		for _, x := range base {
 			class, why, y := "", depreport.Removed, (*pin)(nil)
-			if !asked[[3]string{a.dir, a.name, source(x)}] {
+			if !asked[1][[3]string{a.dir, a.name, source(x.version)}] {
 				if y = d.answer(a); y != nil {
 					class, why = depreport.Anomaly, depreport.OtherSource
 				}
@@ -702,7 +734,7 @@ func (d *diff) replaces() {
 }
 
 // lockfiles adds what a changed lockfile says beside the pins that have an entry: that it can't be read, that it has no reader, another
-// hash of go's, another text of npm's, or that its pins are the same. A Cargo.lock, a uv.lock and a requirements file have no entry yet.
+// hash of go's, another text of npm's, or that its pins are the same. Those of locks.go and js.go have no entry yet.
 func (d *diff) lockfiles() {
 	told := [2]map[pin]bool{{}, {}} // of Python's packages: the pins that the item of one is for, and those of one that is gone
 	for i, y := range d.told {
@@ -718,26 +750,33 @@ func (d *diff) lockfiles() {
 	var goFiles []string
 	for _, p := range slices.Sorted(maps.Keys(d.locks)) { // else which go.sum has the item of a hash could change from run to run
 		f, i, dir := d.files[1][p], id{eco: "go", dir: p, file: true}, path.Dir(p)
-		isNPM := slices.Contains(npmLocks, path.Base(p))
-		if isNPM {
+		isNPM, isJS := isNPMs(p), slices.Contains(jsLocks, path.Base(p))
+		if isNPM || isJS {
 			i.eco = "npm"
+		}
+		if isNPM {
 			if next := d.npmLock(1, dir); f == nil && next != nil && !d.locks[next.path] && d.npmLock(0, dir) == d.files[0][p] {
 				f, i.dir = next, next.path // npm goes by this one now, and nobody has compared it yet
 			}
 		}
 		switch {
-		case d.unread(p):
-			i.eco = "npm"
-			d.item(depreport.NewPin, depreport.NoReader, i, nil, nil, nil)
 		case d.pip(p) || path.Base(p) == "uv.lock":
 			d.compareLock(p, "python", told)
 		case path.Base(p) == "Cargo.lock":
 			d.compareLock(p, "cargo", told)
 		case f == nil: // it is gone, and the packages keep their pins
+		case isJS && f.why == depreport.NoVersion && (d.files[0][p] == nil || d.files[0][p].why == f.why): // yarn 2, say, and it was that before
+			d.item(depreport.NewPin, depreport.NoReader, i, nil, nil, nil)
 		case f.why != "":
 			d.item(depreport.Anomaly, f.why, i, nil, nil, nil)
+		case isJS:
+			d.compareLock(p, "npm", d.js.told)
 		case isNPM && f != d.npmLock(1, dir): // npm goes by the one beside it
 			d.item("", depreport.SamePins, i, nil, nil, nil)
+		case isNPM && d.from(p) != p: // the base has another tool's lockfile there
+			if !slices.ContainsFunc(d.pairs(d.from(p), p, "npm"), func(q pair) bool { return q.now != nil }) {
+				d.item("", depreport.SamePins, i, nil, nil, nil)
+			}
 		case isNPM:
 			if d.otherText(dir, d.npmLock(0, dir), f) {
 				d.item(depreport.NewPin, depreport.OtherText, i, nil, nil, nil)

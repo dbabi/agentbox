@@ -111,7 +111,7 @@ func unmarshal(b []byte, to any) error {
 // Four things change no pin. If nobody asks for the source of an entry from elsewhere, npm can take the registry's
 // package of the same name and version. If an entry doesn't fit a range, "npm install" can take another version. The bin
 // of an entry says which commands npm links to that package's files. And an entry with neither a resolved nor an
-// integrity gets both from a yarn.lock beside the lockfile, if there is one.
+// integrity gets both from a yarn.lock beside the lockfile, if there is one (YarnLock).
 func NPMLock(b []byte) ([]Pin, error) { return read("npm", b, (*list).npmLock) }
 
 func (l *list) npmLock(b []byte) error {
@@ -682,6 +682,89 @@ func jsSpace(r rune) bool { return r == '\ufeff' || r != '\u0085' && unicode.IsS
 
 // PackageJSON reads the names that a package.json depends on. An alias has the name of its folder in node_modules.
 func PackageJSON(b []byte) ([]Pin, error) { return read("npm", b, (*list).packageJSON) }
+
+// Manifest is what the package.json of an installed package says of it.
+type Manifest struct {
+	Name, Version string
+	Commands      map[string][]string // the files of each, sorted, as paths from the package's folder. A name such as x/a stands for a too
+	Bundled       []string            // the packages that it says are in its archive
+	Needs         []string            // and those that it needs
+	binDir        string              // if it names no command: the directory whose files are some
+}
+
+// Has is whether the package has this command for its file at the path file from its folder.
+func (m Manifest) Has(command, file string) bool {
+	if m.binDir != "" {
+		return command == path.Base(file) && strings.HasPrefix(file, m.binDir+"/")
+	}
+	_, has := slices.BinarySearch(m.Commands[command], file)
+	return has
+}
+
+// Installed reads the package.json of an installed package as node does, so a name that stands there twice counts as the last one says. ok is false if
+// node can't read it.
+func Installed(b []byte) (m Manifest, ok bool) {
+	var in struct {
+		Name        jsontext.Value `json:"name"`
+		Version     jsontext.Value `json:"version"`
+		Bin         jsontext.Value `json:"bin"`
+		Directories jsontext.Value `json:"directories"`
+		Needs       jsontext.Value `json:"dependencies"`
+		Optional    jsontext.Value `json:"optionalDependencies"`
+		Bundle      jsontext.Value `json:"bundleDependencies"`
+		Bundled     jsontext.Value `json:"bundledDependencies"`
+	}
+	lenient := jsonv2.JoinOptions(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	if jsonv2.Unmarshal(bytes.TrimPrefix(b, []byte("\ufeff")), &in, lenient) != nil {
+		return m, false
+	}
+	text := func(v jsontext.Value) (s string) {
+		if v.Kind() == '"' {
+			jsonv2.Unmarshal(v, &s, lenient)
+		}
+		return s
+	}
+	m = Manifest{Name: text(in.Name), Version: text(in.Version), Commands: map[string][]string{}}
+	parts := func(v jsontext.Value) (of map[string]jsontext.Value) {
+		if v.Kind() == '{' {
+			jsonv2.Unmarshal(v, &of, lenient)
+		}
+		return of
+	}
+	file := func(v jsontext.Value) string { return path.Join("/", text(v))[1:] } // as npm takes it: /x.js is in the package too
+	add := func(name string, v jsontext.Value) {
+		if f := file(v); f != "" {
+			m.Commands[path.Base(name)] = append(m.Commands[path.Base(name)], f)
+		}
+	}
+	add(m.Name, in.Bin)
+	for name, v := range parts(in.Bin) {
+		add(name, v)
+	}
+	for _, files := range m.Commands {
+		slices.Sort(files)
+	}
+	if len(m.Commands) == 0 {
+		m.binDir = file(parts(in.Directories)["bin"])
+	}
+	needs := slices.Concat(slices.Sorted(maps.Keys(parts(in.Needs))), slices.Sorted(maps.Keys(parts(in.Optional))))
+	m.Needs = slices.DeleteFunc(needs, func(name string) bool { return !npmName(name) })
+	for _, v := range []jsontext.Value{in.Bundle, in.Bundled} {
+		var names []jsontext.Value
+		switch v.Kind() {
+		case 't':
+			m.Bundled = append(m.Bundled, m.Needs...) // all of them
+		case '[':
+			jsonv2.Unmarshal(v, &names, lenient)
+		}
+		for _, v := range names {
+			if name := text(v); npmName(name) {
+				m.Bundled = append(m.Bundled, name)
+			}
+		}
+	}
+	return m, true
+}
 
 func (l *list) packageJSON(b []byte) error {
 	var in struct {

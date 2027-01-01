@@ -19,6 +19,7 @@ import (
 var readers = map[string]func([]byte) ([]Pin, error){
 	"go.mod": GoMod, "go.work": GoWork, "go.sum": GoSum, "modules.txt": ModulesTxt, "x.go": GoImports, "package-lock.json": NPMLock, "package.json": PackageJSON,
 	"Cargo.lock": CargoLock, "uv.lock": UVLock, "requirements.txt": Requirements,
+	"yarn.lock": YarnLock, "pnpm-lock.yaml": PnpmLock, "bun.lock": BunLock,
 	"RECORD": recordOf("a-1.0.dist-info"), "deep RECORD": recordOf(strings.Repeat("d/", 450) + "a-1.0.dist-info"), "pyvenv.cfg": PyVenv,
 	"RECORD in a long folder": func(b []byte) ([]Pin, error) {
 		return Record("d/"+strings.Repeat("d", 988)+"/a-1.0.dist-info/RECORD", b)
@@ -149,6 +150,13 @@ var hash64 = strings.Repeat("1a", 32) // the digits of a SHA-256
 const (
 	crate = "[[package]]\nname=\"a\"\nversion=\"1.0.0\"\n"
 	wheel = "version=1\n[[package]]\nname=\"a\"\nversion=\"1\"\nsource={registry=\"http://r\"}\nwheels=[\n"
+
+	yarn  = "# yarn lockfile v1\n"
+	asks  = yarn + "a@1:\n  version \"1\"\n  dependencies:\n"
+	pnpm  = "lockfileVersion: '9.0'\n"
+	packs = pnpm + "packages:\n"
+	free  = pnpm + "settings:\n  a: " // where every name and value is allowed
+	bun   = `{"lockfileVersion":1,"packages":{`
 )
 
 var hostiles = slices.Concat(inTOML("Cargo.lock", "version=3\n", "patch")[:6], inTOML("uv.lock", "version=1\n", "options"), []hostile{
@@ -328,6 +336,90 @@ var hostiles = slices.Concat(inTOML("Cargo.lock", "version=3\n", "patch")[:6], i
 	{"package-lock.json beside its pins", "names that nobody reads", numbered(other+"{", `"%x":0,`, `"z":0}}`, all), "0 pins"},
 	{"package-lock.json beside its pins", "packages below 60 packages", nested(60, "a", `"%d":{"bundled":true},`, 70_000), "0 pins"},
 	{"package-lock.json beside its pins", "a long list below 67 packages", nested(67, "a", `"%d":{"x":[`+strings.Repeat("0,", 8_380_000)+`0]},`, 1), "0 pins"},
+
+	{"yarn.lock", "all its pins", filled(yarn, "a%0*d@1:\n  version \"1\"\n", "", 200_000), "200000 pins"},
+	{"yarn.lock", "all its pins, each with a source", numbered(yarn, "a%d@1:\n  version \"1\"\n  resolved \"http://r/a\"\n", "", 200_000), "200000 pins"},
+	{"yarn.lock", "all its pins in one head", numbered(yarn+"a@1", ", a%x@1", ":\n  version \"1\"\n", 199_999), "200000 pins"},
+	{"yarn.lock", "all its pins are requests with no answer", numbered(asks, "    b \"%d\"\n", "", 199_999), "200000 pins"},
+	{"yarn.lock", "more pins", numbered(yarn, "a%d@1:\n  version \"1\"\n", "", 300_000), "too_many at line 400002"},
+	{"yarn.lock", "one package that is asked for in many ways", numbered(yarn+"a@x", ", a@%d", ":\n  version \"1\"\n", 399_000), "1 pins"},
+	{"yarn.lock", "more ways to ask for one package", numbered(yarn+"a@x", ", a@%d", ":\n  version \"1\"\n", all), "too_many at line 2"},
+	{"yarn.lock", "many ways to ask for one package with a long integrity", repeated(numbered(yarn+"a@x", ", a@%d", ":\n  version \"1\"\n  integrity \"", 399_000)(), "sha1-x ", "\"\n"), "syntax at line 2"},
+	{"yarn.lock", "many ways to ask for one package with a long address", repeated(numbered(yarn+"a@x", ", a@%d", ":\n  version \"1\"\n  resolved \"file:", 399_000)(), "a", "\"\n"), "syntax at line 2"},
+	{"yarn.lock", "more requests of one package", repeated(asks, "    a \"1\"\n", ""), "too_many at line 400005"},
+	{"yarn.lock", "many requests of a package with a long name", repeated(yarn+strings.Repeat("a", 8<<20)+":\n  version \"1\"\n  dependencies:\n", "    b c\n", ""), "syntax at line 2"},
+	{"yarn.lock", "permissions", repeated(yarn+"a@1:\n  version \"1\"\n  permissions:\n", "    a \"1\"\n", ""), "1 pins"},
+	{"yarn.lock", "one long name", repeated(yarn+"\"", "a", "@1\":\n  version \"1\"\n"), "syntax at line 2"},
+	{"yarn.lock", "one long version", repeated(yarn+"a@1:\n  version \"1.0.0-", "a.", "a\"\n"), "syntax at line 2"},
+	{"yarn.lock", "one long address", repeated(yarn+"a@1:\n  version \"1\"\n  resolved \"http://r/", "a/", "\"\n"), "syntax at line 2"},
+	{"yarn.lock", "one long request", repeated(yarn+"a@", "1 ", "1:\n  version \"1\"\n"), "syntax at line 2"},
+	{"yarn.lock", "one long request with no answer", repeated(asks+"    b \"", "1 ", "1\"\n"), "syntax at line 5"},
+	{"yarn.lock", "one long line of blanks", repeated(yarn, " ", "\n"), "syntax at line 2"},
+	{"yarn.lock", "an open quote", repeated(yarn+"\"", "a", ""), "syntax at line 2"},
+	{"yarn.lock", "notes", repeated("", "#\n", yarn), "0 pins"},
+	{"yarn.lock", "one long note", repeated(yarn+"#", "a", "\n"), "0 pins"},
+	{"yarn.lock", "lines", repeated(yarn, "\n", ""), "0 pins"},
+
+	{"pnpm-lock.yaml", "all its pins", filled(packs, "  a%0*d@1:\n    resolution: {tarball: 'http://r/a'}\n", "", 200_000), "200000 pins"},
+	{"pnpm-lock.yaml", "more pins", numbered(packs, "  a%d@1:\n    resolution: {tarball: 'http://r/a'}\n", "", 300_000), "too_many at line 400003"},
+	{"pnpm-lock.yaml", "all its pins in two documents", numbered(numbered("---\n"+packs, "  a%d@1:\n    resolution: {tarball: 'http://r/a'}\n", "---\n"+packs, 100_000)(),
+		"  b%d@1:\n    resolution: {tarball: 'http://r/a'}\n", "", 100_000), "200000 pins"},
+	{"pnpm-lock.yaml", "more pins in two documents", numbered(numbered("---\n"+packs, "  a%d@1:\n    resolution: {tarball: 'http://r/a'}\n", "---\n"+packs, 100_000)(),
+		"  b%d@1:\n    resolution: {tarball: 'http://r/a'}\n", "", 100_001), "too_many at line 400007"},
+	{"pnpm-lock.yaml", "documents", repeated("---\n", "---\n", ""), "version"},
+	{"pnpm-lock.yaml", "lines in its first document", repeated("---\n"+free+"1\n", "\n", ""), "0 pins"},
+	{"pnpm-lock.yaml", "one long line of dashes", repeated("", "-", ""), "syntax at line 1"},
+	{"pnpm-lock.yaml", "packages with no resolution", numbered(packs, "  a%d@1:\n    os: []\n", "", all), "syntax at line 3"},
+	{"pnpm-lock.yaml", "snapshots", numbered(pnpm+"snapshots:\n", "  a%x: {}\n", "", all), "0 pins"},
+	{"pnpm-lock.yaml", "snapshots with names of their own", numbered(pnpm+"snapshots:\n", "  a%x:\n    optional: true\n", "", all), "0 pins"},
+	{"pnpm-lock.yaml", "names in one map", numbered(pnpm+"settings:\n", "  a%x: 1\n", "", all), "0 pins"},
+	{"pnpm-lock.yaml", "maps in maps, each one step deeper", func() string {
+		var b strings.Builder
+		b.WriteString(pnpm + "settings:\n")
+		for i := 1; b.Len() < MaxFile-2*i-10; i++ {
+			b.WriteString(strings.Repeat("  ", i) + "a:\n")
+		}
+		s := strings.TrimSuffix(b.String(), "\n")
+		return s + " 1\n"
+	}, "0 pins"},
+	{"pnpm-lock.yaml", "a name behind one long line of blanks", repeated(packs, " ", "a:\n"), "syntax at line 3"},
+	{"pnpm-lock.yaml", "one long line of blanks", repeated(pnpm, " ", "\n"), "syntax at line 2"},
+	{"pnpm-lock.yaml", "one long name", repeated(packs+"  ", "a", "@1:\n    resolution: {tarball: 'http://r/a'}\n"), "syntax at line 3"},
+	{"pnpm-lock.yaml", "one long key", repeated(packs+"  a@1.0.0-", "a.", "a:\n    resolution: {tarball: 'http://r/a'}\n"), "1 pins"},
+	{"pnpm-lock.yaml", "one long address", repeated(packs+"  a@1:\n    resolution: {tarball: 'http://r/", "a/", "'}\n"), "syntax at line 3"},
+	{"pnpm-lock.yaml", "one long hash", repeated(packs+"  a@1:\n    resolution: {integrity: sha512-", "a", "}\n"), "syntax at line 3"},
+	{"pnpm-lock.yaml", "one long text", repeated(free, "a ", "a\n"), "0 pins"},
+	{"pnpm-lock.yaml", "one long number", repeated(free+"1", "_", "\n"), "0 pins"},
+	{"pnpm-lock.yaml", "one long text of quotes", repeated(free+"'", "''", "'\n"), "0 pins"},
+	{"pnpm-lock.yaml", "one long text of escapes", repeated(free+"\"", `\"`, "\"\n"), "0 pins"},
+	{"pnpm-lock.yaml", "an open quote", repeated(free+"'", "a", ""), "syntax at line 3"},
+	{"pnpm-lock.yaml", "one long list", repeated(free+"[", "1, ", "1]\n"), "0 pins"},
+	{"pnpm-lock.yaml", "one long list of lists", repeated(free+"[", "[], ", "[]]\n"), "0 pins"},
+	{"pnpm-lock.yaml", "one long list of maps", repeated(free+"[", "{a: b}, ", "{}]\n"), "0 pins"},
+	{"pnpm-lock.yaml", "one long map", numbered(free+"{", "a%x: 1, ", "z: 1}\n", all), "0 pins"},
+	{"pnpm-lock.yaml", "an open list", repeated(free, "[", ""), "syntax at line 3"},
+	{"pnpm-lock.yaml", "lines of a text", repeated(free+"|-\n", "    a\n", ""), "0 pins"},
+	{"pnpm-lock.yaml", "items", repeated(pnpm+"settings:\n  a:\n", "    - a\n", ""), "0 pins"},
+	{"pnpm-lock.yaml", "lines", repeated(free+"1\n", "\n", ""), "0 pins"},
+
+	{"bun.lock", "all its pins", filled(bun, `"%0*d":["a@1","",{},""],`, "}}", 199_998), "199998 pins"},
+	{"bun.lock", "more pins", numbered(bun, `"%d":["a@1","",{},""],`, "}}", 300_000), "too_many"},
+	{"bun.lock", "all pins with a path near 1,024 bytes", numbered(bun, `"`+strings.Repeat("a/", 500)+`%d":["a@1","",{},""],`, "}}", all), "16378 pins"},
+	{"bun.lock", "one long key", repeated(bun+`"`, "a/", `a":["a@1","",{},""]}}`), "syntax"},
+	{"bun.lock", "one long version", repeated(bun+`"a":["a@1.0.0-`, "a.", `a","",{},""]}}`), "syntax"},
+	{"bun.lock", "one long address", repeated(bun+`"a":["a@1","http://r/`, "a/", `",{},""]}}`), "syntax"},
+	{"bun.lock", "one long hash", repeated(bun+`"a":["a@1","",{},"sha512-`, "a", `"]}}`), "syntax"},
+	{"bun.lock", "one long tag", repeated(bun+`"a":["a@github:x/a#1",{},"`, "a", `"]}}`), "syntax"},
+	{"bun.lock", "one package with many values", repeated(bun+`"a":[`, `"",`, `]}}`), "syntax at line 1"},
+	{"bun.lock", "one package that asks for many", numbered(bun+`"a":["a@1","",{"dependencies":{`, `"%x":"",`, `}},""]}}`, all), "1 pins"},
+	{"bun.lock", "commas", repeated(`{"lockfileVersion":1,"a":[`, "1,", "]}"), "0 pins"},
+	{"bun.lock", "commas with nothing before them", repeated(`{"lockfileVersion":1,"a":[`, ",", "]}"), "syntax at line 1"},
+	{"bun.lock", "commas at the ends of lists", repeated(`{"lockfileVersion":1,"a":[`, "[1,],", "]}"), "too_many"},
+	{"bun.lock", "nested lists", repeated(`{"lockfileVersion":1,"a":`, "[", ""), "syntax at line 1"},
+	{"bun.lock", "one long text", repeated(`{"lockfileVersion":1,"a":"`, "a", `"}`), "0 pins"},
+	{"bun.lock", "one long text of escapes", repeated(`{"lockfileVersion":1,"a":"`, `\\`, `"}`), "0 pins"},
+	{"bun.lock", "an open quote", repeated(`{"lockfileVersion":1,"a":"`, "a", ""), "syntax at line 1"},
+	{"bun.lock", "lines", repeated(`{"lockfileVersion":1`, "\n", "}"), "0 pins"},
 
 	{"package.json", "all its pins", filled(`{"dependencies":{`, `"%0*d":"",`, `"z":""}}`, 199_999), "200000 pins"},
 	{"package.json", "more pins", numbered(`{"dependencies":{`, `"%x":0,`, `"z":0}}`, all), "too_many"},

@@ -11,6 +11,7 @@ package depdiff
 
 import (
 	"archive/zip"
+	"cmp"
 	"context"
 	"io/fs"
 	"path"
@@ -57,6 +58,7 @@ type change struct {
 	verb     verb
 	was, now fs.FileMode // in the base and in S, 0 for none
 	zip      zipState
+	to       string // of a link that only ties packages (js.go): where it leads
 }
 
 // pkg is a package with changed files. dirs are itself, and the packages that their directories say.
@@ -64,6 +66,10 @@ type pkg struct {
 	id
 	files []change
 	dirs  map[id]bool
+
+	// of one that goes by its name and version (js.go)
+	tied bool // no file of it changed: these are links and scripts that lead to it
+	odd  bool // a link or a script of it says more than the lists and the package.json files do
 }
 
 // diff is one comparison. Index 0 is the base and 1 is S.
@@ -74,6 +80,7 @@ type diff struct {
 	venvs depreport.Venvs
 	zips  zips
 	lists
+	js js
 
 	pkgs   map[id]*pkg
 	code   [2]map[id]int      // how many files a package has
@@ -126,13 +133,18 @@ func Report(base, snapshot, cache string) (*depreport.Report, error) {
 	if err := d.readLists(); err != nil {
 		return nil, err
 	}
+	d.jsDirs()
 	if _, err := treediff.InStep(treediff.Nodes(d.l, base, d.see(0)), treediff.Nodes(d.l, snapshot, d.see(1)), d.differs); err != nil {
 		return nil, err
 	}
 	if err := d.goNames(); err != nil {
 		return nil, err
 	}
-	if err := d.packages(); err != nil {
+	if len(d.js.dirs) > 0 {
+		d.jsPins()
+		d.jsPackages()
+	}
+	if err := cmp.Or(d.packages(), d.js.err); err != nil {
 		return nil, err
 	}
 	if err := d.toolLists(); err != nil {
@@ -175,6 +187,17 @@ func (d *diff) see(t int) func(wsfs.Entry) error {
 		}
 		p, tree, in := d.venvs.Of(d.roots[t], e.Rel, false, link)
 		if in {
+			if isTie(p, tree, e.Rel, link) && d.byName(p.Dir) {
+				switch {
+				case link && e.Rel == p.Dir:
+					d.js.links[t][e.Rel] = to
+				case !link && t == 0 && path.Base(p.Dir) == ".bin":
+					d.js.scripts = append(d.js.scripts, e.Rel)
+				}
+				if err := e.Keep(len(e.Rel) + len(to) + 64); err != nil {
+					return err
+				}
+			}
 			i, _ := d.owner(t, p, tree, e.Rel, link, to)
 			if d.code[t][i]++; i.eco == "go" && strings.HasSuffix(e.Name, ".go") {
 				d.goDirs[t][path.Dir(e.Rel)] = true
@@ -230,6 +253,7 @@ func (d *diff) owner(t int, p depreport.Package, tree, rel string, link bool, to
 		return i, dir
 	}
 	switch {
+	case p.Eco == "npm" && d.byName(p.Dir): // jsPackages looks where a link leads
 	case p.Eco == "npm" && link && !path.IsAbs(to): // what a tool made, such as .bin/tsc, is part of what it leads to
 		at := path.Join(path.Dir(rel), to)
 		if !fs.ValidPath(at) {
@@ -326,6 +350,13 @@ func (d *diff) differs(a, b *treediff.Node) error {
 		d.above[dir] = true
 	}
 	to, _ := n.Target()
+	if isTie(p, tree, n.Rel, isLink(n)) && d.byName(p.Dir) {
+		if i, ok := d.listed(t, p.Eco, tree, n.Rel); !ok || i.eco == "npm" && !d.isNPMsOwn(n.Rel) { // else npm made it, or pip
+			c.to = to
+			d.js.ties = append(d.js.ties, c)
+			return nil
+		}
+	}
 	i, dir := d.owner(t, p, tree, n.Rel, isLink(n), to)
 	if b == nil && d.passed(i, p.Eco, tree, n.Rel) {
 		d.given[i]--
@@ -396,7 +427,10 @@ func (d *diff) sameAs(e *zip.File, c *change) (zipState, error) {
 func parents(rel string) func(func(string) bool) {
 	return func(yield func(string) bool) {
 		for rel != "." {
-			if rel = path.Dir(rel); !yield(rel) {
+			if rel = rel[:max(strings.LastIndexByte(rel, '/'), 0)]; rel == "" { // path.Dir reads all of it each time, and it can be 256 deep
+				rel = "."
+			}
+			if !yield(rel) {
 				return
 			}
 		}
