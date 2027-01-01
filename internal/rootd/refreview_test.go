@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -370,6 +371,11 @@ func relay(t *testing.T, at string, change func(asked map[string]any, answer []b
 				return
 			}
 			c.Write(line)
+			if asked["call"] == "bundle.send" { // the bundle comes after that line
+				go func() { io.Copy(c, answers); c.Close() }()
+				io.Copy(to, asks)
+				return
+			}
 		}
 	}
 	go func() {

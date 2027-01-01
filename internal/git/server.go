@@ -76,7 +76,8 @@ type Server struct {
 	repos   map[string]*repoLocks // by the repo's path
 
 	// refTurn has one call of a review read at a time: a git that lists two million commits takes 1 GiB
-	refTurn sharedLock
+	refTurn  sharedLock
+	sendTurn sharedLock // one bundle.send at a time
 
 	ctlIdle  time.Duration // how long a connection of svc-git.sock may wait for its next call; 0 is 10 min
 	holdTime time.Duration // how long it has a branch at most, once it got it: a rootd that hangs keeps an agent's pushes out for no longer; 0 is 2 min
@@ -268,6 +269,8 @@ func (s *Server) control(ctx context.Context, line []byte, k *ctlConn) map[strin
 		return ok("branches", n)
 	case "bundle.check":
 		return s.bundleCheck(ctx, r, k.gone)
+	case "bundle.send":
+		return s.bundleSend(ctx, r, k.c)
 	case "remote.lookup":
 		owner, repo, err := ParseRemoteURL(r.URL)
 		if err != nil {

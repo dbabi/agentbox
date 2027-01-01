@@ -1,6 +1,7 @@
 package rootd
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -145,6 +146,7 @@ func branchLines(bs []TaintedBranch, unknown bool) iter.Seq[string] {
 // what tasks wrote. One that isn't as it should be is an error: a review never leaves out in silence what it can't read.
 type gitReader struct {
 	c    net.Conn
+	in   *bufio.Reader // of c
 	stop func() bool
 }
 
@@ -154,7 +156,7 @@ func openGit(ctx context.Context) (*gitReader, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &gitReader{c, context.AfterFunc(ctx, func() { c.Close() })}, nil
+	return &gitReader{c, bufio.NewReader(c), context.AfterFunc(ctx, func() { c.Close() })}, nil
 }
 
 func (g *gitReader) close() {
@@ -167,7 +169,12 @@ func (g *gitReader) ask(req map[string]any, most int) (map[string]any, error) {
 	if _, err := g.c.Write(svcLine(req)); err != nil {
 		return nil, err
 	}
-	line, err := readReplyIn(g.c, most)
+	return g.answer(most)
+}
+
+// answer is the next line of at most most bytes.
+func (g *gitReader) answer(most int) (map[string]any, error) {
+	line, err := lineIn(g.in, most)
 	if err != nil {
 		return nil, err
 	}

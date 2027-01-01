@@ -1353,6 +1353,9 @@ For Claude Code in a session, you can save [your own Claude login](#your-own-cla
 - A person can send a branch from their own clone with `agentbox repo import` (milestone 9). It comes as a git bundle, over SSH.
   The git service unpacks the bundle in a directory of its own and checks each object. An approver then signs for the branch's commit, and only after that `main` moves.
   Such a branch taints nothing. [Git and GitHub](Git-and-GitHub.md#bring-in-a-project-you-have) has the steps.
+- A person gets a branch back into their own clone with `agentbox repo export` (milestone 9). It comes as a git bundle too.
+  Nobody signs for it, because nothing on the box changes. The audit log has who took which commit.
+  [Git and GitHub](Git-and-GitHub.md#get-the-work-into-your-clone) has the steps.
 - By default, a push is capped at 512 MiB and 4096 branches, and each agent at 4 GiB of pushes per day (`git.push_bytes_day` in the box's budgets).
 - Each task socket has the keys broker's caps: 16 open connections, and a size and time limit on the request header.
   A request body must keep arriving at 256 KiB/s after its first 2 s.

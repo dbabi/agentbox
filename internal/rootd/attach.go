@@ -35,12 +35,12 @@ var lookupAgent = func(name string) (int, int, error) {
 
 // streamRequest reports whether line is an admin socket request whose connection turns into a byte stream once rootd
 // answers it: agent.attach, the session's, and audit.export, the tar of the audit segments (#133); or that a call keeps to its
-// end: taint.review (#165), box.export and box.import (#117), and repo.import (#974).
+// end: taint.review (#165), box.export and box.import (#117), repo.import (#974) and repo.export (#1127).
 func streamRequest(line []byte) (request, bool) {
 	var r request
 	dec := json.NewDecoder(bytes.NewReader(line))
 	dec.DisallowUnknownFields()
-	return r, dec.Decode(&r) == nil && (r.Op == "agent.attach" || r.Op == "audit.export" || r.Op == "taint.review" || r.Op == export.Op || r.Op == opImport || r.Op == opRepoImport)
+	return r, dec.Decode(&r) == nil && (r.Op == "agent.attach" || r.Op == "audit.export" || r.Op == "taint.review" || r.Op == export.Op || r.Op == opImport || r.Op == opRepoImport || r.Op == opRepoExport)
 }
 
 // alert queues a high-priority ntfy message (Config.Alert); a failure only logs (the block already stands).

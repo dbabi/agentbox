@@ -206,6 +206,8 @@ func (s *server) serve(name string, c *net.UnixConn) {
 					s.importBox(c, p, r, buf[i+1:])
 				case r.Op == opRepoImport:
 					s.importRepo(c, p, r, buf[i+1:])
+				case r.Op == opRepoExport:
+					s.exportRepo(c, p, r)
 				default:
 					s.attach(c, r, buf[i+1:])
 				}
