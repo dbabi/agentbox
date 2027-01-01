@@ -99,6 +99,7 @@ func TestRunErrors(t *testing.T) {
 		steps += fmt.Sprintf("step %d\n", i)
 	}
 	last := steps[len(steps)-8192:]
+	start := time.Now()
 	for _, c := range []struct {
 		name, script string
 		code         int
@@ -131,6 +132,9 @@ func TestRunErrors(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(home, "go"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if took := time.Since(start); took > 10*time.Second { // #1143: it would be more if each waited for the next look at its output
+		t.Errorf("the 13 runs took %v", took)
 	}
 }
 
