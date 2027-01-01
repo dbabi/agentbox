@@ -61,7 +61,9 @@ jobs:
           mkdir -p .vm
           curl -fsSL --retry 3 -o ".vm/$f" "https://releases.ubuntu.com/26.04.1/$f" ||
             curl -fsSL --retry 3 -o ".vm/$f" "https://old-releases.ubuntu.com/releases/26.04.1/$f"
-      - run: ${{ matrix.run }}
+      - run: |
+          (while :; do echo "$(date +%T) free $(df -Pm . | awk 'NR == 2 {print $4}') MB, $(sudo du -xsm .vm/disk.qcow2 .vm/disk.qcow2.powercut "${TMPDIR:-/tmp}"/agentbox-powercut-0/* /var/lib/containers 2>/dev/null | tr '\n' ' ')"; sleep 20; done) > .vm/powercut-disk-use.txt 2>&1 &
+          ${{ matrix.run }}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
