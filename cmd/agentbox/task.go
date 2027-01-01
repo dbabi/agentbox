@@ -225,10 +225,12 @@ func taskResult(id string) error {
 }
 
 // refusedText is a line with the newest refusal of a request to the task's model that it reports, in the box's own words, and "" if it
-// reports none. A CLI can leave them out: of a 429, Codex says only the status (#1137).
+// reports none. A CLI can leave them out: of a 429, Codex says only the status (#1137). A dropped_field is none: the box's own model answered
+// that request.
 func refusedText(reported []ops.Reported) string {
 	for _, e := range reported {
-		if c, ok := ops.LookupCode(e.Code); ok && strings.HasPrefix(e.Code, "KEYS_") {
+		model := strings.HasPrefix(e.Code, "KEYS_") && e.What != "dropped_field" || e.Code == "BROKER_UNAVAILABLE" && e.What == "llm"
+		if c, ok := ops.LookupCode(e.Code); ok && model {
 			return "\nthe task reports that the box refused a request to its model (" + e.Code + "): " + ops.Deny(c, e.What, ops.Slots{}).Msg
 		}
 	}
