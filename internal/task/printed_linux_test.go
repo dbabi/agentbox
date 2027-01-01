@@ -53,7 +53,7 @@ func TestPrintedLook(t *testing.T) {
 		{"a bar that shows progress", "", "10%\r20%\r\ndone\n", 0, "10%\n20%\ndone\n"},
 		{"bytes that are no text", "", "a\xff\xfeb\n", 0, "a\uFFFDb\n"},
 		{"more than the tail takes", "", long, 160_000 - taskrun.TailMax + 16, long[:taskrun.TailMax-16]},
-		{"the next line after it", "", "next\n", 0, "next\n"},
+		{"the next line after it, and the end of one that began in an earlier look", " so on\n", "next\n", 0, "and so on\nnext\n"},
 	} {
 		for i, s := range []string{c.out, c.errs} {
 			if rest, ok := strings.CutPrefix(s, "0"); ok && i == 1 && len(s) < 100 {
