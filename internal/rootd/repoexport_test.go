@@ -82,6 +82,7 @@ func TestRepoExport(t *testing.T) {
 		return gitIn(t, repo, "for-each-ref") + "\n" + r.taints(t) + fmt.Sprint(r.rows(t), r.incoming(t))
 	}
 	before := state()
+	var clean []byte
 	for _, c := range []struct {
 		branch, oid string
 		tainted     bool
@@ -105,9 +106,16 @@ func TestRepoExport(t *testing.T) {
 			jsonOf(b["args"]) != `{"agent":"claude","branch":"`+c.branch+`","oid":"`+c.oid+`","repo":"website"}` {
 			t.Errorf("%s: its INTENT: %v", c.branch, b)
 		}
+		if c.oid == ids["clean"] {
+			clean = file
+		}
 	}
 	if after := state(); after != before {
 		t.Errorf("an export changes the box:\n%s\nbefore it:\n%s", after, before)
+	}
+	r.approve(t, pendingID(t, r.send(t, "claude", "again", clean).last())) // the same file begins a repo
+	if got := r.main(t, "again"); got != ids["clean"] {
+		t.Errorf("an import of the file gives main at %s, want %s", got, ids["clean"])
 	}
 }
 
