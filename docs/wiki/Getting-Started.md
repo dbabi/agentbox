@@ -1,6 +1,6 @@
 This page takes you from a fresh Apple Silicon Mac to a passing install gate in a QEMU VM. Part 2 then shows a first install on a real PC from a USB stick.
 
-> **Early alpha. Not for production use.** No AI agent can do useful work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Today it is an installer and an OS layer: an unattended Ubuntu Server 26.04.1 install with optional disk encryption and btrfs A/B generations. It also has the first host services (a firewall, an audit daemon and a root daemon), the checks for agent requests, agent accounts, sealed task containers, and the brokers: the egress proxy, the LLM keys broker and the git service. It has been tested in QEMU VMs only. No real hardware has run it yet.
+> **Early alpha. Not for production use.** No AI agent has done real work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Today it is an installer and an OS layer: an unattended Ubuntu Server 26.04.1 install with optional disk encryption and btrfs A/B generations. It also has the first host services (a firewall, an audit daemon and a root daemon), the checks for agent requests, agent accounts, sealed task containers, and the brokers: the egress proxy, the LLM keys broker and the git service. It has been tested in QEMU VMs only. No real hardware has run it yet.
 
 A *gate* is a test script. It installs agentbox in a VM, boots it, and checks the result. `hack/gate.sh none` is the shortest gate that installs a whole box. It installs with no disk encryption.
 
@@ -9,7 +9,7 @@ A *gate* is a test script. It installs agentbox in a VM, boots it, and checks th
 ### What you need
 
 - An Apple Silicon Mac with [Homebrew](https://brew.sh). The arm64 test VM uses the macOS Hypervisor framework (`-accel hvf`), so it runs only on macOS. On an amd64 Linux machine with KVM, the same gates run in an amd64 VM: [Contributing](Contributing.md#linux) lists what that needs.
-- About 12 GB of free disk space for the checkout's `.vm/` directory (at the time of writing).
+- About 12 GB of free disk space for the checkout's `.vm/` directory, or about 25 GB if you also do step 9 (at the time of writing).
 - An internet connection. You download a 3.1 GB Ubuntu ISO. The VM installs packages from the Ubuntu archive. The first install also downloads pinned UEFI firmware from launchpad.net, or from the Ubuntu archive if launchpad.net does not answer.
 - 4 CPU cores and 4 GiB of RAM for the VM.
 - Time for the gate: at the time of writing, `hack/gate.sh none` takes about 9-17 minutes.
@@ -246,7 +246,27 @@ sudo poweroff
 
 `os status` prints the booted and committed boot entries and each generation with its kernels. The name `agentbox` alone works too, because the box puts a link to the binary on `PATH` at each boot. To change a package, see [Generations and Updates](Generations-and-Updates.md).
 
-### Step 9: clean up
+### Step 9 (optional): give an agent a first task
+
+[Your First Task](First-Task.md) takes a new box to the first answer of an agent. You can follow it in this VM.
+It needs an API key from Anthropic, and what the agent asks the model costs money.
+
+Do this first, while the VM runs as in step 8:
+
+1. Give the VM the short name `box`. On the Mac, in the checkout:
+   ```sh
+   printf '\nHost box\n  HostName 127.0.0.1\n  Port 2222\n  User boxadmin\n  IdentityFile "%s/.vm/id_vm"\n  UserKnownHostsFile "%s/.vm/known_hosts"\n' "$PWD" "$PWD" >> ~/.ssh/config
+   ```
+2. Let the box build its real task image. The gate had told it to use a small stub. In the VM:
+   ```sh
+   sudo sh -c 'rm /etc/systemd/system/agentbox-rootd.service.d/50-gate.conf && systemctl daemon-reload && systemctl restart agentbox-rootd'
+   ```
+
+Then begin with `ssh box` in step 1 of that page. It reaches only the VM on your Mac, so type `yes` when it asks about the key.
+In place of `~/.ssh/id_ed25519`, use `.vm/id_vm`.
+Once you have reset the VM, delete the six lines that begin with `Host box` from `~/.ssh/config`.
+
+### Step 10: clean up
 
 These commands delete the VM's disk and state, and the scratch directory of step 5 with everything in it.
 
@@ -396,6 +416,7 @@ To unlock the disk by hand, see [Encryption and Recovery](Encryption-and-Recover
 
 ## Next steps
 
+- [Your First Task](First-Task.md): from a new box to the first answer of an agent.
 - [Git and GitHub](Git-and-GitHub.md#bring-in-a-project-you-have): give an agent a project from your own clone, then connect GitHub.
 - [Testing and Gates](Testing-and-Gates.md): the encrypted gates, the `os apply` gates, power-cut tests, and several VMs at once.
 - [Encryption and Recovery](Encryption-and-Recovery.md): the three modes, Tang, and the recovery key.

@@ -28,6 +28,12 @@ func noEcho(f *os.File) (func(), bool) {
 	return func() { unix.IoctlSetTermios(fd, setTermios, old) }, true
 }
 
+// isTTY reports that f is a terminal, so a person types what the command reads from it. isTerminal also says yes to /dev/null.
+func isTTY(f *os.File) bool {
+	_, err := unix.IoctlGetTermios(int(f.Fd()), getTermios)
+	return err == nil
+}
+
 // secretLine reads one line from standard input. On a terminal it asks with prompt, and shows nothing of what is typed.
 func secretLine(prompt string) (line string, asked bool, err error) {
 	restore, asked := noEcho(os.Stdin)

@@ -95,13 +95,14 @@ func TestLoginDenials(t *testing.T) {
 			t.Errorf("%v %d %s", err, Status(d), d.JSON())
 		}
 	}
-	if d := Deny(KeysUpstream, "auth", Slots{By: "keys"}); d.Remedy[0].Admin != "agentbox secret set" {
-		t.Errorf("the box's own key: %s", d.JSON())
+	if d := Deny(KeysUpstream, "not_allowlisted", Slots{By: "keys"}); len(d.Remedy) != 1 || d.Remedy[0].Admin != "agentbox egress allow" || d.Next != Human || // #1131
+		!strings.HasSuffix(d.Msg, "agentbox egress allow --svc keys --entry api.anthropic.com:443 (for OpenAI: api.openai.com:443)") {
+		t.Errorf("a vendor that isn't on the list: %s", d.JSON())
 	}
 	// #1137: a task's answer shows only the message, so that names the commands
 	for what, msg := range map[string]string{"auth": "This box has no API key that the LLM vendor accepts. An admin stores one with: agentbox secret set --name anthropic-api-key (",
 		"reflect": "The LLM vendor's reply held the credential that the box sends with each request, so the box passed none of it on. "} {
-		if d := Deny(KeysUpstream, what, Slots{By: "keys"}); !strings.HasPrefix(d.Msg, msg) || !strings.Contains(d.Msg, "agentbox secret set") || d.Next != Human {
+		if d := Deny(KeysUpstream, what, Slots{By: "keys"}); !strings.HasPrefix(d.Msg, msg) || !strings.Contains(d.Msg, "agentbox secret set") || d.Next != Human || d.Remedy[0].Admin != "agentbox secret set" {
 			t.Errorf("%s: %s", what, d.JSON())
 		}
 	}
@@ -139,7 +140,7 @@ func milestone7AppendOnly(t *testing.T) {
 	added := 0
 	for _, w := range []string{"snapshots_task:human", "file_too_large:fix", "kernel_floor:stop", "image_env:fix", "image_label:fix",
 		"image_workdir:fix", "image_user:fix", "image_checkpoint:fix", "image_layers:fix", "image_config:fix", "app:fix", "login:human",
-		"live_apps:human", "memory:fix", "chain:stop"} { // the last is milestone 8's (#949)
+		"live_apps:human", "memory:fix", "chain:stop", "not_allowlisted:human"} { // the last two are milestone 8's (#949) and 9's (#1131)
 		if bytes.Contains(m6, []byte(" "+w)) || !bytes.Contains(g, []byte(" "+w)) {
 			t.Errorf("%s: not a new what", w)
 			continue
@@ -159,8 +160,8 @@ func milestone7AppendOnly(t *testing.T) {
 			}
 		}
 	}
-	if added != 15 {
-		t.Errorf("%d new whats, want 15", added)
+	if added != 16 {
+		t.Errorf("%d new whats, want 16", added)
 	}
 }
 

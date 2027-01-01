@@ -19,10 +19,12 @@ import (
 	"time"
 
 	"agentbox/internal/dial"
+	"agentbox/internal/rootd/resolve"
 )
 
 // A pinned dial that ran out its budget, as one nft dropped does (§6.1), is 504 KEYS_UPSTREAM{timeout}; any other
-// failed dial is 502 {unreachable}. Both say x-should-retry: true (#290).
+// failed dial is 502 {unreachable}. Both say x-should-retry: true (#290). A vendor that the box's lists don't name is 502
+// {not_allowlisted}, with the command that allows it, and no retry (#1131).
 func TestUpstreamDialFailed(t *testing.T) {
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
@@ -31,15 +33,22 @@ func TestUpstreamDialFailed(t *testing.T) {
 		err    error
 		status int
 		code   string
+		retry  string
+		msg    string
 	}{
-		{&dial.Error{What: dial.Timeout, Err: expired}, 504, "KEYS_UPSTREAM{timeout}"},
-		{&dial.Error{What: dial.Blocked, Err: &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.EHOSTUNREACH)}}, 502, "KEYS_UPSTREAM{unreachable}"},
+		{&dial.Error{What: dial.Timeout, Err: expired}, 504, "KEYS_UPSTREAM{timeout}", "true", "could not be reached"},
+		{&dial.Error{What: dial.Blocked, Err: &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.EHOSTUNREACH)}}, 502, "KEYS_UPSTREAM{unreachable}",
+			"true", "could not be reached"},
+		{&resolve.Refused{Reason: resolve.NonPublic}, 502, "KEYS_UPSTREAM{unreachable}", "true", "could not be reached"},
+		{&resolve.Refused{Reason: resolve.NotAllowlisted}, 502, "KEYS_UPSTREAM{not_allowlisted}", "false",
+			"agentbox egress allow --svc keys --entry api.anthropic.com:443"},
 	} {
 		f := newFixture(t, nil)
 		f.s.Transport = failTransport{c.err}
 		resp, b := f.do(t, "POST", "/anthropic/v1/messages", ccBody)
-		if code, _, _ := denial(t, resp, b); resp.StatusCode != c.status || code != c.code || resp.Header.Get("x-should-retry") != "true" {
-			t.Errorf("%v: %d %s, x-should-retry %q", c.err, resp.StatusCode, code, resp.Header.Get("x-should-retry"))
+		code, _, msg := denial(t, resp, b)
+		if resp.StatusCode != c.status || code != c.code || resp.Header.Get("x-should-retry") != c.retry || !strings.Contains(msg, c.msg) {
+			t.Errorf("%v: %d %s, x-should-retry %q, %q", c.err, resp.StatusCode, code, resp.Header.Get("x-should-retry"), msg)
 		}
 	}
 }

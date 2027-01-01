@@ -61,7 +61,7 @@ On screen, a `#` comment names each of these when it first shows: `--cli sh` and
 - The approver key is the gate's throwaway software key: approver #1 of the test seed. It is not a hardware security key.
 - The box's admin password is `x`, as on every test box.
 - No API key, GitHub account or phone is used. Nothing in the demos calls a model or GitHub, so nothing stands in for them.
-- No AI agent runs: none can do useful work on agentbox yet. The tasks run the shell scripts shown, and the recording script types the commands, as a person would.
+- No AI agent runs. The tasks run the shell scripts shown, and the recording script types the commands, as a person would.
 
 ## How they were recorded
 

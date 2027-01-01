@@ -868,7 +868,8 @@ check "  ... no command line and no property of its unit holds the login, a core
   systemctl --user -M ag-ks@ show "agentbox-attach-$S12.service" > $G/unit12 && grep -q "attachrun --session $S12 --login" $G/unit12 && ! grep -qF -f $KF $G/unit12 &&
   ! cat /proc/[0-9]*/cmdline 2>/dev/null | tr "\0" "\n" | grep -qF -f $KF || exit 1
   n=0; for e in $(grep -lsF CLAUDE_CODE_OAUTH_TOKEN= /proc/[0-9]*/environ); do
-    f=$(cat ${e%environ}coredump_filter 2>/dev/null) || continue; [ "$f" = 00000010 ] || exit 1; n=$((n+1)); done
+    f=$(cat ${e%environ}coredump_filter 2>/dev/null) && [ -n "$f" ] || continue # gone, or about to be: then it reads as empty
+    [ "$f" = 00000010 ] || { echo "$e: $f"; exit 1; }; n=$((n+1)); done
   echo "$n processes have the login"; [ $n -gt 0 ] || exit 1
   ! printf "%s\n" "$LOGIN" | $B attach login --agent ks > $G/live12 2>&1 && ! $B attach logout --agent ks >> $G/live12 2>&1; cat $G/live12; [ "$(grep -c "an attach is live" $G/live12)" = 2 ]'
 K1=$(systemctl show -P MainPID agentbox-keys.service)
