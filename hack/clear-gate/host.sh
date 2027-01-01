@@ -94,9 +94,12 @@ modules() {
   UPID=$!
   for f in ca.pem vkey gosum; do begun "$D/go/$f"; done
 }
-# github: on a box that forwards GH_PORT and has the box halves: GitHub's names, its token and its CA, by the git gate's own box
-# setup, whose agents go again; and rootd starts tasks with no launch
+# github: on a box that forwards GH_PORT and has the box halves: rootd starts tasks with no launch; and GitHub's names, its token and its
+# CA, by the git gate's own box setup, whose agents go again
 github() {
+  vcheck "setup: rootd starts tasks with no launch, and holds a snapshot while the hold file exists" <<'EOF'
+setup
+EOF
   echo 'mkdir -p /run/gg' | root || die "make /run/gg"
   put "$D/stub/ca.pem" /run/gg/ca.pem 0644
   put "$D/gate-dns" /run/gg/gate-dns 0755
@@ -104,17 +107,15 @@ github() {
     root >"$VM/guest.out" 2>>"$LOG" || :
   while IFS= read -r l; do case $l in PASS*|FAIL*) log "${l%% *} setup (git gate): ${l#* }" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=0$' "$VM/guest.out" || die "the git gate's box setup failed; see $OUT and $LOG"
-  vcheck "setup: rootd starts tasks with no launch, and holds a snapshot while the hold file exists; the git gate's agents are gone" <<'EOF'
-setup && for a in gg gt go gr; do $B agent remove --name $a >/dev/null || exit 1; done
+  vcheck "setup: the git gate's agents are gone" <<'EOF'
+for a in gg gt go gr; do $B agent remove --name $a >/dev/null || exit 1; done
 EOF
 }
-# image: hack/gate-image, which has git, node, npm, Go and uv, built on the box with the box's own resolver, and once more after a failed
-# try. With deps it trusts the CA of the fake proxy.golang.org
+# image: the box has the task image that OWN_IMAGE=1 had it build at its install. It comes before github, whose setup turns that off. With
+# the Go hosts' stand-in every container trusts that one's CA
 image() {
-  tar -cf - -C "$ROOT/image" task -C "$ROOT/hack" gate-image | hack/vm.sh ssh 'rm -rf /tmp/cg-image && mkdir /tmp/cg-image && tar -C /tmp/cg-image -xf -' || die "copy the image's files"
-  vcheck "setup: the gate's task image, with git, node, npm, Go and uv, builds on the box" <<'EOF'
-build() { podman build -q --network=host -t $IMG -f /tmp/cg-image/gate-image/Containerfile /tmp/cg-image/task </dev/null; }
-within 60 getent hosts registry-1.docker.io && { build || { sleep 10; build; }; } && { [ ! -e /run/gc/ca.pem ] || trusts; } && rm -f $TAR && podman save -o $TAR $IMG && chmod 0644 $TAR
+  vcheck "setup: the box has its own task image (#970)" <<'EOF'
+within 120 built && { [ ! -e /run/gc/ca.pem ] || trusts; }
 EOF
 }
 # vendors: the model's stand-in of the keys gate on port MP of the host, and K, a key for it, which agentbox-keys gets. It needs the bus
