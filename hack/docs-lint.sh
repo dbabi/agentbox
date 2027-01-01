@@ -88,7 +88,7 @@ links() {
 			close(f)
 			return r < 0 ? 2 : 1 # 2: there is no such file, which is said above
 		}
-		$2 !~ /^[a-z]+:/ && (i = index($2, "#")) {
+		i = index($2, "#") {
 			f = i > 1 ? dir "/" substr($2, 1, i - 1) : page
 			if (f !~ /\.md$/) next
 			if (!known[f]) known[f] = headings(f)
