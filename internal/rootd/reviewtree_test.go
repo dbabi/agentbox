@@ -940,6 +940,59 @@ func TestReviewManyHidden(t *testing.T) {
 	}
 }
 
+// gitEnvs is what git finds in its environment in a task of the agent claude and in its attach session.
+func gitEnvs() map[string][]string {
+	envs := map[string][]string{"an attach session": append(slices.Clone(attach.GitEnv), task.GitEmail("claude"))} // as attach.Prepare
+	for argv := task.Argv(task.Spec{Agent: "claude"}); len(argv) > 1; argv = argv[1:] {
+		if argv[0] == "-e" && (strings.HasPrefix(argv[1], "GIT_") || strings.HasPrefix(argv[1], "EMAIL=")) {
+			envs["a task"] = append(envs["a task"], argv[1])
+		}
+	}
+	return envs
+}
+
+// #1135: in a task and in an attach session a plain commit passes, with the agent's email. A repo's own email wins. Without the
+// variable, git makes one from this machine's name, or refuses. The name comes from the user's comment, which a test can't set.
+func TestCommitHasEmail(t *testing.T) {
+	email := func(env []string, own string) string {
+		d := t.TempDir()
+		git := func(args ...string) (string, error) {
+			c := exec.Command("git", append([]string{"-C", d}, args...)...)
+			c.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + d, "GIT_CONFIG_NOSYSTEM=1"}, env...)
+			b, err := c.CombinedOutput()
+			return strings.TrimSpace(string(b)), err
+		}
+		if out, err := git("init", "-q"); err != nil {
+			t.Fatal(err, out)
+		}
+		if own != "" {
+			if out, err := git("config", "user.email", own); err != nil {
+				t.Fatal(err, out)
+			}
+		}
+		if out, err := git("-c", "user.name=x", "commit", "-q", "--allow-empty", "-m", "one"); err != nil {
+			return out
+		}
+		out, err := git("log", "--format=%ae %ce")
+		if err != nil {
+			t.Fatal(err, out)
+		}
+		return out
+	}
+	for name, env := range gitEnvs() {
+		if got, want := email(env, ""), "claude@localhost claude@localhost"; got != want {
+			t.Errorf("%s: a commit has the author and committer %q, want %q", name, got, want)
+		}
+		if got, want := email(env, "me@example.com"), "me@example.com me@example.com"; got != want {
+			t.Errorf("%s: a commit in a repo with its own email has %q, want %q", name, got, want)
+		}
+		without := slices.DeleteFunc(slices.Clone(env), func(v string) bool { return strings.HasPrefix(v, "EMAIL=") })
+		if got := email(without, ""); strings.Contains(got, "claude@localhost") {
+			t.Errorf("%s: without the variable a commit has %q too: this test shows nothing here", name, got)
+		}
+	}
+}
+
 // #165: a clone that git makes in a task, or in an attach session, has no example hooks: each would be one more control path to
 // review. The same clone without GIT_TEMPLATE_DIR has them, so it's the variable that keeps them out and not this machine's git.
 func TestCloneHasNoExamples(t *testing.T) {
@@ -947,12 +1000,7 @@ func TestCloneHasNoExamples(t *testing.T) {
 	gitIn(t, src, "init", "-q", "-b", "main")
 	gitIn(t, src, "commit", "-q", "--allow-empty", "-m", "one")
 	must(t, os.Mkdir(filepath.Join(exports, attach.NoHooks), 0o755))
-	envs := map[string][]string{"an attach session": attach.GitEnv}
-	for argv := task.Argv(task.Spec{}); len(argv) > 1; argv = argv[1:] {
-		if argv[0] == "-e" && strings.HasPrefix(argv[1], "GIT_") {
-			envs["a task"] = append(envs["a task"], argv[1])
-		}
-	}
+	envs := gitEnvs()
 	controls := func(env []string) []string {
 		ws := t.TempDir()
 		c := exec.Command("git", "clone", "-q", src, filepath.Join(ws, "app"))
