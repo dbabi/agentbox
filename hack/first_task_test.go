@@ -86,7 +86,8 @@ func TestFirstTaskPage(t *testing.T) {
 }
 
 // TestFirstTaskMatch is how the walk compares what a command prints with what the page says: `...` is anything in its line, and a line of only
-// `...` any number of lines, with blanks before it only lines that begin with as many.
+// `...` any number of lines, with blanks before it only lines that begin with as many. With samples a number and a commit's first digits
+// stand for any other.
 func TestFirstTaskMatch(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
@@ -95,25 +96,35 @@ func TestFirstTaskMatch(t *testing.T) {
 	status := func(image, decide string) string {
 		return "release\n  booted: 1\nimage\n  agents: [\"claude\"]\n  id: a\n  release: b\n  state: " + image + "\ndecide\n  state: " + decide + "\n"
 	}
+	const sample = "main of a/b is at 9c27...\nthe whole file, 1482113 bytes. pnd_01... of 2"
+	id := strings.Repeat("0f1e", 10)
 	cases := []struct {
 		want, got string
 		same      bool
+		samples   bool
 	}{
-		{page, status("ready", "off"), true},
-		{page, status("failed", "off"), false},
-		{page, status("failed", "ready"), false},
-		{"claude  $... of $10.00", "claude      $0.04 of $10.00\n", true},
-		{"claude  $... of $10.00", "claude      $0.04 of $10.00\nmore\n", false},
-		{"claude  $... of $10.00", "claude\n$0.04 of $10.00\n", false},
-		{"head\n\n...", "head\n\none\ntwo\n", true},
-		{"head\n\n...", "head\none\n", false},
-		{"a (b) [c].", "a (b) [c].\n", true},
-		{"a (b) [c].", "a (b) [c]!\n", false},
+		{page, status("ready", "off"), true, false},
+		{page, status("failed", "off"), false, false},
+		{page, status("failed", "ready"), false, false},
+		{"claude  $... of $10.00", "claude      $0.04 of $10.00\n", true, false},
+		{"claude  $... of $10.00", "claude      $0.04 of $10.00\nmore\n", false, false},
+		{"claude  $... of $10.00", "claude\n$0.04 of $10.00\n", false, false},
+		{"claude  $... of $10.00", "claude      $0.04 of $12.00\n", false, false},
+		{"head\n\n...", "head\n\none\ntwo\n", true, false},
+		{"head\n\n...", "head\none\n", false, false},
+		{"a (b) [c].", "a (b) [c].\n", true, false},
+		{"a (b) [c].", "a (b) [c]!\n", false, false},
+		{sample, "main of a/b is at " + id + "\nthe whole file, 7 bytes. pnd_01ABC of 31\n", true, true},
+		{sample, "main of a/b is at " + id + "\nthe whole file, 7 bytes. pnd_01ABC of 31\n", false, false},
+		{sample, "main of a/b is at no id\nthe whole file, 7 bytes. pnd_01ABC of 31\n", false, true},
+		{sample, "main of a/b is at " + id + "\nthe whole file, no bytes. pnd_01ABC of 31\n", false, true},
+		{sample, "main of a/b is at " + id + "\nthe whole file, 7 bytes. pnd_02ABC of 31\n", false, true},
+		{sample, "main of a/c is at " + id + "\nthe whole file, 7 bytes. pnd_01ABC of 31\n", false, true},
 	}
-	var in [][2]string
+	var in [][3]any
 	var want []string
 	for _, c := range cases {
-		in = append(in, [2]string{c.want, c.got})
+		in = append(in, [3]any{c.want, c.got, c.samples})
 		want = append(want, map[bool]string{true: "True", false: "False"}[c.same])
 	}
 	b, err := json.Marshal(in)
@@ -124,7 +135,7 @@ func TestFirstTaskMatch(t *testing.T) {
 spec = importlib.util.spec_from_file_location("walk", "first-task-gate/walk.py")
 walk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(walk)
-print(*(walk.matches(*pair) for pair in json.load(sys.stdin)))`)
+print(*(walk.matches(*row) for row in json.load(sys.stdin)))`)
 	cmd.Stdin = strings.NewReader(string(b))
 	if out, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != strings.Join(want, " ") {
 		t.Errorf("%v: got %s\nwant %s", err, out, strings.Join(want, " "))

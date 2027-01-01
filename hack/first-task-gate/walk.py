@@ -6,8 +6,9 @@
 
 Each `sh` block of a page is one command. The words before it say where it runs, and the `text` block after it what it
 prints. In those, `...` stands for anything, and a line of only `...` for any number of lines; with blanks before it, for
-lines that begin with as many. The walk never holds a command of a page itself: it knows only how each one begins. So it
-fails when a page has another command, or none.
+lines that begin with as many. On the two other pages a number is an example too, and so are the first digits of a commit's
+id. The walk never holds a command of a page itself: it knows only how each one begins. So it fails when a page has another
+command, or none.
 
 walk takes from the environment: CTL, the stand-in's control URL with its token; KEY1 and KEY2, two keys; VM, the .vm
 directory; PORT, the box's SSH port on this host. It prints PASS and FAIL lines between the output of the commands.
@@ -53,7 +54,7 @@ def stop(what, more=""):
 
 class Command:
     def __init__(self, text, before, section):
-        self.text, self.section, self.want = text, section, None
+        self.text, self.section, self.want, self.samples = text, section, None, False
         at = re.findall(r"\b(On the box|In the VM|On your laptop|On the Mac)\b(?:, in the (?:same )?(checkout|clone)\b)?", before)
         self.box = self.dir = None
         if at:
@@ -75,6 +76,7 @@ class Page:
                     block.append(line[indent:])
                 elif lang == "sh":
                     self.commands.append(Command("\n".join(block), before, section))
+                    self.commands[-1].samples = name != "First-Task.md"
                 elif lang == "text" and self.commands and self.commands[-1].section == section:
                     self.commands[-1].want = "\n".join(block)
                 if fence:
@@ -176,17 +178,19 @@ MORE = "-- Enter: the next page.*--"
 SUDO = (r"[Pp]assword[^\n]*:", "x")
 
 
-def matches(want, got):
+def matches(want, got, samples=False):
     rx = ""
     for line in want.split("\n"):
         words = re.sub(r"(?:\\ )+", " +", re.escape(line.rstrip())).replace(r"\.\.\.", ".*?")
+        if samples:
+            words = re.sub(r"\b(?:([0-9a-f]{4})(?=\.\*\?)|\d+\b)", lambda m: "[0-9a-f]{4}" if m[1] else r"\d+", words)
         rx += "(?:%s.*\n)*?" % line[:-3] if line.strip() == "..." else words + " *\n"
     return re.fullmatch(rx, got.rstrip() + "\n") is not None
 
 
 def do(c, *answers, text=None, status=0, again=None, limit=900, want=True, quiet=False):
     """Runs command c of a page, or text, what the page makes of it, with the ids of this run. While the output has again, which
-    the page says is the time to run it again, it does. Returns what it printed."""
+    the page says is the time to run it again, it does, for limit seconds. Returns what it printed."""
     text = text or c.text
     for kind, name in NAMES.items():
         text = text.replace(name, ID.get(kind, name))
@@ -195,7 +199,7 @@ def do(c, *answers, text=None, status=0, again=None, limit=900, want=True, quiet
     t0 = time.monotonic()
     while True:
         argv = ["ssh", "-q", "-tt", "box", text] if c.box else ["sh", "-c", text]
-        rc, got = run(argv, WHERE[c.dir], [*answers, SUDO, (MORE, "")], limit)
+        rc, got = run(argv, WHERE[c.dir], [*answers, SUDO, (MORE, "")], 300)
         if not again or not re.search(again, got) or time.monotonic() - t0 > limit:
             break
         time.sleep(5)
@@ -204,7 +208,7 @@ def do(c, *answers, text=None, status=0, again=None, limit=900, want=True, quiet
     for kind in NAMES:
         ids = re.findall(kind + r"_[0-9A-HJKMNP-TV-Z]{26}", got)
         ID.update({kind: ids[-1]} if ids else {})
-    ok = (status is None or rc == status) and (not want or c.want is None or matches(c.want, got))
+    ok = (status is None or rc == status) and (not want or c.want is None or matches(c.want, got, c.samples))
     if not quiet or not ok:
         say(ok, "%s, after %d s: %s" % ("the page's command prints what the page says" if want and c.want else "the page's command works", time.monotonic() - t0,
             text.split("\n")[0]), "exit %d, and the page says:\n%s" % (rc, c.want))
@@ -292,7 +296,7 @@ def walk():
         return do(answer, again=re.escape(wait), status=None, want=False, quiet=True)
     do(task)
     got = do(answer, again=re.escape(wait))
-    say(HAIKU in got and "$0.0" in got.split("\n")[0], "the answer is the model's, and it says what the task cost", got)
+    say(HAIKU in got and re.search(r", cost \$\d+\.\d\d$", got.split("\n")[0]), "the answer is the model's, and it says what the task cost", got)
     got = do(cat)
     say(got == HAIKU, "the task wrote the file, by a tool call of Claude Code", got)
     do(spent)
@@ -342,15 +346,17 @@ def walk():
     do(send)
     commit = do(tip).strip()
     signs = sign.text.replace("~/.ssh/id_ed25519", ".vm/id_vm")
-    do(sign, (r"Type [^\n]*:", commit), text=signs)
+    do(sign, (r"Paste [^\n]*:", commit), text=signs)
     ended("the project's import")
     asks(project)
     branch = re.search(r"branch (agent/\S+)\.", prompt(project))[1]
     for c in (fetch_file, fetch):  # as the page and the section both say: --branch in step 1, the branch in place of main in step 2
         do(c, text=c.text.replace(" > ", " --branch %s > " % branch).replace(" main:", " %s:" % branch))
     got = do(read)
-    say("+" + NOTES in got and "NOTES.md" in got, "git log shows the agent's commit before anyone signs for it", got)
-    new = re.search(r"(?m)^commit ([0-9a-f]{40})", got)[1]
+    new = re.findall(r"(?m)^commit ([0-9a-f]{40})", got)
+    if not say(len(new) == 1 and "+" + NOTES in got, "git log shows the agent's commit before anyone signs for it", got):
+        sys.exit(1)  # there is nothing to sign
+    new = new[0]
     do(pending)
     do(approve, (r"Type [^\n]*:", new[:8]), text=signs)
     ended("the merge")

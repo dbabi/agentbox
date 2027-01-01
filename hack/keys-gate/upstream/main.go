@@ -393,7 +393,7 @@ func (s *state) reply(w http.ResponseWriter, r *http.Request, vendor, p string, 
 	s.mu.Lock()
 	for _, x := range s.play {
 		if bytes.Contains(body, []byte(x.Prompt)) {
-			run, text = strings.ReplaceAll(x.Run, "%", "%%"), x.Say // toolTurn formats its command
+			run, text = x.Run, x.Say
 		}
 	}
 	s.mu.Unlock()
@@ -553,7 +553,7 @@ func toolTurn(vendor, p string, body []byte, mode, only string) *call {
 		if c := pick("exec", true, hi); c != nil { // code mode: exec, then a wait on a cell that is no more
 			switch {
 			case only != "" && !ran("custom_tool_call_output"): // the marker's command, then the answer: no sub-agent
-				c.args = fmt.Sprintf(scanJS, fmt.Sprintf(only, "codex"))
+				c.args = fmt.Sprintf(scanJS, forCLI(only, "codex"))
 				return c
 			case only != "" && has("Script running with cell ID") && !called("wait"): // exec yielded before the command ended
 				return pick("wait", false, `{"cell_id":"1","yield_time_ms":600000}`)
@@ -593,12 +593,15 @@ func toolTurn(vendor, p string, body []byte, mode, only string) *call {
 	return nil
 }
 
+// forCLI is a command with the CLI's name where it has %[1]s. No Sprintf: a command may have a % of its own, or no name in it.
+func forCLI(command, cli string) string { return strings.ReplaceAll(command, "%[1]s", cli) }
+
 // shellArgs is the input of Claude Code's Bash or opencode's shell: a marker's command, or a short one. Only Bash has a
 // description.
 func shellArgs(only, cli string) string {
 	in := map[string]any{"command": "echo hi"}
 	if only != "" {
-		in = map[string]any{"command": fmt.Sprintf(only, cli), "timeout": 600_000}
+		in = map[string]any{"command": forCLI(only, cli), "timeout": 600_000}
 	}
 	if cli == "claude" {
 		in["description"] = "The gate's command"
