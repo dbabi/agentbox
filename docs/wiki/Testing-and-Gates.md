@@ -2306,7 +2306,7 @@ Milestone 9 has had no full run yet. Each row here ran on the branch of its chan
 | See what the agents spent, and change one limit by its name (#1132) | `m4-tasks` 149 [4], `m7-update` 101, `m5-keys` 144, `w3-rootd` 120, `m8-clear` 249, `m5-gocache` 129, `m6-asks` 68, `m7-workspace` 60 | 53099083526 for the first two, 53095508854 for the next four, 53086627285 and 53089057118 for the last two |
 | `agentbox task result` prints what the agent said (#1137) | `m4-tasks` 150 [1][5], `m5-keys` 146 [1], `m7-devcontainer` 27, `m7-taskimage` 61, `w4-registry` 21, `m9-bench-attacks` 256, `m8-bus` 131, `m4-taskenv` 49, `m6-mcp` 69, `m7-cli-floor` 19 | 53112704110 for the first three, 53110317091 for the next three, 53107386600 for the last four |
 | A page takes a new box to the first answer of an agent, and a suite runs its commands (#1131) | `m9-first-task` 69, `m5-keys` 146 [6], `m9-repo-import` 45, `hack/gate.sh none bios` 69, `m8-bus` 131, `w4-registry` 21, `w3-rootd` 120, `m4-tasks` 150, `m4-attach` 127, `m5-git` 119, `m5-dial` 94 | 53124393987 for the first three, 53124396973 for the next one, 53118350813 for the others |
-| An agent's first git commit works (#1135) | `m6-mcp` 71 [1], `m4-tasks` 150, `m4-attach` 127 | 53112707071 |
+| An agent's first git commit works (#1135) | `m6-mcp` 71 [1], `m4-tasks` 150, `m4-attach` 127, `m7-taskimage` 61, `m9-first-task` 70 | 53128057640 for the first four, 53131602196 for the last one |
 
 1. The same suite with the code before the change failed the checks that are new.
 2. The first try of `m4-attach` failed one check, because of #1115.
