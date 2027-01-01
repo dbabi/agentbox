@@ -300,7 +300,11 @@ rm -rf $G/sign && mkdir -m 0755 $G/sign && chown boxadmin $G/sign
 check "#24, #303: approver #1 is boxadmin with the VM key, which the Mac's laptop CLI signs every approval with" '
   $B approver list | grep -q "\"name\":\"boxadmin\",\"sshPub\":\"$(cut -d " " -f 1,2 /etc/agentbox/approver-1.pub)\",[^}]*\"createdAt\":[0-9]*}" &&
   [ "$(stat -c %U $G/sign)" = boxadmin ]'
-check "four agents: gg for clean work, gt for tainted work, go another agent, gr for GitHub reads" 'for a in gg gt go gr; do $B agent list | grep -q "\"name\":\"$a\",\"active\":true" || $B agent add --name $a || exit 1; done'
+# equipped AGENT waits for its copy of the task image; a box that builds none (floor, admit and batch) has nothing to wait for
+equipped() { [ ! -e /etc/systemd/system/agentbox-rootd.service.d/50-gate.conf ] || return 0
+  i=0; until $B status | grep -q "^  agents: .*\"$1\""; do i=$((i+1)); [ $i -lt 600 ] || return 1; sleep 1; done; }
+check "four agents: gg for clean work, gt for tainted work, go another agent, gr for GitHub reads" 'for a in gg gt go gr; do $B agent list | grep -q "\"name\":\"$a\",\"active\":true" || $B agent add --name $a || exit 1; done
+  for a in gg gt go gr; do equipped $a || exit 1; done'
 check "remote.set reads the node id and visibility from GitHub and makes the local repo; an off-GitHub URL is refused" '
   $B remote set --id gg-origin --agent gg --project app --url https://github.com/acme/app &&
   $B remote set --id gg-lib --agent gg --project lib --url https://github.com/acme/other &&
@@ -768,7 +772,7 @@ PY
   ssh-keygen -Y verify -f $G/allowed -I boxadmin -n agentbox-approve-v1 -s $G/sig-$1 < $G/sig-$1.h
 }
 check "#303: agent gp, with its private remote gp-origin and its public remote gp-pub, neither with a push policy" '
-  { $B agent list | grep -q "\"name\":\"gp\"" || $B agent add --name gp >/dev/null; } &&
+  { $B agent list | grep -q "\"name\":\"gp\"" || $B agent add --name gp >/dev/null; } && equipped gp &&
   $B remote set --id gp-origin --agent gp --project app --url https://github.com/acme/pp >/dev/null &&
   $B remote set --id gp-pub --agent gp --project app --url https://github.com/acme/pub >/dev/null &&
   [ "$(ppol gp-origin) $(ppol gp-pub)" = "off off" ] && $B remote list --agent gp | grep -q "\"id\":\"gp-pub\",[^}]*\"visibility\":\"public\""'
