@@ -290,6 +290,44 @@ func TestTaskResult(t *testing.T) {
 	}
 }
 
+// #1143: `agentbox task watch` gets what agentboxd has of the task's lines, or why it gave nothing. Only an admin does.
+func TestTaskOutput(t *testing.T) {
+	r := newRig(t)
+	s := &server{db: r.db, tasks: r.t}
+	id := ids.New(ids.Task)
+	var sent []string
+	var fail error
+	r.t.cfg.Svc = func(svc string, req map[string]any) (map[string]any, error) {
+		sent = append(sent, svc+" "+jsonOf(req))
+		return map[string]any{"ok": true, "state": "working", "at": 7, "text": "$ make\n"}, fail
+	}
+	ask := func(sock, id string) string {
+		return strings.TrimSpace(string(s.line(sock, []byte(`{"op":"task.output","id":"`+id+`","from":5}`))))
+	}
+	if got, want := ask(sockAdmin, id), `{"at":7,"ok":true,"state":"working","text":"$ make\n"}`; got != want {
+		t.Errorf("%s, want %s", got, want)
+	}
+	if want := []string{`gate {"call":"task.output","from":5,"task":"` + id + `"}`}; !slices.Equal(sent, want) {
+		t.Errorf("asked %q, want %q", sent, want)
+	}
+	sent = nil
+	if got := ask(sockAdmin, "T42"); got != `{"ok":false,"reason":"bad_request"}` {
+		t.Errorf("for no id: %s", got)
+	}
+	for _, sock := range []string{sockGate, sockApprove} {
+		if got := ask(sock, id); !strings.Contains(got, `"ok":false`) || strings.Contains(got, "make") {
+			t.Errorf("on %s: %s", sock, got)
+		}
+	}
+	if sent != nil {
+		t.Errorf("asked %q", sent)
+	}
+	fail = errors.New("connect: connection refused")
+	if got, want := ask(sockAdmin, id), `{"error":"agentboxd: connect: connection refused","ok":false}`; got != want {
+		t.Errorf("with agentboxd down: %s, want %s", got, want)
+	}
+}
+
 // #950: `agentbox quota check` complains about a store that has lost its own limit, with qgroups that read consistent and
 // no fence. It says what repairs the box, and raises no fence for it. While the fence is up it asks nothing more.
 func TestQuotaCheckOwned(t *testing.T) {

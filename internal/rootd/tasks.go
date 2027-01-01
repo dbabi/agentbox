@@ -1196,18 +1196,30 @@ func (t *tasks) list() reply {
 // result answers `agentbox task result` (admin) with agentboxd's own row of the task (#950): its state, and its result
 // with the end of what its CLI printed. What it cost stands beside that (addCost).
 func (t *tasks) result(id string) reply {
+	rep := t.ofGate(id, map[string]any{"call": "task.result", "task": id})
+	if rep["ok"] == true {
+		t.addCost(rep, id)
+	}
+	return rep
+}
+
+// output answers `agentbox task watch` (admin) with what the CLI of a task that runs has printed from byte from on, which agentboxd has in
+// its memory (#1143), and the task's state.
+func (t *tasks) output(id string, from int64) reply {
+	return t.ofGate(id, map[string]any{"call": "task.output", "task": id, "from": from})
+}
+
+// ofGate is agentboxd's reply to req, which is about the task id.
+func (t *tasks) ofGate(id string, req map[string]any) reply {
 	if !ids.Is(ids.Task, id) {
 		return fail("bad_request")
 	}
-	rep, err := t.cfg.Svc("gate", map[string]any{"call": "task.result", "task": id})
+	rep, err := t.cfg.Svc("gate", req)
 	if err == nil && rep == nil {
 		err = errors.New("no reply object")
 	}
 	if err != nil {
 		return reply{"ok": false, "error": "agentboxd: " + err.Error()}
-	}
-	if rep["ok"] == true {
-		t.addCost(rep, id)
 	}
 	return rep
 }

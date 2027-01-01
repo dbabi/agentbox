@@ -4,5 +4,5 @@ package task
 
 import "os"
 
-// freeOldest frees nothing here: taskrun runs only on Linux.
-func freeOldest(*os.File, int64) error { return nil }
+// freeTo frees nothing here: taskrun runs only on Linux.
+func freeTo(*os.File, int64) error { return nil }

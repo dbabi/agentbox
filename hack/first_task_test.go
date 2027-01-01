@@ -51,10 +51,10 @@ func TestFirstTaskPage(t *testing.T) {
 	}
 	const login = "```sh\nssh box\n```\n"
 	for _, c := range []struct{ name, page, old, new, fail string }{
-		{"another command", "First-Task.md", "agentbox agent add --name claude", "agentbox agent create --name claude", "FAIL First-Task.md has the 16 commands"},
-		{"one command less", "First-Task.md", login, "", "FAIL First-Task.md has the 16 commands"},
-		{"the last command gone", "First-Task.md", "   ```sh\n   agentbox pending list\n   ```\n", "", "FAIL First-Task.md has the 16 commands"},
-		{"one command more", "First-Task.md", "agentbox pending list\n   ```\n", "agentbox pending list\n   ```\n   ```sh\n   agentbox status\n   ```\n", "FAIL First-Task.md has the 16 commands"},
+		{"another command", "First-Task.md", "agentbox agent add --name claude", "agentbox agent create --name claude", "FAIL First-Task.md has the 17 commands"},
+		{"one command less", "First-Task.md", login, "", "FAIL First-Task.md has the 17 commands"},
+		{"the last command gone", "First-Task.md", "   ```sh\n   agentbox pending list\n   ```\n", "", "FAIL First-Task.md has the 17 commands"},
+		{"one command more", "First-Task.md", "agentbox pending list\n   ```\n", "agentbox pending list\n   ```\n   ```sh\n   agentbox status\n   ```\n", "FAIL First-Task.md has the 17 commands"},
 		{"no word on where it runs", "First-Task.md", "also in `agent/claude/notes`. On the box:", "also in `agent/claude/notes`:", "FAIL First-Task.md says of each command where it runs"},
 		{"another file in the first task", "First-Task.md", "to /workspace/haiku.txt. Then", "to /workspace/poem.txt. Then", "FAIL First-Task.md asks the agent for what the stand-in does"},
 		{"another address in the second", "First-Task.md", "Clone http://127.0.0.1:8082/website to", "Clone http://127.0.0.1:8080/website to", "FAIL First-Task.md asks the agent for what the stand-in does"},

@@ -5,9 +5,10 @@
 //
 // It also dispatches tasks (rootd's dispatch call, §4.2): it picks the task id, keeps the prompt in state.db (store.go),
 // and serves it to the task's taskrun (task.fetch); task.probed marks the end of its isolation probe and names the CLI and
-// version it runs next (#122), task.taint_self records the Go module filter's taint with auditd (§6.2), and task.result
-// stores the result and ends the task through rootd's task.stop. At start, agentboxd re-registers rootd's live tasks
-// (task.list_live), so a running task survives an agentboxd restart (§2.1).
+// version it runs next (#122), task.taint_self records the Go module filter's taint with auditd (§6.2), task.output brings
+// what the CLI prints while it runs (#1143), and task.result stores the result and ends the task through rootd's task.stop.
+// At start, agentboxd re-registers rootd's live tasks (task.list_live), so a running task survives an agentboxd restart
+// (§2.1).
 //
 // The ops that agentboxd runs itself, those of shared memory (memory.go) and of the bus, go through one path (own.go, #292),
 // each once its handler is there. One without a handler is UNKNOWN_OP.
@@ -149,6 +150,7 @@ type Server struct {
 	mu    sync.Mutex // every request takes it, so no query of state runs while it is held
 	tasks map[string]*task
 	ends  map[string]bus.Ending // the end that a revoke or a failed start named, until the task's row has it
+	past  sync.Map              // each task that ended less than keepPrinted ago, for what its CLI printed last
 
 	starts sync.Map // of each task whose start rootd hasn't answered yet: a channel that closes once its row has the answer
 	// retired has each agent (executor) that agent.retire came for since the start: a send that waited for rootd meanwhile stores no
@@ -204,7 +206,8 @@ type task struct {
 	// probed: taskrun said the isolation probe passed, so the CLI may be running and a probe failure now is forged.
 	// rootd keeps it on the task's registry row, and a task rebound after an agentboxd restart takes it from
 	// task.list_live: a restart mid-probe loses no alert, and one after the probe lets none be forged (#221).
-	probed bool
+	probed  bool
+	printed taskrun.Tail // what its CLI has printed lately, as taskrun sent it (#1143). It is nowhere else
 	// struck: its canary was found, so the gate counts it as tainted from then on, also before rootd has answered (canary.go)
 	struck atomic.Bool
 	// app is M on an app's socket (Apps), whose id is app-<M> and whose agent is its owner, <agent>#<N>; sock is the
@@ -227,6 +230,7 @@ type task struct {
 // the same for an app's egress socket (Apps); dispatch{request, human, agent, cli, prompt} and setup{request, human, agent,
 // prompt} start a task; agent.retire{agent, n} ends what is open of a removed agent;
 // task.result{task} answers what the task's row keeps of its end, what it said on the bus and which tasks it sent;
+// task.output{task, from} what its CLI has printed from the place from on, while it runs and for a minute more;
 // cache.purge{agent} goes to Purge; policy.reload, after a policy.set, loads custom.cedar again and answers the new set's
 // policyDigest, or its error with the old set kept; decide answers what is known of this box's speed (Speed); memory.list,
 // memory.get, memory.counts, memory.release, memory.reject and memory.purge are what a person does with facts, and memory.bound
@@ -250,6 +254,7 @@ func (s *Server) control(line []byte, gone func() bool) map[string]any {
 		Human        string // the user who asked for the task
 		Prompt       string
 		Deadline     int64  // the gate's: the task's row keeps it, in Unix ms
+		From         int64  // task.output's
 		Reason       string // the gate's: why rootd ended the task
 		App, UID, N  int
 		Owner        string
@@ -312,6 +317,11 @@ func (s *Server) control(line []byte, gone func() bool) map[string]any {
 			break
 		}
 		return s.result(r.Task)
+	case "task.output":
+		if s.state == nil {
+			break
+		}
+		return s.output(r.Task, r.From)
 	case "dispatch":
 		if s.state == nil {
 			break
@@ -547,6 +557,10 @@ func (t *task) String() string {
 func (s *Server) revoke(id string) bool {
 	s.mu.Lock()
 	t := s.tasks[id]
+	if t != nil {
+		s.past.Store(id, t)
+		time.AfterFunc(keepPrinted, func() { s.past.Delete(id) })
+	}
 	delete(s.tasks, id)
 	s.mu.Unlock()
 	if t == nil {
@@ -694,7 +708,7 @@ func (s *Server) answer(t *task, line []byte, after *func(bool)) (reply []byte) 
 		return gd(ops.Deny(ops.TaskEnded, "", ops.Slots{Op: r.Method, By: "gate"}), "gate.task_ended")
 	}
 	switch r.Method {
-	case "task.fetch", "task.probed", "task.result", "task.taint_self":
+	case "task.fetch", "task.probed", "task.output", "task.result", "task.taint_self":
 		return s.taskCall(t, r, gd)
 	}
 	if !known || !o.AgentCallable() {
@@ -817,7 +831,8 @@ func (s *Server) answer(t *task, line []byte, after *func(bool)) (reply []byte) 
 }
 
 // taskCall is taskrun's own calls, outside the op registry (§4.2): task.fetch returns the CLI and the prompt in the
-// task's row, task.probed says the isolation probe passed and which CLI and version starts now, and goes on to rootd, and
+// task's row, task.probed says the isolation probe passed and which CLI and version starts now, and goes on to rootd,
+// task.output brings what the CLI has printed from the place at on, for a person who watches (#1143), and
 // task.result ends the task: its row gets the result and the end (completed for exit 0, failed otherwise) first, then
 // rootd's task.stop goes out, then the answer. A second result changes nothing and gets the first one's answer. A failed
 // isolation probe, or a CLI that taskrun did not run because it is below its floor (#122), goes on to rootd, which audits
@@ -869,6 +884,19 @@ func (s *Server) taskCall(t *task, r rpcReq, gd func(ops.Denial, string) []byte)
 			log.Printf("task %s: task.probed: rootd: %v", t.id, err)
 			return rpcError(r.ID, -32001, "probe state not recorded", nil)
 		}
+		return ok(map[string]any{})
+	}
+	if r.Method == "task.output" {
+		var p struct {
+			At   int64  `json:"at"`
+			Text string `json:"text"`
+		}
+		if r.Params == nil || d.Decode(&p) != nil || p.At < 0 || p.At > 1<<53 || p.Text == "" {
+			return rpcError(r.ID, -32602, "invalid params", nil)
+		}
+		t.mu.Lock()
+		t.printed.Put(p.At, p.Text)
+		t.mu.Unlock()
 		return ok(map[string]any{})
 	}
 	if r.Method == "task.taint_self" {

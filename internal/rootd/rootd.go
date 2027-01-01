@@ -946,7 +946,8 @@ type request struct {
 	// phone.setup --rotate-token (#344)
 	RotateToken bool `json:"rotateToken,omitempty"`
 	// pending.get, pending.approve, pending.deny, audit.who: the pending id; snapshot.remove: the snapshot's; remote.list: agent
-	ID string `json:"id,omitempty"`
+	ID   string `json:"id,omitempty"`
+	From int64  `json:"from,omitempty"` // task.output (#1143): the first byte wanted of what the task's CLI has printed
 	// audit.who (#143): a full commit id, in place of id
 	OID string `json:"oid,omitempty"`
 	// pending.approve (#24): the approver's SSHSIG over H, armored, at most 1 KiB
@@ -1092,7 +1093,7 @@ func (s *server) handle(sock string, p peer, r request) reply {
 
 func (s *server) admin(r request, p peer) reply {
 	switch r.Op {
-	case "task.new", "task.stop", "task.list", "task.undo", "task.show", "task.result":
+	case "task.new", "task.stop", "task.list", "task.undo", "task.show", "task.result", "task.output":
 		if s.tasks == nil {
 			return fail("bad_request")
 		}
@@ -1414,6 +1415,8 @@ func (s *server) taskAdmin(r request, p peer) reply {
 		return s.tasks.show(r.ID)
 	case "task.result":
 		return s.tasks.result(r.ID)
+	case "task.output":
+		return s.tasks.output(r.ID, r.From)
 	case "task.stop":
 		if r.Reason == "" {
 			r.Reason = "canceled"

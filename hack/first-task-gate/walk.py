@@ -104,7 +104,7 @@ class Page:
 
 # how each command begins, in the order of its page
 FIRST = ["printf ", "ssh box", "agentbox budget set keys.day_cap_cents=", "agentbox egress allow --svc keys --entry ", "agentbox secret set --name ",
-         "agentbox agent add --name ", "agentbox status", 'echo "', "agentbox task result --task ", "agentbox workspace show ", "agentbox budget show",
+         "agentbox agent add --name ", "agentbox status", 'echo "', "agentbox task watch --task ", "agentbox task result --task ", "agentbox workspace show ", "agentbox budget show",
          "agentbox task undo --task ", "./bin/agentbox approve ", "agentbox workspace show ", 'echo "', "agentbox pending list"]
 FILES = ["tar cf - ", 'echo "', "agentbox workspace show ", "agentbox workspace show ", "ssh box agentbox workspace get ", 'ssh box "agentbox workspace get ']
 VM = ["printf ", "sudo sh -c "]  # what the box of a gate needs first
@@ -256,6 +256,7 @@ def vendor(path, data):
 
 HAIKU = "Quiet fans at dusk\nA cursor blinks, then it rests\nSnow on silent keys\n"
 NOTES = "Run make to build it.\n"
+RUN = "sleep 6; printf '%s' > %s && cat %s" % (HAIKU.replace("\n", "\\n"), FILE, FILE)  # so long that the walk gets to watch it
 
 
 def walk():
@@ -293,10 +294,10 @@ def walk():
     say(len(keys) == 1 and keys[0] in shown, "the key that ssh shows at the first login is the one on the box's screen", got)
     do(real_image)
 
-    limit_, allow, store, agent, status, task, answer, cat, spent, undo, approve, gone, project, pending = page
+    limit_, allow, store, agent, status, task, watch, answer, cat, spent, undo, approve, gone, project, pending = page
     typed = (r"\(not shown\):", key)
     vendor("/play", json.dumps([
-        {"Prompt": prompt(task), "Run": "printf '%s' > %s && cat %s" % (HAIKU.replace("\n", "\\n"), FILE, FILE), "Say": "Here is the haiku:\n\n" + HAIKU},
+        {"Prompt": prompt(task), "Run": RUN, "Say": "Here is the haiku:\n\n" + HAIKU},
         {"Prompt": prompt(project), "Run": PROJECT, "Say": "I pushed NOTES.md and asked to merge it into main."},
         {"Prompt": prompt(about), "Run": SUMMARY, "Say": "The five sentences are in summary.txt."}]))
     # steps 2 to 4, then step 6 too early
@@ -310,15 +311,19 @@ def walk():
     says = first.sections[status.section]
     say("`building`" in says and "`agents` has your agent's name" in says, "the page says to run %s again until the image is ready and the agent has it" % status.text)
     do(status, limit=5400, again=r'(?m)^image\n(?:  .*\n)*?  (?:state: (?:building|checking)|agents: (?!.*"claude").*\n(?:  .*\n)*?  state: ready)\n')
-    wait = "no result (working)"
-    say("`%s`" % wait in first.sections[answer.section], "the page says to run %s again while it prints %s" % (answer.text, wait))
 
     def asks(c=task):
         do(c, quiet=c is task)
-        return do(answer, again=re.escape(wait), status=None, want=False, quiet=True)
+        return do(watch, want=False, quiet=True)
     do(task)
-    got = do(answer, again=re.escape(wait))
-    say(HAIKU in got and re.search(r", cost \$\d+\.\d\d$", got.split("\n")[0]), "the answer is the model's, and it says what the task cost", got)
+    wait = "no result (working)"
+    got = do(answer, status=1, want=False, quiet=True)
+    say(wait in got and "`%s`" % wait in first.sections[answer.section], "%s prints %s while the agent works, and the page says what that means" % (answer.text, wait), got)
+    got = do(watch)
+    live, _, end = got.partition("\n\ntask_")
+    say("\n$ %s\n  %s" % (RUN, HAIKU.split("\n")[0]) in live and HAIKU in end, "before the answer it showed the agent's command, and what that printed", got)
+    got = do(answer)
+    say(got == "task_" + end and re.search(r", cost \$\d+\.\d\d$", got.split("\n")[0]), "the answer is the same once more, and it says what the task cost", got)
     got = do(cat)
     say(got == HAIKU, "the task wrote the file, by a tool call of Claude Code", got)
     do(spent)
