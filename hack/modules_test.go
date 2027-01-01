@@ -18,7 +18,7 @@ import (
 // pinned are the modules milestone 6 decided on, each at its version (#361). A bump is a decision, not a routine
 // update: Dependabot proposes them in a group of their own (TestDependabotGroups).
 var pinned = map[string]string{
-	"github.com/cedar-policy/cedar-go":   "v1.9.4",
+	"github.com/cedar-policy/cedar-go":   "v1.9.5",
 	"github.com/go-json-experiment/json": "v1.27.2",
 	"github.com/go-webauthn/webauthn":    "v0.18.2",
 }
