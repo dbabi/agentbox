@@ -2,6 +2,7 @@ package keys
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -15,7 +16,10 @@ import (
 // Ledger is keys' spend ledger (§6.3 Budget reservation): one row per billed request, reserved before it goes
 // upstream and settled from the reply's usage. A row a crash left unsettled counts at its reservation, so a restart
 // never frees budget that a request may have spent.
-type Ledger struct{ db *sql.DB }
+type Ledger struct {
+	db *sql.DB
+	rd *sql.DB // read only, for the reports (report.go): they can read many rows, and no request waits for that
+}
 
 const ledgerSchema = `
 CREATE TABLE IF NOT EXISTS spend(id TEXT PRIMARY KEY, day INTEGER NOT NULL, agent TEXT NOT NULL, trace TEXT NOT NULL,
@@ -43,10 +47,16 @@ func OpenLedger(path string) (*Ledger, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Ledger{db: db}, nil
+	rd, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(10000)")
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	rd.SetMaxOpenConns(1)
+	return &Ledger{db: db, rd: rd}, nil
 }
 
-func (l *Ledger) Close() error { return l.db.Close() }
+func (l *Ledger) Close() error { return errors.Join(l.rd.Close(), l.db.Close()) }
 
 // Limits are a request's caps in nanodollars; 0 is none. Box is the backstop: day shares sum to at most the box cap,
 // so only a bug or a hand-edited shares file reaches it. Split is every active agent's day share, and SplitAt the

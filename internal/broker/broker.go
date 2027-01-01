@@ -87,6 +87,10 @@ type Server struct {
 	// BudgetLeft, if set, answers rootd's budget.left{agent, trace} (keys, §6.3): what the trace and the day share of
 	// agent, the first in its chain, have left, in whole cents. Unset, it is an unknown call.
 	BudgetLeft func(agent, trace string) (int64, error)
+	// Spend and TraceSpend, if set, answer rootd's spend.days{n} and spend.trace{trace} (keys, #1132): what each agent spent on the last
+	// n UTC days, and what each task of a trace cost
+	Spend      func(n int) (any, error)
+	TraceSpend func(trace string) (any, error)
 	// Retire, if set, answers rootd's agent.retire{agent, n} (keys, #480): removed agent n's spend is booked apart from
 	// its name, so a new agent of the name starts with none. Unset, it is an unknown call.
 	Retire func(agent string, n int) error
@@ -117,7 +121,7 @@ var (
 
 // Control is one request from rootd on svc-<svc>.sock (the caller checked uid 0): register{task, agent, chain, trace,
 // canary, login} binds the task's socket; revoke{task} unlinks it and closes it and every connection it accepted (§2.1);
-// budget.left{agent, trace} goes to BudgetLeft, and agent.retire{agent, n} to Retire.
+// budget.left{agent, trace} goes to BudgetLeft, spend.days{n} to Spend, spend.trace{trace} to TraceSpend, and agent.retire{agent, n} to Retire.
 func (s *Server) Control(line []byte) map[string]any {
 	var r struct {
 		Call, Task, Agent, Trace, Canary, Login string
@@ -157,6 +161,19 @@ func (s *Server) Control(line []byte) map[string]any {
 			return map[string]any{"ok": false, "error": err.Error()}
 		}
 		return map[string]any{"ok": true, "cents": n}
+	case "spend.days":
+		if s.Spend == nil {
+			break
+		}
+		return spent(s.Spend(r.N))
+	case "spend.trace":
+		if s.TraceSpend == nil {
+			break
+		}
+		if !ids.Is(ids.Trace, r.Trace) {
+			return map[string]any{"ok": false, "error": "bad trace"}
+		}
+		return spent(s.TraceSpend(r.Trace))
 	case "agent.retire":
 		if s.Retire == nil {
 			break
@@ -170,6 +187,14 @@ func (s *Server) Control(line []byte) map[string]any {
 		return map[string]any{"ok": true}
 	}
 	return map[string]any{"ok": false, "error": "unknown call"}
+}
+
+// spent is the reply with what, or with why there is none.
+func spent(what any, err error) map[string]any {
+	if err != nil {
+		return map[string]any{"ok": false, "error": err.Error()}
+	}
+	return map[string]any{"ok": true, "spend": what}
 }
 
 func (s *Server) sockPath(id string) string { return filepath.Join(s.Dir, "t", id, s.Name+".sock") }

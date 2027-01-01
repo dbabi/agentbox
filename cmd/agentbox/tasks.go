@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"flag"
-	"io"
 	"os"
 
 	"agentbox/internal/taskrun"
@@ -45,38 +44,6 @@ func cmdCache(args []string) error {
 		return errors.New("cache purge: --agent is required")
 	}
 	return adminCall(map[string]any{"op": "cache.purge", "agent": *agent}, "cache purge")
-}
-
-// cmdBudget is budget.set's CLI: the whole budgets.toml, from --file or standard input, or with --task one live task's
-// ask budget (--asks, from what it used and granted up to 10).
-func cmdBudget(args []string) error {
-	if len(args) == 0 || args[0] != "set" {
-		return errors.New("budget: expected set")
-	}
-	fs := flag.NewFlagSet("budget set", flag.ContinueOnError)
-	file := fs.String("file", "", "the new budgets.toml (default: standard input)")
-	task := fs.String("task", "", "set this live task's ask budget instead (with --asks)")
-	asks := fs.Int("asks", -1, "the task's new ask budget, from what it used and granted up to 10")
-	if err := parse(fs, args[1:]); err != nil {
-		return err
-	}
-	if *task != "" || *asks != -1 {
-		if *task == "" || *asks < 0 || *file != "" {
-			return errors.New("budget set: --task needs --asks, and no --file")
-		}
-		return adminCall(map[string]any{"op": "budget.set", "task": *task, "asks": *asks}, "budget set")
-	}
-	var b []byte
-	var err error
-	if *file == "" {
-		b, err = io.ReadAll(io.LimitReader(os.Stdin, 64<<10))
-	} else {
-		b, err = os.ReadFile(*file)
-	}
-	if err != nil {
-		return err
-	}
-	return adminCall(map[string]any{"op": "budget.set", "budgets": string(b)}, "budget set")
 }
 
 func cmdWhy(args []string) error { return taskrun.Why(os.Stdout, args) }

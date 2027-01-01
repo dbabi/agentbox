@@ -17,8 +17,8 @@ func TestParseSeed(t *testing.T) {
 }
 
 // FuzzParse: whatever budgets.toml holds, Parse refuses it or returns only known keys, each within its range, whose
-// Render parses back to the same values; and the day shares it gives, for its share agents and one more, never sum
-// above the box cap or go negative (#349, #361).
+// Render parses back to the same values; With gives the same budgets from none, and none from them (#1132); and the day
+// shares they give, for their share agents and one more, never sum above the box cap or go negative (#349, #361).
 func FuzzParse(f *testing.F) {
 	for _, s := range []string{"", "# caps\n", "cache.agent_max_bytes = 1048576\n\nkeys.day_cap_cents=1000\nkeys.agent_day_share.ga = 600\n",
 		"keys.day_cap_cents = 922337203685\nkeys.agent_day_share.ga = 922337203685", "cache.max_idle_days = 36500",
@@ -56,6 +56,16 @@ func FuzzParse(f *testing.F) {
 		}
 		if again, err := Parse(b.Render()); err != nil || !maps.Equal(again, b) {
 			t.Fatalf("%q: Render %q parses to %v, %v", s, b.Render(), again, err)
+		}
+		all, none := map[string]*int64{}, map[string]*int64{}
+		for k, v := range b {
+			all[k], none[k] = &v, nil
+		}
+		if made, err := (Budgets{}).With(all); err != nil || !maps.Equal(made, b) {
+			t.Fatalf("%q: With makes %v, %v", s, made, err)
+		}
+		if left, err := b.With(none); err != nil || len(left) > 0 {
+			t.Fatalf("%q: With leaves %v, %v", s, left, err)
 		}
 		sh, err := b.Shares(append(agents, "zz"))
 		if err != nil {

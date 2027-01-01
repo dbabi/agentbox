@@ -186,15 +186,13 @@ It keeps your other alerts on time: `ntfy.sh`, which wakes an iPhone for each al
 
 ### Change the limit, or turn the alert off
 
-The limit is `alerts.task_ends_hour` in the box's `budgets.toml`, and 0 turns the alert off.
-`agentbox budget set` replaces the whole file, so these commands keep the other limits you set. Run them on the box:
+The limit is `alerts.task_ends_hour`, and 0 turns the alert off. Run this on the box, as an admin:
 
 ```sh
-F=/var/lib/agentbox/control/budgets.toml
-{ grep -v '^alerts.task_ends_hour' $F; echo 'alerts.task_ends_hour = 0'; } | sudo /var/lib/agentbox/current/bin/agentbox budget set
+agentbox budget set alerts.task_ends_hour=0
 ```
 
-If you never set a limit on this box, `grep` says that there is no such file, and the command still works.
+`agentbox budget set alerts.task_ends_hour=default` takes it back.
 
 ### What ntfy.sh can see
 
@@ -222,11 +220,10 @@ The box looks once a day for each agent. So the message can come up to a day aft
 
 ### Change how often it comes, or turn it off
 
-`memory.digest_interval_ms` in the box's `budgets.toml` is the time between two messages for one agent, in milliseconds. It goes from 60000, a minute, to 604800000, 7 days. 0 turns the messages off. With a short time they can use up the 250 messages a day that `ntfy.sh` takes from one address, and then a request for your approval comes late. Run this on the box. It keeps the other limits that you set:
+`memory.digest_interval_ms` is the time between two messages for one agent, in milliseconds. It goes from 60000, a minute, to 604800000, 7 days. 0 turns the messages off. With a short time they can use up the 250 messages a day that `ntfy.sh` takes from one address, and then a request for your approval comes late. Run this on the box, as an admin:
 
 ```sh
-F=/var/lib/agentbox/control/budgets.toml
-{ grep -v '^memory.digest_interval_ms' $F; echo 'memory.digest_interval_ms = 0'; } | sudo /var/lib/agentbox/current/bin/agentbox budget set
+agentbox budget set memory.digest_interval_ms=0
 ```
 
 If you turn them on again, the next message counts every note since the last one.

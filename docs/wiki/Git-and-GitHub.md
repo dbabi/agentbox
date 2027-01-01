@@ -401,7 +401,7 @@ Root may do this because root can change the box anyway.
   A push over 512 MiB gets git's own refusal, the `remote:` line `fatal: pack exceeds maximum allowed size`.
   A push of more than 4096 branches at once is refused before the box's git reads it, with `CAP_REACHED`. The task's git shows `HTTP 413`, and `agentbox why` in the task names the cap.
   While the box checks a push, git keeps it compressed, as it was sent.
-  The daily cap is `git.push_bytes_day` in the box's budgets, which `agentbox budget set` replaces. The next push uses the new value.
+  `agentbox budget set git.push_bytes_day=N` changes the daily cap, and the next push uses the new value.
 - **At approval:** the task is still running or finished normally, the remote is unchanged, GitHub still reports the same repo id and visibility, and the bound commit is still in a local branch.
   For a pull request, the branch on GitHub must still be at the commit the task named.
 - **Each write runs once.** The git service records every operation it starts and refuses to start one twice.
