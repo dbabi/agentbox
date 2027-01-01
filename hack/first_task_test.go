@@ -51,6 +51,7 @@ func TestFirstTaskPage(t *testing.T) {
 	for _, c := range []struct{ name, page, old, new, fail string }{
 		{"another command", "First-Task.md", "agentbox agent add --name claude", "agentbox agent create --name claude", "FAIL First-Task.md has the 16 commands"},
 		{"one command less", "First-Task.md", login, "", "FAIL First-Task.md has the 16 commands"},
+		{"the last command gone", "First-Task.md", "   ```sh\n   agentbox pending list\n   ```\n", "", "FAIL First-Task.md has the 16 commands"},
 		{"one command more", "First-Task.md", "agentbox pending list\n   ```\n", "agentbox pending list\n   ```\n   ```sh\n   agentbox status\n   ```\n", "FAIL First-Task.md has the 16 commands"},
 		{"no word on where it runs", "First-Task.md", "here `claude`. On the box:", "here `claude`:", "FAIL First-Task.md says of each command where it runs"},
 		{"a link to a section that isn't there", "Git-and-GitHub.md", "# Get the work into your clone", "# Get the work", "FAIL First-Task.md links to Git-and-GitHub.md#get-the-work-into-your-clone"},
