@@ -77,6 +77,37 @@ func TestPrintedLook(t *testing.T) {
 	}
 }
 
+// #1143: of an event that is longer than what the file may hold, nothing is read: not as an event, and not as words of the CLI's. The next one
+// counts again.
+func TestPrintedLookLong(t *testing.T) {
+	p := openPrinted(t)
+	p.events = new(events)
+	const size = maxHeld + 20_000_000
+	for _, s := range []string{"", "x", "\n" + `{"type":"result","result":"Done."}` + "\n"} {
+		if fi, err := p.files[0].Stat(); err != nil {
+			t.Fatal(err)
+		} else if err := p.files[0].Truncate(max(size, fi.Size())); err != nil { // zeros that take no room
+			t.Fatal(err)
+		}
+		if _, err := p.files[0].WriteString(s); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.look(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, n, err := p.answer(); out != "Done.\n" || n != 6 || err != nil || p.tail.End() != 0 {
+		t.Errorf("%d bytes: %.99q, %v, and %d to watch", n, out, err, p.tail.End())
+	}
+	if _, err := p.files[0].WriteString(strings.Repeat("x", 100)); err != nil {
+		t.Fatal(err)
+	}
+	p.cut = true // as a look leaves it if such an event is the last thing that the CLI prints
+	if out, _, _ := p.answer(); out != "Done.\n" {
+		t.Errorf("the rest of such an event is in the answer: %.99q", out)
+	}
+}
+
 // #1143: a CLI that prints events: the task's answer is the one that they hold, and the person who watches gets lines. Once an event is read, the
 // file keeps none of it.
 func TestRunEvents(t *testing.T) {
@@ -94,6 +125,7 @@ func TestRunEvents(t *testing.T) {
 		{"it was killed", `echo '` + says + `'; echo why >&2; kill -9 $$`, 137, "why\n", 4},
 		{"half an event", `echo '` + ends + `'; printf '{"type":"result"'`, 0, "Done.\n", 6},
 		{"no events", `echo the answer`, 0, "the answer\n", 11},
+		{"its last words have no new line", `echo '` + ends + `'; printf 'bad key'; exit 1`, 1, "Done.\nbad key", 13},
 		{"a long answer", `printf '{"type":"result","result":"'; head -c 70000 /dev/zero | tr '\0' x; echo '"}'`, 0, strings.Repeat("x", MaxResultOutput-1) + "\n", 70001},
 	} {
 		home := t.TempDir()

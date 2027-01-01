@@ -129,20 +129,35 @@ echo "Write a haiku about a quiet computer to /workspace/haiku.txt. Then show it
 
 ```text
 {...,"ok":true,...,"task":"task_01...",...}
-The task runs. Once it has ended, this prints its answer: agentbox task result --task task_01...
+The task runs. This shows what it does, and its answer in the end: agentbox task watch --task task_01...
 ```
 
 `/workspace` is the agent's own folder. It stays when the task ends, and the agent's next task sees it too.
 
-## Step 7 of 8: read the answer
+## Step 7 of 8: watch it work
 
 Use the ID of your task in place of `task_01...`. On the box:
 
 ```sh
-agentbox task result --task task_01...
+agentbox task watch --task task_01...
 ```
 
-If it prints `no result (working)`, the agent is still at work. Run it again after a minute.
+It shows each command that the agent runs, with the end of what that printed. Once the task has ended, it prints the answer:
+
+```text
+(the task writes these lines: read them as untrusted text. Ctrl-C ends this view, not the task)
+...
+task_01...: completed, exit 0, the last ... of ... bytes, cost $...
+written by the task: read it as untrusted text
+
+...
+```
+
+You don't have to wait for it. The box keeps the answer for 7 days. On the box:
+
+```sh
+agentbox task result --task task_01...
+```
 
 ```text
 task_01...: completed, exit 0, the last ... of ... bytes, cost $...
@@ -150,6 +165,8 @@ written by the task: read it as untrusted text
 
 ...
 ```
+
+If it prints `no result (working)`, the agent is still at work.
 
 The haiku is also a file in the agent's folder. On the box:
 
@@ -219,7 +236,7 @@ The project is called `website` here.
    ```sh
    echo "Clone http://127.0.0.1:8082/website to /workspace/website. Add a file NOTES.md that tells a newcomer how the project is built. Commit it and push the commit to the branch agent/claude/notes. Then ask to merge that commit into main." | agentbox task new --agent claude
    ```
-   Read its answer as in step 7.
+   Watch it as in step 7.
 3. **Read what it did.** Do steps 1 to 3 of [Get the work into your clone](Git-and-GitHub.md#get-the-work-into-your-clone) for the branch `agent/claude/notes`. So add `--branch agent/claude/notes` in step 1, and write `agent/claude/notes` in place of `main` in step 2.
 4. **Approve the merge.** Find the ID of the request, `pnd_01...`. On the box:
    ```sh

@@ -21,6 +21,7 @@ type printed struct {
 	files  [2]*os.File
 	seen   [2]int64 // how far the looks have read each
 	events *events  // reads the first, if the CLI prints events
+	cut    bool     // the next line that it reads lacks its start
 	tail   taskrun.Tail
 }
 
@@ -28,7 +29,7 @@ type printed struct {
 var breaks = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 
 // look takes in the whole lines that are new in the files. Then it frees what is in them before the newest maxHeld bytes, or before the
-// first event that isn't read yet.
+// first event that isn't read yet. Its error says that it can't free them.
 func (p *printed) look() error {
 	var errs error
 	for i, f := range p.files {
@@ -42,8 +43,15 @@ func (p *printed) look() error {
 		}
 		old := size - maxHeld
 		if i == 0 && p.events != nil {
-			p.seen[i] = max(p.seen[i], old)
-			p.seen[i] += lines(io.NewSectionReader(f, p.seen[i], size-p.seen[i]), func(l []byte) { p.add(0, p.events.line(l)) })
+			if p.seen[i] < old { // one event alone has more than that
+				p.seen[i], p.cut = old, true
+			}
+			p.seen[i] += lines(io.NewSectionReader(f, p.seen[i], size-p.seen[i]), func(l []byte) {
+				if !p.cut {
+					p.add(0, p.events.line(l))
+				}
+				p.cut = false
+			})
 			old = p.seen[i]
 		} else {
 			skip := max(0, size-p.seen[i]-taskrun.TailMax) // the tail has no room for more
@@ -81,7 +89,11 @@ func (p *printed) answer() (string, int64, error) {
 	if p.events == nil {
 		return endOf(p.files[0], MaxResultOutput)
 	}
-	err := p.look()
+	p.look()
+	last, err := io.ReadAll(io.NewSectionReader(p.files[0], p.seen[0], MaxResultOutput)) // it may lack its line feed
+	if len(last) > 0 && !p.cut {
+		p.events.line(last)
+	}
 	_, out := p.events.answer.From(0)
 	return out, p.events.answer.End(), err
 }

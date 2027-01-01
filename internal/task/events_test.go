@@ -65,7 +65,7 @@ func TestEvents(t *testing.T) {
 		{"the model is busy", []string{`{"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"retry_delay_ms":1134.2,"error_status":529,"error":"overloaded"}`},
 			"(its request to the model failed: 529 overloaded. Try 2 of 10 comes in 1 s)\n", ""},
 		{"no answer from the model's server", []string{`{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"retry_delay_ms":603,"error_status":null,"error":"unknown"}`},
-			"(its request to the model failed: 0 unknown. Try 1 of 10 comes in 1 s)\n", ""},
+			"(its request to the model failed: unknown. Try 1 of 10 comes in 1 s)\n", ""},
 		{"the box refuses", []string{says("API Error: Request rejected (429) · agentbox KEYS_BUDGET: the day's limit is used up"),
 			`{"is_error":true,"subtype":"success","result":"API Error: Request rejected (429) · agentbox KEYS_BUDGET: the day's limit is used up","type":"result"}`},
 			"API Error: Request rejected (429) · agentbox KEYS_BUDGET: the day's limit is used up\n", "API Error: Request rejected (429) · agentbox KEYS_BUDGET: the day's limit is used up\n"},
@@ -74,6 +74,10 @@ func TestEvents(t *testing.T) {
 		{"an end with no answer", []string{`{"type":"result","subtype":"error_during_execution","errors":["one","two"]}`}, "", "error_during_execution\none\ntwo\n"},
 		{"lines that are no events", []string{"Error: bad settings", `{"oops":1}`, "null", says("Hi."), ends("Hi.")},
 			"Error: bad settings\n{\"oops\":1}\nnull\nHi.\n", "Error: bad settings\n{\"oops\":1}\nnull\nHi.\n"},
+		{"half an event", []string{ends("Hi."), `{"type":"assistant","message":{"role":"assistant","content":[{"type":"te`}, "", "Hi.\n"},
+		{"a field in another form", []string{`{"type":"result","subtype":"success","errors":{"n":0},"max_retries":"10","result":"Hi."}`}, "", "Hi.\n"},
+		{"a picture", []string{uses("Read", `{"file_path":"/workspace/a.png"}`), `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":[{"type":"image","source":{}}],"tool_use_id":"toolu_0_0"}]}}`},
+			"Read /workspace/a.png\n", ""},
 		{"what the person asked", []string{`{"type":"user","message":{"role":"user","content":"Look around."}}`}, "", ""},
 	} {
 		var e events

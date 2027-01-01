@@ -446,13 +446,14 @@ func (r *Runner) run(argv []string, prompt string) (int, string, int64) {
 		}
 	}()
 	go func() {
+		said := false
 		for range time.Tick(250 * time.Millisecond) {
 			p.mu.Lock()
 			err := p.look()
 			p.mu.Unlock()
-			if err != nil {
+			if err != nil && !said {
 				fmt.Fprintln(os.Stderr, "taskrun: the files of the CLI's output keep all that it prints:", err)
-				return
+				said = true
 			}
 		}
 	}()

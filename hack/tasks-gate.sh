@@ -100,6 +100,10 @@
 #            mode and attributes they need, also after a chown to root and `agentbox reconcile`; in agentboxd's mount
 #            namespace the rest of /var/lib/agentbox is read-only. On a disk so full that 2/0's limit is 1 byte, a task
 #            can't write its workspace, and agentboxd, killed then, starts again and takes the task's result;
+#          - agentbox task watch (#1143) prints a line of each stream while the task waits for a file, and at the end what
+#            agentbox task result prints. With agentboxd and its socket unit stopped for 10 seconds in the middle it says
+#            so, goes on afterwards, and prints no line twice. Of 200 MB it prints a part and says how much is missing.
+#            It ends by itself once nobody reads it. Of a task that has ended it prints the result alone;
 #          - the end alert (#136): none of the gate's tasks before it sent one, as no phone is set up; with phone setup's
 #            record in place, a task that ends sends ntfy one alert, whose title and text are the gate's own bytes: the
 #            task's id and agent, how it ended (finished, failed, stopped by a person, at its deadline), the 2 commits it
@@ -1065,6 +1069,42 @@ check "  ... with the space free again, rootd gives 2/0 its limit back, and the 
   i=0; until qok && [ "$(q20 max_referenced)" -gt "$(q20 referenced)" ]; do i=$((i+1)); [ $i -lt 180 ] || exit 1; sleep 1; done
   pod ps -a; pod rm -f -i -t 0 task-$(cat /tmp/tg-tfd); echo "echo done > /workspace/tp.done" > /tmp/tg-p && healed'
 rm -f $W/ro.* $W/tf.out $W/tp.done
+
+# --- #1143: agentbox task watch shows what a task prints while it runs ---
+# watch ID: that command for ID in the background. What it prints is in /tmp/tg-w and /tmp/tg-w2. shows S LINE: within S seconds it has printed LINE.
+# watched S: within S seconds it has ended, with exit 0, and the last that it printed is what task result prints
+watch() { rm -f /tmp/tg-wr; { $B task watch --task $1 > /tmp/tg-w 2> /tmp/tg-w2; echo $? > /tmp/tg-wr.new; mv /tmp/tg-wr.new /tmp/tg-wr; } & }
+shows() { i=0; while ! grep -qxF -- "$2" /tmp/tg-w; do i=$((i+1)); [ $i -lt $(( $1 * 5 )) ] || { head -c 2000 /tmp/tg-w; cat /tmp/tg-w2; return 1; }; sleep 0.2; done; }
+watched() { wait_file /tmp/tg-wr $1; cat /tmp/tg-wr /tmp/tg-w2; [ "$(cat /tmp/tg-wr)" = 0 ] && answer $T && tail -n "$(wc -l < /tmp/tg-ans)" /tmp/tg-w | cmp - /tmp/tg-ans; }
+cat > /tmp/tg-p <<'P'
+echo "step 1"; printf '\033[2Jstep 2\n' >&2; while [ ! -e /workspace/tw.go ]; do sleep 0.1; done; echo "step 3"; sleep 4; echo "the answer"
+P
+check "#1143: agentbox task watch prints a line of each stream of a task that waits, then the next one, and at the end what task result prints" '
+  rm -f $W/tw.go; T=$(new 2m < /tmp/tg-p) && echo $T > /tmp/tg-tw && watch $T && shows 20 "step 1" && shows 5 "\\u001b[2Jstep 2" && [ "$(wc -l < /tmp/tg-w)" = 2 ] && [ -z "$(field $T end_reason)" ] &&
+  touch $W/tw.go && shows 20 "step 3" && watched 60 && grep -q "read them as untrusted text" /tmp/tg-w2'
+cat > /tmp/tg-p <<'P'
+n=0; while [ ! -e /workspace/tw.go ]; do n=$((n+1)); echo "line $n" >&2; sleep 0.5; done; sleep 3; echo "$n lines"
+P
+check "  ... agentboxd is down for 10 seconds in the middle: it says so once, goes on afterwards, and prints no line twice" '
+  rm -f $W/tw.go; T=$(new 3m < /tmp/tg-p) && watch $T && shows 20 "line 3" && systemctl stop agentboxd.service agentboxd-svc-gate.socket && sleep 10 && n=$(grep -c "^line" /tmp/tg-w) &&
+  systemctl start agentboxd-svc-gate.socket agentboxd.service && shows 30 "line $((n + 12))" && [ -z "$(sort /tmp/tg-w | uniq -d)" ] && [ "$(grep -c "^(the box doesn.t answer" /tmp/tg-w2)" = 1 ] &&
+  touch $W/tw.go && watched 60 && grep -q "^[0-9]* lines$" /tmp/tg-ans'
+cat > /tmp/tg-p <<'P'
+echo "the answer"; echo go >&2; while [ ! -e /workspace/tw.go ]; do sleep 0.1; done
+yes "$(printf '%099d' 7)" | head -c 200000000 >&2; echo "the last step" >&2; sleep 4
+P
+check "  ... of a task that prints 200 MB it prints a part, and what it says it left out is the rest to the byte" '
+  rm -f $W/tw.go; T=$(new 3m < /tmp/tg-p) && watch $T && shows 20 go && touch $W/tw.go && shows 60 "the last step" && watched 60 &&
+  n=$(awk "/ left out\)\$/ { n += substr(\$1, 2) } END { printf \"%d\", n }" /tmp/tg-w2) && s=$(( $(wc -c < /tmp/tg-w) - 1 - $(wc -c < /tmp/tg-ans) )) && echo "$s bytes shown, $n left out" &&
+  [ $((n + s)) = 200000028 ] && [ $n -gt 199000000 ]'
+echo 'echo "step 1"; sleep 60; echo late' > /tmp/tg-p
+check "  ... it ends by itself once nobody reads it, and the task goes on" 'T=$(new 3m < /tmp/tg-p) && t0=$(up) && $B task watch --task $T 2>/tmp/tg-w2 | head -n 1 > /tmp/tg-w && t=$(( $(up) - t0 )) &&
+  echo "after $t ms" && cat /tmp/tg-w /tmp/tg-w2 && [ "$(cat /tmp/tg-w)" = "step 1" ] && [ $t -lt 20000 ] && grep -q "nobody reads this any more" /tmp/tg-w2 && [ -z "$(field $T end_reason)" ] &&
+  $B task stop --task $T && wait_end $T 30'
+check "  ... of a task that has ended it prints what task result prints and nothing else, and an unknown one gets no_task, with exit 1" 'T=$(cat /tmp/tg-tw) &&
+  $B task watch --task $T > /tmp/tg-w 2>/tmp/tg-w2 && [ ! -s /tmp/tg-w2 ] && answer $T && cmp /tmp/tg-w /tmp/tg-ans &&
+  { $B task watch --task task_00000000000000000000000000 > /tmp/tg-no 2>&1; r=$?; cat /tmp/tg-no; [ $r = 1 ]; } && grep -q "\"reason\":\"no_task\"" /tmp/tg-no'
+rm -f $W/tw.go
 
 # --- #136: one alert on the owner's phone when a task ends ---
 # The real agentbox-git, back on its socket, counts the commits. ends ID: each end alert ntfy holds for task ID, or for

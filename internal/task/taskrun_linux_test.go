@@ -79,6 +79,14 @@ func TestRunFreesOutput(t *testing.T) {
 			t.Fatalf("after 120 MB more each from a process the CLI left behind (%v) the files have %d bytes, in %d blocks", left, s, b)
 		}
 	}
+	// #1143: of events the file keeps only what isn't read yet
+	code, out, _ = (&Runner{Home: home, Work: home}).run([]string{"sh", "-ec", `
+		for i in 1 2 3 4; do printf '{"type":"assistant","x":"'; head -c 5000000 /dev/zero | tr '\0' x; echo '"}'; done
+		i=0; while [ $(stat -c %b .agentbox/output) -gt 2000 ]; do sleep 0.1; i=$((i + 1)); [ $i -lt 600 ] || exit 3; done
+		echo '{"type":"result","result":"Done."}'`, eventForm}, "")
+	if code != 0 || out != "Done.\n" {
+		t.Errorf("events of 20 MB: exit %d, %.99q, want 0 once the file holds less than 1 MB of them", code, out)
+	}
 }
 
 // #1137: a task's answer is what its CLI printed. If the CLI failed, or printed nothing but white space, the end of its stderr comes

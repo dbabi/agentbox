@@ -1,7 +1,9 @@
 package task
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -33,7 +35,14 @@ func (e *events) line(l []byte) string {
 		Status  int     `json:"error_status"`
 		Error   any
 	}
-	if json.Unmarshal(l, &v) != nil || v.Type == "" { // it is no event, so Claude Code has said it in another way
+	err := json.Unmarshal(l, &v)
+	if errors.As(err, new(*json.UnmarshalTypeError)) { // another release may have a field in another form. The others are read
+		err = nil
+	}
+	if err != nil && bytes.HasPrefix(l, []byte(`{"`)) { // the start of an event: Claude Code was killed while it wrote that
+		return ""
+	}
+	if err != nil || v.Type == "" { // it is no event, so Claude Code has said it in another way
 		e.say(string(l))
 		return string(l)
 	}
@@ -61,7 +70,8 @@ func (e *events) line(l []byte) string {
 		e.say(text)
 	case "system":
 		if v.Subtype == "api_retry" {
-			return fmt.Sprintf("(its request to the model failed: %d %v. Try %d of %d comes in %.0f s)\n", v.Status, v.Error, v.Attempt, v.Of, v.DelayMS/1000)
+			why := strings.TrimPrefix(fmt.Sprint(v.Status, " ", v.Error), "0 ")
+			return fmt.Sprintf("(its request to the model failed: %s. Try %d of %d comes in %.0f s)\n", why, v.Attempt, v.Of, v.DelayMS/1000)
 		}
 	}
 	return ""
@@ -104,6 +114,9 @@ func (p part) lines() string {
 			for _, c := range parts {
 				text += c.Text
 			}
+		}
+		if text == "" {
+			return ""
 		}
 		return "  " + strings.ReplaceAll(strings.TrimSuffix(few(text), "\n"), "\n", "\n  ") + "\n"
 	}
