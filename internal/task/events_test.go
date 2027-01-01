@@ -43,6 +43,7 @@ func TestEvents(t *testing.T) {
 		{"an answer alone", []string{`{"type":"system","subtype":"ui_invalidate","event":"ui.render"}`, start, says("One line."), ends("One line.")}, "One line.\n", "One line.\n"},
 		{"it ends with a new line", []string{says("One line.\n"), ends("One line.\n")}, "One line.\n", "One line.\n"},
 		{"it ends with two", []string{says("Two\nlines.\n\n"), ends("Two\nlines.\n\n")}, "Two\nlines.\n\n", "Two\nlines.\n\n"},
+		{"words with colors", []string{`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"\u001b[1mDone.\u001b[0m"}]}}`}, "Done.\n", ""},
 		{"an empty answer", []string{says(""), ends("")}, "", "\n"},
 		{"a thought", []string{`{"type":"system","subtype":"thinking_tokens","estimated_tokens":3}`, think, says("Thought."), ends("Thought.")}, "Thought.\n", "Thought.\n"},
 		{"a command", []string{says("I look first."), uses("Bash", `{"command":"echo hi","description":"a command"}`), gives("hi"), says("Done: hi."), ends("Done: hi.")},

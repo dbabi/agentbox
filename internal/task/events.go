@@ -121,9 +121,7 @@ type part struct {
 func (p part) lines() string {
 	switch p.Type {
 	case "text":
-		if p.Text != "" {
-			return strings.TrimSuffix(p.Text, "\n") + "\n"
-		}
+		return shown(p.Text)
 	case "tool_use":
 		var in struct {
 			Command string
