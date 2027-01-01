@@ -130,6 +130,8 @@ func TestPinsOfAFile(t *testing.T) {
 			"anomaly (other source): python a 1.9.0 to 1.10.0 => https://files.pythonhosted.org/packages/b-1.10.0-py3-none-any.whl, uv.lock\n"},
 		{"a crate that moved to git", cargo, cargoLock("a 1.9.0 1"), cargoLock(git), "anomaly (other source): cargo a 1.9.0 to 1.9.0 => git+https://git.example/a#0123, Cargo.lock\n"},
 		{"a crate from git beside the one that was there", cargo, cargoLock("a 1.9.0 1"), cargoLock("a 1.9.0 1", git), "anomaly (other source): cargo a 1.9.0 to 1.9.0 => git+https://git.example/a#0123, Cargo.lock\n"},
+		{"a crate from git that says another version", cargo, cargoLock(git), cargoLock(strings.Replace(git, "1.9.0", "1.10.0", 1)),
+			"anomaly (no hash): cargo a 1.9.0 => git+https://git.example/a#0123 to 1.10.0 => git+https://git.example/a#0123, Cargo.lock\n"},
 		{"a crate that became a folder", cargo, cargoLock("a 1.9.0 1"), cargoLock("name = \"a\"\nversion = \"1.9.0\"\n"), "anomaly (other source): cargo a 1.9.0 to => path, Cargo.lock\n"},
 		{"cut off", cargo, cargoLock("a 1.9.0 1"), cargoLock("a 1.9.0 1")[:60], "anomaly (doesn't parse): cargo Cargo.lock, Cargo.lock\n"},
 		{"cut off", uv, uvLock("a 1.9.0 1"), uvLock("a 1.9.0 1")[:90], "anomaly (doesn't parse): python uv.lock, uv.lock\n"},
