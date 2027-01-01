@@ -385,7 +385,7 @@ Each service runs as its own Linux user, with only the access it needs.
   The task records the admin's user name, so an admin with no entry in `/etc/passwd` can't start or undo a task.
 - A top-level task has a 2-hour deadline by default.
   Of what its CLI prints, the task holds the newest 50 MB in memory. Its answer is the end of that, at most 64 KiB.
-  A task with more to say writes a file in its workspace.
+  A task with more to say writes a file in its workspace. [Files in and out](Files.md) says how to get that.
   A child task never outlives its parent's deadline.
 
 ### Inside the container
@@ -1461,6 +1461,7 @@ It decides when a task's actions need a human signature.
   - fetching a tainted git ref;
   - reading a tainted message, child result or memory fact;
   - any interactive session;
+  - files that a person [puts into the workspace](Files.md);
   - the setup commands of an imported [`devcontainer.json`](#starting-from-a-devcontainerjson);
   - starting with no parent task and no human request.
 - **How it spreads:** a tainted task taints its workspace, even if it writes nothing.

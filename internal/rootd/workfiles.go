@@ -29,7 +29,7 @@ import (
 	"agentbox/internal/wsfs"
 )
 
-// workspace.put, workspace.get and workspace.show (§5.4, #1138) give an agent files, bring files of its workspace back, and show what is
+// workspace.put, workspace.get and workspace.show (§5.3, #1138) give an agent files, bring files of its workspace back, and show what is
 // there. They are calls on rootd-admin.sock. An admin of the box can do all that as root anyway, so no approver signs them. But put and get
 // leave a record of who did what, and what put brings in taints the workspace.
 //

@@ -2,7 +2,7 @@
 # Workspace ops gate (PLAN.md row 11-12; ARCHITECTURE.md §4.1, §5.3, §5.4; issue #30) on the local QEMU VM, none
 # mode, through the real rootd, agentboxd, auditd and the proxy: an agent's workspace.snapshot and workspace.restore,
 # and the one lock per workspace they share with a task's start snapshot and an undo's restore.
-#   hack/workspace-gate.sh [install|release|hold|restore|phone|room ...]   default: install hold restore phone room
+#   hack/workspace-gate.sh [install|release|hold|restore|phone|room|files ...]   default: install hold restore phone room files
 # install  hack/gate.sh none: the unattended install and the release pipeline.
 # release  installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
 #          that install made.
@@ -39,6 +39,12 @@
 #          will keep the replaced files, and how to remove it. Once it ran, those files are gone from the workspace, and the agent still
 #          can't write. agentbox snapshot list names the snapshot that holds the room; agentbox snapshot remove deletes it, with its INTENT and
 #          RESULT in the audit chain, and the agent writes 512 MiB at once. With the task's start snapshot removed too it has no undo.
+# files    agentbox workspace put, get and show (#1138), each over ssh with this host's own tar. 200 MB in one file, 1,003 small ones and an
+#          empty folder go into a clean workspace: each is the agent's and holds the same bytes, the workspace is tainted, and the audit
+#          chain has INTENT, TAINT, RESULT. All of it comes back the same. Names that are taken, a link, a file below a link that the agent
+#          made, a compressed archive and no archive at all are each refused, and nothing changes. So it is, by accident, with an archive that
+#          is cut short, with rootd killed in the middle of a put, and with an agent at its disk limit. rootd killed in the middle of a get
+#          ends the command with an error.
 # Not covered: that such a restore taints the workspace again (hack/clear-gate.sh restore); an attach session's end, which
 # retries an approved restore as a task's end does (rootd's sweep also retries it each minute).
 # PASS/FAIL lines go to .vm/workspace-gate.txt, command output to .vm/workspace-gate.log; exit 1 on any FAIL.
@@ -47,7 +53,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 VM="$ROOT/.vm"
-[ $# -gt 0 ] || set -- install hold restore phone room
+[ $# -gt 0 ] || set -- install hold restore phone room files
 OUT="$VM/workspace-gate.txt" LOG="$VM/workspace-gate.log"
 UP_PORT=$((7900 + ${AGENTBOX_VM_ID:-0}))
 A=/var/lib/agentbox/current/bin/agentbox
@@ -421,7 +427,136 @@ EOF
 rm -f $WS/wf/more; $B audit verify && [ -z "$(systemctl --failed --no-legend --plain)" ]
 EOF
   ;;
-*) die "unknown stage $s (install, release, hold, restore, phone, room)" ;;
+files)
+  [ -f "$VM/id_vm.pub" ] || die "no $VM/id_vm.pub: run install first"
+  F="$VM/workspace-files"
+  rm -rf "$F" && mkdir -p "$F/src/docs/many" "$F/src/docs/empty" "$F/src/out" "$F/new/docs" "$F/back"
+  head -c 200000000 /dev/urandom > "$F/src/big.bin" && ln "$F/src/big.bin" "$F/src/other.bin" && head -c 20000000 "$F/src/big.bin" > "$F/src/part.bin"
+  echo one > "$F/src/docs/a note.txt"; echo two > "$F/src/docs/größe.txt"; echo three > "$F/new/docs/a note.txt"; echo four > "$F/src/out/agentbox-gate"
+  printf '#!/bin/sh\necho ran\n' > "$F/src/docs/run.sh"; chmod 0755 "$F/src/docs/run.sh"; ln -s /etc/passwd "$F/src/link"
+  i=0; while [ $i -lt 1000 ]; do i=$((i+1)); echo $i > "$F/src/docs/many/$i"; done
+  # give AGENT [--replace]: what comes on stdin goes to agentbox workspace put; take AGENT PATH: that comes on stdout. What the box says is in
+  # $F/said, and shown. says TEXT: it holds TEXT. sends FOLDER NAME...: this host's tar of those in $F/FOLDER
+  give() { rc=0; hack/vm.sh ssh "$A workspace put --agent $*" > "$F/said" 2>&1 || rc=$?; cat "$F/said"; return $rc; }
+  take() { hack/vm.sh ssh "$A workspace get --agent $1 '$2'" 2> "$F/said"; }
+  says() { cat "$F/said"; grep -qF -- "$1" "$F/said"; }
+  sends() { d=$1; shift; tar cf - -C "$F/$d" "$@"; }
+  # refused TEXT [AGENT]: what comes on stdin is refused with TEXT
+  refused() { ! give "${2:-wx}" && says "$1"; }
+  # sums FOLDER: the lines that sha256sum prints for what is below it
+  sums() { (cd "$1" && find . -type f | sed 's,^\./,,' | LC_ALL=C sort | tr '\n' '\0' | xargs -0 shasum -a 256); }
+  up
+  CHECKED=1
+  copylib
+  vcheck "setup: agents wx, whose workspace is clean and empty, and wy, which has 1 GiB of disk" <<'EOF'
+agent wx && agent wy --disk-bytes 1073741824 && [ "$(taint $(wsub wx))" = 0 ] && [ -z "$(ls -A $WS/wx)" ]
+EOF
+  failed && die "the box setup failed; see $OUT and $LOG"
+
+  puts() { sends src big.bin docs | give wx && says '1003 files are in the workspace of wx now, ' && says '  /workspace/big.bin' && says '  agentbox taint review wx'; }
+  t=$(date +%s)
+  hcheck "files: agentbox workspace put takes 200 MB in one file and a folder with 1,002 small ones from this host's tar, over ssh" puts
+  log "files: that took $(($(date +%s) - t)) s"
+  (cd "$F/src" && find big.bin docs -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 shasum -a 256) > "$F/sums"
+  { echo "cat > \$G/sums <<'SUMS'"; cat "$F/sums"; echo SUMS; cat <<'EOF'
+cd $WS/wx && [ "$(wc -l < $G/sums) $(find . -type f | wc -l)" = "1003 1003" ] && sha256sum --quiet -c $G/sums && [ -z "$(find . ! -user ag-wx)" ] &&
+  [ "$(stat -c %a docs docs/empty docs/run.sh docs/many/7 | tr '\n' ' ')" = "755 755 755 644 " ] &&
+  runuser -u ag-wx -- sh -c '[ "$(sh docs/run.sh)" = ran ] && echo more >> docs/many/8 && rm docs/many/7 && rmdir docs/empty'
+EOF
+  } | vcheck "  ... each file holds the same bytes, and is the agent's: it can change and remove them"
+  vcheck "  ... the workspace is tainted, and the audit chain has INTENT, TAINT and RESULT, in this order, the INTENT with the admin and the SHA-256 of all of it" <<EOF
+[ "\$(taint \$(wsub wx))" = 1 ] && recs "\$(wsub wx)" "$(shasum -a 256 < "$F/sums" | cut -c1-64)" <<'PY'
+import glob, json, sys
+rows = [json.loads(l) for f in sorted(glob.glob(sys.argv[1] + "/seg-*.jsonl")) for l in open(f, encoding="utf-8", errors="replace")]
+put = [r for r in rows if r["type"] == "INTENT" and r["body"].get("name") == "workspace.put"]
+op = put[0]["body"] if put else {}
+taint = [r for r in rows if r["type"] == "TAINT" and r["body"].get("source") == "workspace.put"]
+end = [r for r in rows if r["type"] == "RESULT" and r["body"].get("opId") == op.get("opId")]
+print(json.dumps(put + taint + end, indent=1))
+args = op.get("args", {})
+sys.exit(not ([len(put), len(taint), len(end)] == [1, 1, 1] and put[0]["seq"] < taint[0]["seq"] < end[0]["seq"] and op["origin"] == "admin" and op["chain"] == ["human:boxadmin"]
+    and args["files"] == 1003 and args["names"] == ["big.bin", "docs"] and args["sha256"] == sys.argv[3] and taint[0]["body"]["subject"] == sys.argv[2] and end[0]["body"]["status"] == "executed"))
+PY
+EOF
+
+  # --- what is refused changes nothing ---
+  vcheck "setup: the agent makes a link out of its workspace" <<'EOF'
+runuser -u ag-wx -- ln -s /etc $WS/wx/out && looks wx > $G/before && wc -l $G/before
+EOF
+  again() { sends src big.bin docs | refused "/workspace/big.bin is there already, so nothing was put. With --replace the new file takes its place"; }
+  hcheck "files: the same once more is refused: the name is taken" again
+  alink() { sends src link | refused "link is a link, and the box takes only files and folders."; }
+  hcheck "files: a link is refused" alink
+  below() { sends src out/agentbox-gate | refused "nothing was put, since at /workspace/out/agentbox-gate the workspace has something else: a link,"; }
+  hcheck "files: a file below the link that the agent made is refused" below
+  zipped() { tar czf - -C "$F/src" part.bin | refused "what came is no tar archive."; }
+  hcheck "files: a compressed archive is refused" zipped
+  none() { refused "nothing came. If tar printed an error on your laptop, that is why" < /dev/null; }
+  hcheck "files: a put that gets nothing is refused" none
+  short() { sends src other.bin | head -c 100000000 | refused "the archive ends in the middle of other.bin, so nothing was put."; }
+  hcheck "files, by accident: an archive that ends after 100 of its 200 MB, as with an ssh that drops, is refused" short
+  vcheck "  ... after all six the workspace is as it was, and nothing came through the link" <<'EOF'
+looks wx | diff $G/before - && [ ! -e /etc/agentbox-gate ]
+EOF
+
+  # --- rootd killed in the middle of a put ---
+  { sends src other.bin | { head -c 100000000; sleep 25; cat; } | give wx > "$F/killed" 2>&1; echo "exit $?" >> "$F/killed"; } &
+  p=$!
+  vcheck "files, by accident: rootd is killed once 90 MB of a file have come, and starts again" <<'EOF'
+p=$(mainpid) && within 60 holdsopen $p "$WS/wx/*(deleted)" 90000000 && kill -KILL $p && within 60 restarted $p
+EOF
+  wait $p || :
+  ends() { cat "$1"; grep -qF -- "$2" "$1" && grep -qx "exit 1" "$1"; }
+  hcheck "  ... the command ends with an error" ends "$F/killed" "workspace put: rootd has ended the call: "
+  vcheck "  ... and the workspace is as it was" <<'EOF'
+looks wx | diff $G/before -
+EOF
+  after() { sends src other.bin | give wx && says '1 file is in the workspace of wx now, 200000000 bytes:' && ! says 'tainted'; }
+  hcheck "  ... and the same put works, and says no more that it taints" after
+  replaces() { sends new docs | give "wx --replace" && says '1 file is in the workspace of wx now, 6 bytes:'; }
+  hcheck "files: with --replace a file takes the place of the one with its name" replaces
+  vcheck "  ... and the rest of the folder stays" <<'EOF'
+[ "$(cat "$WS/wx/docs/a note.txt")" = three ] && [ "$(ls $WS/wx/docs/many | wc -l)" = 999 ]
+EOF
+
+  # --- and back ---
+  box "cd \$WS/wx && find . -type f | sed 's,^\./,,' | LC_ALL=C sort | tr '\n' '\0' | xargs -0 sha256sum" > "$F/sums"
+  gets() { take wx . | tar xf - -C "$F/back" && says "the box has sent 1003 files, " && says "the workspace is tainted" && says "  /workspace/out"; }
+  t=$(date +%s)
+  hcheck "files: agentbox workspace get brings the whole workspace back, 400 MB, and names the link that it leaves out" gets
+  log "files: that took $(($(date +%s) - t)) s"
+  same() { sums "$F/back" > "$F/got" && wc -l "$F/got" && cmp "$F/sums" "$F/got" && [ ! -e "$F/back/out" ] && [ -x "$F/back/docs/run.sh" ]; }
+  hcheck "  ... each file holds the same bytes" same
+  nolink() { [ -z "$(take wx out/passwd)" ] && says "/workspace/out is no folder, and the box follows no link" && [ -z "$(take wx out)" ] && says "/workspace/out is a link, and the box follows none" &&
+    [ -z "$(take wx ../wy)" ] && says "the path must be one in the workspace"; }
+  hcheck "files: no get leaves the workspace, by the agent's link or by .." nolink
+  shows() { hack/vm.sh ssh "$A workspace show --agent wx 'docs/a note.txt'" | grep -qx three && hack/vm.sh ssh "$A workspace show --agent wx" | tee "$F/list" &&
+    grep -qx 'file      200000000  big.bin' "$F/list" && grep -qx 'folder               docs' "$F/list" && grep -qx 'link                 out' "$F/list"; }
+  hcheck "files: agentbox workspace show prints a text and lists a folder" shows
+  { take wx big.bin | { head -c 1000000 > /dev/null; sleep 25; cat > /dev/null; }; } &
+  p=$!
+  vcheck "files, by accident: rootd is killed while it sends a file, and starts again" <<'EOF'
+p=$(mainpid) && within 60 holdsopen $p $WS/wx/big.bin 1 && kill -KILL $p && within 60 restarted $p
+EOF
+  wait $p || :
+  hcheck "  ... the command says that what tar has written isn't all" says "So what tar has written isn't all, and its last file may be cut short"
+
+  # --- an agent at its disk limit ---
+  vcheck "setup: wy fills its disk" <<'EOF'
+stuffs wy && looks wy > $G/before
+EOF
+  full() { sends src part.bin | refused "the disk limit of the agent is too small for this, or the box's disk is full, so nothing was put" wy; }
+  hcheck "files, by accident: a put into a full disk is refused" full
+  vcheck "  ... and nothing is there" <<'EOF'
+looks wy | diff $G/before - && runuser -u ag-wy -- rm $WS/wy/log.1
+EOF
+  fits() { sends src part.bin | give wy && says '1 file is in the workspace of wy now, 20000000 bytes:'; }
+  hcheck "  ... and it works once the agent has removed 64 MiB" fits
+  vcheck "files: the audit chain verifies; no unit failed" <<'EOF'
+$B audit verify && [ -z "$(systemctl --failed --no-legend --plain)" ]
+EOF
+  rm -rf "$F" ;;
+*) die "unknown stage $s (install, release, hold, restore, phone, room, files)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 ! failed || die "workspace gate failed; see $OUT and $LOG"

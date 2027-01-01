@@ -205,6 +205,15 @@ stuffs() {
   tail -n 1 $G/stuffs; grep -qF 'Disk quota exceeded' $G/stuffs
 }
 swells() { runuser -u "ag-$1" -- fallocate -l "$2" "$WS/$1/more" 2>&1; }
+# looks AGENT: a line for each thing in its workspace, with all that a change of it would change
+looks() { find "$WS/$1" -printf '%P %y %m %u %s %i %T@ %l\n' | LC_ALL=C sort; }
+# within SECONDS CMD...: until CMD succeeds
+within() { end=$(($(date +%s) + $1)); shift; until "$@"; do [ "$(date +%s)" -lt $end ] || return 1; sleep 0.2; done; }
+# mainpid: rootd's process; restarted PID: it is another one than PID, and answers; holdsopen PID PATTERN SIZE: PID has a file open whose path
+# matches PATTERN, of SIZE bytes or more
+mainpid() { systemctl show -p MainPID --value agentbox-rootd.service; }
+restarted() { [ "$(mainpid)" != 0 ] && [ "$(mainpid)" != "$1" ] && $B agent list > /dev/null 2>&1; }
+holdsopen() { f=$(find "/proc/$1/fd" -lname "$2" 2>/dev/null | head -n 1); [ -n "$f" ] && [ "$(stat -L -c %s "$f" 2>/dev/null || echo 0)" -ge "$3" ]; }
 # cnsetup: cn.gate.test answers $CN for this boot (gate-dns, which relays the rest to slirp's DNS), a NAT rule sends
 # agentbox-proxy's https connections to it on to the Mac's stub at 10.0.2.2:$UP, which only this allow_private4 tuple
 # admits, and cn.gate.test:443 is on common.list: a CONNECT there gets its tunnel, and taints its task

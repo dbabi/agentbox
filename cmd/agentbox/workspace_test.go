@@ -23,7 +23,6 @@ func TestWorkspacePut(t *testing.T) {
 	if err := os.WriteFile(in, []byte(file), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	stdin(in)
 	const one = `{"bytes":5,"files":1,"left":0,"more":0,"ok":true,"paths":["/workspace/report.pdf"],"wasClean":false}` + "\n"
 	const now = "1 file is in the workspace of claude now, 5 bytes:\n  /workspace/report.pdf\n"
 	for _, c := range []struct {
@@ -50,9 +49,7 @@ func TestWorkspacePut(t *testing.T) {
 			}
 			io.WriteString(w, c.early+c.reply)
 		})
-		if _, err := os.Stdin.Seek(0, io.SeekStart); err != nil {
-			t.Fatal(err)
-		}
+		stdin(in) // opened anew: after a refusal the row before can still read from its own
 		args, req := []string{"workspace", "put", "--agent", "claude"}, `{"agent":"claude","op":"workspace.put"}`
 		if c.replace {
 			args, req = append(args, "--replace"), `{"agent":"claude","op":"workspace.put","replace":true}`

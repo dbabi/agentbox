@@ -16,7 +16,7 @@ import (
 	"agentbox/internal/broker"
 )
 
-// cmdWorkspace is agentbox workspace: files go from a person's laptop into an agent's workspace, and back (§5.4, #1138). rootd does the work,
+// cmdWorkspace is agentbox workspace: files go from a person's laptop into an agent's workspace, and back (§5.3, #1138). rootd does the work,
 // and internal/rootd/workfiles.go has the protocol.
 func cmdWorkspace(args []string) error {
 	if len(args) == 0 {
@@ -87,10 +87,10 @@ func workspacePut(args []string) error {
 	if _, err := c.Write(encodeLine(req)); err != nil {
 		return err
 	}
-	go func() {
-		io.Copy(c, os.Stdin) // if it fails, rootd's answer says why
+	go func(files io.Reader) {
+		io.Copy(c, files) // if it fails, rootd's answer says why
 		c.(*net.UnixConn).CloseWrite()
-	}()
+	}(os.Stdin)
 	line, err := bufio.NewReader(c).ReadBytes('\n')
 	m, err := workspaceSaid(what, line, err)
 	if err != nil {

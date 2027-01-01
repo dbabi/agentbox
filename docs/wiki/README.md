@@ -93,6 +93,7 @@ No real machine has run agentbox yet.
 | [Comparison](Comparison.md) | agentbox next to OpenShell, nono, bot-bottle, stereOS, t3os and three credential gateways: network, keys, approvals, and what they do better. | n/a |
 | [Installing on Real Hardware](Installing-on-Real-Hardware.md) | The install on a PC from a USB stick, with your own coding agent or by hand: a real seed, the question which disk to erase, BIOS or UEFI, Secure Boot. | Built, not yet run on real hardware |
 | [Your First Task](First-Task.md) | From a new box to an agent's first answer: a limit for the day, the API key, an agent, a task, its answer and its undo. Then a project of your own. | Built, not yet run with a real API key |
+| [Files in and out](Files.md) | How to give an agent a file, look at what is in its workspace, and get a file back. | Built |
 | [Install Problems](Install-Problems.md) | What can go wrong during an install, what to check, and what to do. | n/a |
 | [Encryption and Recovery](Encryption-and-Recovery.md) | The three encryption modes, what each protects against, the recovery key, and what happens when Tang is down. | Built |
 | [Generations and Updates](Generations-and-Updates.md) | btrfs A/B generations, package and unit changes that you sign, rollbacks, trial boots, health checks, fallback and retention. | Built |
