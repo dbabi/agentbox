@@ -96,7 +96,7 @@ func setLimits(w io.Writer, args []string) error {
 	for _, k := range slices.Sorted(maps.Keys(limits)) {
 		was := "the default, " + limitOf(k, budgets.Defaults[k])
 		if _, ok := budgets.Defaults[k]; !ok {
-			was = "an equal part"
+			was = "an equal part of the rest"
 		}
 		now := was
 		if v := limits[k]; v != nil {

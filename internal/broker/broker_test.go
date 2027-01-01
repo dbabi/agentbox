@@ -612,6 +612,46 @@ func TestAgentRetire(t *testing.T) {
 	}
 }
 
+// #1132: spend.days{n} reaches Spend as it is, and spend.trace{trace} reaches TraceSpend with a valid trace only. What they give is the reply's
+// spend, an error is a refusal, and without them each is an unknown call.
+func TestSpendCalls(t *testing.T) {
+	s, _ := newServer(t, Limits{}, func(*Task) http.Handler { return http.NotFoundHandler() })
+	const tr = "trace_01JAAAAAAAAAAAAAAAAAAAAAAA"
+	days, trace := `{"call":"spend.days","n":7}`, `{"call":"spend.trace","trace":"`+tr+`"}`
+	for _, call := range []string{days, trace} {
+		if rep := s.Control([]byte(call)); rep["ok"] != false || rep["error"] != "unknown call" {
+			t.Fatalf("%s with nobody to answer it: %v", call, rep)
+		}
+	}
+	var asked []string
+	var err error
+	s.Spend = func(n int) (any, error) { asked = append(asked, fmt.Sprint("days ", n)); return []int{n}, err }
+	s.TraceSpend = func(trace string) (any, error) { asked = append(asked, trace); return map[string]int{}, err }
+	for _, bad := range []string{`{"call":"spend.trace"}`, `{"call":"spend.trace","trace":"trace_1"}`, `{"call":"spend.trace","trace":"` + tr + `","cents":1}`,
+		`{"call":"spend.days","n":7,"cents":1}`, `{"call":"spend.days","n":"7"}`} {
+		if rep := s.Control([]byte(bad)); rep["ok"] != false {
+			t.Errorf("%s: %v", bad, rep)
+		}
+	}
+	if len(asked) != 0 {
+		t.Fatalf("a refused call reached the ledger: %q", asked)
+	}
+	for _, c := range [][2]string{{days, `{"ok":true,"spend":[7]}`}, {trace, `{"ok":true,"spend":{}}`}} {
+		if b, _ := json.Marshal(s.Control([]byte(c[0]))); string(b) != c[1] {
+			t.Errorf("%s: %s, want %s", c[0], b, c[1])
+		}
+	}
+	if fmt.Sprint(asked) != "[days 7 "+tr+"]" {
+		t.Errorf("asked %q", asked)
+	}
+	err = errors.New("ledger: database is locked")
+	for _, call := range []string{days, trace} {
+		if rep := s.Control([]byte(call)); rep["ok"] != false || rep["error"] != err.Error() || rep["spend"] != nil {
+			t.Errorf("%s, a ledger error: %v", call, rep)
+		}
+	}
+}
+
 // The task's canary (#105) comes with rootd's register and with task.list_live after a restart, and the handler's task
 // carries it.
 func TestRegisterCanary(t *testing.T) {
