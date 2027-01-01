@@ -15,9 +15,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
-	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -95,8 +94,7 @@ func (r *Runner) Call(method string, params, out any) error {
 	wait := time.Second
 	for {
 		err := r.call(req, out)
-		if err == nil || !(errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) || errors.Is(err, errBusy) ||
-			errors.Is(err, errUnanswered)) {
+		if !later(err) {
 			return err
 		}
 		if r.Now().Add(wait).After(r.Deadline.Add(-60 * time.Second)) {
@@ -105,6 +103,11 @@ func (r *Runner) Call(method string, params, out any) error {
 		r.Sleep(wait)
 		wait = min(2*wait, 30*time.Second)
 	}
+}
+
+// later is whether the call that failed with err may get through later on (Call).
+func later(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) || errors.Is(err, errBusy) || errors.Is(err, errUnanswered)
 }
 
 // errBusy is a denial that says the gate can't take the call now, and names no fault of the call's (Call).
@@ -405,24 +408,25 @@ func fit(res Result) []byte {
 // The files stay open, and hold the newest maxHeld bytes each, for as long as taskrun runs: an orphan may write on while the
 // post waits. A shell's "> /dev/stderr" opens one of them by its name and empties it: with O_APPEND, what comes next follows that.
 //
-// It returns the CLI's exit code, the end of what it printed, and how much that was. That is stdout alone, if the CLI ended
-// well and said something there. Else the end of stderr comes after it, without colors: there Codex and opencode say why a
-// run failed (#1137).
+// It returns the CLI's exit code, the end of what it printed, and how much that was (said).
 func (r *Runner) run(argv []string, prompt string) (int, string, int64) {
-	var files [2]*os.File // stdout's and stderr's
+	var p printed
+	if slices.Contains(argv, eventForm) {
+		p.events = new(events)
+	}
 	for i, name := range []string{"output", "errors"} {
 		f, err := os.OpenFile(filepath.Join(r.Home, ".agentbox", name), os.O_CREATE|os.O_TRUNC|os.O_RDWR|os.O_APPEND, 0o600)
 		if err != nil {
 			return 127, err.Error(), 0
 		}
-		files[i] = f
+		p.files[i] = f
 	}
 	in, w, err := os.Pipe()
 	if err != nil {
 		return 127, err.Error(), 0
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = r.Work, in, files[0], files[1]
+	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = r.Work, in, p.files[0], p.files[1]
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
@@ -438,42 +442,28 @@ func (r *Runner) run(argv []string, prompt string) (int, string, int64) {
 			syscall.Kill(-cmd.Process.Pid, s.(syscall.Signal))
 		}
 	}()
-	var mu sync.Mutex // held for a free, and for the read of the end: an orphan's next 50 MB must not free it in between
 	go func() {
+		said := false
 		for range time.Tick(250 * time.Millisecond) {
-			mu.Lock()
-			err := errors.Join(freeOldest(files[0], maxHeld), freeOldest(files[1], maxHeld))
-			mu.Unlock()
-			if err != nil {
+			p.mu.Lock()
+			err := p.look(false)
+			p.mu.Unlock()
+			if err != nil && !said {
 				fmt.Fprintln(os.Stderr, "taskrun: the files of the CLI's output keep all that it prints:", err)
-				return
+				said = true
 			}
 		}
 	}()
+	ended, told := make(chan struct{}), make(chan struct{})
+	go func() { r.tell(&p, time.Second, ended); close(told) }()
 	code := reap(cmd.Process.Pid)
-	mu.Lock()
-	defer mu.Unlock()
-	out, n, err := endOf(files[0], MaxResultOutput)
-	if err != nil {
-		return code, err.Error(), 0
+	out, n := p.said(code)
+	close(ended)
+	select { // the gate takes none of it after the result. One that hangs doesn't keep that waiting
+	case <-told:
+	case <-time.After(2 * time.Second):
 	}
-	if code == 0 && strings.TrimSpace(out) != "" {
-		return code, out, n
-	}
-	errs, of, err := endOf(files[1], maxErrors+1) // one more, to see if a line begins there
-	if err != nil {
-		return code, err.Error(), 0
-	}
-	if i := strings.IndexByte(errs, '\n') + 1; int64(len(errs)) < of && i < len(errs) {
-		errs = errs[i:] // from the first whole line on
-	}
-	plain := color.ReplaceAllString(errs, "")
-	n += of - int64(len(errs)-len(plain))
-	if out != "" && !strings.HasSuffix(out, "\n") && plain != "" {
-		out, n = out+"\n", n+1
-	}
-	out += plain
-	return code, out[max(0, len(out)-MaxResultOutput):], n
+	return code, out, n
 }
 
 // endOf is the newest most bytes of f, and how many it has. It never seeks: the CLI and its orphans write at the one offset

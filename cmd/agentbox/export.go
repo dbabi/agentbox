@@ -69,22 +69,21 @@ func cmdExport(args []string) error {
 
 // adminFor is a connection to rootd for the command cmd, which writes a file to out. ended closes it, and gives the reason for err.
 //
-// ssh doesn't tell this command that its user has ended it, and until the call ends no other one can begin. So this looks whether anybody
-// still reads out, and if not, closes the connection. A poll for a hang-up alone finds only that nobody does: Linux says so as an error.
+// Until the call ends no other one can begin. So this looks whether anybody still reads out, and if not, closes the connection.
 func adminFor(cmd string, out *os.File) (c net.Conn, ended func(err error) error, err error) {
 	if c, err = net.Dial("unix", AdminSocket); err != nil {
 		return nil, nil, err
 	}
-	over, fd := make(chan struct{}), int32(out.Fd())
-	var unread atomic.Bool
+	over, fd := make(chan struct{}), out.Fd()
+	var gone atomic.Bool
 	go func() {
 		for look := time.Tick(500 * time.Millisecond); ; {
 			select {
 			case <-over:
 				return
 			case <-look:
-				if n, _ := unix.Poll([]unix.PollFd{{Fd: fd, Events: unix.POLLHUP}}, 0); n > 0 {
-					unread.Store(true)
+				if unread(fd) {
+					gone.Store(true)
 					c.Close()
 					return
 				}
@@ -94,11 +93,18 @@ func adminFor(cmd string, out *os.File) (c net.Conn, ended func(err error) error
 	return c, func(err error) error {
 		close(over)
 		c.Close()
-		if err != nil && unread.Load() {
+		if err != nil && gone.Load() {
 			return errors.New(cmd + ": nobody reads the file any more, so the command has ended")
 		}
 		return err
 	}, nil
+}
+
+// unread is whether nobody reads the open file fd any more: ssh doesn't tell a command on the box that its user has ended it. A poll for a
+// hang-up alone finds only that: Linux says so as an error.
+func unread(fd uintptr) bool {
+	n, _ := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLHUP}}, 0)
+	return n > 0
 }
 
 // exportTo asks rootd for an export to key, and writes the file to out (internal/rootd/export.go has the protocol).

@@ -740,6 +740,7 @@ func TestMilestone8Commands(t *testing.T) {
 		{`agentbox memory .*\| purge --id FACT `, []string{"memory", "purge", "--id", fact}, `{"factId":"` + fact + `","op":"memory.purge"}`},
 		{`agentbox procedural set --file F `, []string{"procedural", "set", "--file", text}, `{"body":"Answer in German.","op":"procedural.set"}`},
 		{`agentbox task result --task T `, []string{"task", "result", "--task", task}, `{"id":"` + task + `","op":"task.result"}`},
+		{`agentbox task watch --task T `, []string{"task", "watch", "--task", task}, `{"from":0,"id":"` + task + `","op":"task.output"}`},
 	} {
 		if n := len(regexp.MustCompile(`(?m)^  `+c.usage).FindAllString(usage, -1)); n != 1 {
 			t.Errorf("%q: %d usage lines have %s", c.args, n, c.usage)

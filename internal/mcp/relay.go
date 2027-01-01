@@ -97,7 +97,7 @@ func refused(method string, id json.RawMessage) Reply {
 
 // taskCalls are taskrun's own gate calls, which are no ops of the registry. gate call relays the results that carry no
 // agentboxd text: an empty one, or task.result's stop reason. task.fetch carries the prompt, so the check relays no result of it.
-var taskCalls = map[string][]string{"task.fetch": nil, "task.probed": {""}, "task.taint_self": {""}, "task.result": {"completed", "failed"}}
+var taskCalls = map[string][]string{"task.fetch": nil, "task.probed": {""}, "task.output": {""}, "task.taint_self": {""}, "task.result": {"completed", "failed"}}
 
 // Check is the in-task check of line, the gate's reply to the request with method, params and id, whose line the client
 // wrote as sent says (§5.6 Integrity): one JSON-RPC response to that id. A denial (-32010, its message its code) passes

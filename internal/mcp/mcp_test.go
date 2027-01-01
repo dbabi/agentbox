@@ -437,6 +437,7 @@ func TestCheck(t *testing.T) {
 		{"net.allow_domain", `{"host":"example.com","port":443,"reason":"x"}`, rpcResult(map[string]any{"opId": "", "result": map[string]any{"alreadyAllowed": true}})},
 		{"memory.write", `{}`, rpcDenial("1", quar)},
 		{"task.taint_self", `{"source":"cache:go"}`, rpcResult(map[string]any{})},
+		{"task.output", `{"at":0,"text":"one\n"}`, rpcResult(map[string]any{})},
 		{"task.result", `{"exit":1}`, rpcResult(map[string]any{"stopped": "failed"})},
 	}
 	for _, c := range good {

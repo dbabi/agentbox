@@ -167,6 +167,8 @@ func answer(line []byte) []byte {
 			log.Printf("TAINT: %v", err)
 		}
 		return result(r.ID, map[string]any{})
+	case "task.output": // what the CLI prints, for a person who watches
+		return result(r.ID, map[string]any{})
 	case "task.result":
 		return end(r)
 	}

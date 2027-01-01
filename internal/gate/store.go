@@ -399,6 +399,38 @@ func (s *Server) retire(agent string, n int, gaveUp func() bool) error {
 	return nil
 }
 
+// keepPrinted is how long what the CLI of an ended task has printed is still there: who watches it asks once a second. Tests shorten it.
+var keepPrinted = time.Minute
+
+// output is rootd's task.output{task, from}, for `agentbox task watch` (#1143): task's state and, while it runs and for keepPrinted more, what
+// its CLI has printed from the place from on. at is where that begins: later than from if some is gone.
+func (s *Server) output(id string, from int64) map[string]any {
+	row, err := bus.Get(s.state.Read(), id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return map[string]any{"ok": false, "reason": "no_task"}
+	}
+	if err != nil {
+		log.Printf("task.output %s: %v", id, err)
+		return map[string]any{"ok": false, "error": err.Error()}
+	}
+	rep := map[string]any{"ok": true, "state": row.State}
+	if row.Ended != 0 {
+		rep["endedAt"] = row.Ended
+	}
+	s.mu.Lock()
+	t := s.tasks[id]
+	s.mu.Unlock()
+	if old, ok := s.past.Load(id); ok {
+		t = old.(*task)
+	}
+	if t != nil {
+		t.mu.Lock()
+		rep["at"], rep["text"] = t.printed.From(from)
+		t.mu.Unlock()
+	}
+	return rep
+}
+
 // result is rootd's task.result{task}, for `agentbox task result`: task's state, and its result once it has one. bus is the
 // Task of one that another task sent, as bus.task.get shows it to raise: true but for its output, which result has: rootd's
 // reply has no room for a long one twice. children is each task that it sent.

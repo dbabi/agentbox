@@ -90,6 +90,7 @@ const usage = `usage:
   agentbox gate list   (as root: the tasks agentboxd serves)
   agentbox gate call --socket /run/agentbox-gate/t/<task>/gate.sock JSON-RPC...   (a task-side client: prints each reply the in-task check passes, else BROKER_UNAVAILABLE{gate} and exits 1)
   agentbox task new --agent A [--cli claude|codex|opencode] [--asks N] [--deadline 2h] [--ack-secrets N] < prompt   (admin, on the box)
+  agentbox task watch --task T   (admin, on the box: what the task's CLI prints while it runs, then what task result prints)
   agentbox task stop --task T | list   (admin, on the box)
   agentbox task show --task T [--json]   (admin, on the box: the task from rootd.db, its asks, denials and witness check, and the tasks it sent)
   agentbox task result --task T   (admin, on the box: what the task answered: what it sent back to its sender, and the end of what its CLI printed; exits 1 when it has no result)

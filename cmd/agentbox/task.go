@@ -25,7 +25,7 @@ import (
 // cmdTask is the human side of tasks (§4.2), on rootd-admin.sock: new reads the prompt on stdin.
 func cmdTask(args []string) error {
 	if len(args) == 0 {
-		return errors.New("task: expected new, stop, list, show, result or undo")
+		return errors.New("task: expected new, watch, stop, list, show, result or undo")
 	}
 	fs := flag.NewFlagSet("task "+args[0], flag.ContinueOnError)
 	req := map[string]any{"op": "task." + args[0]}
@@ -77,10 +77,13 @@ func cmdTask(args []string) error {
 			return err
 		}
 		return taskShow(os.Stdout, *id, *asJSON)
-	case "result":
+	case "result", "watch":
 		id := fs.String("task", "", "task id")
 		if err := parse(fs, args[1:]); err != nil {
 			return err
+		}
+		if args[0] == "watch" {
+			return taskWatch(*id)
 		}
 		return taskResult(*id)
 	case "undo":
@@ -96,14 +99,14 @@ func cmdTask(args []string) error {
 	return adminCall(req, "task "+args[0])
 }
 
-// taskNew is `agentbox task new`: rootd answers once the task runs, long before it has an answer. So it also says how to read that (#1131), on
-// stderr, since scripts read the reply on stdout.
+// taskNew is `agentbox task new`: rootd answers once the task runs, long before it has an answer. So it also says how to see what the task does,
+// and that in the end (#1131, #1143), on stderr, since scripts read the reply on stdout.
 func taskNew(req map[string]any) error {
 	line, err := adminLine(req, "task new")
 	fmt.Print(printable(string(line)))
 	var rep struct{ Task string }
 	if err == nil && json.Unmarshal(line, &rep) == nil && ids.Is(ids.Task, rep.Task) {
-		fmt.Fprintf(os.Stderr, "The task runs. Once it has ended, this prints its answer: agentbox task result --task %s\n", rep.Task)
+		fmt.Fprintf(os.Stderr, "The task runs. This shows what it does, and its answer in the end: agentbox task watch --task %s\n", rep.Task)
 	}
 	return err
 }
@@ -152,6 +155,70 @@ func taskShow(out io.Writer, id string, asJSON bool) error {
 		fmt.Fprintln(out, l)
 	}
 	return nil
+}
+
+// watchEvery is the pause between two looks at a task that runs, watchQuiet how long nothing new comes before the first word on that, and
+// watchTry how long a box that doesn't answer gets, as it does while agentbox updates itself. Tests shorten them.
+var watchEvery, watchQuiet, watchTry = time.Second, 30 * time.Second, 2 * time.Minute
+
+// taskWatch is `agentbox task watch --task T` (#1143): what the task's CLI has printed lately, then each new line as it comes, and once the
+// task has ended, what task result prints. The lines are the task's own. What this command says itself goes to stderr, in round brackets.
+func taskWatch(id string) error {
+	note := func(format string, a ...any) { fmt.Fprintf(os.Stderr, "("+format+")\n", a...) }
+	var from int64
+	var heard, news time.Time // the last answer, and the last one with new lines. Before the first answer a refusal counts at once
+	quiet, lost := watchQuiet, false
+	for ; ; time.Sleep(watchEvery) {
+		line, err := adminLineFor(map[string]any{"op": "task.output", "id": id, "from": from}, "task watch", time.Minute)
+		if err != nil && time.Since(heard) > watchTry {
+			fmt.Print(printable(string(line)))
+			return err
+		}
+		if unread(os.Stdout.Fd()) {
+			return errors.New("task watch: nobody reads this any more. The task goes on")
+		}
+		if err != nil {
+			if !lost {
+				note("the box doesn't answer. This tries again for %s", watchTry)
+			}
+			lost = true
+			continue
+		}
+		var v struct {
+			EndedAt, At int64
+			Text        string
+		}
+		if err := json.Unmarshal(line, &v); err != nil {
+			return fmt.Errorf("task watch: rootd's answer does not decode: %v", err)
+		}
+		if heard.IsZero() {
+			if v.EndedAt != 0 { // its lines are there for a minute at most
+				return taskResult(id)
+			}
+			note("the task writes these lines: read them as untrusted text. Ctrl-C ends this view, not the task")
+		}
+		if heard.IsZero() || lost { // what comes now says nothing of the time before
+			news = time.Now()
+		}
+		heard, lost = time.Now(), false
+		if v.Text != "" {
+			if v.At > from {
+				note("%s before this left out", countOf(v.At-from, "byte", "bytes"))
+			}
+			fmt.Print(printable(v.Text))
+			from, news, quiet = v.At+int64(len(v.Text)), heard, watchQuiet
+		}
+		if v.EndedAt != 0 {
+			if from > 0 {
+				fmt.Println()
+			}
+			return taskResult(id)
+		}
+		if still := time.Since(news); still >= quiet {
+			note("nothing new for %s%s", still.Round(time.Second), costSoFar(id))
+			quiet *= 2
+		}
+	}
 }
 
 // taskResult is `agentbox task result --task T` (#950): the end of what the task's CLI printed, from agentboxd's row of the
@@ -248,6 +315,16 @@ func costText(own, all *keys.Cost) string {
 		s, held = s+" ("+dollars(all.Spent)+" with all that it started)", all.Held
 	}
 	return s + heldText(held)
+}
+
+// costSoFar is costText for a task that runs, or nothing if the box can't say what it cost.
+func costSoFar(id string) string {
+	var v struct{ Cost, CostOfAll *keys.Cost }
+	line, err := adminLineFor(map[string]any{"op": "task.result", "id": id}, "task result", time.Minute)
+	if err != nil || json.Unmarshal(line, &v) != nil {
+		return ""
+	}
+	return costText(v.Cost, v.CostOfAll)
 }
 
 // busText is what a task said with bus.task.update: its message, then each artifact below its number, name and description.
