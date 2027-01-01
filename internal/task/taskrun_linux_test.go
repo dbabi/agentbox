@@ -22,9 +22,9 @@ import (
 	"agentbox/internal/taskrun"
 )
 
-// #950: the CLI prints 120 MB through the descriptor it gets. A second later its file in HOME, a tmpfs, still has its full
-// size and holds no more than the newest 50 MB, and the result has the last 64 KiB and the full count. A process that the
-// CLI left behind prints as much again, which is freed too.
+// #950: the CLI prints 120 MB through the descriptor it gets, and as much to stderr (#1137). A second later the file of each
+// in HOME, a tmpfs, still has its full size and holds no more than the newest 50 MB, and the result has the last 64 KiB and
+// the full count. A process that the CLI left behind prints as much again, which is freed too.
 func TestRunFreesOutput(t *testing.T) {
 	var home string
 	for _, dir := range []string{t.TempDir(), "/dev/shm"} { // the first may be on a disk, where freed space need not show
@@ -46,32 +46,82 @@ func TestRunFreesOutput(t *testing.T) {
 	code, out, n := (&Runner{Home: home, Work: home}).run([]string{"sh", "-ec", `
 		print() { head -c 120000000 /dev/zero | tr '\0' x; }
 		print
+		print >&2
 		sleep 1
-		stat -c '%s %b' .agentbox/output >noted
-		{ sleep 0.5; print; touch left; } &
+		stat -c '%s %b' .agentbox/output .agentbox/errors >noted
+		{ sleep 0.5; print; print >&2; touch left; } &
 		printf '\nlast line\n'`}, "")
 	end := "\nlast line\n"
 	if want := strings.Repeat("x", 64<<10-len(end)) + end; code != 0 || out != want || n != 120_000_000+int64(len(end)) {
 		t.Errorf("exit %d, %d bytes of %d that end in %q", code, len(out), n, out[max(0, len(out)-20):])
 	}
 	newest50 := func(blocks int64) bool { return blocks*512 >= 50_000_000 && blocks*512 <= 51_000_000 }
-	var size, blocks int64
-	if b, err := os.ReadFile(filepath.Join(home, "noted")); err != nil {
+	const size = 120_000_000
+	var s, b [2]int64 // the size and the blocks of each
+	if noted, err := os.ReadFile(filepath.Join(home, "noted")); err != nil {
 		t.Fatal(err)
-	} else if _, err := fmt.Sscan(string(b), &size, &blocks); err != nil || size != 120_000_000 || !newest50(blocks) {
-		t.Errorf("1 s after the CLI's 120 MB its file has %d bytes and holds %d (%v)", size, blocks*512, err)
+	} else if _, err := fmt.Sscan(string(noted), &s[0], &b[0], &s[1], &b[1]); err != nil || s != [2]int64{size, size} || !newest50(b[0]) || !newest50(b[1]) {
+		t.Errorf("1 s after the CLI's 120 MB each its files have %d bytes, in %d blocks (%v)", s, b, err)
 	}
-	var st unix.Stat_t
 	for end := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 		_, left := os.Stat(filepath.Join(home, "left"))
-		if err := unix.Stat(filepath.Join(home, ".agentbox", "output"), &st); err != nil {
-			t.Fatal(err)
+		for i, name := range []string{"output", "errors"} {
+			var st unix.Stat_t
+			if err := unix.Stat(filepath.Join(home, ".agentbox", name), &st); err != nil {
+				t.Fatal(err)
+			}
+			s[i], b[i] = st.Size, st.Blocks
 		}
-		if left == nil && st.Size == n+size && newest50(st.Blocks) {
+		if left == nil && s == [2]int64{n + size, 2 * size} && newest50(b[0]) && newest50(b[1]) {
 			break
 		}
 		if time.Now().After(end) {
-			t.Fatalf("after 120 MB more from a process the CLI left behind (%v) the file has %d bytes and holds %d", left, st.Size, st.Blocks*512)
+			t.Fatalf("after 120 MB more each from a process the CLI left behind (%v) the files have %d bytes, in %d blocks", left, s, b)
+		}
+	}
+}
+
+// #1137: a task's answer is what its CLI printed. If the CLI failed, or printed nothing but white space, the end of its stderr comes
+// after that: from the first whole line on, and without colors. The count is that of both, and a process that the CLI left behind may
+// hold stderr open.
+func TestRunErrors(t *testing.T) {
+	t.Cleanup(func() { signal.Reset(syscall.SIGTERM, syscall.SIGINT) })
+	steps := ""
+	for i := range 2000 {
+		steps += fmt.Sprintf("step %d\n", i)
+	}
+	last := steps[len(steps)-8192:]
+	for _, c := range []struct {
+		name, script string
+		code         int
+		out          string
+		n            int
+	}{
+		{"a good end", `echo step 1 >&2; echo the answer`, 0, "the answer\n", 11},
+		{"it failed", `echo half an answer; echo why >&2; exit 3`, 3, "half an answer\nwhy\n", 19},
+		{"it failed in the middle of a line", `printf half; echo why >&2; exit 1`, 1, "half\nwhy\n", 9},
+		{"it failed and didn't say why", `printf half; exit 1`, 1, "half", 4},
+		{"a good end, and only white space", `printf ' \n'; echo step 1 >&2`, 0, " \nstep 1\n", 9},
+		{"nothing at all", `:`, 0, "", 0},
+		{"colors", `printf '\033[0m\n> build\n\033[91;1mError: \033[0mno\033[2J key\n' >&2; exit 1`, 1, "\n> build\nError: no\x1b[2J key\n", 27},
+		{"2000 steps", `i=0; while [ $i -lt 2000 ]; do echo "step $i"; i=$((i + 1)); done >&2; exit 1`, 1, last[strings.Index(last, "\n")+1:], len(steps)},
+		{"2000 lines of 8 bytes", `yes 1234567 | head -n 2000 >&2; exit 1`, 1, strings.Repeat("1234567\n", 1024), 16000},
+		{"one long line", `head -c 20000 /dev/zero | tr '\0' x >&2; echo >&2; exit 1`, 1, strings.Repeat("x", 8192) + "\n", 20001},
+		{"stderr opened by its name", `echo number one >&2; echo two > /dev/stderr; echo three >&2; exit 1`, 1, "two\nthree\n", 10},
+		{"a long answer", `head -c 70000 /dev/zero | tr '\0' x; echo why >&2; exit 1`, 1, strings.Repeat("x", MaxResultOutput-5) + "\nwhy\n", 70005},
+		{"a process that it left behind", `while [ ! -e go ]; do sleep 0.1; done >&2 & echo why >&2; exit 1`, 1, "why\n", 4},
+	} {
+		home := t.TempDir()
+		if err := os.Mkdir(filepath.Join(home, ".agentbox"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		code, out, n := (&Runner{Home: home, Work: home}).run([]string{"sh", "-c", c.script}, "")
+		if code != c.code || out != c.out || n != int64(c.n) {
+			t.Errorf("%s: exit %d, %d bytes of %d: %q\nwant exit %d, %d bytes of %d: %q", c.name, code, len(out), n, out[:min(300, len(out))],
+				c.code, len(c.out), c.n, c.out[:min(300, len(c.out))])
+		}
+		if err := os.WriteFile(filepath.Join(home, "go"), nil, 0o600); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
