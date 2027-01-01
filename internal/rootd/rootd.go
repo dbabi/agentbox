@@ -962,6 +962,7 @@ type request struct {
 	Decision string `json:"decision,omitempty"`
 	BodyHash string `json:"bodyHash,omitempty"`
 	After    string `json:"after,omitempty"`
+	Branch   string `json:"branch,omitempty"` // repo.export (#1127), without refs/heads/
 	// resolve-git.sock push.report (#19): the repo <agent>/<project>, the refs the push updates, the gitleaks rules that
 	// matched its files, the matches shaped like a canary, by SHA-256 (#420), and how many new commits it has (#136)
 	Repo    string       `json:"repo,omitempty"`
