@@ -2,8 +2,8 @@
 # Milestone 5 gate for the egress proxy (#17; PLAN.md row 7-8; ARCHITECTURE.md §2, §2.1, §5.6, §6.1, §6.2, §6.3,
 # Appendix B) on the local QEMU VM, none mode.
 #   hack/proxy-gate.sh [install|release|checks ...]   default: install checks
-# install  hack/gate.sh none: make release, the unattended install and firstboot, so agentbox-proxy, its socket unit,
-#          rootd and the task image arrive the real way.
+# install  hack/gate.sh none: make release, the unattended install and firstboot, so agentbox-proxy, its socket unit and
+#          rootd arrive the real way. Last, the box builds its own task image (#970).
 # release  installs this checkout as a new release on the running VM with that release's install.sh (for iterating on
 #          a box that install made).
 # checks   a fake package registry on the host (hack/proxy-gate/registry: HTTPS with a throwaway CA, synthetic npm and
@@ -12,7 +12,7 @@
 #          public-looking 192.88.96.50, which rootd checks and adds to proxy_dst4. A nat chain in the gate's own table
 #          sends 192.88.96.50:443 on to 10.0.2.2: nft NAT runs at the dstnat hook before the agentbox output chain, so
 #          an approved allow_private4 tuple in rootd.db lets agentbox-proxy reach that one port. Two agents run tasks
-#          as sh scripts (AGENTBOX_TEST_CLI=sh) in hack/gate-image's image, through the release's agentbox-proxy,
+#          as sh scripts (AGENTBOX_TEST_CLI=sh) on the box's own task image, through the release's agentbox-proxy,
 #          which socket activation starts at the first task.
 #          The #17 gate items: rebinding (the allowlisted name moves to the registry's own LAN address, loopback, the
 #          metadata address, or a public and a private answer at once), raw IPv4 and IPv6 targets, UDP, IPv6 (raw,
@@ -72,7 +72,7 @@ guest() {
 
 for s; do case $s in
 install)
-  hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
+  OWN_IMAGE=1 hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 release)
   running || { { hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 900 || die "no SSH"; settle; }
@@ -97,7 +97,6 @@ checks)
   up
   printf 'TOKEN=%s\nRP=%s\n' "$TOKEN" "$RP" > "$K/env"
   tar -C "$K" -cf - env ca.pem gate-dns | hack/vm.sh ssh 'rm -rf /tmp/pg && mkdir /tmp/pg && tar -C /tmp/pg -xf -'
-  tar -cf - -C "$ROOT/image" task -C "$ROOT/hack" gate-image | hack/vm.sh ssh 'rm -rf /tmp/pg-image && mkdir /tmp/pg-image && tar -C /tmp/pg-image -xf -'
   guest <<'EOF'
 fails=0
 cd / # runuser keeps the working dir, and the agent can't enter the admin's home
@@ -115,7 +114,6 @@ mkdir -p $G && chmod 0755 $G
 R=$(( $(cat $G/run 2>/dev/null || echo 0) + 1 )); echo $R > $G/run
 PA=pa$R PB=pb$R
 PUB=192.88.96.50 # reg.gate.test: public by prefix, routed by the default route
-IMG=localhost/agentbox-task:proxy-gate
 PU=$(id -u agentbox-proxy)
 install -m 0755 $K/gate-dns $G/gate-dns && install -m 0644 $K/ca.pem $G/ca.pem
 
@@ -219,18 +217,9 @@ chmod 0644 $G/svc.py
 check "at boot agentbox-proxy is not running; agentbox-proxy-svc.socket listens, bound by PID 1 as agentbox-proxy:root 0600" '
   ! systemctl is-active -q agentbox-proxy.service && systemctl is-active -q agentbox-proxy-svc.socket &&
   [ "$(stat -c "%U:%G %a" /run/agentbox-rootd/svc-proxy.sock)" = "agentbox-proxy:root 600" ]'
-# hack/gate-image (npm, pip, curl): a test box's stub image runs the host's /usr, which has no npm or pip. Built here before
-# resolved moves to gate-dns, with the box's own resolver (--network=host), and once more after a failed first try
-build1() { podman build -q --network=host -t $IMG -f /tmp/pg-image/gate-image/Containerfile /tmp/pg-image/task </dev/null >/dev/null; }
-build() { build1 || { sleep 10; build1; }; }
-for i in $(seq 30); do getent hosts registry-1.docker.io >/dev/null && break; sleep 2; done
-check "hack/gate-image builds on the box (ubuntu:26.04, curl, python3-pip, nodejs, npm, mise's Go)" '
-  build && rm -f $G/image.tar && podman save -o $G/image.tar $IMG && chmod 0644 $G/image.tar'
-# podman load runs through the agent's user manager, with a bound on its page cache, as rootd's own image load does (#757)
 for a in $PA $PB; do
-  check "agent add $a (rootd's agent.add), and the image in its podman" '$B agent add --name $a >/dev/null && u=$(id -u ag-$a) &&
-    i=0; until systemctl is-active -q user@$u.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done &&
-    systemd-run --user -M ag-$a@ --wait --quiet --collect -p MemoryHigh=256M /usr/bin/podman load -q -i $G/image.tar </dev/null'
+  check "agent add $a (rootd's agent.add), with its copy of the box's own task image" '$B agent add --name $a >/dev/null &&
+    i=0; until $B status | grep -q "^  agents: .*\"$a\""; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done'
   mkdir -p $WS/$a/.pg && cp $G/ca.pem $WS/$a/.pg/ca.pem
 done
 mkdir -p /run/systemd/resolved.conf.d
@@ -259,12 +248,10 @@ check "reg.gate.test:443 on common.list, written as root" 'common_add reg.gate.t
 { for n in lan meta6:80 meta:80 lo lo6 ula ll6 mapped nat64 mixed zero cgnat nx; do
     case $n in *:*) echo "${n%%:*}.gate.test:${n#*:}" ;; *) echo "$n.gate.test:443" ;; esac; done; echo "host.gate.test:$RP"; } > $E/$PA.list
 chmod 0644 $E/$PA.list
-mkdir -p $RS/agentboxd.service.d $RS/agentbox-rootd.service.d
+mkdir -p $RS/agentboxd.service.d
 printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-proxy-gate.conf
-printf '[Service]\nEnvironment=AGENTBOX_TEST_TASK_IMAGE=%s\n' $IMG > $RS/agentbox-rootd.service.d/50-proxy-gate.conf
 systemctl daemon-reload
-check "agentboxd with AGENTBOX_TEST_CLI=sh, and rootd with the gate's image" 'systemctl restart agentbox-rootd.service agentboxd.service &&
-  systemctl is-active -q agentbox-rootd.service && systemctl is-active -q agentboxd.service'
+check "agentboxd with AGENTBOX_TEST_CLI=sh" 'systemctl restart agentboxd.service && systemctl is-active -q agentboxd.service'
 d0=$(pdrops)
 
 # --- a real fetch through the proxy, from a task: curl, npm (24 dependencies) and pip ---
@@ -838,9 +825,8 @@ nft delete table ip proxygate 2>/dev/null
 python3 -c "import sqlite3; c=sqlite3.connect(\"$DB\"); c.execute(\"delete from set_elements where set_name=\x27allow_private4\x27 and element=\x27$PU . 10.0.2.2 . $RP\x27\"); c.commit()"
 $B egress refill >/dev/null
 $B egress remove reg.gate.test:443 >/dev/null
-rm -f $RS/agentboxd.service.d/50-proxy-gate.conf $RS/agentbox-rootd.service.d/50-proxy-gate.conf; systemctl daemon-reload
-systemctl restart agentbox-rootd.service agentboxd.service
-podman rmi -f $IMG >/dev/null 2>&1
+rm -f $RS/agentboxd.service.d/50-proxy-gate.conf; systemctl daemon-reload
+systemctl restart agentboxd.service
 check "no task is left live" '[ "$($B task list | python3 -c "import json,sys; print(sum(1 for t in json.load(sys.stdin)[\"tasks\"] if \"end_reason\" not in t))")" = 0 ]'
 check "fwcheck passes, and allow_private4 is empty again" '$B fwcheck && ! nft list set inet agentbox allow_private4 | grep -q "10.0.2.2"'
 check "the audit chain verifies" '$B audit verify'
