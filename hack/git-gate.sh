@@ -246,20 +246,21 @@ same() { sends "$W" website && grep -qF "main of gg/website has $(tip) already, 
 # $L/export.out has what it printed
 takes() { ssh -F "$L/ssh.conf" ggbox agentbox repo export --agent gg --repo website "$@" > "$L/website.bundle" 2> "$L/export.out"; rc=$?
   cat "$L/export.out"; return $rc; }
-# fetches BRANCH OID: git fetch takes BRANCH at OID from that file into $W
-fetches() { grep -qxF "$1 of gg/website is at $2" "$L/export.out" && grep -qF "the file is whole. " "$L/export.out" &&
-  git -C "$W" fetch -q "$L/website.bundle" "$1" && [ "$(git -C "$W" rev-parse FETCH_HEAD)" = "$2" ]; }
+# fetches DIR BRANCH OID: git fetch takes BRANCH at OID from that file into the clone DIR. DIR must lack that commit: git reads only the
+# file's head if it has it
+fetches() { grep -qxF "$2 of gg/website is at $3" "$L/export.out" && grep -qF "the file is whole. " "$L/export.out" &&
+  ! git -C "$1" cat-file -e "$3" 2> /dev/null && git -C "$1" fetch -q "$L/website.bundle" "$2" && [ "$(git -C "$1" rev-parse FETCH_HEAD)" = "$3" ]; }
 lacks() { ! sends "$W" website && grep -qF "Get main with agentbox repo export --agent gg --repo website, merge it into your branch" "$L/import.out" &&
   ! grep -q pnd_ "$L/import.out"; }
-merges() { takes && fetches main "$1" && ! grep -q tainted "$L/export.out" && [ ! -e "$W/task" ] &&
+merges() { takes && fetches "$W" main "$1" && ! grep -q tainted "$L/export.out" && [ ! -e "$W/task" ] &&
   git -C "$W" -c user.name=t -c user.email=t@example.com merge -q -m merge FETCH_HEAD && [ "$(cat "$W/task")" = "a task's" ]; }
 anew() { git clone -q -b main "$L/website.bundle" "$L/new" && [ "$(git -C "$L/new" rev-parse HEAD)" = "$1" ] && [ "$(cat "$L/new/task")" = "a task's" ]; }
-# halves: the ssh of an export ends after 1 MB of it
-halves() { refs=$(git -C "$W" for-each-ref)
+# halves: the ssh of an export ends after 1 MB of it, and the new clone, which lacks the Mac's big file, gets nothing
+halves() { refs=$(git -C "$L/new" for-each-ref)
   ssh -F "$L/ssh.conf" ggbox agentbox repo export --agent gg --repo website | head -c 1000000 > "$L/half.bundle"
-  [ "$(wc -c < "$L/half.bundle")" -eq 1000000 ] && ! git -C "$W" fetch -q "$L/half.bundle" main && [ "$(git -C "$W" for-each-ref)" = "$refs" ]; }
-whole() { takes && fetches main "$(tip)"; }
-reads() { takes --branch agent/gg/read && fetches agent/gg/read "$1" && grep -qF "a tainted task wrote a part of it, and nobody has reviewed that. " "$L/export.out" &&
+  [ "$(wc -c < "$L/half.bundle")" -eq 1000000 ] && ! git -C "$L/new" fetch -q "$L/half.bundle" main && [ "$(git -C "$L/new" for-each-ref)" = "$refs" ]; }
+whole() { takes && fetches "$L/new" main "$(tip)"; }
+reads() { takes --branch agent/gg/read && fetches "$W" agent/gg/read "$1" && grep -qF "a tainted task wrote a part of it, and nobody has reviewed that. " "$L/export.out" &&
   grep -qxF "  agentbox taint review ref:gg/website:refs/heads/agent/gg/read" "$L/export.out"; }
 nosuch() { ! takes --branch trunk && [ ! -s "$L/website.bundle" ] && grep -qF "gg/website has no branch trunk. It has: agent/gg/read, agent/gg/site, agent/gg/work, main" "$L/export.out"; }
 # tipof BRANCH: its commit in gg's website on the box
@@ -286,8 +287,8 @@ imports() {
   hcheck "  ... and now the box takes the clone's main: its commit and the merge are new" asks 2 6
   hcheck "  ... what git rev-parse prints signs it" types "$(tip)"
   guest import again "$P" "$(tip)" "$(cd "$W" && git hash-object -- * | tr '\n' ' ')"
-  hcheck "#1127: an export whose ssh ends in the middle leaves a file that git fetch refuses, and the clone as it was" halves
-  hcheck "  ... the next one is whole" whole
+  hcheck "#1127: an export whose ssh ends in the middle leaves a file that git fetch refuses, and the new clone as it was" halves
+  hcheck "  ... the next one is whole, and the new clone gets the merge from it" whole
   guest export read
   r=$(tipof agent/gg/read) || die "the tainted branch on the box"
   hcheck "#1127: with --branch a tainted branch comes too, and the command says that nobody has reviewed it, and how to" reads "$r"

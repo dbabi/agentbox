@@ -122,7 +122,7 @@ Use your box's SSH name in place of `box`, your agent's name in place of `claude
    the file is whole. In your clone on the laptop, run this with its name in place of FILE:
      git fetch FILE main
    ```
-   If the last two lines are missing, the command has ended with an error. Then delete the file. Git doesn't take a file that is cut short either.
+   If the last two lines are missing, the command has ended with an error. Then delete the file. Git takes nothing new from a file that is cut short.
 2. On your laptop, in the same clone, fetch the branch from the file:
    ```sh
    git fetch website.bundle main
