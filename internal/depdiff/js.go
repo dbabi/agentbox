@@ -267,21 +267,24 @@ func (d *diff) allPins(t int, at string) (pins []pin) {
 				pins = append(pins, byFolder(p, at))
 			}
 		}
-		add := func(name, version string) {
-			for _, lock := range jsLocks {
-				for _, p := range d.js.pins[t][[3]string{path.Join(dir, lock), name, version}] {
-					if !inArchive(p) || d.isBrought(tree, at) {
-						pins = append(pins, p)
+		add := func(name string) {
+			npms := len(pins)
+			for _, v := range []string{version, ""} {
+				for _, lock := range jsLocks {
+					for _, p := range d.js.pins[t][[3]string{path.Join(dir, lock), name, v}] {
+						if !inArchive(p) || d.isBrought(tree, at) {
+							pins = append(pins, p)
+						}
 					}
+				}
+				if tree == 0 && len(pins) > npms {
+					return
 				}
 			}
 		}
-		if npms := len(pins); m.ok && d.js.dirs[dir] {
-			if add(name, version); tree == 1 || len(pins) == npms {
-				add(name, "")
-			}
-			if len(pins) == 0 && isStored(at) {
-				add("npm:"+name, version)
+		if m.ok && d.js.dirs[dir] {
+			if add(name); len(pins) == 0 && isStored(at) {
+				add("npm:" + name)
 			}
 		}
 		if len(pins) > 0 {

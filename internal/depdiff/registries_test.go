@@ -3,6 +3,7 @@ package depdiff
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -188,5 +189,134 @@ func TestOtherNames(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// inGit is the package g from git in this commit, which the project has under this name.
+type inGit struct{ name, commit string }
+
+// ofGit is the lockfile of a tool for these. In pnpm-lock.yaml the package itself stands there once.
+func ofGit(tool string, pins ...inGit) files {
+	const from = "git+https://e.example/g.git#"
+	var entries, asks []string
+	needs := "\nimporters:\n\n  .:\n    dependencies:\n"
+	for _, p := range pins {
+		switch tool {
+		case "yarn.lock":
+			entries = append(entries, strings.Replace(gitG[tool](p.commit), "g@", p.name+"@", 1))
+		case "pnpm-lock.yaml":
+			if own := gitG[tool](p.commit); !slices.Contains(entries, own) {
+				entries = append(entries, own)
+			}
+			needs += fmt.Sprintf("      %s:\n        specifier: x\n        version: g@%s\n", p.name, from+p.commit)
+		case "bun.lock":
+			entries = append(entries, strings.Replace(gitG[tool](p.commit), `"g"`, `"`+p.name+`"`, 1))
+		default:
+			entries = append(entries, fmt.Sprintf(`"node_modules/%s": {"name": "g", "version": "1.0.0", "resolved": %q}`, p.name, from+p.commit))
+			asks = append(asks, fmt.Sprintf("%q: %q", p.name, from+p.commit))
+		}
+	}
+	switch tool {
+	case "yarn.lock":
+		return files{tool: yarnLock(entries...)}
+	case "pnpm-lock.yaml":
+		return files{tool: pnpmLock(append(entries, needs)...)}
+	case "bun.lock":
+		return files{tool: bunLock(entries...)}
+	}
+	return files{tool: npm(append(entries, `"": {"name": "app", "dependencies": {`+strings.Join(asks, ", ")+`}}`)...)}
+}
+
+// TestOtherNamesOfGit: a package from git goes by its commit, whatever name the project gives it. yarn's lockfile doesn't have its own one (#1126).
+func TestOtherNamesOfGit(t *testing.T) {
+	const at, further, source = "node_modules/h", "node_modules/k", " => git+https://e.example/g.git#"
+	const one, two = "0a1b0a1b0a1b0a1b0a1b0a1b0a1b0a1b0a1b0a1b", "2c3d2c3d2c3d2c3d2c3d2c3d2c3d2c3d2c3d2c3d"
+	has := func(at, text string) files {
+		return files{at + "/package.json": `{"name": "g", "version": "1.0.0"}`, at + "/index.js": text}
+	}
+	tools := []string{"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock"}
+	shown := func(tool, to, commit string) string { // the version and the source that the lockfile of a tool has, as the report on a change to that of to has them
+		of := strings.TrimPrefix(source, " => ") + commit
+		if tool != "yarn.lock" && to != "package-lock.json" { // npm's has the package by its own name
+			of = "npm:g from " + of
+		}
+		if tool == "bun.lock" {
+			return " => " + of
+		}
+		return " 1.0.0 => " + of
+	}
+	for _, from := range tools {
+		base := ofGit(from, inGit{"h", one}).with(has(at, "g"))
+		for _, to := range tools {
+			then := func(text string, pins ...inGit) files {
+				return files{from: gone}.with(ofGit(to, pins...), has(at, text))
+			}
+			h, k := "npm h", "npm k"+shown(to, to, one)
+			if to == "package-lock.json" {
+				h = "npm g"
+			}
+			said := func(commit string) string { // of the package in the folder h, as the base and S have it
+				was, is := shown(from, to, one), shown(to, to, commit)
+				if was == is {
+					return h + is
+				}
+				return h + was + " to" + is
+			}
+			copied, edited, unknown := "changed, 2 added (same files as another copy of it): "+k, "drift, 2 added (files changed, same version): "+k, "anomaly, 2 added (no hash): npm k"+shown(to, to, two)
+			same, moved, more, other := "routine (same pins): npm LOCK, LOCK\n", "", "", "" // what the report has beside the folder: of the same commit, of another one, and of a further name
+			switch to {
+			case "pnpm-lock.yaml": // there the package has a pin under its own name too
+				same, moved = "routine (no code changed): npm g 1.0.0"+source+one+", LOCK\n", "anomaly (no hash): npm g 1.0.0"+source+two+", LOCK\n"
+				more, other = same, moved+same
+			case "package-lock.json": // it also has what the project asks for, and by npm's own rule a further one needs a hash
+				moved = "anomaly (no hash): npm h" + source + two + ", LOCK\n"
+				copied = "anomaly, 2 added (no hash): npm g 1.0.0" + source + one
+				edited, more = copied, "anomaly (no hash): npm k"+source+one+", LOCK\n"
+				unknown, other = strings.Replace(copied, one, two, 1), strings.Replace(more, one, two, 1)
+			}
+			if from == to {
+				same = ""
+				switch to {
+				case "pnpm-lock.yaml":
+					moved = "anomaly (other source): npm g 1.0.0" + source + one + " to 1.0.0" + source + two + ", LOCK\n"
+					more, other = "", moved
+				case "package-lock.json":
+					moved = "anomaly (other source): npm h" + source + one + " to" + source + two + ", LOCK\n"
+				}
+			}
+			t.Run(from+" to "+to, func(t *testing.T) {
+				for _, r := range []row{
+					{"nothing else", base, then("g", inGit{"h", one}), same},
+					{"an edit", base, then("edited", inGit{"h", one}), "drift, 1 changed (files changed, same version): " + said(one) + ", " + at + ": " + at + "/index.js\n" + same},
+					{"another commit", base, then("g2", inGit{"h", two}), "anomaly, 1 changed (other source): " + said(two) + ", " + at + ": " + at + "/index.js\n" + moved},
+					{"a further name", base, then("g", inGit{"h", one}, inGit{"k", one}).with(has(further, "g")), copied + ", " + further + ": FILES(" + further + ")\n" + more},
+					{"a further name, and an edit there", base, then("g", inGit{"h", one}, inGit{"k", one}).with(has(further, "edited")), edited + ", " + further + ": FILES(" + further + ")\n" + more},
+					{"a further name for another commit", base, then("g", inGit{"h", one}, inGit{"k", two}).with(has(further, "g2")), unknown + ", " + further + ": FILES(" + further + ")\n" + other},
+				} {
+					r.want = inFull(r.want, to)
+					r.check(t, "")
+				}
+			})
+		}
+	}
+
+	// bun's lockfile can have a hash for one from GitHub. If it goes, nothing says any more that the code of this commit is the same.
+	hub := func(name, hash string) string {
+		if hash != "" {
+			hash = ", \"" + hash + "\""
+		}
+		return fmt.Sprintf("    %q: [\"g@github:o/g#0a1b0a1\", {}, \"o-g-0a1b0a1\"%s],\n\n", name, hash)
+	}
+	lock := func(h, k string) files { return files{"bun.lock": bunLock(hub("h", h), hub("k", k))} }
+	sum, lost := "sha512-"+digest('1', 64), func(name string) string {
+		return "anomaly (no hash): npm " + name + " => npm:g from github:o/g#0a1b0a1, bun.lock\n"
+	}
+	for _, r := range []row{
+		{"both hashes go", lock(sum, sum), lock("", ""), lost("h") + lost("k")},
+		{"the hash of the first one goes", lock(sum, ""), lock("", ""), lost("h")},
+		{"the hash of the second one goes", lock("", sum), lock("", ""), lost("k")},
+		{"the first one gets a hash", lock("", ""), lock(sum, ""), "changed (same pins, other text): npm bun.lock, bun.lock\n"},
+	} {
+		r.check(t, "")
 	}
 }
