@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"time"
 
 	"agentbox/internal/broker"
 	"agentbox/internal/git"
@@ -28,6 +29,9 @@ func cmdRepo(args []string) error {
 	}
 	return fmt.Errorf("repo: unknown subcommand %q", args[0])
 }
+
+// exportWait is how long the box gives an export no answer before the command says what it can wait for.
+var exportWait = 3 * time.Second
 
 // repoExport is agentbox repo export (#1127): a branch of an agent's repo goes to standard output as a git bundle, which git fetch takes
 // into the person's clone. What the person has to know goes to standard error. internal/rootd/repoexport.go has the protocol.
@@ -56,8 +60,8 @@ func repoExport(args []string) (err error) {
 	}
 	in := bufio.NewReader(c)
 	var m struct {
-		OK, Tainted        bool
-		OID, Reason, Error string
+		OK, Tainted, Reaches bool
+		OID, Reason, Error   string
 	}
 	next := func() error {
 		line, err := in.ReadBytes('\n')
@@ -69,22 +73,31 @@ func repoExport(args []string) (err error) {
 		}
 		return nil
 	}
-	if err := next(); err != nil {
+	say := func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
+	wait := time.AfterFunc(exportWait, func() {
+		say("waiting for the box: it makes one such file at a time, and a very long history takes it some seconds")
+	})
+	err = next()
+	if wait.Stop(); err != nil {
 		return err
 	}
-	say := func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
 	say("%s of %s/%s is at %s", *branch, *agent, *repo, m.OID)
-	if m.Tainted {
-		say("a tainted task wrote a part of it, and nobody has reviewed that. Review it on the box before you run anything of it:\n  agentbox taint review %s",
-			git.RefSubject(*agent, *repo, "refs/heads/"+*branch))
+	const unread = "a tainted task wrote a part of it, and nobody has reviewed that. "
+	switch {
+	case m.Tainted:
+		say(unread+"Review it on the box before you run anything of it:\n  agentbox taint review %s", git.RefSubject(*agent, *repo, "refs/heads/"+*branch))
+	case m.Reaches:
+		say(unread + "The box can't review that part before it is in main. So read it in your clone before you run anything of it")
 	}
-	if err := broker.CopyFrames(os.Stdout, in); err != nil {
+	sent, err := broker.CopyFrames(os.Stdout, in)
+	if err != nil {
 		return fmt.Errorf("repo export: the file is cut short, so delete it: %w", err)
 	}
 	if err := next(); err != nil {
 		return fmt.Errorf("%w. The file is cut short, so delete it", err)
 	}
-	say("the file is whole. In your clone on the laptop, run this with its name in place of FILE:\n  git fetch FILE %s", *branch)
+	// not that the file is whole: ssh on the laptop doesn't say when the disk there is full
+	say("the box has sent the whole file, %d bytes. In your clone on the laptop, run this with its name in place of FILE:\n  git fetch FILE %s:from-box", sent, *branch)
 	return nil
 }
 

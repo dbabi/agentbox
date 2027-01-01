@@ -80,19 +80,20 @@ func HungUp(c net.Conn) bool {
 // reads it can tell a whole one from one that was cut short.
 func Frame(b []byte) []byte { return append(binary.BigEndian.AppendUint32(nil, uint32(len(b))), b...) }
 
-// CopyFrames writes to w what the frames of r hold, up to the one that ends them.
-func CopyFrames(w io.Writer, r io.Reader) error {
+// CopyFrames writes to w what the frames of r hold, up to the one that ends them, and says how many bytes that was.
+func CopyFrames(w io.Writer, r io.Reader) (sent int64, err error) {
 	for {
 		var n [4]byte
 		if _, err := io.ReadFull(r, n[:]); err != nil {
-			return err
+			return sent, err
 		}
 		k := int64(binary.BigEndian.Uint32(n[:]))
 		if k == 0 {
-			return nil
+			return sent, nil
 		}
-		if _, err := io.CopyN(w, r, k); err != nil {
-			return err
+		m, err := io.CopyN(w, r, k)
+		if sent += m; err != nil {
+			return sent, err
 		}
 	}
 }

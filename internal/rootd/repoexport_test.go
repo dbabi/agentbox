@@ -44,7 +44,7 @@ func (v *reviewer) whole() (first string, file []byte, last string) {
 // first is the first line of an export of main of claude's website.
 func (r *cloneRig) first(t *testing.T, tainted bool) string {
 	t.Helper()
-	return fmt.Sprintf(`{"oid":"%s","ok":true,"stream":true,"tainted":%v}`, r.main(t, "website"), tainted)
+	return fmt.Sprintf(`{"oid":"%s","ok":true,"reaches":false,"stream":true,"tainted":%v}`, r.main(t, "website"), tainted)
 }
 
 // large commits a file that makes an export larger than what the sockets hold.
@@ -67,7 +67,8 @@ func (r *cloneRig) of(typ string) map[string]any {
 }
 
 // #1127: a person gets a branch of an agent's repo as a git bundle, and git fetch takes it into their own clone. The first line says which
-// commit that is, and whether a tainted task had a part in it. The audit log has who took it, and nothing on the box changes.
+// commit that is, and whether a tainted task had a part in it that nobody has reviewed. The audit log has who took it, and nothing on the box
+// changes.
 func TestRepoExport(t *testing.T) {
 	r := newCloneRig(t)
 	me, err := user.Current()
@@ -78,19 +79,20 @@ func TestRepoExport(t *testing.T) {
 		made{name: "tainted", parents: []string{"clean"}, files: map[string]string{"100644 tainted.txt": "tainted\n"}})
 	gitIn(t, repo, "update-ref", claudeRef+"clean", ids["clean"])
 	r.push(t, "website", claudeRef+"tainted", ids["tainted"], ids["tainted"])
+	gitIn(t, repo, "update-ref", claudeRef+"above", ids["tainted"]) // a clean task's
 	state := func() string {
 		return gitIn(t, repo, "for-each-ref") + "\n" + r.taints(t) + fmt.Sprint(r.rows(t), r.incoming(t))
 	}
 	before := state()
 	var clean []byte
 	for _, c := range []struct {
-		branch, oid string
-		tainted     bool
-	}{{"main", main, false}, {"agent/claude/clean", ids["clean"], false}, {"agent/claude/tainted", ids["tainted"], true}} {
+		branch, oid      string
+		tainted, reaches bool
+	}{{"main", main, false, false}, {"agent/claude/clean", ids["clean"], false, false}, {"agent/claude/above", ids["tainted"], false, true}, {"agent/claude/tainted", ids["tainted"], true, false}} {
 		var first, last string
 		var file []byte
 		calls, records := r.did(func() { first, file, last = r.export(t, "claude", "website", c.branch).whole() })
-		if want := fmt.Sprintf(`{"oid":"%s","ok":true,"stream":true,"tainted":%v}`, c.oid, c.tainted); first != want || last != `{"ok":true}` {
+		if want := fmt.Sprintf(`{"oid":"%s","ok":true,"reaches":%v,"stream":true,"tainted":%v}`, c.oid, c.reaches, c.tainted); first != want || last != `{"ok":true}` {
 			t.Errorf("%s: %s and %s\nwant %s", c.branch, first, last, want)
 		}
 		bundle := filepath.Join(t.TempDir(), "website.bundle")
@@ -148,7 +150,7 @@ func TestRepoExportRefused(t *testing.T) {
 			}()
 		}
 	}
-	line := `{"ok":true,"oid":"` + oid + `","tainted":false}` + "\n"
+	line := `{"ok":true,"oid":"` + oid + `","tainted":false,"reaches":false}` + "\n"
 	abc, end := string(broker.Frame([]byte("abc"))), string(broker.Frame(nil))
 	for _, c := range []struct {
 		name, agent, repo, branch string
@@ -164,9 +166,10 @@ func TestRepoExportRefused(t *testing.T) {
 		{name: "an odd branch", branch: hostileNames, word: "no_branch", detail: "claude/website has no branch " + shown},
 		{name: "agentbox-git is down", before: func() { svcDir = t.TempDir() }, word: "git_unavailable", detail: "dial unix"},
 		{name: "it says nothing", before: says(), word: "git_unavailable", detail: "EOF"},
-		{name: "it says no commit", before: says(`{"ok":true,"tainted":false}` + "\n"), word: "git_unavailable", detail: "its answer has no right commit"},
+		{name: "it says no commit", before: says(`{"ok":true,"tainted":false,"reaches":false}` + "\n"), word: "git_unavailable", detail: "its answer has no right commit"},
 		{name: "it says half an id", before: says(strings.Replace(line, oid, oid[:20], 1)), word: "git_unavailable", detail: "its answer has no right commit"},
-		{name: "it says nothing of a taint", before: says(`{"ok":true,"oid":"` + oid + `"}` + "\n"), word: "git_unavailable", detail: "its answer has no right commit"},
+		{name: "it says nothing of a taint", before: says(strings.Replace(line, `,"tainted":false`, "", 1)), word: "git_unavailable", detail: "its answer has no right commit"},
+		{name: "it says half of it", before: says(strings.Replace(line, `,"reaches":false`, "", 1)), word: "git_unavailable", detail: "its answer has no right commit"},
 		{name: "it has an odd error", before: says(`{"error":` + jsonOf(hostileNames) + `,"ok":false}` + "\n"), word: "git_unavailable", detail: shown},
 		{name: "it has an odd refusal", before: says(`{"detail":` + jsonOf(hostileNames) + `,"ok":false,"refused":"no_branch"}` + "\n"), word: "no_branch", detail: shown},
 		{name: "it fails in the middle", before: says(line, abc, end, `{"error":`+jsonOf(hostileNames)+`,"ok":false}`+"\n"), word: "git_unavailable", detail: shown, file: "abc"},

@@ -289,9 +289,9 @@ func (s *Server) tookBundle(ctx context.Context, r ctlReq, b Bound) (bool, error
 // packConfig bounds the memory of the git that packs the branch: an agent can push files that would take all that the service has.
 var packConfig = []string{"-c", "pack.threads=2", "-c", "pack.windowMemory=128m", "-c", "core.bigFileThreshold=32m"}
 
-// bundleSend answers bundle.send{agent, project, ref} on c. The first line is {ok, oid, tainted}: the branch's commit, and whether the
-// branch is tainted or reaches a commit that nobody has reviewed. The bundle follows in frames (broker.Frame). The last line says whether it
-// is whole. A refusal is the only line.
+// bundleSend answers bundle.send{agent, project, ref} on c. The first line is {ok, oid, tainted, reaches}: the branch's commit, whether the
+// branch is tainted, and if not, whether it reaches a commit of a tainted push that nobody has reviewed. The bundle follows in frames
+// (broker.Frame). The last line says whether it is whole. A refusal is the only line.
 func (s *Server) bundleSend(ctx context.Context, r ctlReq, c net.Conn) map[string]any {
 	if c == nil || !reAgent.MatchString(r.Agent) || !strings.HasPrefix(r.Ref, "refs/heads/") {
 		return bad(errors.New("bad bundle.send"))
@@ -313,7 +313,7 @@ func (s *Server) bundleSend(ctx context.Context, r ctlReq, c net.Conn) map[strin
 }
 
 func (s *Server) sendBundle(ctx context.Context, r ctlReq, c net.Conn) error {
-	repo, name := Repo(s.Root, r.Agent, r.Project), RepoName(r.Agent, r.Project)
+	repo, name, branch := Repo(s.Root, r.Agent, r.Project), RepoName(r.Agent, r.Project), strings.TrimPrefix(r.Ref, "refs/heads/")
 	itHas := func(l []string) string {
 		if len(l) == 0 {
 			return ". It has none"
@@ -342,7 +342,7 @@ func (s *Server) sendBundle(ctx context.Context, r ctlReq, c net.Conn) error {
 		for ref := range tips {
 			branches = append(branches, strings.TrimPrefix(ref, "refs/heads/"))
 		}
-		return &notTaken{"no_branch", name + " has no branch " + strings.TrimPrefix(r.Ref, "refs/heads/") + itHas(branches)}
+		return &notTaken{"no_branch", name + " has no branch " + branch + itHas(branches)}
 	}
 
 	ctx, cancel := context.WithCancelCause(ctx)
@@ -382,20 +382,21 @@ func (s *Server) sendBundle(ctx context.Context, r ctlReq, c net.Conn) error {
 			}
 			head += line
 		}
+		if oid == "" { // the branch went after tips
+			return &notTaken{"no_branch", name + " has no branch " + branch + " any more"}
+		}
 		// after that: a tainted push is in the store before it moves the branch
 		refs, err := taintedRefs(s.store, name)
 		if err != nil {
 			return err
 		}
-		tainted := slices.Contains(refs, r.Ref)
+		tainted, reach := slices.Contains(refs, r.Ref), reachNone
 		if !tainted {
-			reach, err := s.cleanReach(r.Agent, r.Project, []string{oid}, tips, refs)
-			if err != nil {
+			if reach, err = s.cleanReach(r.Agent, r.Project, []string{oid}, tips, refs); err != nil {
 				return err
 			}
-			tainted = reach != reachNone
 		}
-		if err := send(replyLine(ok("oid", oid, "tainted", tainted))); err != nil {
+		if err := send(replyLine(ok("oid", oid, "tainted", tainted, "reaches", reach != reachNone))); err != nil {
 			return err
 		}
 		begun = true

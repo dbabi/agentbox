@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // #974: agentbox repo import gives rootd what comes on standard input, and its end. It tells the human which commit came, what main gets
@@ -89,19 +90,25 @@ func TestRepoImportCommand(t *testing.T) {
 // #1127: agentbox repo export puts the bundle alone on standard output. Standard error has the branch's commit, whether anybody has to review
 // it first, and the command that takes it into a clone. An export that ends early is an error, and it says that there is no whole file.
 func TestRepoExportCommand(t *testing.T) {
+	defer func(d time.Duration) { exportWait = d }(exportWait)
+	exportWait = time.Hour
 	file := []byte(strings.Repeat("a line of the bundle\n", 1000))
 	oid := strings.Repeat("3f", 20)
-	line := `{"oid":"` + oid + `","ok":true,"stream":true,"tainted":false}` + "\n"
+	line := `{"oid":"` + oid + `","ok":true,"reaches":false,"stream":true,"tainted":false}` + "\n"
+	const whole = "the box has sent the whole file, 21000 bytes. In your clone on the laptop, run this with its name in place of FILE:\n  git fetch FILE "
 	for _, c := range []struct {
 		name, branch, reply, err string
 		out                      []byte
 		said                     string
 	}{
 		{name: "main", reply: line + framed(file) + `{"ok":true}` + "\n", out: file,
-			said: "main of claude/website is at " + oid + "\nthe file is whole. In your clone on the laptop, run this with its name in place of FILE:\n  git fetch FILE main\n"},
-		{name: "a tainted branch", branch: "agent/claude/fix", reply: strings.Replace(line, "false", "true", 1) + framed(file) + `{"ok":true}` + "\n", out: file,
+			said: "main of claude/website is at " + oid + "\n" + whole + "main:from-box\n"},
+		{name: "a tainted branch", branch: "agent/claude/fix", reply: strings.Replace(line, `"tainted":false`, `"tainted":true`, 1) + framed(file) + `{"ok":true}` + "\n", out: file,
 			said: "agent/claude/fix of claude/website is at " + oid + "\na tainted task wrote a part of it, and nobody has reviewed that. Review it on the box before you run anything of it:\n" +
-				"  agentbox taint review ref:claude/website:refs/heads/agent/claude/fix\nthe file is whole. In your clone on the laptop, run this with its name in place of FILE:\n  git fetch FILE agent/claude/fix\n"},
+				"  agentbox taint review ref:claude/website:refs/heads/agent/claude/fix\n" + whole + "agent/claude/fix:from-box\n"},
+		{name: "a clean branch with a commit of a tainted one", branch: "agent/claude/fix", reply: strings.Replace(line, `"reaches":false`, `"reaches":true`, 1) + framed(file) + `{"ok":true}` + "\n", out: file,
+			said: "agent/claude/fix of claude/website is at " + oid + "\na tainted task wrote a part of it, and nobody has reviewed that. The box can't review that part before it is in main. " +
+				"So read it in your clone before you run anything of it\n" + whole + "agent/claude/fix:from-box\n"},
 		{name: "no such repo", reply: `{"error":"claude has no repo website. It has: app","ok":false,"reason":"no_repo"}` + "\n", err: "repo export: claude has no repo website. It has: app"},
 		{name: "a reason alone", reply: `{"ok":false,"reason":"no_agent"}` + "\n", err: "repo export: no_agent"},
 		{name: "it fails in the middle", reply: line + framed(file[:9000]) + `{"error":"no space","ok":false}` + "\n", err: "repo export: no space. The file is cut short, so delete it", out: file[:9000],
@@ -131,6 +138,23 @@ func TestRepoExportCommand(t *testing.T) {
 		}
 	}
 
+	exportWait = time.Millisecond
+	text := stderrTo(t)
+	fakeAdminFunc(t, func(string) string {
+		for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(time.Millisecond) {
+			if said, _ := os.ReadFile(text); len(said) > 0 {
+				break
+			}
+		}
+		return line + framed(file) + `{"ok":true}` + "\n"
+	})
+	out, err := stdout(t, func() error { return run([]string{"repo", "export", "--agent", "claude", "--repo", "website"}) })
+	said, _ := os.ReadFile(text)
+	if want := "waiting for the box: it makes one such file at a time, and a very long history takes it some seconds\nmain of claude/website is at " + oid + "\n" + whole + "main:from-box\n"; err != nil ||
+		!bytes.Equal(out, file) || string(said) != want {
+		t.Errorf("a box that answers late: %v, %d bytes, and it says\n%s\nwant\n%s", err, len(out), said, want)
+	}
+
 	got := fakeAdmin(t, "{}")
 	for want, args := range map[string][]string{
 		"repo export: --agent and --repo are required": {"--agent", "claude"},
@@ -143,7 +167,7 @@ func TestRepoExportCommand(t *testing.T) {
 	}
 	old := os.Stdout
 	os.Stdout = must1(os.OpenFile(os.DevNull, os.O_WRONLY, 0))(t)
-	err := run([]string{"repo", "export", "--agent", "claude", "--repo", "website", "--branch", "agent/claude/fix"})
+	err = run([]string{"repo", "export", "--agent", "claude", "--repo", "website", "--branch", "agent/claude/fix"})
 	os.Stdout = old
 	if want := "  ssh BOX agentbox repo export --agent claude --repo website --branch agent/claude/fix > website.bundle"; err == nil || !strings.HasSuffix(err.Error(), want) {
 		t.Errorf("a file to a terminal: %v, want %s", err, want)

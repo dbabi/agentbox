@@ -149,7 +149,7 @@ func exportTo(out *os.File, key string) (err error) {
 			say("signed. Writing the file")
 		}
 	}
-	if err := broker.CopyFrames(out, in); err != nil {
+	if _, err := broker.CopyFrames(out, in); err != nil {
 		return fmt.Errorf("export: the file is cut short, so delete it: %w", err)
 	}
 	if err := next(); err != nil {

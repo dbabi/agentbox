@@ -21,7 +21,7 @@ import (
 // one call on rootd-admin.sock. agentbox-git makes the bundle (internal/git/bundle.go). An admin can read every branch anyway and the box
 // stays as it is, so no approver signs this. Before the first byte goes out, the audit log has who takes which commit.
 //
-// The answer: {ok, oid, tainted, stream}, the bundle in frames, and {ok} once it is whole. Or {ok: false, reason, error}, which can also
+// The answer: {ok, oid, tainted, reaches, stream}, the bundle in frames, and {ok} once it is whole. Or {ok: false, reason, error}, which can also
 // come after the frames.
 const opRepoExport = "repo.export"
 
@@ -51,8 +51,9 @@ func (s *server) runRepoExport(v *openReview, p peer, agent, repo, branch string
 		return v.gitErr(err)
 	}
 	oid, _ := m["oid"].(string)
-	tainted, is := m["tainted"].(bool)
-	if !git.ValidOID(oid) || !is {
+	tainted, said := m["tainted"].(bool)
+	reaches, both := m["reaches"].(bool)
+	if !git.ValidOID(oid) || !said || !both {
 		return v.gitErr(notRight("commit"))
 	}
 	o, _ := ops.Lookup(opRepoExport)
@@ -61,8 +62,8 @@ func (s *server) runRepoExport(v *openReview, p peer, agent, repo, branch string
 		"args": ops.Classify(o.Args, map[string]any{"agent": agent, "repo": repo, "branch": branch, "oid": oid})}); err != nil {
 		return fmt.Errorf("audit: the INTENT was not ACKed, nothing was sent: %v", err)
 	}
-	err = v.stream(reply{"ok": true, "oid": oid, "tainted": tainted, "stream": true}, func(out io.Writer) error {
-		err := broker.CopyFrames(out, g.in)
+	err = v.stream(reply{"ok": true, "oid": oid, "tainted": tainted, "reaches": reaches, "stream": true}, func(out io.Writer) error {
+		_, err := broker.CopyFrames(out, g.in)
 		if err == nil {
 			_, err = g.answer(maxReply) // whether that was all
 		}

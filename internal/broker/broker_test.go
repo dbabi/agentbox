@@ -1023,10 +1023,10 @@ func TestFrames(t *testing.T) {
 		{"nothing", "", "", "", io.EOF},
 	} {
 		in, out := strings.NewReader(c.in), &strings.Builder{}
-		err := CopyFrames(out, in)
+		n, err := CopyFrames(out, in)
 		left, _ := io.ReadAll(in)
-		if err != c.err || out.String() != c.want || string(left) != c.left {
-			t.Errorf("%s: %q, then %q, %v, want %q, then %q, %v", c.label, out, left, err, c.want, c.left, c.err)
+		if err != c.err || out.String() != c.want || int(n) != len(c.want) || string(left) != c.left {
+			t.Errorf("%s: %q, %d bytes, then %q, %v, want %q, then %q, %v", c.label, out, n, left, err, c.want, c.left, c.err)
 		}
 	}
 }

@@ -119,29 +119,31 @@ Use your box's SSH name in place of `box`, your agent's name in place of `claude
    The box says which commit comes:
    ```text
    main of claude/website is at 9c27...
-   the file is whole. In your clone on the laptop, run this with its name in place of FILE:
-     git fetch FILE main
+   the box has sent the whole file, 1482113 bytes. In your clone on the laptop, run this with its name in place of FILE:
+     git fetch FILE main:from-box
    ```
    If the last two lines are missing, the command has ended with an error. Then delete the file. Git takes nothing new from a file that is cut short.
+   If the disk of your laptop is full, the file is cut short too, and `ssh` doesn't say so. Then step 2 ends with an error.
 2. On your laptop, in the same clone, fetch the branch from the file:
    ```sh
-   git fetch website.bundle main
+   git fetch website.bundle main:from-box
    ```
-   This changes none of your branches and files. Git's name for the commit that came is `FETCH_HEAD`.
+   Git makes a new branch for it, `from-box`. Your own branches and files stay as they are.
 3. On your laptop, in the same clone, read what is new:
    ```sh
-   git log -p HEAD..FETCH_HEAD
+   git log -p HEAD..from-box
    ```
 4. On your laptop, in the same clone, switch to the branch that should get it, and merge it:
    ```sh
-   git merge FETCH_HEAD
+   git merge from-box
    ```
 
-You can delete `website.bundle` now.
+You can delete `website.bundle` now, and the branch with `git branch -d from-box`.
 
 - **You have no clone,** because an agent began the project. Do step 1 in any directory. Then `git clone -b main website.bundle website` makes the clone.
 - **Another branch.** Add `--branch agent/claude/fix` in step 1, and name that branch in place of `main` in step 2. If the box has no branch of that name, it lists the ones that it has.
 - **A tainted branch.** The box says so in step 1, and prints the command for the review. A tainted task wrote a part of it, and nobody has reviewed that yet. [Review it](#review-a-tainted-branch) before you run anything of it, such as its build or its tests.
+  A branch that isn't tainted can hold such commits of another one. The box says that too, and that it can't review them before they are in `main`. Then read them in step 3.
 - **What comes along.** The branch with its whole history, each time. Other branches and tags stay behind.
 - **Who took what.** The audit log has your name, the branch and its commit.
 - **Your own commits** go back to the box with the steps in [Bring in a project you have](#bring-in-a-project-you-have).

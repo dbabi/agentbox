@@ -246,14 +246,15 @@ same() { sends "$W" website && grep -qF "main of gg/website has $(tip) already, 
 # $L/export.out has what it printed
 takes() { ssh -F "$L/ssh.conf" ggbox agentbox repo export --agent gg --repo website "$@" > "$L/website.bundle" 2> "$L/export.out"; rc=$?
   cat "$L/export.out"; return $rc; }
-# fetches DIR BRANCH OID: git fetch takes BRANCH at OID from that file into the clone DIR. DIR must lack that commit: git reads only the
-# file's head if it has it
-fetches() { grep -qxF "$2 of gg/website is at $3" "$L/export.out" && grep -qF "the file is whole. " "$L/export.out" &&
-  ! git -C "$1" cat-file -e "$3" 2> /dev/null && git -C "$1" fetch -q "$L/website.bundle" "$2" && [ "$(git -C "$1" rev-parse FETCH_HEAD)" = "$3" ]; }
+# fetches DIR BRANCH OID: the wiki's git fetch takes BRANCH at OID from that file into the clone DIR, as from-box. DIR must lack that commit:
+# git reads only the file's head if it has it
+fetches() { grep -qxF "$2 of gg/website is at $3" "$L/export.out" &&
+  grep -qF "the box has sent the whole file, $(($(wc -c < "$L/website.bundle"))) bytes. " "$L/export.out" && grep -qxF "  git fetch FILE $2:from-box" "$L/export.out" &&
+  ! git -C "$1" cat-file -e "$3" 2> /dev/null && git -C "$1" fetch -q "$L/website.bundle" "$2:from-box" && [ "$(git -C "$1" rev-parse from-box)" = "$3" ]; }
 lacks() { ! sends "$W" website && grep -qF "Get main with agentbox repo export --agent gg --repo website, merge it into your branch" "$L/import.out" &&
   ! grep -q pnd_ "$L/import.out"; }
 merges() { takes && fetches "$W" main "$1" && ! grep -q tainted "$L/export.out" && [ ! -e "$W/task" ] &&
-  git -C "$W" -c user.name=t -c user.email=t@example.com merge -q -m merge FETCH_HEAD && [ "$(cat "$W/task")" = "a task's" ]; }
+  git -C "$W" -c user.name=t -c user.email=t@example.com merge -q -m merge from-box && [ "$(cat "$W/task")" = "a task's" ] && git -C "$W" branch -q -d from-box; }
 anew() { git clone -q -b main "$L/website.bundle" "$L/new" && [ "$(git -C "$L/new" rev-parse HEAD)" = "$1" ] && [ "$(cat "$L/new/task")" = "a task's" ]; }
 # halves: the ssh of an export ends after 1 MB of it, and the new clone, which lacks the Mac's big file, gets nothing
 halves() { refs=$(git -C "$L/new" for-each-ref)

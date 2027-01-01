@@ -744,7 +744,7 @@ func gets(t *testing.T, in *bufio.Reader) (first map[string]any, file []byte, la
 		return first, nil, nil
 	}
 	var b bytes.Buffer
-	if err := broker.CopyFrames(&b, in); err != nil {
+	if _, err := broker.CopyFrames(&b, in); err != nil {
 		t.Fatalf("the bundle after %v: %v", first, err)
 	}
 	return first, b.Bytes(), lineOf(t, in)
@@ -762,8 +762,8 @@ func cloned(t *testing.T, file []byte, branch string) (dir string) {
 	return dir
 }
 
-// #1127: a person gets a branch as a bundle, with all that it reaches and nothing else. The answer names its commit, and says whether a task
-// that fetched it would be tainted. The repo stays as it is, and no record says that anybody read it.
+// #1127: a person gets a branch as a bundle, with all that it reaches and nothing else. The answer names its commit. It says whether the branch
+// is tainted, and if not, whether a task that fetched it would be. The repo stays as it is, and no record says that anybody read it.
 func TestBundleSent(t *testing.T) {
 	b := newHTTPBox(t)
 	app := Repo(b.s.Root, "claude", "app")
@@ -790,12 +790,12 @@ func TestBundleSent(t *testing.T) {
 	c := conn()
 	defer c.Close()
 	audited := len(b.audit.seen("type", "TAINT")) + len(b.audit.seen("type", "READ_INTENT"))
-	check := func(label, branch string, tainted bool) {
+	check := func(label, branch string, tainted, reaches bool) {
 		t.Helper()
 		before := holds(t, app)
 		first, file, last := gets(t, asksFor(c, "app", branch))
 		tip := gitIn(t, app, "rev-parse", "refs/heads/"+branch)
-		if want := map[string]any{"ok": true, "oid": tip, "tainted": tainted}; fmt.Sprint(first) != fmt.Sprint(want) || fmt.Sprint(last) != "map[ok:true]" {
+		if want := map[string]any{"ok": true, "oid": tip, "tainted": tainted, "reaches": reaches}; fmt.Sprint(first) != fmt.Sprint(want) || fmt.Sprint(last) != "map[ok:true]" {
 			t.Errorf("%s: %v and %v, want %v", label, first, last, want)
 			return
 		}
@@ -814,24 +814,24 @@ func TestBundleSent(t *testing.T) {
 			t.Errorf("%s: the repo changed from\n%s\nto\n%s", label, before, after)
 		}
 	}
-	check("main", "main", false)
-	check("a clean branch", "agent/claude/clean", false)
-	check("a tainted push of the same commit", "agent/claude/same", true)
-	check("a tainted branch", "agent/claude/read", true)
-	check("a clean push of a commit from a tainted one", "agent/claude/points-there", true)
-	check("a clean commit on top of it", "agent/claude/on-top", true)
-	check("one with no commit of main's", "agent/claude/other", false)
+	check("main", "main", false, false)
+	check("a clean branch", "agent/claude/clean", false, false)
+	check("a tainted push of the same commit", "agent/claude/same", true, false)
+	check("a tainted branch", "agent/claude/read", true, false)
+	check("a clean push of a commit from a tainted one", "agent/claude/points-there", false, true)
+	check("a clean commit on top of it", "agent/claude/on-top", false, true)
+	check("one with no commit of main's", "agent/claude/other", false, false)
 
 	// a merge took the tainted branch to main, and a person reviewed that
 	gitIn(t, app, "update-ref", "refs/heads/main", bad)
 	taint(t, b.s, "claude/app", []string{"refs/heads/main"}, nil)
-	check("main after the merge", "main", true)
-	check("a clean commit on that main", "agent/claude/on-top", true)
+	check("main after the merge", "main", true, false)
+	check("a clean commit on that main", "agent/claude/on-top", false, true)
 	if err := dropTainted(b.s.store, "claude/app", "refs/heads/main", nil); err != nil {
 		t.Fatal(err)
 	}
-	check("main after its review", "main", false)
-	check("a clean commit on the reviewed main", "agent/claude/on-top", false)
+	check("main after its review", "main", false, false)
+	check("a clean commit on the reviewed main", "agent/claude/on-top", false, false)
 	if n := len(b.audit.seen("type", "TAINT")) + len(b.audit.seen("type", "READ_INTENT")); n != audited {
 		t.Errorf("auditd has %d records of a read, want %d", n, audited)
 	}
@@ -890,6 +890,13 @@ func TestBundleNotSent(t *testing.T) {
 	if first, _, last := gets(t, asksFor(c, "app", "main")); first["ok"] != true || last["ok"] != true {
 		t.Errorf("the branch after all of them: %v, %v", first, last)
 	}
+
+	// a branch that goes while git walks its history isn't in the bundle's head
+	slowGitAt(t, "*'bundle create'*) printf '# v2 git bundle\\n\\n'; echo 'fatal: Refusing to create empty bundle.' >&2; exit 128;;")
+	first, _, _ := gets(t, asksFor(c, "app", "agent/claude/x"))
+	if want := map[string]any{"ok": false, "refused": "no_branch", "detail": "claude/app has no branch agent/claude/x any more"}; fmt.Sprint(first) != fmt.Sprint(want) {
+		t.Errorf("a branch that goes in the middle: %v, want %v", first, want)
+	}
 }
 
 // large is n bytes that no git makes smaller.
@@ -916,7 +923,7 @@ func TestBundleSentInTurn(t *testing.T) {
 			in := asksFor(c, "app", "main")
 			l, err := in.ReadBytes('\n')
 			if err == nil {
-				err = broker.CopyFrames(io.Discard, in)
+				_, err = broker.CopyFrames(io.Discard, in)
 			}
 			last, _ := in.ReadBytes('\n')
 			done <- fmt.Sprint(strings.Contains(string(l), `"ok":true`), err, string(last))
@@ -931,7 +938,7 @@ func TestBundleSentInTurn(t *testing.T) {
 	}
 	second := next()
 	notYet(t, second, "a bundle beside another one")
-	if err := broker.CopyFrames(io.Discard, in); err != nil {
+	if _, err := broker.CopyFrames(io.Discard, in); err != nil {
 		t.Error(err)
 	}
 	if last := lineOf(t, in); last["ok"] != true {
@@ -965,7 +972,7 @@ func TestBundleSentInTurn(t *testing.T) {
 		t.Errorf("the one after a client that takes nothing: %q", got)
 	}
 	c.SetReadDeadline(time.Now().Add(20 * time.Second))
-	if err := broker.CopyFrames(io.Discard, in); err != io.EOF && err != io.ErrUnexpectedEOF {
+	if _, err := broker.CopyFrames(io.Discard, in); err != io.EOF && err != io.ErrUnexpectedEOF {
 		t.Errorf("the client that took nothing: %v, want an early end", err)
 	}
 	c.Close()
@@ -987,6 +994,11 @@ func TestBundleSentInTurn(t *testing.T) {
 			}
 		}
 	}
+	release, err := b.s.sendTurn.take(t.Context(), true) // that call has ended too, before bundleTime goes back
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
 }
 
 // A bundle that isn't whole never passes for one: the last line says what went wrong, whenever that was.
@@ -1064,7 +1076,7 @@ func TestBundleSentSlowly(t *testing.T) {
 		}
 		return file.Write(p)
 	})
-	if err := broker.CopyFrames(slow, in); err != nil {
+	if _, err := broker.CopyFrames(slow, in); err != nil {
 		t.Fatal(err)
 	}
 	if last := lineOf(t, in); first["oid"] != next || last["ok"] != true || time.Since(began) < bundleTime {
