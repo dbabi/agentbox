@@ -52,7 +52,7 @@ func TestArgv(t *testing.T) {
 		"-v /run/agentbox-witness/t/" + id + ":/run/agentbox/witness:ro -v /var/lib/agentbox/control/exports/claude:/opt/agentbox/exports:ro -v /var/lib/agentbox/current/bin/agentbox:/usr/local/bin/agentbox:ro",
 		"-v /usr/bin:/usr/bin:ro",
 		"-e GIT_CONFIG_COUNT=3 -e GIT_CONFIG_KEY_0=core.hooksPath -e GIT_CONFIG_VALUE_0=/opt/agentbox/exports/nohooks -e GIT_CONFIG_KEY_1=core.fsmonitor -e GIT_CONFIG_VALUE_1=false",
-		"-e GIT_CONFIG_KEY_2=safe.bareRepository -e GIT_CONFIG_VALUE_2=explicit -e GIT_TEMPLATE_DIR=/opt/agentbox/exports/nohooks",
+		"-e GIT_CONFIG_KEY_2=safe.bareRepository -e GIT_CONFIG_VALUE_2=explicit -e GIT_TEMPLATE_DIR=/opt/agentbox/exports/nohooks -e GIT_CONFIG_SYSTEM=/opt/agentbox/exports/gitconfig",
 		"-e AGENTBOX_DEADLINE=1800000000000",
 		"-e GOPROXY=off localhost/agentbox-task:x /usr/local/bin/agentbox taskrun",
 	} {
@@ -695,6 +695,7 @@ func TestSetupAndExports(t *testing.T) {
 // launch fails, every file is whole, and no temp file is left.
 func TestWriteExportsConcurrent(t *testing.T) {
 	want := maps.Clone(Exports)
+	want[GitConfig] = string(GitConfigFor("gt"))
 	for n, b := range ops.Exports("a\n") {
 		want[n] = string(b)
 	}
