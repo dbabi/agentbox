@@ -403,6 +403,8 @@ routine: 51 more, listed at the end
 
 A line starts with the kind of the change. `direct` means that your project names or imports the package itself. Then come the number of files, the reason, and the package's name, version and folder.
 
+Behind ` => ` stands where a package comes from, if that isn't the usual registry. An example is `1.0.0 => https://npm.pkg.github.com/download`. A new version from the same place is a normal update. One from another place is an `anomaly`, with the reason `other source`. If your project gives a package another name, its own name stands there too: `1.0.0 => npm:@jsr/std__path from https://npm.jsr.io`.
+
 | Kind | What it means | What to do |
 |---|---|---|
 | `drift` | Files of a package changed, but its version didn't. Or new code lies beside your packages, and no lockfile names it. What somebody planted looks like this. | Read the change, which stands below the list. Don't sign if you can't explain it. |

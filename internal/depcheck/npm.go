@@ -556,8 +556,8 @@ func npmVersion(s string) bool {
 }
 
 // locked is the source and the hash of a package that has a plain version, or none. The source is nothing for npm's own
-// registry, the registry for another one, and else all of resolved. bundled is for a package that comes with another one.
-// What the project itself bundles, and what lies below that, npm fetches.
+// registry, what registryOf gives for another one, and else all of resolved. bundled is for a package that comes with
+// another one. What the project itself bundles, and what lies below that, npm fetches.
 func locked(resolved, integrity, name, version string, bundled bool) (source, hash string, ok bool) {
 	if resolved == "" && bundled {
 		return "bundled", "", true // it comes in its parent's tarball, and npm checks that one's hash
@@ -573,15 +573,52 @@ func locked(resolved, integrity, name, version string, bundled bool) (source, ha
 	if checked {
 		hash = hashes(integrity, 0)
 	}
-	registry, isForm := strings.CutSuffix(resolved, "/"+name+"/-/"+name[strings.LastIndexByte(name, '/')+1:]+"-"+version+".tgz")
+	registry, isForm := registryOf(resolved, name, version)
 	switch {
+	case version != "" && resolved == npmAddress(name, version):
+		return "", hash, true
 	case !isForm || version == "" || !checked || !reHTTP.MatchString(registry) || strings.ContainsAny(registry, "?#"):
 		return resolved, hash, true
-	case registry == "https://registry.npmjs.org":
-		return "", hash, true
 	}
 	return registry, hash, true
 }
+
+// registryOf is what stands before the name of a package in the address of its tarball: the registry, and there the
+// project or the owner if each has packages of its own. So all versions of the package have it in common. ok is false if
+// the address has none of these forms, with this name and this version:
+//
+//	NAME/-/FILE            npm's registry and most others. FILE is the name without its scope, the version and .tgz
+//	NAME/-/@SCOPE/FILE     GitLab, and Google's Artifact Registry for a package of one's own
+//	NAME/-/VERSION/FILE    Forgejo, and Gitea up to 1.27. The name has %40 and %2F for its two signs
+//	NAME/VERSION/DIGITS    GitHub Packages. DIGITS is a sha1 or a sha256 of the tarball
+//	~/11/NAME/VERSION.tgz  JSR, for its tarballs up to this revision 11. The later ones have npm's own form
+func registryOf(address, name, version string) (registry string, ok bool) {
+	at := strings.LastIndexByte(name, '/') + 1
+	file := name[at:] + "-" + version + ".tgz"
+	ends := []string{
+		"/" + name + "/-/" + file,
+		"/" + name + "/-/" + name[:at] + file,
+		"/" + escaped.Replace(name) + "/-/" + version + "/" + file,
+	}
+	if digits := reDigits.FindString(address); digits != "" {
+		ends = append(ends, "/"+name+"/"+version+digits)
+	}
+	if revision := reRevision.FindString(address); revision != "" {
+		ends = append(ends, revision+name+"/"+version+".tgz")
+	}
+	for _, end := range ends {
+		if registry, ok = strings.CutSuffix(address, end); ok {
+			return registry, true
+		}
+	}
+	return "", false
+}
+
+var (
+	escaped    = strings.NewReplacer("@", "%40", "/", "%2F")
+	reDigits   = regexp.MustCompile(`/(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+	reRevision = regexp.MustCompile(`/~/[0-9]+/`)
+)
 
 var (
 	// an address in which every parser sees the same host, 1, and the same path, 3. 2 is the port

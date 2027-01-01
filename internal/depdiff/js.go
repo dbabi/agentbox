@@ -139,8 +139,9 @@ func (d *diff) jsPins() {
 	}
 	for i, pins := range d.pins[0] {
 		for _, p := range pins {
-			if _, name := folder(i.dir); i.eco == "npm" && p.name != name {
-				d.js.aliases[p.name] = append(d.js.aliases[p.name], name)
+			_, name := folder(i.dir)
+			if own, _, _ := ownOf(p); i.eco == "npm" && own != name {
+				d.js.aliases[own] = append(d.js.aliases[own], name)
 			}
 		}
 	}
@@ -163,10 +164,11 @@ func (d *diff) jsPins() {
 // note puts the pin p into the pins at t: by its name, and an alias by the own name of the package too.
 func (j *js) note(t int, p pin) {
 	keys := [][3]string{jsKey(p)}
-	if own := aliasOf(p); own != "" {
-		if keys = append(keys, aliasKey(p)); t == 0 {
-			j.aliases[own] = append(j.aliases[own], p.name)
-		}
+	if aliasOf(p) != "" {
+		keys = append(keys, aliasKey(p))
+	}
+	if own, _, _ := ownOf(p); t == 0 && own != p.name {
+		j.aliases[own] = append(j.aliases[own], p.name)
 	}
 	for _, key := range keys {
 		if pins := j.pins[t][key]; len(pins) < maxSources {
@@ -195,11 +197,7 @@ func jsKey(p pin) [3]string {
 
 // aliasOf is the own name of the package that the pin p gives another one, or "" if it gives it none.
 func aliasOf(p pin) string {
-	_, source := p.split()
-	own, ok := strings.CutPrefix(source, "npm:")
-	if !ok {
-		return ""
-	}
+	own, _ := depcheck.Own(p.version)
 	return own
 }
 
@@ -269,21 +267,24 @@ func (d *diff) allPins(t int, at string) (pins []pin) {
 				pins = append(pins, byFolder(p, at))
 			}
 		}
-		add := func(name, version string) {
-			for _, lock := range jsLocks {
-				for _, p := range d.js.pins[t][[3]string{path.Join(dir, lock), name, version}] {
-					if !inArchive(p) || d.isBrought(tree, at) {
-						pins = append(pins, p)
+		add := func(name string) {
+			npms := len(pins)
+			for _, v := range []string{version, ""} {
+				for _, lock := range jsLocks {
+					for _, p := range d.js.pins[t][[3]string{path.Join(dir, lock), name, v}] {
+						if !inArchive(p) || d.isBrought(tree, at) {
+							pins = append(pins, p)
+						}
 					}
+				}
+				if tree == 0 && len(pins) > npms {
+					return
 				}
 			}
 		}
-		if npms := len(pins); m.ok && d.js.dirs[dir] {
-			if add(name, version); tree == 1 || len(pins) == npms {
-				add(name, "")
-			}
-			if len(pins) == 0 && isStored(at) {
-				add("npm:"+name, version)
+		if m.ok && d.js.dirs[dir] {
+			if add(name); len(pins) == 0 && isStored(at) {
+				add("npm:" + name)
 			}
 		}
 		if len(pins) > 0 {
@@ -859,12 +860,15 @@ func (d *diff) copies(at, version string, y pin) (copyState, error) {
 // sameHash stands in js.versions where another key has the version.
 const sameHash = "hash"
 
-// ownOf is what a package that goes by the pin p can be a copy by: its own name, and the version and the source of the pin. That of an alias is only its name.
+// ownOf is what a package that goes by the pin p can be a copy by: its own name, and the version and the source of the pin. One from git goes by its commit
+// alone, with no name.
 func ownOf(p pin) (own, version, source string) {
-	if version, source = p.split(); aliasOf(p) != "" {
-		return aliasOf(p), version, ""
+	if commit := p.commit(); commit != "" {
+		return "", "", commit
 	}
-	return p.name, version, source
+	own, p.version = depcheck.Own(p.version)
+	version, source = p.split()
+	return cmp.Or(own, p.name), version, source
 }
 
 // noteCopy puts the package in the folder from of the base into js.versions. own is a name that it can have. A link in the place of a package is none. One that

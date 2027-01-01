@@ -2,6 +2,7 @@ package depcheck
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,6 +11,65 @@ import (
 	"strings"
 	"testing"
 )
+
+// TestRegistries: where the address of a tarball has one of the forms that registries have, the source of the package is what stands before its name. So
+// it is the same for the next version. With anything else in the address it is all of it (#1126).
+func TestRegistries(t *testing.T) {
+	const sha1, sha256 = "0123456789abcdef0123456789abcdef01234567", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	for _, r := range []struct{ name, own, address, want string }{ // V is the version; with no want it is the address
+		{"npm's own", "a", "https://registry.npmjs.org/a/-/a-V.tgz", "none"},
+		{"npm's own, with a scope", "@s/a", "https://registry.npmjs.org/@s/a/-/a-V.tgz", "none"},
+		{"most others", "a", "https://npm.example/a/-/a-V.tgz", "https://npm.example"},
+		{"most others, with a scope", "@s/a", "https://npm.example/x/@s/a/-/a-V.tgz", "https://npm.example/x"},
+		{"GitLab and Google", "@s/a", "https://gitlab.com/api/v4/projects/7/packages/npm/@s/a/-/@s/a-V.tgz", "https://gitlab.com/api/v4/projects/7/packages/npm"},
+		{"Forgejo", "@s/a", "https://codeberg.org/api/packages/o/npm/%40s%2Fa/-/V/a-V.tgz", "https://codeberg.org/api/packages/o/npm"},
+		{"Forgejo, with no scope", "a", "https://codeberg.org/api/packages/o/npm/a/-/V/a-V.tgz", "https://codeberg.org/api/packages/o/npm"},
+		{"GitHub", "@s/a", "https://npm.pkg.github.com/download/@s/a/V/" + sha1, "https://npm.pkg.github.com/download"},
+		{"GitHub, with a sha256", "@s/a", "https://npm.pkg.github.com/download/@s/a/V/" + sha256, "https://npm.pkg.github.com/download"},
+		{"JSR", "@jsr/s__a", "https://npm.jsr.io/~/11/@jsr/s__a/V.tgz", "https://npm.jsr.io"},
+		{"an older revision of JSR", "@jsr/s__a", "https://npm.jsr.io/~/7/@jsr/s__a/V.tgz", "https://npm.jsr.io"},
+		{"the name twice", "a", "https://npm.example/a/-/a/-/a-V.tgz", "https://npm.example/a/-"},
+
+		{"another form in npm's registry", "@s/a", "https://registry.npmjs.org/@s/a/-/@s/a-V.tgz", "https://registry.npmjs.org"},
+		{"another name", "a", "https://npm.example/b/-/b-V.tgz", ""},
+		{"another name before a version", "a", "https://codeberg.org/api/packages/o/npm/b/-/V/a-V.tgz", ""},
+		{"another name before the digits", "@s/a", "https://npm.pkg.github.com/download/@s/b/V/" + sha1, ""},
+		{"another name in JSR", "@jsr/s__a", "https://npm.jsr.io/~/11/@jsr/s__b/V.tgz", ""},
+		{"another scope in the file", "@s/a", "https://gitlab.com/api/v4/projects/7/packages/npm/@s/a/-/@t/a-V.tgz", ""},
+		{"no scope", "@s/a", "https://npm.example/a/-/a-V.tgz", ""},
+		{"a name that ends in this one", "a", "https://npm.example/ba/-/a-V.tgz", ""},
+		{"another version", "a", "https://npm.example/a/-/a-1.0.0.tgz", ""},
+		{"another version before the file", "a", "https://codeberg.org/api/packages/o/npm/a/-/1.0.0/a-V.tgz", ""},
+		{"another version before the digits", "@s/a", "https://npm.pkg.github.com/download/@s/a/1.0.0/" + sha1, ""},
+		{"another version in JSR", "@jsr/s__a", "https://npm.jsr.io/~/11/@jsr/s__a/1.0.0.tgz", ""},
+		{"a digit too few", "@s/a", "https://npm.pkg.github.com/download/@s/a/V/" + sha1[1:], ""},
+		{"a digit too many", "@s/a", "https://npm.pkg.github.com/download/@s/a/V/" + sha1 + "0", ""},
+		{"digits in capitals", "@s/a", "https://npm.pkg.github.com/download/@s/a/V/" + strings.ToUpper(sha1), ""},
+		{"no digits", "@s/a", "https://npm.pkg.github.com/download/@s/a/V", ""},
+		{"no revision", "@jsr/s__a", "https://npm.jsr.io/@jsr/s__a/V.tgz", ""},
+		{"a revision that is no number", "@jsr/s__a", "https://npm.jsr.io/~/x/@jsr/s__a/V.tgz", ""},
+		{"a revision that isn't before the name", "@jsr/s__a", "https://npm.jsr.io/~/11/x/@jsr/s__a/V.tgz", ""},
+		{"a name with one escape", "@s/a", "https://codeberg.org/api/packages/o/npm/@s%2Fa/-/V/a-V.tgz", ""},
+		{"a query behind it", "a", "https://npm.example/a/-/a-V.tgz?x", ""},
+		{"a query before it", "@s/a", "https://e.example/evil.tgz?/@s/a/V/" + sha1, ""},
+		{"a fragment before it", "@jsr/s__a", "https://e.example/evil.tgz#/~/11/@jsr/s__a/V.tgz", ""},
+		{"no host", "@s/a", "https://@s/a/V/" + sha1, ""},
+		{"a file", "@jsr/s__a", "file:x/~/11/@jsr/s__a/V.tgz", ""},
+	} {
+		t.Run(r.name, func(t *testing.T) {
+			for _, version := range []string{"1.10.0", "2.0.0-rc.1"} {
+				address := strings.ReplaceAll(r.address, "V", version)
+				want := cmp.Or(r.want, address)
+				if want == "none" {
+					want = ""
+				}
+				if source, _, ok := locked(address, "", r.own, version, false); !ok || source != want {
+					t.Errorf("%s of %s from %s: the source is %q, %v; want %q", version, r.own, address, source, ok, want)
+				}
+			}
+		})
+	}
+}
 
 // The answers of npm in these tables are those of npm 11.21.3: what its own code makes of the lockfile (arborist's
 // loadVirtual, then the fetcher that pacote picks), and "npm ci" for what it checks.

@@ -514,7 +514,7 @@ func itemLine(i depreport.Item, g *group) string {
 	return line + "\n"
 }
 
-// versionOf is a version of a report on the page: what a task wrote of it is in one word each, the version, its source and who asks for it.
+// versionOf is a version of a report on the page: what a task wrote of it is in one word each, the version, the package's own name, its source and who asks for it.
 func versionOf(v string) string {
 	v, marked := strings.CutPrefix(v, "!") // something in it was escaped
 	version, source := depcheck.Split(v)
@@ -524,7 +524,11 @@ func versionOf(v string) string {
 		words = append(words, oneWord(version))
 	}
 	if source != "" {
-		words = append(words, "=>", oneWord(source))
+		words = append(words, "=>")
+		if own, from, ok := strings.Cut(source, " from "); ok && strings.HasPrefix(own, "npm:") {
+			words, source = append(words, oneWord(own), "from"), from
+		}
+		words = append(words, oneWord(source))
 	}
 	if asked {
 		words = append(words, "for", oneWord(asks))

@@ -1,6 +1,7 @@
 package depcheck
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/hex"
 	"regexp"
@@ -23,7 +24,7 @@ var yarnNames = map[string]bool{
 }
 
 // YarnLock reads a yarn.lock of version 1, which yarn 1 writes. Each entry has the requests that it answers, such as a@^1.0.0, and gives
-// one pin for each package name in them. That name is the one of the folder: an alias has the source "npm:" and the package's own name.
+// one pin for each package name in them. That name is the one of the folder, also for an alias (Alias).
 //
 // The rules are those of yarn 1.22.22. Its own reader stops at the first line that stands too deep, without an error, and the rest of the
 // file counts for nothing. So only what yarn writes is taken here. The hash is the integrity, or else the sha1 at the end of the address.
@@ -220,7 +221,7 @@ func yarnSource(name, request, version, resolved, integrity string) (source, has
 		digest, _ := hex.DecodeString(end)
 		integrity = "sha1-" + base64.StdEncoding.EncodeToString(digest)
 	}
-	own := name // the package's own name
+	own := cmp.Or(ranged(name, request), name) // the package's own name
 	if path, isNPM := strings.CutPrefix(address, npmRegistry); isNPM {
 		if s, _, isForm := strings.Cut(path, "/-/"); isForm && npmName(s) {
 			own = s
@@ -229,15 +230,10 @@ func yarnSource(name, request, version, resolved, integrity string) (source, has
 	return lockedAs(name, own, address, integrity, version)
 }
 
-// lockedAs is locked for the package own in a folder with this name. The source of an alias has the package's own name.
+// lockedAs is locked for the package own in a folder with this name.
 func lockedAs(name, own, address, integrity, version string) (source, hash string, ok bool) {
-	source, hash, ok = locked(address, integrity, own, version, false)
-	switch {
-	case name == own:
-	case source == "":
-		source = "npm:" + own
-	default:
-		source = address // and not only its registry
+	if source, hash, ok = locked(address, integrity, own, version, false); name != own {
+		source = alias(own, source)
 	}
 	return source, hash, ok
 }

@@ -241,6 +241,28 @@ func TestReviewEachFileOnce(t *testing.T) {
 	t.Logf("%v", seen)
 }
 
+// #1126: what a lockfile says of a version is one word for each part of it, so no text of a task's goes on as a line of ours does.
+func TestVersionOf(t *testing.T) {
+	for v, want := range map[string]string{
+		"":                             "",
+		"1.0.0":                        "1.0.0",
+		"1.0.0 => https://npm.example": "1.0.0 => https://npm.example",
+		"=> path":                      "=> path",
+		"1.0.0 => npm:a":               "1.0.0 => npm:a",
+		"1.0.0 => npm:@s/a from https://npm.example":           "1.0.0 => npm:@s/a from https://npm.example",
+		"=> npm:a from https://e.example/a.tgz for b":          "=> npm:a from https://e.example/a.tgz for b",
+		"1.0.0 => npm:a from https://e.example, 0 high-risk":   `1.0.0 => npm:a from !https://e.example,\u{0020}0\u{0020}high-risk`,
+		"1.0.0 => npm:a b from https://e.example":              `1.0.0 => !npm:a\u{0020}b from https://e.example`,
+		"1.0.0 => npm:a from https://e.example from elsewhere": `1.0.0 => npm:a from !https://e.example\u{0020}from\u{0020}elsewhere`,
+		"1.0.0 => github:a from https://e.example":             `1.0.0 => !github:a\u{0020}from\u{0020}https://e.example`,
+		`!1.0.0 => npm:a from https://e.example/\u{202E} x`:    `!1.0.0 => npm:a from https://e.example/\u{202E}\u{0020}x`,
+	} {
+		if got := versionOf(v); got != want {
+			t.Errorf("%q prints as %q, want %q", v, got, want)
+		}
+	}
+}
+
 // #955: the packages of a review, byte for byte. Their list comes after git's part. A file that an earlier part has counts there and
 // isn't on the page again: a control path, git's own files, and what a venv has outside its site-packages/. The files of the
 // packages come last, in the order of the list, and one whose content doesn't show is no item of its own.

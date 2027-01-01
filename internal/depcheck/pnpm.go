@@ -24,7 +24,7 @@ var (
 )
 
 // PnpmLock reads a pnpm-lock.yaml of version 9.0, which pnpm 9 to 12 write: one pin for each entry of its packages, and one more for each other name
-// that a package has for one that needs it. Such an alias has the source "npm:" and the package's own name.
+// that a package has for one that needs it (Alias).
 //
 // The rules are those of pnpm 10.34.11. It gets a package from what the entry's resolution says, and not from its key, and checks the hash of
 // all but a git source and a folder. So a folder in a repository that only the key names isn't in the pin: pnpm then installs the whole one.
@@ -134,8 +134,7 @@ func (l *list) pnpmLock(b []byte, before int) error {
 			continue
 		}
 		if p.Eco = l.eco; NeedsHash(p) { // else it is a folder, and an alias of one needs none either
-			version, _ := Split(p.Version)
-			p.Version = from(version, "npm:"+p.Name)
+			p.Version = Alias(p.Version, p.Name)
 		}
 		p.Name = a.name
 		err = l.once(a.line, p)

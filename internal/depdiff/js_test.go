@@ -757,7 +757,7 @@ func TestJSLocks(t *testing.T) {
 		}
 		if name == "yarn.lock" {
 			rows = append(rows, row{"from npm, with another name for one from another source", npms(entry("node_modules/my-a", `"name": "a", `, "https://e.example/a.tgz", sha512)), files{"package-lock.json": gone}.with(lock("\n\"my-a@https://e.example/a.tgz\":\n  version \"1.0.0\"\n  resolved \"https://e.example/a.tgz\"\n  integrity " + sha512 + "\n")),
-				"routine (removed): npm a 1.0.0 => https://e.example/a.tgz, package-lock.json\nroutine (no code changed): npm my-a 1.0.0 => https://e.example/a.tgz, LOCK\n"})
+				"routine (removed): npm a 1.0.0 => https://e.example/a.tgz, package-lock.json\nroutine (same pins): npm LOCK, LOCK\n"})
 
 			// it has no entry for what is a package of the project, only what asks for it
 			project := files{"packages/w/package.json": `{"name": "w", "version": "2.0.0"}`, "node_modules/w": link + "../packages/w"}
@@ -783,6 +783,9 @@ func TestJSLocks(t *testing.T) {
 			}
 			rows = append(rows,
 				row{"a pin of one that came in an archive", base, lock("a 1.0.0 1", "b 1.0.0 2", bundled("1.0.0")), "changed (bundled, no code changed): npm z 1.0.0 => bundled, LOCK\n"},
+				row{"from npm, with one that came in an archive, by another name", npms(a+" 1.0.0 49", b+" 1.0.0 50", `"node_modules/a/node_modules/my-z": {"name": "z", "version": "1.0.0", "inBundle": true}`),
+					files{"package-lock.json": gone}.with(lock("a 1.0.0 1", "b 1.0.0 2", strings.Replace(bundled("1.0.0"), "a/z", "a/my-z", 1))),
+					"routine (same pins): npm LOCK, LOCK\nroutine (removed): npm a 1.0.0, package-lock.json\nroutine (removed): npm b 1.0.0, package-lock.json\nroutine (removed): npm z 1.0.0 => bundled, package-lock.json\n"},
 				row{"one that didn't come in an archive, whatever it says", base, lock("a 1.0.0 1", "b 1.0.0 2", "    \"c\": [\"c@1.0.0\", \"https://e.example/c-1.0.0.tgz\", { \"bundled\": true }, \"\"],\n\n").with(unpacked("node_modules/c", "1.0.0", "c")),
 					"anomaly, 2 added (no hash): npm c 1.0.0 => https://e.example/c-1.0.0.tgz, node_modules/c: FILES(node_modules/c)\n"},
 				row{"an older one", base.with(lock("a 1.0.0 1", "b 1.0.0 2", bundled("1.0.0"))), lock("a 1.0.0 1", "b 1.0.0 2", bundled("0.9.0")), "anomaly (downgrade): npm z 1.0.0 => bundled to 0.9.0 => bundled, LOCK\n"})
@@ -1112,6 +1115,29 @@ func TestStores(t *testing.T) {
 				{"a command by way of a link", base.with(files{in("a@1.0.0") + "/package.json": `{"name": "a", "version": "1.0.0", "bin": "index.js"}`}), files{tool.store + "b@1.0.0/node_modules/.bin/a": link + "../a/index.js"},
 					"changed, 1 added (only links to it changed): npm a 1.0.0, STORE/a@1.0.0/node_modules/a: STORE/b@1.0.0/node_modules/.bin/a\n"},
 			}...)
+
+			if tool.lock == "bun.lock" { // here the folder of a package has its own name, and the lockfile has no version for one that isn't from a registry (#1126)
+				for _, by := range []struct{ entry, text, source string }{
+					{"g@git+https+++e.example+g.git+0a1b0a1", `"g@git+https://e.example/g.git#0a1b0a1", {}, "0a1b0a1"`, "git+https://e.example/g.git#0a1b0a1"},
+					{"g@https+++e.example+g.tgz", `"g@https://e.example/g.tgz", {}, "sha512-` + digest('5', 64) + `"`, "https://e.example/g.tgz"},
+				} {
+					at := tool.store + by.entry + "/node_modules/g"
+					first := lock("    \"h\": [" + by.text + "],\n\n").with(files{"package.json": `{"dependencies": {"h": "x"}}`})
+					has := func(at, text string) files {
+						return files{at + "/package.json": `{"name": "g", "version": "1.0.0"}`, at + "/index.js": text}
+					}
+					base := first.with(has(at, "g"), ties("node_modules/h", strings.TrimPrefix(at, "node_modules/")))
+					other := first.with(has("node_modules/h", "g")) // the other layout
+					name, pin := "another name for one from "+by.source, "npm h => npm:g from "+by.source+", "
+					inStore, went := pin+at+": FILES("+at+") node_modules/h\n", "routine, direct, 2 deleted (removed): "+pin+"node_modules/h\n"
+					check([]row{
+						{name, first, base, "new, 3 added (new code): " + inStore},
+						{name + ", and an edit", base, has(at, "edited"), "drift, 1 changed (files changed, same version): " + pin + at + ": " + at + "/index.js\n"},
+						{name + ", from the other layout", other, has("node_modules/h", "g").removed().with(base), "changed, 3 added (same files as another copy of it): " + inStore + went},
+						{name + ", from the other layout, and an edit", other, has("node_modules/h", "g").removed().with(base, has(at, "edited")), "drift, 3 added (files changed, same version): " + inStore + went},
+					}...)
+				}
+			}
 
 			// with a registry of the project's own. pnpm-lock.yaml doesn't name it if the project's settings do
 			const mirror = " => https://mirror.example"

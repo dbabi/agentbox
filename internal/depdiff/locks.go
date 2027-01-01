@@ -170,8 +170,25 @@ func (d *diff) pinned(t int, p string) []pin {
 			pins[i].hash = strings.Join(slices.Compact(all), " ")
 		}
 	}
+	var had map[string]bool // the commits of the lockfile before this one, and whether they have no hash
 	for i := range pins {
 		pins[i].hashes = hashes
+		commit := pins[i].commit()
+		if t == 0 || commit == "" {
+			continue
+		}
+		if had == nil {
+			had = map[string]bool{}
+			if f := d.files[0][d.from(p)]; f != nil {
+				for _, l := range f.pins {
+					if c := (pin{eco: l.Eco, version: l.Version}).commit(); c != "" {
+						bare, twice := had[c]
+						had[c] = l.Hash == "" && (bare || !twice)
+					}
+				}
+			}
+		}
+		pins[i].known = had[commit]
 	}
 	return pins
 }
@@ -182,9 +199,10 @@ func isNPMs(p string) bool { return slices.Contains(npmLocks, path.Base(p)) }
 // byFolder is p, a pin of npm's for the package in the folder at, as the other lockfiles have it: an alias goes by the name of its folder there.
 func byFolder(p pin, at string) pin {
 	_, name := folder(at)
-	if version, source := p.split(); name != p.name && source == "" {
-		p.name, p.version = name, version+" => npm:"+p.name
+	if name != p.name && depcheck.NeedsHash(depcheck.Pin{Eco: p.eco, Version: p.version}) {
+		p.version = depcheck.Alias(p.version, p.name)
 	}
+	p.name = name
 	return p
 }
 
@@ -194,8 +212,7 @@ func byOwn(p *pin) *pin {
 		return p
 	}
 	q := *p
-	q.version, _ = p.split()
-	q.name = aliasOf(*p)
+	q.name, q.version = depcheck.Own(p.version)
 	return &q
 }
 
@@ -219,8 +236,8 @@ type key struct{ name, version, source string }
 
 func keyOf(p pin) key {
 	version, source := depcheck.Split(p.version)
-	if isCommit(p) {
-		version = ""
+	if commit := p.commit(); commit != "" {
+		version, source = "", commit
 	}
 	return key{p.name, depcheck.Key(p.eco, version), source}
 }
