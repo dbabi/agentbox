@@ -1,0 +1,5 @@
+#!/bin/sh
+# bubblewrap, for Codex in an attach session (ARCHITECTURE.md §4.2, #1148). Codex runs a command that a person approved in a
+# sandbox of its own first, and without one only if it reads words of a refusal. bubblewrap needs a user namespace, which a
+# session's seccomp profile refuses: the container is the sandbox. Its own message has no such word, so this adds one.
+/usr/bin/bwrap "$@" || { r=$?; echo "bwrap: Operation not permitted: the container is the sandbox" >&2; exit $r; }

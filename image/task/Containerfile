@@ -27,7 +27,7 @@ RUN set -eu; cd /in/archives; b=/usr/local/bin; x() { tar --no-same-owner -xzf "
     python3 -m venv /opt/markitdown; \
     /opt/markitdown/bin/pip --disable-pip-version-check install -q --no-cache-dir --no-index --no-deps ./*.whl; \
     ln -s /opt/markitdown/bin/markitdown "$b/markitdown"
-COPY --chmod=0755 playwright-mcp /usr/local/bin/playwright-mcp
+COPY --chmod=0755 playwright-mcp bwrap /usr/local/bin/
 # what rootd mounts into a task, so the read-only root has each mount point
 RUN mkdir -p /etc/claude-code /etc/codex /etc/opencode /home/agent /opt/agentbox/exports /workspace && install -m 0644 /dev/null /usr/local/bin/agentbox
 # the policy files (§4.2): the bytes internal/task and internal/taskenv hold

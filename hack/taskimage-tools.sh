@@ -22,6 +22,8 @@ check "ps lists the shell" 'ps -A -o pid=,ppid=,args= | grep -q "[t]askimage-too
 only() { "$1" --version >line || return; v=$(sed -E "s/[0-9]+\.[0-9]+\.[0-9]+/N/" line); echo "$1: $v"; [ "$v" = "$2" ] && [ "$(wc -l <line)" -le 1 ]; }
 check "the agent CLIs: claude, codex and its code mode host, and opencode" 'only claude "N (Claude Code)" && only codex "codex-cli N" && [ -x "$(command -v codex-code-mode-host)" ] &&
   only opencode "opencode vN"'
+check "bwrap can make no sandbox in a task, and says so with the words that Codex looks for too (#1148)" '
+  ! bwrap --unshare-user --ro-bind / / true 2>e && cat e && grep -q "^bwrap: No permissions to create a new namespace" e && grep -q "^bwrap: Operation not permitted" e'
 check "uv makes a venv, and ast-grep matches code" '
   is uvx --version && uv venv -q --offline u && u/bin/python -c "print(1)" && ast-grep run -p "std::cout << \$A" -l cpp src/m.cc | grep -q built'
 check "go builds and runs a program with no download" '

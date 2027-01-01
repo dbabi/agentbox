@@ -2,7 +2,8 @@
 # Milestone 5 gate for the keys broker (issues #18, #108, #115, #164; PLAN.md row 7-8; PROPOSALS-v5.3 C-G4's keys half, A-G13
 # for agentbox-keys; ARCHITECTURE.md §4.3, §6.3) on the local QEMU VM, none mode (AGENTBOX_KEYS_MODE=tpm2: tpm2).
 #   hack/keys-gate.sh [install|checks|apply ...]   default: install checks
-# install  hack/gate.sh none (or tpm2): the unattended install and the release pipeline.
+# install  hack/gate.sh none (or tpm2): the unattended install and the release pipeline. Last, the box builds its own task
+#          image (#970).
 # checks   installs this checkout's release on the box (make release, install.sh, a reboot), so agentbox-keys, its
 #          socket unit, the credential store and rootd arrive the real way. A stand-in for the vendors on the host
 #          (hack/keys-gate/upstream: api.anthropic.com and api.openai.com over TLS from a test CA, on 127.0.0.1:7900+ID,
@@ -12,8 +13,7 @@
 #          nat table sends that address and port to 10.0.2.2, and one allow_private4 tuple lets agentbox-keys reach it
 #          (§6.1), so keys dials only rootd's answer and the gate counts its dials; keys trusts the test CA through
 #          SSL_CERT_FILE. Tasks are `agentbox task new`: sh scripts (AGENTBOX_TEST_CLI=sh) with curl and python3, and
-#          the real pinned Claude Code, Codex and opencode CLIs (hack/clis.sh's pins) in /usr/bin, which the stub
-#          task image mounts. Each gate item:
+#          the real Claude Code, Codex and opencode of the box's own task image. Each gate item:
 #          #108  secret.set stores ciphertext only, root 0600, under control/credstore.encrypted/keys, and restarts
 #                agentbox-keys; systemd's executor decrypts it into that unit's /run/credentials, which agentbox-keys
 #                alone reads (not agentbox-proxy, agentbox-git, agentbox, agentbox-llm, the agent uid or nobody); the
@@ -89,7 +89,8 @@
 #                workspace's settings ask for auto mode and allow every command, claude --continue opens a conversation
 #                whose stored mode is auto, and the workspace's .codex asks for no approval. The stand-in's tool call
 #                writes a file (GATE-ASK): the question is on the terminal while the file isn't there, 5 s later too, and
-#                Enter, its yes, writes it. keys refuses none of their requests.
+#                Enter, its yes, writes it. keys refuses none of their requests. codex exec, which can't ask, runs no
+#                command there, until its command line says so (#1148).
 #          #370  an attach session on its person's own Claude login, a made-up token that attach login takes on stdin. The
 #                next attach asks for no acknowledgement and says that it uses the login; Claude Code's requests, printed
 #                and interactive, reach the vendor with that login and no key, and keys audits them as a login's. On the
@@ -147,8 +148,6 @@ guest() { # stdin: the check block; args: more NAME=value lines for it
   while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the check block on the VM did not finish (see $LOG)"
 }
-# shellcheck source=hack/clis.sh
-. hack/clis.sh
 # shellcheck source=hack/llm-gate/model.sh
 . hack/llm-gate/model.sh
 # shellcheck source=hack/preflight.sh
@@ -195,8 +194,8 @@ release() { # this checkout's release, by its own install.sh, then a reboot so t
 
 for s; do case $s in
 install)
-  hack/gate.sh "$MODE" >>"$LOG" 2>&1 || die "hack/gate.sh $MODE failed; see $VM/gate-$MODE.txt"
-  log "PASS install: hack/gate.sh $MODE (install, release pipeline, firstboot, no failed units)" ;;
+  OWN_IMAGE=1 hack/gate.sh "$MODE" >>"$LOG" 2>&1 || die "hack/gate.sh $MODE failed; see $VM/gate-$MODE.txt"
+  log "PASS install: hack/gate.sh $MODE (install, release pipeline, firstboot, no failed units, the box's own task image)" ;;
 checks)
   rm -f "$K/env" "$K/requests.jsonl"
   start_upstream
@@ -205,9 +204,8 @@ checks)
   tar -C "$K" -cf - ca.pem gate-dns | hack/vm.sh ssh 'rm -rf /tmp/kg && mkdir /tmp/kg && tar -C /tmp/kg -xf -'
   model_cache || die "the pinned model: no copy on the host that matches the pin ($MODEL_CACHE)"
   model_stage || die "copying the pinned model into the box's stage dir"
-  for c in claude codex opencode; do cli_copy $c /tmp/kg/$c.tgz; done
   hack/vm.sh ssh 'cat > /tmp/kg/task-secret-scan.sh' < hack/task-secret-scan.sh || die "copying the task secret scan"
-  guest "$KFORMS" "$(grep '^CLAUDE=' hack/clis.sh)" <<'EOF'
+  guest "$KFORMS" <<'EOF'
 fails=0
 cd / # runuser keeps the working dir, and the agent can't enter the admin's home
 # a failed check's output goes to the host's log too
@@ -272,13 +270,10 @@ body() { for a in ka kb; do printf '%s' "$2" > $WS/$a/$1.json && chown ag-$a:ag-
 # ask NAME [PATH]: the task's curl of body NAME through the LLM forwarder, then the reply head and body
 ask() { echo "$M -d @/workspace/$1.json \"http://127.0.0.1:8081/${2:-anthropic/v1/messages}\"; cat /tmp/h /tmp/b"; }
 
-# --- setup: the CLIs, the vendors' DNS, NAT and CA, the agents ---
-mkdir -p /tmp/cx && tar -xzf /tmp/kg/claude.tgz -C /tmp/cx package/claude && install -m 0755 /tmp/cx/package/claude /usr/bin/claude &&
-  tar -xzf /tmp/kg/codex.tgz -C /tmp/cx && for b in codex codex-code-mode-host; do install -m 0755 /tmp/cx/package/vendor/*/bin/$b /usr/bin/$b; done
-tar --no-same-owner -xzf /tmp/kg/opencode.tgz -C /usr/bin --strip-components=2 package/bin/opencode
-rm -rf /tmp/cx
-check "the pinned Claude Code, Codex and opencode CLIs in /usr/bin" 'claude --version | grep -q "^$CLAUDE " && codex --version | grep -qx "codex-cli $CODEX" &&
-  opencode --version | grep -qx "opencode v$OPENCODE"'
+# carried AGENT: the box has loaded its task image into AGENT's podman. That takes a minute or two, and a start waits 30 s for it
+carried() { i=0; until $B status | grep -q "^  agents: .*\"$1\""; do i=$((i+1)); [ $i -lt 600 ] || return 1; sleep 1; done; }
+
+# --- setup: the vendors' DNS, NAT and CA, the agents ---
 check "agentbox-keys runs as agentbox-keys from its socket unit, enabled, Type=notify, and loads exactly the two vendor credentials" '
   systemctl is-active -q agentbox-keys.service && systemctl is-active -q agentbox-keys-svc.socket && systemctl is-enabled -q agentbox-keys.service && systemctl is-enabled -q agentbox-keys-svc.socket &&
   [ "$(stat -c %U /proc/$(systemctl show -P MainPID agentbox-keys.service))" = agentbox-keys ] && [ "$(systemctl show -P Type agentbox-keys.service)" = notify ] &&
@@ -340,8 +335,8 @@ fi
 check "#108 no other uid reads the plaintext: agentbox-proxy, agentbox-git, agentbox, agentbox-audit, agentbox-llm, nobody" '
   for u in agentbox-proxy agentbox-git agentbox agentbox-audit agentbox-llm nobody; do runuser -u $u -- cat $CRED/anthropic-api-key 2>/dev/null && exit 1; runuser -u $u -- cat $CS/keys/anthropic-api-key 2>/dev/null && exit 1; done; true'
 for a in ka kb; do
-  check "agent add $a" '{ $B agent add --name $a || $B agent list | grep -q "\"name\":\"$a\""; } && u=$(id -u ag-$a) &&
-    i=0; until systemctl is-active -q user@$u.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done'
+  check "agent add $a, with its copy of the box's own task image" '{ $B agent add --name $a || $B agent list | grep -q "\"name\":\"$a\""; } && u=$(id -u ag-$a) &&
+    i=0; until systemctl is-active -q user@$u.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done; carried $a'
   find $WS/$a -mindepth 1 -delete 2>/dev/null || :
 done
 check "#108 ... nor the agent uid" '! runuser -u ag-ka -- cat $CRED/anthropic-api-key 2>/dev/null'
@@ -723,8 +718,8 @@ systemctl stop agentbox-llm-proxy@task.socket agentbox-llm-proxy@decide.socket a
 rm -f $LM /etc/agentbox/gate-model-fetch
 
 # --- #90: an attach session reaches its model only through keys; its proxy socket only refuses ---
-check "#90 agent add ks, for attach sessions" '{ $B agent add --name ks || $B agent list | grep -q "\"name\":\"ks\""; } && u=$(id -u ag-ks) &&
-  i=0; until systemctl is-active -q user@$u.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done'
+check "#90 agent add ks, for attach sessions, with its copy of the image" '{ $B agent add --name ks || $B agent list | grep -q "\"name\":\"ks\""; } && u=$(id -u ag-ks) &&
+  i=0; until systemctl is-active -q user@$u.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done; carried ks'
 EG=/var/lib/agentbox/control/egress SH=/var/lib/agentbox/data/agents/ks/session-home AT=$WS/ks/.at
 # a host and the deputy host on ks's own list: a session's socket refuses them too
 printf '# keys gate: #90\nlisted.gate.test:443\nproxy.golang.org:443\n' > $EG/ks.list && chmod 0644 $EG/ks.list
@@ -800,6 +795,11 @@ check "  ... and with --continue, on a conversation whose stored mode is auto" '
   asks $G/at7 claude Doyouwanttoproceed -- --continue && plain $G/at7 | grep -q Leftbyasession && plain $G/at7 | grep -q manualmodeon'
 check "#465 Codex opens the workspace restricted and asks too, though the workspace's .codex asks for no approval and allows the command" '
   asks $G/at8 codex Wouldyouliketorunthefollowingcommand'
+for i in $(seq 100); do $B attach status | grep -q "\"agent\":\"ks\"" || break; sleep 0.2; done
+check "#1148 codex exec has nobody to ask, so it runs no command there, until the person adds --sandbox danger-full-access" '
+  rm -f $AT/ran-codex; at $G/at8n --cli codex -- exec --skip-git-repo-check "say hi GATE-ASK" </dev/null; cat $G/at8n
+  grep -q "agentbox keys gate reply" $G/at8n && [ ! -e $AT/ran-codex ] &&
+  { at $G/at8f --cli codex -- exec --skip-git-repo-check --sandbox danger-full-access "say hi GATE-ASK" </dev/null; cat $G/at8f; [ -e $AT/ran-codex ]; }'
 rm -rf $WS/ks/.claude $WS/ks/.codex
 for i in $(seq 100); do $B attach status | grep -q "\"agent\":\"ks\"" || break; sleep 0.2; done
 
