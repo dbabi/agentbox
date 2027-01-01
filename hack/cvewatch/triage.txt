@@ -111,6 +111,8 @@ CVE-2026-137567 llama.cpp n/a the ggml RPC server, from b11450, after 8681: agen
 CVE-2026-138092 llama.cpp n/a ggml_roll's arguments come from the model's graph: the only model is the pinned one (#287)
 CVE-2026-138094 llama.cpp n/a ggml_acc's arguments come from the model's graph: the only model is the pinned one (#287)
 CVE-2026-155920 llama.cpp n/a the ggml RPC server, from b12658, after 8681: agentbox runs no rpc-server
+CVE-2026-158483 llama.cpp n/a the ggml RPC server: agentbox runs no rpc-server
+CVE-2026-160148 llama.cpp n/a a crafted model file: the only model is the pinned one, checked by SHA-256 (#287)
 
 # ggml
 CVE-2026-132615 ggml n/a the ggml RPC server: agentbox runs no rpc-server
@@ -122,6 +124,7 @@ CVE-2026-138048 ntfy gate internal/ntfy/ntfy_test.go:TestServerYML web push: web
 CVE-2026-149062 ntfy gate internal/ntfy/ntfy_test.go:TestServerYML web push: web-root: disable, so ntfy 2.11 answers /v1/webpush 404
 CVE-2026-150763 ntfy n/a a topic reservation: ntfy 2.11 refuses one from a user with no tier, and the box's ntfy users have none
 CVE-2026-150764 ntfy n/a a topic reservation: ntfy 2.11 refuses one from a user with no tier, and the box's ntfy users have none
+CVE-2026-158984 ntfy n/a the Matrix gateway from 2.20.0, after 2.11.0: 2.11's cache strips nothing from a topic's name after the access check
 
 # minisign
 CVE-2026-95625 minisign n/a Tauri's updater, not minisign: firstboot checks the seed's SHA-256 pin before minisign, so an older release fails
