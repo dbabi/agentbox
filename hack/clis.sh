@@ -1,6 +1,6 @@
 # shellcheck shell=sh
-# The agent CLIs that the gates put on a box, sourced by cli-, keys-, attach- and tasks-gate.sh: one version of each, in
-# the VM's architecture. A new version changes the line below and hack/SHA256SUMS, for both architectures.
+# The agent CLIs that the gates put on a box, sourced by cli-, attach- and tasks-gate.sh: one version of each, in the
+# VM's architecture. A new version changes the line below and hack/SHA256SUMS, for both architectures.
 CLAUDE=2.1.330 CODEX=0.171.0 OPENCODE=2.6.6
 
 # cli_spec CLI ARCH: CLI's npm package for a VM of ARCH (arm64 or amd64)
