@@ -2,6 +2,7 @@ package wsfs
 
 import (
 	"errors"
+	"strconv"
 
 	"golang.org/x/sys/unix"
 )
@@ -19,6 +20,16 @@ func openDirX(dir int, rel string, dev uint64) (int, error) {
 		return openDirNames(dir, rel, dev)
 	}
 	return fd, err
+}
+
+// unnamed makes a file with no name in the file system of dir. It is gone with its last fd, unless link names it.
+func unnamed(dir int) (int, error) {
+	return unix.Openat(dir, ".", unix.O_TMPFILE|unix.O_RDWR|unix.O_CLOEXEC, 0o600)
+}
+
+// link gives the file fd a name in dir, if nothing has that name.
+func link(fd, dir int, name string) error {
+	return unix.Linkat(unix.AT_FDCWD, "/proc/self/fd/"+strconv.Itoa(fd), dir, name, unix.AT_SYMLINK_FOLLOW)
 }
 
 // rename moves temp over name in dir; with noReplace it fails EEXIST when name is taken (RENAME_NOREPLACE).

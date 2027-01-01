@@ -12,11 +12,11 @@ import (
 	"time"
 )
 
-// firstTask runs walk.py's check over the three pages that hack/first-task-gate.sh walks, with old replaced by new in one of them.
+// firstTask runs walk.py's check over the four pages that hack/first-task-gate.sh walks, with old replaced by new in one of them.
 func firstTask(t *testing.T, page, old, new string) (string, error) {
 	t.Helper()
 	root := t.TempDir()
-	for _, f := range []string{"hack/first-task-gate/walk.py", "docs/wiki/First-Task.md", "docs/wiki/Getting-Started.md", "docs/wiki/Git-and-GitHub.md"} {
+	for _, f := range []string{"hack/first-task-gate/walk.py", "docs/wiki/First-Task.md", "docs/wiki/Files.md", "docs/wiki/Getting-Started.md", "docs/wiki/Git-and-GitHub.md"} {
 		b, err := os.ReadFile("../" + f)
 		if err != nil {
 			t.Fatal(err)
@@ -39,7 +39,7 @@ func firstTask(t *testing.T, page, old, new string) (string, error) {
 	return string(out), err
 }
 
-// TestFirstTaskPage holds docs/wiki/First-Task.md, and the sections that it sends its reader to, to the walk of hack/first-task-gate.sh (#1131):
+// TestFirstTaskPage holds docs/wiki/First-Task.md, the sections that it sends its reader to and docs/wiki/Files.md to the walk of hack/first-task-gate.sh (#1131, #1138):
 // each command is one that the walk knows, in its order, and the page says where it runs. So a page can't show a command that the gate doesn't run.
 // The box says each text of the page's table.
 func TestFirstTaskPage(t *testing.T) {
@@ -62,6 +62,11 @@ func TestFirstTaskPage(t *testing.T) {
 		{"another branch to fetch", "First-Task.md", "add `--branch agent/claude/notes`", "add `--branch agent/claude/note`", "FAIL First-Task.md fetches the branch that it asks the agent for"},
 		{"a link to a section that isn't there", "Git-and-GitHub.md", "# Get the work into your clone", "# Get the work", "FAIL First-Task.md links to Git-and-GitHub.md#get-the-work-into-your-clone"},
 		{"another command in a section of another page", "Getting-Started.md", "sudo sh -c 'rm /etc/", "sudo rm '/etc/", "FAIL Getting-Started.md#step-9-optional-give-an-agent-a-first-task has the 2 commands"},
+		{"another file to write in the task on files", "Files.md", "Write them to /workspace/summary.txt.", "Write them to /workspace/short.txt.", "FAIL Files.md asks the agent for what the stand-in does"},
+		{"no link to the page on files", "First-Task.md", "[Files in and out](Files.md)", "Files in and out", "FAIL First-Task.md links to Files.md"},
+		{"another command on the page on files", "Files.md", "workspace get --agent claude summary.txt |", "workspace fetch --agent claude summary.txt |", "FAIL Files.md has the 6 commands"},
+		{"no word on where a command of it runs", "Files.md", "On your laptop, in the folder that has it:", "Here:", "FAIL Files.md says of each command where it runs"},
+		{"no word on the folder of a command of it", "Files.md", "On your laptop, in that folder:", "On your laptop:", "FAIL Files.md says in which folder of the laptop each command runs"},
 	} {
 		if out, err := firstTask(t, c.page, c.old, c.new); err == nil || !strings.Contains(out, c.fail) {
 			t.Errorf("%s: %v, want %q in\n%s", c.name, err, c.fail, out)

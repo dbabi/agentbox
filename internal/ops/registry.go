@@ -381,6 +381,10 @@ var Registry = withCodes(withTemplates(withAskFields([]Op{
 		Bound: []string{"closure + .deb hashes", "base image digest"}, Sig: SigAlways, Rollback: CovOS, Rootd: true},
 	admin("workbench.plan", SigNone, str("agent").is(KindAgent), list("packages").is(KindPackages)), // a human-started P (#758)
 	admin("workbench.rollback", SigNone, str("agent").is(KindAgent), flag("taskImage").opt()),       // the previous image back (#758)
+	// agentbox workspace get and put (#1138): what a person takes from an agent's workspace, and what they put into it. names are the first
+	// of what came, and sha256 is that of the lines which sha256sum prints for the files, in the order of their paths
+	admin("workspace.get", SigNone, str("agent").is(KindAgent), str("path"), num("files"), num("bytes")),
+	admin("workspace.put", SigNone, str("agent").is(KindAgent), list("names"), num("files"), num("bytes"), str("sha256").is(KindDigest), flag("replace")),
 	{Name: "workspace.restore", Desc: "Restore your workspace from one of its snapshots. A tainted snapshot needs the laptop CLI.", Class: Live, Group: GSideEffect, Resource: []string{"WorkspaceSnap"},
 		ResourceFrom: "id", Args: fields(str("id")), Bound: []string{"snapshot ID", "snapshot taint", "tree digest", "diff digest vs current"},
 		Sig: SigAlways, Rollback: CovWS, Reversible: true, Rootd: true},

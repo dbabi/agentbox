@@ -3,7 +3,7 @@
 
 Every op, from `internal/ops/registry.go` (ARCHITECTURE.md §5.1, §5.3). Args and outputs show their audit class when it is not `keep` (§9), and their kind (below) after a colon: an arg must pass its kind, and an output with a kind is one a task sees. A hidden op is on no agent's tool list, since nothing runs it yet.
 
-Registry digest: `eb3481e898c80dcc97714c4f29fb94702f38fb201b7b7438a4886aa05eba5716`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
+Registry digest: `ef6a7c932cc48673d67c1cdbbd4d940fd2e84b4d28c0f964a89b074f0283dff5`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
 
 | Op | Class | Cedar group | Resource | Args | Outputs | Signature | Bound inputs | Rollback coverage | Reversible | Taints output | Workspace-bindable | Reaches rootd | Batch and quote | Free text | Resolution |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -94,6 +94,8 @@ Registry digest: `eb3481e898c80dcc97714c4f29fb94702f38fb201b7b7438a4886aa05eba57
 | `workbench.add_package` | os | SideEffect | Package from `packages` | packages: packages | image: digest | always | closure + .deb hashes; base image digest | full OS |  |  |  | yes | quotable; CAS binder |  |  |
 | `workbench.plan` | admin | n/a |  | agent: agent, packages: packages |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `workbench.rollback` | admin | n/a |  | agent: agent, taskImage? |  | none | n/a | n/a |  |  |  | yes |  |  |  |
+| `workspace.get` | admin | n/a |  | agent: agent, path, files, bytes |  | none | n/a | n/a |  |  |  | yes |  |  |  |
+| `workspace.put` | admin | n/a |  | agent: agent, names, files, bytes, sha256: digest, replace |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `workspace.restore` | live | SideEffect | WorkspaceSnap from `id` | id |  | always | snapshot ID; snapshot taint; tree digest; diff digest vs current | workspace | yes |  |  | yes | quotable |  | owned |
 | `workspace.snapshot` | Safe | Safe | Host, Repo |  | id: snapshot | none | n/a | none |  |  |  | yes | quotable; always exact |  |  |
 

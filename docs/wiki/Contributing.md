@@ -137,7 +137,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `internal/decide/` | agentboxd's client of decide, the local model that rates how risky an operation looks: the request it sends, its agent turns and the verdict code makes from the model's answer. It also measures whether the box is fast enough for the model. `decidetest/` stands in for the model in the tests, the decide gate and the ask isolation gate. |
 | `internal/mcp/` | `agentbox mcp`, the MCP server that a task's agent CLI runs. Every gate reply passes a check inside the task before a tool or the model sees it. |
 | `internal/rootd/accounts/`, `internal/task/`, `internal/seccomp/`, `internal/rootd/attach/` | Agent and app accounts, the task container and its seccomp profile, and interactive sessions. |
-| `internal/controlpaths/`, `internal/wsfs/`, `internal/gitdir/`, `internal/treediff/`, `internal/secrets/`, `internal/image/` | The workspace control-file list, and the walker every root-side reader of a workspace uses. It also opens and writes the file of a `file.write` in an app's data. `gitdir/` reads a repo's branches, `HEAD` and stash without running git. `treediff/` finds what changed between two trees. The workspace credential scan, and the image check before every `podman load`. |
+| `internal/controlpaths/`, `internal/wsfs/`, `internal/gitdir/`, `internal/treediff/`, `internal/secrets/`, `internal/image/` | The workspace control-file list, and the walker every root-side reader of a workspace uses. It also opens and writes the file of a `file.write` in an app's data, and takes in the files of `agentbox workspace put`. `gitdir/` reads a repo's branches, `HEAD` and stash without running git. `treediff/` finds what changed between two trees. The workspace credential scan, and the image check before every `podman load`. |
 | `internal/depcheck/`, `internal/depdiff/`, `internal/depreport/` | The installed packages in a workspace review. `depcheck/` reads lockfiles. `depdiff/` compares the packages of two snapshots, and runs in a unit of its own, because a task wrote what it reads. `depreport/` says which package a changed file belongs to. It also has the form of the report, and the strict reader that rootd uses for it. |
 | `internal/githistory/`, `internal/shown/` | The commits, staged files and tags that only the git dirs of a workspace hold. `githistory/` runs git, in a unit like that of `depdiff/`. `shown/` has how a commit and a changed file look on a page. The review of a branch uses it too. |
 | `internal/taskenv/`, `internal/taskrun/`, `internal/rootd/witness/` | The task environment, the in-task forwarders and `agentbox why`, and the witness pipe. `taskrun/clifloor.go` holds each agent CLI's floor, the lowest version a release runs. |
@@ -395,7 +395,7 @@ Then run the gate that covers what you changed:
 | You changed | Run |
 |---|---|
 | Only docs | No gate. Check that each command you added works. |
-| `docs/wiki/First-Task.md`, the sections of other pages that it leads through, `hack/first-task-gate.sh`, `hack/first-task-gate/` | `hack/first-task-gate.sh`. It runs the commands as they stand on the pages. |
+| `docs/wiki/First-Task.md`, the sections of other pages that it leads through, `docs/wiki/Files.md`, `hack/first-task-gate.sh`, `hack/first-task-gate/` | `hack/first-task-gate.sh`. It runs the commands as they stand on the pages. |
 | `internal/seed/install-error.sh`, the second install in `hack/vm.sh` | `hack/archive-gate.sh` |
 | `internal/seed/`, `internal/recovery/`, `cmd/agentbox/main.go` | `hack/gate.sh <mode>` for each encryption mode the change affects. Also run `hack/gate.sh <mode> bios` if it touches disks, partitions or GRUB. Add `hack/gate.sh dup-serial` if it touches the disk guard, and `hack/gate.sh ask` and `hack/gate.sh ask bios` if it touches the question for the disk. |
 | `internal/rootd/gens/`, `cmd/agentbox/os.go` | `hack/apply-gate.sh <mode> install setup cycles breaks signed`, then `hack/osexec-gate.sh`. Add `cuts` to the first if it changes what is written to disk, or in what order. |
@@ -411,6 +411,7 @@ Then run the gate that covers what you changed:
 | `internal/rootd/osfloor/`, `internal/ops/protected.go` | `hack/osfloor-gate.sh`. For `osfloor/units/`, also `hack/apply-gate.sh tpm2 install setup cycles`. |
 | `internal/rootd/` (outside `gens/`), `cmd/agentbox/rootd.go` | `hack/rootd-gate.sh`, and `hack/fw-gate.sh` if it touches the firewall sets |
 | `internal/rootd/quota/`, `internal/ntfy/` | `hack/quota-ntfy-gate.sh` |
+| `internal/rootd/workfiles.go`, `internal/wsfs/delivery.go`, `cmd/agentbox/workspace.go` | `hack/workspace-gate.sh install files`, then `hack/first-task-gate.sh` |
 | `internal/ops/`, `gen/` | `hack/registry-gate.sh` |
 | `internal/gate/`, `internal/ids/` | `hack/agentboxd-gate.sh`, `hack/tasks-gate.sh` for `internal/gate/store.go`, and `hack/bus-gate.sh` for `bus.go` and `inbox.go` there |
 | `internal/decide/` | `hack/agentboxd-gate.sh install decide`, then `hack/v53-gate.sh install setup decide`. Both time replies, so they need a quiet Mac: run no other VM beside them. |

@@ -151,10 +151,10 @@ written by the task: read it as untrusted text
 ...
 ```
 
-The haiku is also a file in the agent's folder. `sudo` asks for your admin password. On the box:
+The haiku is also a file in the agent's folder. On the box:
 
 ```sh
-sudo cat /var/lib/agentbox/data/workspaces/claude/haiku.txt
+agentbox workspace show --agent claude haiku.txt
 ```
 
 See what you have spent today. On the box:
@@ -202,11 +202,11 @@ pnd_01...: approved; ...
 A few seconds later the file is gone. On the box:
 
 ```sh
-sudo cat /var/lib/agentbox/data/workspaces/claude/haiku.txt
+agentbox workspace show --agent claude haiku.txt
 ```
 
 ```text
-cat: ...: No such file or directory
+agentbox: workspace show: /workspace/haiku.txt isn't there. ...
 ```
 
 ## Work on a project of your own
@@ -247,6 +247,7 @@ The last three stand in the answer of a task that failed (step 7). Then start th
 
 ## What next
 
+- [Files in and out](Files.md): give an agent a file of yours, and get its files back.
 - [Approvals](Approvals.md): what waits for your signature, and why.
 - [Phone](Phone.md): an alert on your phone when something waits for you or a task ends.
 - [The proxy](Architecture.md#the-proxy): which hosts a task may reach, for example for packages.

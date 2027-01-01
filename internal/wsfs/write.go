@@ -91,15 +91,21 @@ func openParent(root, rel string) (parent, error) {
 	if err := unix.Fstat(r, &st); err != nil {
 		return parent{}, err
 	}
+	return parentIn(r, rel, uint64(st.Dev))
+}
+
+// parentIn is openParent's second half: from r, the open root, which is on device dev.
+func parentIn(r int, rel string, dev uint64) (parent, error) {
 	dir, name := path.Split(rel)
 	var fd int
+	var err error
 	if dir == "" {
 		fd, err = unix.FcntlInt(uintptr(r), unix.F_DUPFD_CLOEXEC, 0)
-	} else if fd, err = openDirFn(r, strings.TrimSuffix(dir, "/"), uint64(st.Dev)); err == nil {
+	} else if fd, err = openDirFn(r, strings.TrimSuffix(dir, "/"), dev); err == nil {
 		// RESOLVE_NO_XDEV stops at a mount, not at a nested btrfs subvolume: the parent's fd is on root's device, as
 		// the walk one name at a time checks each dir
 		var pst unix.Stat_t
-		if err = unix.Fstat(fd, &pst); err == nil && pst.Dev != st.Dev {
+		if err = unix.Fstat(fd, &pst); err == nil && uint64(pst.Dev) != dev {
 			err = unix.EXDEV
 		}
 		if err != nil {
@@ -115,7 +121,7 @@ func openParent(root, rel string) (parent, error) {
 	if err != nil {
 		return parent{}, &fs.PathError{Op: "openat2", Path: dir, Err: err}
 	}
-	return parent{fd, name, uint64(st.Dev)}, nil
+	return parent{fd, name, dev}, nil
 }
 
 // openDirNames is openDirX one name at a time, as openatNames walks, each dir on dev, root's device: what

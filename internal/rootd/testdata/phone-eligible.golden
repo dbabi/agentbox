@@ -175,6 +175,10 @@ workbench.plan agent: get not_found, approve refused
 workbench.plan human: get not_found, approve refused
 workbench.rollback agent: get not_found, approve refused
 workbench.rollback human: get not_found, approve refused
+workspace.get agent: get not_found, approve refused
+workspace.get human: get not_found, approve refused
+workspace.put agent: get not_found, approve refused
+workspace.put human: get not_found, approve refused
 workspace.restore agent: get ok, approve ok
 workspace.restore human: get not_found, approve refused
 workspace.snapshot agent: get not_found, approve refused

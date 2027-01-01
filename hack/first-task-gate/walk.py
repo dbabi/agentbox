@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""walk.py runs docs/wiki/First-Task.md as it stands there (#1131), for hack/first-task-gate.sh.
+"""walk.py runs docs/wiki/First-Task.md as it stands there (#1131), and then docs/wiki/Files.md (#1138), for hack/first-task-gate.sh.
 
   walk.py check   reads the pages only: each command is one that the walk knows, in its order, and says where it runs
   walk.py walk    runs them, on a box that hack/gate.sh installed, with hack/keys-gate/upstream as the model vendor
 
 Each `sh` block of a page is one command. The words before it say where it runs, and the `text` block after it what it
 prints. In those, `...` stands for anything, and a line of only `...` for any number of lines; with blanks before it, for
-lines that begin with as many. The two other pages show only the end of what comes. There a number is an example too, and so
-are the first digits of a commit's id. The walk never holds a command of a page itself: it knows only how each one begins. So it fails when a page has another
-command, or none.
+lines that begin with as many. The sections of other pages show only the end of what comes. There a number is an example
+too, and so are the first digits of a commit's id. The walk never holds a command of a page itself: it knows only how each
+one begins. So it fails when a page has another command, or none.
 
 walk takes from the environment: CTL, the stand-in's control URL with its token; KEY1 and KEY2, two keys; VM, the .vm
 directory; PORT, the box's SSH port on this host. It prints PASS and FAIL lines between the output of the commands.
@@ -17,6 +17,7 @@ Exit 1 on any FAIL. Test VMs only (password "x").
 import contextlib
 import copy
 import fcntl
+import hashlib
 import json
 import os
 import pty
@@ -56,7 +57,7 @@ def stop(what, more=""):
 class Command:
     def __init__(self, text, before, section):
         self.text, self.section, self.want, self.samples = text, section, None, False
-        at = re.findall(r"\b(On the box|In the VM|On your laptop|On the Mac)\b(?:, in the (?:same )?(checkout|clone)\b)?", before)
+        at = re.findall(r"\b(On the box|In the VM|On your laptop|On the Mac)\b(?:, in (?:the|that) (?:same )?(checkout|clone|folder)\b)?", before)
         self.box = self.dir = None
         if at:
             self.box, self.dir = at[-1][0] in ("On the box", "In the VM"), at[-1][1] or "checkout"
@@ -77,7 +78,7 @@ class Page:
                     block.append(line[indent:])
                 elif lang == "sh":
                     self.commands.append(Command("\n".join(block), before, section))
-                    self.commands[-1].samples = name != "First-Task.md"
+                    self.commands[-1].samples = name in ("Getting-Started.md", "Git-and-GitHub.md")
                 elif lang == "text" and self.commands and self.commands[-1].section == section:
                     self.commands[-1].want = "\n".join(block)
                 if fence:
@@ -103,31 +104,38 @@ class Page:
 
 # how each command begins, in the order of its page
 FIRST = ["printf ", "ssh box", "agentbox budget set keys.day_cap_cents=", "agentbox egress allow --svc keys --entry ", "agentbox secret set --name ",
-         "agentbox agent add --name ", "agentbox status", 'echo "', "agentbox task result --task ", "sudo cat ", "agentbox budget show",
-         "agentbox task undo --task ", "./bin/agentbox approve ", "sudo cat ", 'echo "', "agentbox pending list"]
+         "agentbox agent add --name ", "agentbox status", 'echo "', "agentbox task result --task ", "agentbox workspace show ", "agentbox budget show",
+         "agentbox task undo --task ", "./bin/agentbox approve ", "agentbox workspace show ", 'echo "', "agentbox pending list"]
+FILES = ["tar cf - ", 'echo "', "agentbox workspace show ", "agentbox workspace show ", "ssh box agentbox workspace get ", 'ssh box "agentbox workspace get ']
 VM = ["printf ", "sudo sh -c "]  # what the box of a gate needs first
 BRING = ["git bundle create ", "git rev-parse ", "./bin/agentbox approve "]
 GET = ["ssh box agentbox repo export ", "git fetch ", "git log ", "git merge "]
 
 
 def check():
-    """Checks the page, and the sections of two others that it sends its reader to. Returns the page, and the commands of each section."""
-    first, git, start = Page("First-Task.md"), Page("Git-and-GitHub.md"), Page("Getting-Started.md")
+    """Checks both pages, and the sections of two others that the first sends its reader to. Returns the first page, the commands of each
+    section, and those of Files.md."""
+    first, git, start, files = Page("First-Task.md"), Page("Git-and-GitHub.md"), Page("Getting-Started.md"), Page("Files.md")
+    say("(Files.md)" in "".join(first.sections.values()), "First-Task.md links to Files.md")
     parts = [("First-Task.md", first.commands, FIRST)]
     for page, section, want in ((start, "step-9-optional-give-an-agent-a-first-task", VM), (git, "bring-in-a-project-you-have", BRING),
                                 (git, "get-the-work-into-your-clone", GET)):
         link = page.name + "#" + section
         say("(%s)" % link in "".join(first.sections.values()) and section in page.sections, "First-Task.md links to %s, and it is there" % link)
         parts.append((link, page.of(section), want))
+    parts.append(("Files.md", files.commands, FILES))
     for name, got, want in parts:
         odd = [c.text for c, w in zip(got, want) if not c.text.startswith(w)] + [c.text for c in got[len(want):]] + ["nothing that begins with " + w for w in want[len(got):]]
         say(not odd, "%s has the %d commands that the walk knows, in their order" % (name, len(want)), "\n".join(odd))
         nowhere = [c.text for c in got if c.box is None]
         say(not nowhere, "%s says of each command where it runs" % name, "\n".join(nowhere))
-    # an agent does what the two tasks ask for, and the stand-in does the same whatever they ask for
-    tasks = " ".join(prompt(c) for c in first.commands if c.text.startswith('echo "'))
-    other = [w for w in (FILE + ". ", "Clone " + URL + " to " + COPY + ". Add a file NOTES.md ", "to the branch " + BRANCH + ". ") if w not in tasks]
-    say(not other, "First-Task.md asks the agent for what the stand-in does", "\n".join(other))
+    loose = [c.text for c in files.commands if not c.box and c.dir != "folder"]  # tar takes the files of the folder that it runs in, and writes there
+    say(not loose, "Files.md says in which folder of the laptop each command runs", "\n".join(loose))
+    # an agent does what the tasks ask for, and the stand-in does the same whatever they ask for
+    for page, words in ((first, (FILE + ". ", "Clone " + URL + " to " + COPY + ". Add a file NOTES.md ", "to the branch " + BRANCH + ". ")), (files, (REPORT + " ", TEXT + "."))):
+        tasks = " ".join(prompt(c) for c in page.commands if c.text.startswith('echo "'))
+        other = [w for w in words if w not in tasks]
+        say(not other, "%s asks the agent for what the stand-in does" % page.name, "\n".join(other))
     own = first.sections.get("work-on-a-project-of-your-own", "")
     say("`--branch %s`" % BRANCH in own and "`%s` in place of `main`" % BRANCH in own, "First-Task.md fetches the branch that it asks the agent for")
     return [first] + [got for _, got, _ in parts[1:]]
@@ -135,6 +143,7 @@ def check():
 
 FILE = "/workspace/haiku.txt"
 URL, COPY, BRANCH = "http://127.0.0.1:8082/website", "/workspace/website", "agent/claude/notes"
+REPORT, TEXT = "/workspace/report.pdf", "/workspace/summary.txt"
 
 
 def prompt(c):
@@ -251,14 +260,14 @@ NOTES = "Run make to build it.\n"
 
 def walk():
     global ENV, WHERE
-    first, start, bring, get = check()
+    first, start, bring, get, files = check()
     if fails:
         sys.exit(1)
-    (name_vm, real_image), (send, tip, sign), (fetch_file, fetch, read, _) = start, bring, get
+    (name_vm, real_image), (send, tip, sign), (fetch_file, fetch, read, _), (put, about, listing, show, get_file, get_blank) = start, bring, get, files
     vm, key = os.environ["VM"], os.environ["KEY1"]
     lap = vm + "/first-task/laptop"  # the laptop: its home, and a clone of a project
     shutil.rmtree(lap, ignore_errors=True)
-    for d in (lap + "/home/.ssh", lap + "/bin", lap + "/website"):
+    for d in (lap + "/home/.ssh", lap + "/bin", lap + "/website", lap + "/files"):
         os.makedirs(d, mode=0o700)
     config = lap + "/home/.ssh/config"
     with contextlib.suppress(FileNotFoundError):
@@ -267,7 +276,7 @@ def walk():
         f.write('#!/bin/sh\nexec /usr/bin/ssh -F "$HOME/.ssh/config" "$@"\n')
     os.chmod(lap + "/bin/ssh", 0o755)
     ENV = {"PATH": lap + "/bin:" + os.environ["PATH"], "HOME": lap + "/home", "TERM": "xterm-256color", "LANG": "C.UTF-8", "GIT_PAGER": "cat"}
-    WHERE = {"checkout": ROOT, "clone": lap + "/website"}
+    WHERE = {"checkout": ROOT, "clone": lap + "/website", "folder": lap + "/files"}
 
     page = iter(first.commands)
     # step 1. This box is the VM of Getting Started, so it gets its name as that page says. First, what this page's command writes
@@ -288,7 +297,8 @@ def walk():
     typed = (r"\(not shown\):", key)
     vendor("/play", json.dumps([
         {"Prompt": prompt(task), "Run": "printf '%s' > %s && cat %s" % (HAIKU.replace("\n", "\\n"), FILE, FILE), "Say": "Here is the haiku:\n\n" + HAIKU},
-        {"Prompt": prompt(project), "Run": PROJECT, "Say": "I pushed NOTES.md and asked to merge it into main."}]))
+        {"Prompt": prompt(project), "Run": PROJECT, "Say": "I pushed NOTES.md and asked to merge it into main."},
+        {"Prompt": prompt(about), "Run": SUMMARY, "Say": "The five sentences are in summary.txt."}]))
     # steps 2 to 4, then step 6 too early
     do(limit_)
     do(allow)
@@ -379,7 +389,41 @@ def walk():
     got = run(["sh", "-c", "git rev-parse HEAD && cat NOTES.md"], WHERE["clone"], [], 60)[1]
     say(got == new + "\n" + NOTES, "the clone has the agent's commit", got)
 
+    # Files.md. It comes last: its first file taints the workspace, and the page shows what the box says of a clean one
+    def file(name, b=None):
+        """Writes a file in the laptop's folder, or reads it."""
+        with open(os.path.join(WHERE["folder"], name), "rb" if b is None else "wb") as f:
+            return f.read() if b is None else f.write(b)
+    report = b"%PDF-1.7\n" + os.urandom(300_000)
+    file("report.pdf", report)
+    do(put)
+    clean_ones = len(SEEN)
+    asks(about)
+    say('"tainted":true' in "".join(SEEN[clean_ones:]) and '"tainted":true' not in "".join(SEEN[:clean_ones]), "the task that reads the file is the first tainted one")
+    do(listing)
+    got = do(show)
+    say(hashlib.sha256(report).hexdigest() in got, "the task read the file that came, and wrote another", got)
+    do(get_file)
+    say(file("summary.txt").decode() == got, "the file that came back says what the box showed")
+    # what the page says of a name that is taken, of a link, and of a name with a blank
+    got = do(put, status=1, want=False, quiet=True)
+    say("/workspace/report.pdf is there already" in got and "--replace" in got, "the same file once more is refused, and the refusal names --replace", got)
+    do(put, text=put.text + " --replace", want=False)
+    os.symlink("report.pdf", WHERE["folder"] + "/link.pdf")
+    link = put.text.replace("report.pdf", "link.pdf")
+    got = do(put, text=link, status=1, want=False, quiet=True)
+    say("is a link" in got and "tar chf -" in got, "a link is refused, and the refusal names tar chf -", got)
+    do(put, text=link.replace("tar cf -", "tar chf -"), want=False)
+    blank = re.search("'(.+)'", get_blank.text)[1]
+    file(blank, report)
+    got = do(put, text=put.text.replace("report.pdf", "'%s'" % blank), want=False)
+    say("tainted" not in got, "the box says only once that the workspace is tainted", got)
+    os.remove(WHERE["folder"] + "/" + blank)
+    do(get_blank)
+    say(file(blank) == report, "the file with a blank in its name came back the same")
 
+
+SUMMARY = f"""echo "One. Two. Three. Four. Its SHA-256 is $(sha256sum < {REPORT} | cut -c1-64)." > {TEXT}"""
 PROJECT = rf"""git clone -q {URL} {COPY} && cd {COPY} && echo 'Run make to build it.' > NOTES.md && git add NOTES.md &&
 git commit -qm 'Notes for a newcomer' && git push -q origin HEAD:refs/heads/{BRANCH} &&
 agentbox gate call --socket /run/agentbox/gate/gate.sock "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"repo.merge\",\"params\":{{\"p\":\"website\",\"srcOid\":\"$(git rev-parse HEAD)\",\"dstOid\":\"$(git rev-parse origin/main)\"}}}}"

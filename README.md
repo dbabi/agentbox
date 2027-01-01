@@ -140,6 +140,7 @@ On a new box, [Your first task][first] sets a limit for the day, stores an API k
 | Firewall, audit log and disk limits | Each agentbox service may reach only its allowed destinations. The audit log stores each record before it acknowledges it, in a hash chain you can verify. Agent data has a disk cap. |
 | Request checks | `agentboxd` checks each task request's caller and arguments before anything privileged runs. A refusal gets a stable denial code. |
 | Agent accounts and sealed tasks | One Linux account per agent. Each task runs in a disposable rootless container with no network, no capabilities and a fresh home. The box builds the container's image itself, offline, from pinned downloads. With your signature, it adds the Ubuntu packages that an agent asks for, or that a repo's `devcontainer.json` lists, to that agent's image. `agentbox task undo` restores the workspace once you sign it. |
+| Files in and out | You can put files of your laptop into an agent's workspace, look at what is there, and get files back, over SSH. What you put there marks the workspace (below). See [Files in and out][files]. |
 | Interactive sessions | `agentbox attach` runs an agent CLI or a shell in a sealed container, with filtered output and a home that persists. Claude Code there can use your own Claude subscription. |
 | Brokers | The egress proxy carries a task's HTTPS to its allowed hosts. The keys broker adds the API key to model requests, and fronts a small local model that has no network. The git service hosts each agent's git repos on the box and holds the GitHub token. See [Git and GitHub][git]. |
 | Policy and signed approvals | Cedar policies decide run, ask or deny. An ask waits for your SSH signature, and the box runs exactly what you signed. See [Approvals][appr]. |
@@ -268,6 +269,7 @@ agentbox stands on the work of many open-source projects. It builds on Ubuntu Se
 [hw-problems]: docs/wiki/Install-Problems.md
 [hw-report]: docs/wiki/Installing-on-Real-Hardware.md#report-your-result
 [first]: docs/wiki/First-Task.md
+[files]: docs/wiki/Files.md
 [enc]: docs/wiki/Encryption-and-Recovery.md
 [gens]: docs/wiki/Generations-and-Updates.md
 [oldkernel]: docs/wiki/Generations-and-Updates.md#get-a-newer-kernel
