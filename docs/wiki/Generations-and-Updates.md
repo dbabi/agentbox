@@ -814,14 +814,14 @@ It brings Ubuntu's newest kernel. The box reboots by itself once the new generat
 
 With [nightly updates](#at-night) on, the box takes each new kernel by itself. If it is still behind, `agentbox os status` says why, in its `last maint` and `held` lines.
 
-If you need new tasks before that, give the box more time, at most 90 days. Run this on the box:
+If you need new tasks before that, give the box more time, at most 90 days. Run this on the box, as an admin:
 
 ```sh
-F=/var/lib/agentbox/control/budgets.toml
-{ grep -v '^kernel.stale_deny_days' $F; echo 'kernel.stale_deny_days = 90'; } | sudo /var/lib/agentbox/current/bin/agentbox budget set
+agentbox budget set kernel.stale_deny_days=90
 ```
 
 Until you get the newer kernel, every task can then use the bugs that it fixes.
+Once you have it, `agentbox budget set kernel.stale_deny_days=default` takes the limit back.
 `kernel.stale_alert_days` moves the day of the alert in the same way.
 
 ### If the list is too old

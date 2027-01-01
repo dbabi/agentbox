@@ -134,6 +134,16 @@ func (p price) cost(u usage) int64 {
 		u.searches*webSearchFee + u.fileSearches*fileSearchFee
 }
 
+// ClaudeModel is the model that Claude Code asks for by itself (TestReplay).
+const ClaudeModel = "claude-opus-5-5"
+
+// Answer is what the longest answer of a model of Anthropic's costs, in nanodollars. A request that names no smaller max_tokens, as Claude Code's
+// don't, holds that and the price of its input until its answer is there (reserve).
+func Answer(model string) int64 {
+	p := models["anthropic"][model]
+	return p.cost(usage{out: p.maxOut})
+}
+
 // reserve is §6.3's reservation: maxOut output tokens at the output price, an input estimate (a token per 3 bytes of
 // request body) at the costliest rate an input token bills at, a cache write at the longer lifetime, and the web and
 // file searches the request allows.

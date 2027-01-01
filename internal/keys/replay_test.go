@@ -212,6 +212,40 @@ func writeReplay(t *testing.T, dir string) {
 	t.Logf("recorded %d requests into %s", n, dir)
 }
 
+// #1132: agentbox budget show and budget set say what one request of Claude Code may cost, from Answer of ClaudeModel. Each of its requests in the corpus
+// is for that model and names its largest max_tokens, so it holds that much and its input.
+func TestAnswer(t *testing.T) {
+	files, _ := filepath.Glob(filepath.Join("testdata", "replay", "*-claude-cli.json"))
+	p, n := models["anthropic"][ClaudeModel], 0
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r replayed
+		var body struct {
+			Model     string
+			MaxTokens int64 `json:"max_tokens"`
+		}
+		if err := json.Unmarshal(b, &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Path != "/v1/messages" {
+			continue
+		}
+		if err := json.Unmarshal(r.Body, &body); err != nil || body.Model != ClaudeModel || body.MaxTokens != p.maxOut {
+			t.Errorf("%s asks for %s with max_tokens %d (%v), want %s and %d", f, body.Model, body.MaxTokens, err, ClaudeModel, p.maxOut)
+		}
+		if held := p.reserve(body.MaxTokens, int64(len(r.Body)), 0, 0); held < Answer(ClaudeModel) || held > Answer(ClaudeModel)*3/2 {
+			t.Errorf("%s holds %d nanodollars, and Answer says %d and its input", f, held, Answer(ClaudeModel))
+		}
+		n++
+	}
+	if n == 0 || Answer(ClaudeModel) != 128_000*20_000 {
+		t.Errorf("%d requests of Claude Code; its longest answer costs %d nanodollars, want %d", n, Answer(ClaudeModel), 128_000*20_000)
+	}
+}
+
 // TestReplayPins: the corpus was recorded with the CLI versions that hack/clis.sh pins for the gates.
 func TestReplayPins(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("..", "..", "hack", "clis.sh"))

@@ -192,7 +192,8 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `attachrun.go` | `attachrun`, an attach session's PID 1 |
 | `term_linux.go`, `term_other.go` | The terminal settings that `attach`, `attach login` and `secret set` use, and their stand-ins off Linux |
 | `task.go` | `task`, `taskrun` (a task container's PID 1), `secretscan` and `broker-stub` |
-| `tasks.go` | `goprivate`, `cache`, `budget` and `why` |
+| `tasks.go` | `goprivate`, `cache` and `why` |
+| `budget.go` | `budget` |
 | `onfailure.go` | `onfailure` |
 | `pull.go` | `app`, `osbuild pull` and `osbuild image`, the command of the `osbuild-image@` unit |
 | `osbuild.go` | `osbuild fetch` and `osbuild apply`, the commands of the `osbuild-fetch@` and `osbuild-apply@` units, and `maint` |

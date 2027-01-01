@@ -15,6 +15,7 @@ import (
 	"agentbox/internal/bus"
 	"agentbox/internal/gate"
 	"agentbox/internal/ids"
+	"agentbox/internal/keys"
 	"agentbox/internal/rootd"
 	"agentbox/internal/secrets"
 	"agentbox/internal/task"
@@ -139,8 +140,8 @@ func taskShow(out io.Writer, id string, asJSON bool) error {
 // taskResult is `agentbox task result --task T` (#950): the end of what the task's CLI printed, from agentboxd's row of the
 // task, and before it what a task that another one sent said on the bus (#33). The task wrote all of it, so it stands below a
 // line that says so. Of an output that agentboxd dropped, for the task's canary in it (#292), it says that. A line for each
-// task that it sent comes last, and the first line says how many those are, because the text above them can look like one. A
-// task with no answer gets one line on stderr.
+// task that it sent comes last, and the first line says how many those are, because the text above them can look like one, and what
+// the task cost. A task with no answer gets one line on stderr.
 func taskResult(id string) error {
 	line, err := adminLineFor(map[string]any{"op": "task.result", "id": id}, "task result", time.Minute)
 	if err != nil {
@@ -148,10 +149,12 @@ func taskResult(id string) error {
 		return err
 	}
 	var v struct {
-		State, Reason string
-		Result        *bus.Result
-		Bus           *bus.A2ATask
-		Children      []rootd.TaskChild
+		State, Reason   string
+		Result          *bus.Result
+		Bus             *bus.A2ATask
+		Children        []rootd.TaskChild
+		Cost, CostOfAll *keys.Cost
+		NoCost          bool
 	}
 	if err := json.Unmarshal(line, &v); err != nil {
 		return fmt.Errorf("task result: rootd's answer does not decode: %v", err)
@@ -166,9 +169,12 @@ func taskResult(id string) error {
 	if v.Bus != nil {
 		text = busText(v.Bus)
 	}
-	r := v.Result
+	r, cost := v.Result, costText(v.Cost, v.CostOfAll)
+	if v.NoCost {
+		cost = ", cost unknown: agentbox-keys doesn't answer"
+	}
 	if r == nil && text == "" {
-		fmt.Fprint(os.Stderr, printable(fmt.Sprintf("%s: no result (%s)\n", id, state)))
+		fmt.Fprint(os.Stderr, printable(fmt.Sprintf("%s: no result (%s)%s\n", id, state, cost)))
 		fmt.Print(printable(sent))
 		return exitCode(1)
 	}
@@ -177,6 +183,7 @@ func taskResult(id string) error {
 		of := max(r.OutputLen, int64(len(r.Output))) // the task's own count, and U+FFFD is longer than the byte it stands for
 		head = fmt.Sprintf("%s: %s, exit %d, the last %d of %d bytes", id, v.State, r.Exit, len(r.Output), of)
 	}
+	head += cost
 	if n := len(v.Children); n > 0 {
 		head += fmt.Sprintf(", child lines at the end: %d", n)
 	}
@@ -194,6 +201,19 @@ func taskResult(id string) error {
 	}
 	fmt.Print(printable(head + "\n" + text + sent))
 	return nil
+}
+
+// costText is what a task cost, and what it cost with all that it started if that is more (#1132): "" for one that sent no request to a vendor. What
+// is still held, for its own requests and for those of all that it started, stands behind that, as in budget show.
+func costText(own, all *keys.Cost) string {
+	if own == nil {
+		return ""
+	}
+	s, held := ", cost "+dollars(own.Spent), own.Held
+	if all != nil {
+		s, held = s+" ("+dollars(all.Spent)+" with all that it started)", all.Held
+	}
+	return s + heldText(held)
 }
 
 // busText is what a task said with bus.task.update: its message, then each artifact below its number, name and description.
