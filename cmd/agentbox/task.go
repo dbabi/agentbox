@@ -166,11 +166,11 @@ var watchEvery, watchQuiet, watchTry = time.Second, 30 * time.Second, 2 * time.M
 func taskWatch(id string) error {
 	note := func(format string, a ...any) { fmt.Fprintf(os.Stderr, "("+format+")\n", a...) }
 	var from int64
-	var heard, news time.Time // the last answer, and the last one with new lines
+	var heard, news time.Time // the last answer, and the last one with new lines. Before the first answer a refusal counts at once
 	quiet, lost := watchQuiet, false
 	for ; ; time.Sleep(watchEvery) {
 		line, err := adminLineFor(map[string]any{"op": "task.output", "id": id, "from": from}, "task watch", time.Minute)
-		if err != nil && (heard.IsZero() || time.Since(heard) > watchTry) {
+		if err != nil && time.Since(heard) > watchTry {
 			fmt.Print(printable(string(line)))
 			return err
 		}

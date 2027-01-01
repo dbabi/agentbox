@@ -108,6 +108,34 @@ func TestPrintedLookLong(t *testing.T) {
 	}
 }
 
+// #1143: a file system that can't free a part of a file costs memory, and no word of the answer.
+func TestPrintedLookNotFreed(t *testing.T) {
+	p := openPrinted(t)
+	p.events = new(events)
+	name := p.files[0].Name()
+	if err := os.WriteFile(name, []byte(`{"type":"result","result":"Done."}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(name) // a hole takes the right to write
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	p.files[0] = f
+	if _, err := p.files[1].WriteString("a step\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.look(); err == nil {
+		t.Error("it says nothing of what it can't free")
+	}
+	if at, s := p.tail.From(0); at != 0 || s != "a step\n" {
+		t.Errorf("the lines: %q at %d", s, at)
+	}
+	if out, n, err := p.answer(); out != "Done.\n" || n != 6 || err != nil {
+		t.Errorf("the answer: %q, %d bytes, %v", out, n, err)
+	}
+}
+
 // #1143: a CLI that prints events: the task's answer is the one that they hold, and the person who watches gets lines. Once an event is read, the
 // file keeps none of it.
 func TestRunEvents(t *testing.T) {

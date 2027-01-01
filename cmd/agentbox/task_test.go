@@ -363,8 +363,8 @@ func TestTaskWatch(t *testing.T) {
 	}
 }
 
-// ... It says when nothing new has come for a while, each time after twice as long, with the cost so far if the box has it. It ends if the box
-// doesn't answer for too long, and once nobody reads what it prints.
+// ... It says when nothing new has come for a while, each time after twice as long, and after a new line from the start again. The cost so far
+// stands there if the box has it. It ends if the box doesn't answer for too long, and once nobody reads what it prints.
 func TestTaskWatchWaits(t *testing.T) {
 	const id, working = "task_01JF0000000000000000000005", `{"ok":true,"state":"working","at":0,"text":""}` + "\n"
 	every, quiet, try := watchEvery, watchQuiet, watchTry
@@ -383,7 +383,7 @@ func TestTaskWatchWaits(t *testing.T) {
 	}
 
 	for cost, want := range map[string]string{`,"cost":{"spent":120000000,"held":2560000000}`: ", cost $0.12, and $2.56 held for requests that still run", "": ""} {
-		var start time.Time
+		var start, line time.Time
 		var asked []time.Duration // when the cost was asked for, since the first look
 		_, errOut, _ := watch(func(op string) string {
 			switch {
@@ -392,14 +392,18 @@ func TestTaskWatchWaits(t *testing.T) {
 			case op == "task.result":
 				asked = append(asked, time.Since(start))
 				return `{"ok":true,"state":"working"` + cost + `}` + "\n"
-			case len(asked) == 3:
+			case len(asked) == 3 && line.IsZero():
+				line = time.Now()
+				return `{"ok":true,"state":"working","at":0,"text":"one\n"}` + "\n"
+			case len(asked) == 4:
 				return `{"ok":true,"state":"completed","endedAt":1796119200000}` + "\n"
 			}
 			return working
 		})
 		said := regexp.MustCompile(`(?m)^\(nothing new for \d+s`+regexp.QuoteMeta(want)+`\)$`).FindAllString(errOut, -1)
-		if len(said) != 3 || len(asked) != 4 || asked[0] < 20*time.Millisecond || asked[1] < 40*time.Millisecond || asked[2] < 80*time.Millisecond {
-			t.Errorf("quiet: %q, want the cost %q; it was asked for after %v", errOut, want, asked)
+		if len(said) != 4 || len(asked) != 5 || asked[0] < 20*time.Millisecond || asked[1] < 40*time.Millisecond || asked[2] < 80*time.Millisecond ||
+			asked[3]-line.Sub(start) < 20*time.Millisecond {
+			t.Errorf("quiet: %q, want the cost %q; it was asked for after %v, and a line came after %v", errOut, want, asked, line.Sub(start))
 		}
 	}
 
