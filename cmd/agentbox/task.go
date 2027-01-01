@@ -154,6 +154,7 @@ func taskResult(id string) error {
 		Bus             *bus.A2ATask
 		Children        []rootd.TaskChild
 		Cost, CostOfAll *keys.Cost
+		NoCost          bool
 	}
 	if err := json.Unmarshal(line, &v); err != nil {
 		return fmt.Errorf("task result: rootd's answer does not decode: %v", err)
@@ -169,6 +170,9 @@ func taskResult(id string) error {
 		text = busText(v.Bus)
 	}
 	r, cost := v.Result, costText(v.Cost, v.CostOfAll)
+	if v.NoCost {
+		cost = ", cost unknown: agentbox-keys doesn't answer"
+	}
 	if r == nil && text == "" {
 		fmt.Fprint(os.Stderr, printable(fmt.Sprintf("%s: no result (%s)%s\n", id, state, cost)))
 		fmt.Print(printable(sent))
@@ -200,16 +204,16 @@ func taskResult(id string) error {
 }
 
 // costText is what a task cost, and what it cost with all that it started if that is more (#1132): "" for one that sent no request to a vendor. What
-// is still held for a request counts, since the vendor may bill it.
+// is still held, for its own requests and for those of all that it started, stands behind that, as in budget show.
 func costText(own, all *keys.Cost) string {
 	if own == nil {
 		return ""
 	}
-	s := ", cost " + dollars(own.Spent+own.Held)
+	s, held := ", cost "+dollars(own.Spent), own.Held
 	if all != nil {
-		s += " (" + dollars(all.Spent+all.Held) + " with all that it started)"
+		s, held = s+" ("+dollars(all.Spent)+" with all that it started)", all.Held
 	}
-	return s
+	return s + heldText(held)
 }
 
 // busText is what a task said with bus.task.update: its message, then each artifact below its number, name and description.

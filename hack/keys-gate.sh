@@ -634,8 +634,10 @@ spent() { python3 -c 'import re, sys
 m = re.search(r"(?m)^  %s +(under )?\$(\d+)\.(\d\d) of \$%s$" % (sys.argv[1], re.escape(sys.argv[2])), sys.stdin.read())
 print(0 if m[1] else int(m[2] + m[3]))' "$1" "$2"; }
 near() { [ $(($1 - $2)) -ge -1 ] && [ $(($1 - $2)) -le 1 ]; } # two rounded sums can be a cent apart
+# usd NANODOLLARS: the price that budget show prints
+usd() { if [ $1 -gt 0 ] && [ $1 -lt 10000000 ]; then echo 'under $0.01'; else c=$((($1 + 5000000) / 10000000)); printf '$%d.%02d\n' $((c / 100)) $((c % 100)); fi; }
 check "#1132 budget show has what two open requests of ka hold, apart from what it spent" '
-  cat $G/bheld; grep -qE "^  ka +.* of [$][0-9.]+, and [$]4\.0[0-9] held for requests that still run$" $G/bheld'
+  cat $G/bheld; w=" ka $(usd $S) of "; tr -s " " < $G/bheld | grep -F "$w" | grep -qE ", and [$]4\.0[0-9] held for requests that still run$"'
 printf "keys.day_cap_cents = 10000\nkeys.agent_day_share.ka = 1\n" | $B budget set >/dev/null
 check "#1132 budget set changes limits by name, leaves the others, and says what they were" '
   $B budget set keys.agent_day_share.ka=default bus.keep_days=8 > $G/bs && $B budget set keys.day_cap_cents=100000 >> $G/bs; r=$?; cat $G/bs $BT; [ $r = 0 ] &&
@@ -659,10 +661,11 @@ check "#1132 task result says what its task cost" '
   for x in "$(cat $G/bigt) \$1.00" "$(cat $G/last) \$0.50"; do
     $B task result --task ${x%% *} > $G/tr || exit 1; head -1 $G/tr; case "$(head -1 $G/tr)" in *", cost ${x#* }") ;; *) exit 1 ;; esac; done'
 check "#1132 an agent over its part of the day limit gets KEYS_BUDGET, and its next request passes after one budget set" '
-  $B budget set keys.day_cap_cents=100 && task ka "$(ask hi)" > $G/o1; cat $G/o1; head -1 $G/o1 | grep -qx 429 && grep -q "\"what\":\"agent\"" $G/o1 &&
+  $B budget set keys.day_cap_cents=100 > $G/o0 && task ka "$(ask hi)" > $G/o1; cat $G/o0 $G/o1; head -1 $G/o1 | grep -qx 429 && grep -q "\"what\":\"agent\"" $G/o1 &&
+  grep -q "^Less is left today than one request of Claude Code may cost, .2\.56 and its input\. So the box refuses it for: ka, kb" $G/o0 &&
   $B budget set keys.day_cap_cents=100000 && task ka "$(ask hi)" > $G/o2; cat $G/o2; head -1 $G/o2 | grep -qx 200'
-check "#1132 a typo, a value past its range, a share without a limit for the day and a part of a cent change nothing" '
-  cp $BT $G/bt && for x in keys.day_cap=5 bus.keep_days=0 "keys.day_cap_cents=default keys.agent_day_share.ka=5" keys.trace_cents=10.5; do
+check "#1132 a typo in a name of a limit or an agent, a value past its range, a share without a limit for the day and a part of a cent change nothing" '
+  cp $BT $G/bt && for x in keys.day_cap=5 keys.agent_day_share.kz=5 bus.keep_days=0 "keys.day_cap_cents=default keys.agent_day_share.ka=5" keys.trace_cents=10.5; do
     ! $B budget set $x > $G/bs 2>&1 || exit 1; cat $G/bs; cmp $BT $G/bt || exit 1; done'
 check "#1132 six changes at once are all in the file, beside the limits that it had, and budget show lists them" '
   set -- ask.agent_24h=31 git.gh_reads_hour=101 cache.max_idle_days=31 kernel.stale_alert_days=8 memory.agent_max_rows=1999 bus.messages_day=501

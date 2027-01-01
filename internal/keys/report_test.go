@@ -173,6 +173,7 @@ func TestSpend(t *testing.T) {
 }
 
 // #1132: a report can read many rows. A request that reserves or settles meanwhile doesn't wait for it, and the report doesn't wait for the request.
+// What one task cost doesn't wait for a report either.
 func TestReportBesideRequests(t *testing.T) {
 	l := newLedger(t)
 	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
@@ -216,6 +217,7 @@ func TestReportBesideRequests(t *testing.T) {
 	}
 	soon("a reservation beside a report", func() error { return l.Reserve("x", "ga", "trace_1", "task_1", "m", 1, Limits{}, now) })
 	soon("a settlement beside a report", func() error { return l.Settle("x", 1) })
+	soon("what a task cost beside a report", func() error { _, err := l.Tasks("trace_1"); return err })
 	rows.Close()
 	if _, err := l.rd.Exec(`DELETE FROM spend`); err == nil {
 		t.Error("the connection for the reports can write")

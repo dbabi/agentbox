@@ -93,12 +93,20 @@ func setLimits(w io.Writer, args []string) error {
 		fmt.Fprint(w, printable(string(line)))
 		return err
 	}
-	for _, k := range slices.Sorted(maps.Keys(limits)) {
-		was := "the default, " + limitOf(k, budgets.Defaults[k])
-		if _, ok := budgets.Defaults[k]; !ok {
-			was = "an equal part of the rest"
+	dayWas, money := rep.Was[dayCap], false
+	dayNow := dayWas
+	if v, set := limits[dayCap]; set {
+		if dayNow = 0; v != nil {
+			dayNow = *v
 		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(limits)) {
+		money = money || strings.HasPrefix(k, "keys.")
+		was := "the default, " + limitOf(k, budgets.Defaults[k])
 		now := was
+		if _, ok := budgets.Defaults[k]; !ok {
+			was, now = noShare(dayWas), noShare(dayNow)
+		}
 		if v := limits[k]; v != nil {
 			now = limitOf(k, *v)
 		}
@@ -107,7 +115,58 @@ func setLimits(w io.Writer, args []string) error {
 		}
 		fmt.Fprintf(w, "%s is now %s. It was %s.\n", printable(k), now, was)
 	}
+	if money { // the limits are in force: what follows can't make the command fail
+		if line, err := adminLineFor(map[string]any{"op": "budget.show", "days": 1}, "budget show", time.Minute); err == nil {
+			var now budgetReport
+			if json.Unmarshal(line, &now) == nil {
+				fmt.Fprint(w, now.tooLittle())
+			}
+		}
+	}
 	return nil
+}
+
+// noShare is what an agent without a share of its own has: a part of the day's limit, if there is one.
+func noShare(day int64) string {
+	if day == 0 {
+		return "off (no limit)"
+	}
+	return "an equal part of the rest"
+}
+
+// budgetReport is rootd's answer to budget.show.
+type budgetReport struct {
+	Limits  budgets.Budgets
+	Agents  []string
+	Spend   *keys.Report
+	NoSpend string
+}
+
+// tooLittle says where less is left than a request of Claude Code may cost. The box refuses such a request though hardly anything was spent,
+// and the sums alone don't show why.
+func (r *budgetReport) tooLittle() string {
+	need, s := keys.Answer(keys.ClaudeModel), ""
+	if t := r.Limits.Get("keys.trace_cents"); t > 0 && keys.Cents(t) < need {
+		s = fmt.Sprintf("keys.trace_cents is less than one request of Claude Code may cost, %s and its input. So the box refuses each one.\n", dollars(need))
+	}
+	if r.Spend == nil {
+		return s
+	}
+	used, who := map[string]int64{}, []string{}
+	for _, d := range r.Spend.Days {
+		if d.Day == r.Spend.Today {
+			used[d.Agent] += d.Spent + d.Held
+		}
+	}
+	for _, a := range r.Agents {
+		if may, limited := r.Spend.May[a]; limited && may-used[a] < need {
+			who = append(who, printable(a))
+		}
+	}
+	if len(who) > 0 {
+		s += fmt.Sprintf("Less is left today than one request of Claude Code may cost, %s and its input. So the box refuses it for: %s\n", dollars(need), strings.Join(who, ", "))
+	}
+	return s
 }
 
 // budgetShow is agentbox budget show (#1132).
@@ -131,12 +190,7 @@ func budgetShow(args []string) error {
 
 // printBudget prints line, rootd's answer: what was spent, day by day, then the limits.
 func printBudget(w io.Writer, line []byte, days int, all bool, now time.Time) error {
-	var rep struct {
-		Limits  budgets.Budgets
-		Agents  []string
-		Spend   *keys.Report
-		NoSpend string
-	}
+	var rep budgetReport
 	if err := json.Unmarshal(line, &rep); err != nil {
 		return fmt.Errorf("budget show: rootd's answer does not decode: %v", err)
 	}
@@ -144,7 +198,11 @@ func printBudget(w io.Writer, line []byte, days int, all bool, now time.Time) er
 		for d := range int64(days) {
 			printDay(w, *rep.Spend, rep.Spend.Today-d, rep.Agents, rep.Limits.Get(dayCap), now)
 		}
-		fmt.Fprint(w, "The box counts tokens at the list prices that this release knows. The vendor's bill can differ.\n\n")
+		fmt.Fprint(w, "The box counts tokens at the list prices that this release knows. The vendor's bill can differ.\n")
+	}
+	fmt.Fprint(w, rep.tooLittle())
+	if rep.Spend != nil {
+		fmt.Fprintln(w)
 	}
 	fmt.Fprintln(w, "Limits:")
 	names := slices.Collect(maps.Keys(rep.Limits))
@@ -157,8 +215,10 @@ func printBudget(w io.Writer, line []byte, days int, all bool, now time.Time) er
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, k := range names {
 		what, v := budgets.What[k], rep.Limits.Get(k)
-		if what == "" {
+		if a, share := strings.CutPrefix(k, budgets.SharePrefix); share && slices.Contains(rep.Agents, a) {
 			what = "this agent's own part of " + dayCap + "; the others share the rest"
+		} else if share {
+			what = "for an agent that this box doesn't have; NAME=default takes it away"
 		} else if def := budgets.Defaults[k]; v != def {
 			what += fmt.Sprintf(" (default: %s)", limitOf(k, def))
 		}
@@ -166,7 +226,8 @@ func printBudget(w io.Writer, line []byte, days int, all bool, now time.Time) er
 	}
 	tw.Flush()
 	if rep.Limits.Get(dayCap) == 0 {
-		fmt.Fprintf(w, "There is no limit for a day. This sets one of $10 for all agents together: agentbox budget set %s=1000\n", dayCap)
+		n := 10 * max(len(rep.Agents), 1) // $10 for each one: with less than tooLittle's sum, an agent gets no answer at all
+		fmt.Fprintf(w, "There is no limit for a day. This sets one of $%d for all agents together: agentbox budget set %s=%d00\n", n, dayCap, n)
 	}
 	if !all {
 		fmt.Fprintln(w, "agentbox budget show --all lists every limit. agentbox budget set NAME=N changes one.")
@@ -208,10 +269,7 @@ func printDay(w io.Writer, r keys.Report, d int64, active []string, capCents int
 		if limited && today {
 			s += " of " + dollars(of)
 		}
-		if c.Held > 0 {
-			s += ", and " + dollars(c.Held) + " held for requests that still run"
-		}
-		fmt.Fprintf(tw, "  %s\t%s\n", printable(name), s)
+		fmt.Fprintf(tw, "  %s\t%s\n", printable(name), s+heldText(c.Held))
 	}
 	for _, a := range slices.Sorted(maps.Keys(costs)) {
 		may, limited := r.May[a]
@@ -223,6 +281,14 @@ func printDay(w io.Writer, r keys.Report, d int64, active []string, capCents int
 	}
 	row("all agents", sum, keys.Cents(capCents), capCents > 0)
 	tw.Flush()
+}
+
+// heldText follows a sum that was spent: what is held beside it, until the requests that still run have ended.
+func heldText(n int64) string {
+	if n == 0 {
+		return ""
+	}
+	return ", and " + dollars(n) + " held for requests that still run"
 }
 
 // dollars is n nanodollars as a price. What is under a cent says so: a small request isn't free.
@@ -242,14 +308,18 @@ func dollars(n int64) string {
 func limitOf(k string, v int64) string {
 	s, day := strconv.FormatInt(v, 10), int64(24*time.Hour/time.Millisecond)
 	switch {
+	case v == 0 && (k == dayCap || k == "keys.trace_cents"): // so that keys.day_cap_cents=$10, which a shell makes 0, doesn't pass for a limit
+		return "0 (no limit)"
 	case v == 0:
 		return s
 	case strings.HasPrefix(k, "keys."):
 		return fmt.Sprintf("%s ($%d.%02d)", s, v/100, v%100)
 	case strings.Contains(k, "bytes") && v >= 1<<30:
 		return fmt.Sprintf("%s (%.1f GiB)", s, float64(v)/(1<<30))
-	case strings.Contains(k, "bytes"):
+	case strings.Contains(k, "bytes") && v >= 1<<20:
 		return s + " (" + mib(uint64(v)) + ")"
+	case strings.Contains(k, "bytes") && v >= 1<<10:
+		return fmt.Sprintf("%s (%.1f KiB)", s, float64(v)/(1<<10))
 	case strings.HasSuffix(k, "_ms") && v%day == 0:
 		return fmt.Sprintf("%s (%d x 24 h)", s, v/day)
 	case strings.HasSuffix(k, "_ms"):

@@ -52,7 +52,7 @@ func OpenLedger(path string) (*Ledger, error) {
 		db.Close()
 		return nil, err
 	}
-	rd.SetMaxOpenConns(1)
+	rd.SetMaxOpenConns(4) // what one task cost doesn't wait for a report over a month
 	return &Ledger{db: db, rd: rd}, nil
 }
 

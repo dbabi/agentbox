@@ -1,5 +1,5 @@
 // Package budgets is control/budgets.toml (ARCHITECTURE.md App. E): the box's caps, which the admin op budget.set
-// replaces as a whole, and the per-agent LLM day shares rootd derives from it (§6.3). rootd, the proxy and keys read
+// replaces as a whole or changes by name, and the per-agent LLM day shares rootd derives from it (§6.3). rootd, the proxy and keys read
 // it. It takes a strict subset of TOML: one `key = <integer>` per line, each within its key's range, `#` comments and
 // blank lines, and only keys this release knows.
 package budgets
@@ -74,9 +74,9 @@ var What = map[string]string{
 	"ask.quote_items_trace":      "operations that a task and all that it starts may price",
 	"ask.recon_deny":             "operations that a task prices and may not do, without one ask, before you get an alert",
 	"ask.recon_items":            "operations that a task prices without one ask, before you get an alert",
-	"bus.artifact_bytes":         "text that the box keeps of the tasks and messages between two agents",
+	"bus.artifact_bytes":         "text that one agent has stored on the bus, counted for each agent that began the work",
 	"bus.keep_days":              "days that a task's prompt and answer stay after its end",
-	"bus.messages_day":           "tasks, updates and messages between two agents in a UTC day",
+	"bus.messages_day":           "tasks, updates and messages of one agent in a UTC day, counted for each agent that began the work",
 	"cache.agent_fill_day_bytes": "Go modules that one agent may add to its cache in a UTC day",
 	"cache.agent_max_bytes":      "size of one agent's cache of Go modules",
 	"cache.max_idle_days":        "days that a Go module stays in the cache without use",

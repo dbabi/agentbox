@@ -221,7 +221,8 @@ func TestBudgetSetAuditsValues(t *testing.T) {
 	if rep := g.s.budgetSet(request{Budgets: &text}); rep["ok"] != false {
 		t.Fatalf("a failed cache limit: %v", rep)
 	}
-	if c := g.chain(); !strings.Contains(c, `"detail":"claude: `+strings.Repeat("x", 1016)+`","opId":`) {
+	const begins = "the budgets changed, but not everything follows them yet, and the next budget.set tries that again: claude: "
+	if c := g.chain(); !strings.Contains(c, `"detail":"`+begins+strings.Repeat("x", 1024-len(begins))+`","opId":`) {
 		t.Fatalf("no RESULT with the failure's first 1 KiB: %s", c[max(0, len(c)-3000):])
 	}
 }
