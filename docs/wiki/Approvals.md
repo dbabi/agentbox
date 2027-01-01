@@ -100,7 +100,7 @@ Every ask costs you attention, so the box limits them, and agents can see the li
 | Operations that an agent asks for in 24 hours | 40. A batch is one ask for several operations. |
 | Asks a day from tasks no human started, box-wide | 5 |
 
-The other limits are in the box's `budgets.toml`, which `agentbox budget set` replaces. An ask over a limit is refused: nothing waits, no alert goes out, and the audit log records the refusal with its reason.
+The other limits are in the box's `budgets.toml`. `agentbox budget show --all` lists them, and `agentbox budget set` changes one by its name. An ask over a limit is refused: nothing waits, no alert goes out, and the audit log records the refusal with its reason.
 
 `agentbox status`, on the box, names each agent that asked in the last 24 hours and has at most 5 asks or 5 operations left:
 
@@ -110,14 +110,13 @@ asks
   codex: 16 of 20 asks in 24 h; 36 of 40 asked operations in 24 h
 ```
 
-An agent at a limit can ask again as its asks get older than 24 hours. You can also raise the limit, for all agents. `agentbox budget set` replaces the whole file, so these commands keep the other limits you set. Run them on the box:
+An agent at a limit can ask again as its asks get older than 24 hours. You can also raise the limit, for all agents. Run this on the box, as an admin:
 
 ```sh
-F=/var/lib/agentbox/control/budgets.toml
-{ grep -v '^ask.agent_24h' $F; echo 'ask.agent_24h = 30'; } | sudo /var/lib/agentbox/current/bin/agentbox budget set
+agentbox budget set ask.agent_24h=30
 ```
 
-If you never set a limit on this box, `grep` says that there is no such file, and the command still works. The limit on operations is `ask.agent_ops_24h`.
+`agentbox budget set ask.agent_24h=default` takes it back. The limit on operations is `ask.agent_ops_24h`.
 
 Agents see their own asks through three operations, also as tools of `agentbox mcp`, the MCP server that a task's agent CLI runs:
 
@@ -180,7 +179,7 @@ forbid(principal, action == Agentbox::Action::"memory.write", resource) when { c
 ```
 
 Each note of a tainted task then waits in quarantine until you [release it](#release-a-fact). Keep the part `!context.approved`: without it such a note is refused, and nothing stores it.
-`memory.bound_max_per_epoch = 0` in the box's `budgets.toml` does the same.
+`agentbox budget set memory.bound_max_per_epoch=0` on the box does the same.
 
 ## Changes that you start
 
