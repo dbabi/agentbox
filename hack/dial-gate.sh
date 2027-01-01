@@ -28,8 +28,8 @@
 #          api.anthropic.com answering a reset then a good address, only IPv6, a dropped SYN (KEYS_UPSTREAM{timeout}
 #          after the budget), a dropped SYN then a good address (half the budget each), a conflicting /etc/hosts line,
 #          and a certificate for another name; and agentbox-git's REST client, which follows no redirect.
-# The test network is inside the VM (a veth LAN and a netns that holds the upstreams), so the host needs no internet
-# for the checks. Checks print PASS/FAIL to .vm/dial-gate.txt; exit 1 on any FAIL. checks runs on any none-mode box
+# The test network is inside the VM (a veth LAN and a netns that holds the upstreams), so the checks need the internet
+# for the box's own task image alone, which setup lets it build first (#970). Checks print PASS/FAIL to .vm/dial-gate.txt; exit 1 on any FAIL. checks runs on any none-mode box
 # that hack/gate.sh installed, on either arch (it reads .vm/arch): host-gates.yml runs `hack/dial-gate.sh bios checks`
 # on its shared amd64 box. AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only
 # (password "x"; a fake key and token).
@@ -58,7 +58,7 @@ phase() { echo "sh /run/dg/checks.sh $1" | vmroot | tee -a "$OUT"; }
 for stage; do
   case $stage in
   install)
-    OWN_IMAGE=1 hack/gate.sh none "$BOOT"
+    hack/gate.sh none "$BOOT"
     up
     ;;
   release)

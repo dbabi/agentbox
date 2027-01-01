@@ -80,6 +80,12 @@ secs() { awk -v t="$1" -v a="$2" -v b="$3" 'BEGIN {exit !(t >= a && t <= b)}'; }
 
 case $1 in
 setup)
+  # hack/gate.sh turns the box's own task image off, as the other gates on the box of host-gates.yml need it. A build that fails runs again
+  # after 5 minutes, then after 10 and 20
+  check "without the test setting against it, the box builds its own task image (#970)" '
+    f=/etc/systemd/system/agentbox-rootd.service.d/50-gate.conf
+    [ ! -e $f ] || { rm $f && systemctl daemon-reload && systemctl restart agentbox-rootd.service; } || exit 1
+    i=0; until $A status | sed -n "/^image\$/,/^[^ ]/p" | grep -qx "  state: ready"; do i=$((i+1)); [ $i -lt 540 ] || exit 1; sleep 10; done'
   check "the release's firewall is up and fwcheck passes" 'systemctl is-active -q agentbox-firewall.service && $A fwcheck'
   check "rootd is up" 'systemctl is-active -q agentbox-rootd.service'
   ip -o route show default | awk '{print $5; exit}' > $D/uplink

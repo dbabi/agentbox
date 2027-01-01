@@ -35,7 +35,6 @@ jobs:
       - run: hack/sockets-gate.sh bios install check
         env: # the firewall gate's checks need the box seeded with its --ssh-from prefixes, SSH_FROM in hack/fw-gate.sh
           SEED_SSH_FROM: '10.0.2.0/24 192.0.2.0/25 fd00:ab::/112'
-          OWN_IMAGE: '1' # the dialing gate's task runs the image that the box builds
       - if: '!cancelled()'
         run: hack/registry-gate.sh bios checks
       - if: '!cancelled()'
