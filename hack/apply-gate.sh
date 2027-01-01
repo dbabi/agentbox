@@ -360,7 +360,8 @@ u=\$(id -u ag-pc) i=0
 until systemctl is-active -q user@\$u.service; do i=\$((i + 1)); [ \$i -lt 50 ] || exit 1; sleep 0.2; done
 EOF
 }
-# pc_task: one sh task of agent pc, run to completion; its start snapshots the workspace, then prunes past the newest 5.
+# pc_task: one sh task of agent pc. Its start snapshots the workspace, then prunes past the newest 5. rootd launches no container for
+# it (AGENTBOX_TEST_NO_LAUNCH), as this box has no task image: the gate writes to the workspace in its place, and stops it.
 # It waits out a quota fence first: Linux can mark qgroups inconsistent once it has dropped the generations an apply
 # pruned, and rootd then refuses writing ops, task.new among them, until its rescan ends (#209). A drop can also mark
 # them between that wait and task new (#665). So a task new refused BUSY with the reason quota_fence waits the fence
@@ -370,18 +371,14 @@ set -e
 n=0
 while :; do
   i=0; until $A quota check | grep -q '"fenced":false'; do i=\$((i + 1)); [ \$i -lt 300 ] || exit 1; sleep 1; done
-  echo 'date +%s%N >> /workspace/pc.log' | $A task new --agent pc --cli sh --deadline 2m > /tmp/pc-new && break
+  echo true | $A task new --agent pc --cli sh --deadline 2m > /tmp/pc-new && break
   cat /tmp/pc-new; n=\$((n + 1))
   [ \$n -le 3 ] && grep -q '"code":"BUSY"' /tmp/pc-new && grep -q '"reason":"quota_fence"' /tmp/pc-new || exit 1
 done
 cat /tmp/pc-new
 t=\$(sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' /tmp/pc-new); [ -n "\$t" ]
-i=0
-until $A task list | python3 -c 'import json, sys
-r = [x.get("end_reason") for x in json.load(sys.stdin)["tasks"] if x["task"] == sys.argv[1]]
-sys.exit(0 if r == ["completed"] else 2 if r and r[0] else 1)' "\$t"; do
-  [ \$? = 1 ] || exit 1; i=\$((i + 1)); [ \$i -lt 300 ] || exit 1; sleep 0.2
-done
+runuser -u ag-pc -- sh -c 'date +%s%N >> /var/lib/agentbox/data/workspaces/pc/pc.log'
+$A task stop --task "\$t" </dev/null
 EOF
 }
 # pc_snaps TASKS SNAPS: rootd.db has at least TASKS tasks of agent pc (on a fresh box exactly that many, and one more
@@ -413,7 +410,7 @@ set -e
 # a name of its own: gate.sh's 50-gate.conf is what keeps rootd from building the task image at every boot (#757)
 hook() { mkdir -p /etc/systemd/system/\$1.d; printf '%s\n' '[Service]' "Environment=\$2" > /etc/systemd/system/\$1.d/50-apply-gate.conf; }
 hook agentbox-boot-deadline.service AGENTBOX_BOOT_DEADLINE_SEC=$DEADLINE
-hook agentbox-rootd.service AGENTBOX_TEST_OS_PROTECTED=1
+hook agentbox-rootd.service 'AGENTBOX_TEST_OS_PROTECTED=1 AGENTBOX_TEST_NO_LAUNCH=1'
 hook agentbox-health.service AGENTBOX_TEST_OS_HOLD=$HOLD
 systemctl daemon-reload
 systemctl show -p Environment agentbox-rootd.service | grep AGENTBOX_TEST_NO_IMAGE_BUILD=1
@@ -716,7 +713,7 @@ EOF
   check "1.5 GiB free: a new task is refused disk_full, and none is registered" 'r=$(echo "echo gate | $A task new --agent pc --cli claude 2>&1" | root || :); printf "%s\n" "$r"; printf "%s\n" "$r" | grep -qF "\"reason\":\"disk_full\"" && pc_snaps 0 0 && ! pc_snaps 1 0'
   check "1.5 GiB free: health alerted once that the disk fills up, though it ran more than once" 'wait_root 180 "[ \$(journalctl -b -o cat -u agentbox-health.service | grep -c \"^agentbox: ALERT: disk use: \") -ge 2 ]" && [ "$(echo "journalctl -b -o cat -u agentbox-health.service" | root | grep -c "^agentbox: alert sent: the box.s disk is at least 85% full")" = 1 ]'
   echo 'rm /var/log/gate-fill && btrfs filesystem sync /' | root >>"$LOG" 2>&1 && budget '' || die "could not free the space"
-  check "the space back: the disk alert's condition ends, and a task of pc runs" 'wait_root 120 "test ! -e /run/agentbox-alerts/disk" && pc_cli && pc_task'
+  check "the space back: the disk alert's condition ends, and a task of pc starts" 'wait_root 120 "test ! -e /run/agentbox-alerts/disk" && pc_cli && pc_task'
   # the last three changes only remove a package, which needs no download
   echo "mkdir -p $RC && printf '$NODNS' > $RC/50-gate.conf && systemctl restart systemd-resolved.service" | root >>"$LOG" 2>&1 || die "could not cut DNS"
   build --remove hello
@@ -856,7 +853,7 @@ sc_cuts() {
   check "after the cuts: at most three generations (boot dirs and subvolumes)" '[ "$(echo "ls -d /bootpart/agentbox/gens/gen-[1-9]* | wc -l" | root)" -le 3 ] && [ "$(echo "btrfs subvolume list / | grep -cx \".* path @gen-[1-9][0-9]*\"" | root)" -le 3 ]'
   # agent pc's first 5 tasks run before the log, so that each logged task start also prunes (KeepTaskStart is 5)
   pc_cli || die "agent pc: could not set up sh tasks"
-  check "agent pc: added, and its first 5 tasks complete, each start snapshotting the workspace" 'pc_add && for i in 1 2 3 4 5; do pc_task || exit 1; done && pc_snaps 5 5'
+  check "agent pc: added, and its first 5 tasks start, each start snapshotting the workspace" 'pc_add && for i in 1 2 3 4 5; do pc_task || exit 1; done && pc_snaps 5 5'
   echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
   while running; do sleep 2; done
   boot_bg hack/powercut.sh log boot
@@ -878,7 +875,7 @@ sc_cuts() {
   # agent pc's 6th and 7th tasks, logged: each start takes a task-start snapshot, then prune deletes the oldest past 5
   pc_cli || die "agent pc: could not set up sh tasks"
   W3=$(hack/powercut.sh at)
-  check "logged tasks: agent pc's 6th and 7th tasks complete, and prune left 5 task-start snapshots, each with its row" 'pc_task && pc_task && pc_snaps 7 5'
+  check "logged tasks: agent pc's 6th and 7th tasks start, and prune left 5 task-start snapshots, each with its row" 'pc_task && pc_task && pc_snaps 7 5'
   W4=$(hack/powercut.sh at)
   echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
   while running; do sleep 2; done
