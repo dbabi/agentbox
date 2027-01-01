@@ -58,6 +58,7 @@ btrfs() { case $3 in */snap_n) printf '\tUUID: \t\tu-1\n\tSubvolume ID: \t300\n'
 bused() { echo "completed -"; }
 block() { :; }
 visit() { :; }
+loads() { :; }
 # early: the disk from before the clear
 early() { entry=1; taint() { echo 1; }; epoch() { echo 4; }; accepted() { echo "$AT"; }; result; rowst() { echo "$1" | sed "s/.*/$S/"; }; }
 # waiting: the disk from before a person decided about the two facts
@@ -128,6 +129,7 @@ waiting() { entry=45; echo "$TEXT2" >> "$D/memory/memory.db"; mem() { case "$1 $
 		{"a file that can't be searched", `grep() { [ "$2" != "$TEXT2" ] || return 2; command grep "$@"; }`, purge},
 		{"an attach that asks", "visit() { return 1; }", attach},
 		{"a quota fence that stays up", "agentbox() { :; }", attach},
+		{"an agent with no copy of the task image", "loads() { return 1; }", attach},
 	} {
 		cmd := exec.Command("dash", "-c", box+strings.Join(own, "\n")+"\n"+c.does+"\n"+strings.ReplaceAll(read("clear-gate/cut.sh"), "/run/", "$D/run/")+"\necho end")
 		cmd.Env = append(os.Environ(), "D="+t.TempDir())
