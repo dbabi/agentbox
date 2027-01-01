@@ -80,6 +80,12 @@ secs() { awk -v t="$1" -v a="$2" -v b="$3" 'BEGIN {exit !(t >= a && t <= b)}'; }
 
 case $1 in
 setup)
+  # hack/gate.sh turns the box's own task image off, as the other gates on the box of host-gates.yml need it. A build that fails runs again
+  # after 5 minutes, then after 10 and 20
+  check "without the test setting against it, the box builds its own task image (#970)" '
+    f=/etc/systemd/system/agentbox-rootd.service.d/50-gate.conf
+    [ ! -e $f ] || { rm $f && systemctl daemon-reload && systemctl restart agentbox-rootd.service; } || exit 1
+    i=0; until $A status | sed -n "/^image\$/,/^[^ ]/p" | grep -qx "  state: ready"; do i=$((i+1)); [ $i -lt 540 ] || exit 1; sleep 10; done'
   check "the release's firewall is up and fwcheck passes" 'systemctl is-active -q agentbox-firewall.service && $A fwcheck'
   check "rootd is up" 'systemctl is-active -q agentbox-rootd.service'
   ip -o route show default | awk '{print $5; exit}' > $D/uplink
@@ -170,10 +176,11 @@ S
     { printf dialgate-fake-key-; od -An -N24 -tx1 /dev/urandom | tr -d " \n"; echo; } | $A secret set --name anthropic-api-key | grep -q "\"restarted\":true" &&
     { printf dialgate-fake-token-; od -An -N24 -tx1 /dev/urandom | tr -d " \n"; echo; } | $A secret set --name github-token | grep -q "\"restarted\":true" &&
     systemctl is-active -q agentbox-keys.service'
-  check "api.anthropic.com:443 on service.list for keys and api.github.com:443 for git; agent dg" '
+  check "api.anthropic.com:443 on service.list for keys and api.github.com:443 for git; agent dg, with its copy of the box's own task image" '
     $A egress allow --svc keys --entry api.anthropic.com:443 >/dev/null && $A egress allow --svc git --entry api.github.com:443 >/dev/null &&
     { $A agent add --name dg >/dev/null || $A agent list | grep -q "\"name\":\"dg\",\"active\":true"; } && u=$(id -u ag-dg) &&
-    i=0 && until systemctl is-active -q user@$u.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done'
+    i=0 && until systemctl is-active -q user@$u.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done
+    i=0; until $A status | grep -q "^  agents: .*\"dg\""; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done'
   nft list chain inet agentbox output > $D/output-chain.txt
   ;;
 

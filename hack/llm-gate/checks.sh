@@ -35,6 +35,8 @@ for a in la lb; do
   printf '{"messages":[{"role":"user","content":"Say hello in one word."}],"max_tokens":16,"grammar":"root ::= x","n_probs":3}' > $WS/$a/local.json
   chown ag-$a:ag-$a $WS/$a/local.json
 done
+check "agents la and lb have their copies of the box's own task image" '
+  for a in la lb; do i=0; until $B status | grep -q "^  agents: .*\"$a\""; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done; done'
 mkdir -p $RS/agentboxd.service.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-llm-gate.conf
 systemctl daemon-reload && systemctl restart agentboxd.service
 

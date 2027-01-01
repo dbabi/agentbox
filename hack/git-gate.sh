@@ -309,6 +309,7 @@ laptop() {
 for s; do case $s in
 install)
   rm -f "$VM/git-gate.fwd"
+  case " $* " in *" checks "*|*" import "*) export OWN_IMAGE=1 ;; esac # the tasks of the other stages start no container
   hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 release)

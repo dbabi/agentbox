@@ -96,7 +96,9 @@ PY
   mkdir -p $WS/$1/.out && chown ag-$1:ag-$1 $WS/$1/.out
 }
 # setup runs in this shell, so PD reaches run()
-ready() { setup >> $G/check.log 2>&1; check "setup: agents dw and dt, their remotes, a forbid on gh.pr.create, sh as the CLI, room for 60 asks" '[ -n "$PD" ] && systemctl is-active -q agentboxd.service'; }
+ready() { setup >> $G/check.log 2>&1; check "setup: agents dw and dt with the box's own task image, their remotes, a forbid on gh.pr.create, sh as the CLI, room for 60 asks" '
+  [ -n "$PD" ] && systemctl is-active -q agentboxd.service &&
+  for a in dw dt; do i=0; until $B status | grep -q "^  agents: .*\"$a\""; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done; done'; }
 ended() { $B task list | python3 -c 'import json,sys; sys.exit(not [t for t in json.load(sys.stdin)["tasks"] if t["task"]==sys.argv[1] and t.get("end_reason")])' "$1"; }
 # run NAME [STANDIN-ARGS...]: a task of $AG's (dw unless set) whose sh prompt is $G/NAME.sh, run once the marker is
 # there; with STANDIN-ARGS, the stand-in takes over its gate socket first. The task's id goes to $G/NAME.id, its

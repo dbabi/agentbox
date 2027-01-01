@@ -295,7 +295,7 @@ EOF
 
 for s; do case $s in
 install)
-  hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
+  OWN_IMAGE=1 hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 release)
   up
@@ -510,6 +510,7 @@ chmod 0755 /run/sg/agentbox-gate && echo none > /run/sg/l/mode && : > /run/sg/l/
 mkdir -p /run/systemd/system/agentboxd.service.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > /run/systemd/system/agentboxd.service.d/50-sign-gate.conf
 systemctl daemon-reload && systemctl restart agentboxd.service
 $B agent list | grep -q '"name":"sl"' || $B agent add --name sl >&2
+i=0; until $B status | grep -q "^  agents: .*\"sl\""; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done # its copy of the task image
 n=$(date +%s) && echo "l${n}a l${n}b" > $WS/repos && chmod 0644 $WS/repos
 $B task new --agent sl --cli sh --deadline 5m > /run/sg/new.out <<'S'
 op() { agentbox gate call --socket /run/agentbox/gate/gate.sock "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$2}" > "/workspace/$3" 2>&1 || :; }
