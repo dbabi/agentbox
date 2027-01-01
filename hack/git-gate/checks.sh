@@ -23,6 +23,9 @@ sq() { python3 -c 'import sqlite3,sys; r=sqlite3.connect("file:"+sys.argv[1]+"?m
 pstate() { sq $DB 'select state from pending where id=?' "$1"; }
 presult() { sq $DB 'select coalesce(reason,"")||" "||coalesce(result,"") from pending where id=?' "$1"; }
 taint() { sq $TDB 'select tainted from taint where subject=?' "$1"; }
+# equipped AGENT waits for its copy of the task image; a box that builds none (floor, admit and batch) has nothing to wait for
+equipped() { ! $B status | grep -qx "  state: test image" || return 0
+  i=0; until $B status | grep -q "^  agents: .*\"$1\""; do i=$((i+1)); [ $i -lt 600 ] || return 1; sleep 1; done; }
 # new AGENT < script: start a task as the human; print its id
 new() { $B task new --agent "$1" --cli sh --deadline 5m > $G/new.out && sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' $G/new.out; }
 field() { $B task list | python3 -c 'import json,sys; t=[x for x in json.load(sys.stdin)["tasks"] if x["task"]==sys.argv[1]]; v=t[0].get(sys.argv[2],"") if t else ""
@@ -300,9 +303,6 @@ rm -rf $G/sign && mkdir -m 0755 $G/sign && chown boxadmin $G/sign
 check "#24, #303: approver #1 is boxadmin with the VM key, which the Mac's laptop CLI signs every approval with" '
   $B approver list | grep -q "\"name\":\"boxadmin\",\"sshPub\":\"$(cut -d " " -f 1,2 /etc/agentbox/approver-1.pub)\",[^}]*\"createdAt\":[0-9]*}" &&
   [ "$(stat -c %U $G/sign)" = boxadmin ]'
-# equipped AGENT waits for its copy of the task image; a box that builds none (floor, admit and batch) has nothing to wait for
-equipped() { [ ! -e /etc/systemd/system/agentbox-rootd.service.d/50-gate.conf ] || return 0
-  i=0; until $B status | grep -q "^  agents: .*\"$1\""; do i=$((i+1)); [ $i -lt 600 ] || return 1; sleep 1; done; }
 check "four agents: gg for clean work, gt for tainted work, go another agent, gr for GitHub reads" 'for a in gg gt go gr; do $B agent list | grep -q "\"name\":\"$a\",\"active\":true" || $B agent add --name $a || exit 1; done
   for a in gg gt go gr; do equipped $a || exit 1; done'
 check "remote.set reads the node id and visibility from GitHub and makes the local repo; an off-GitHub URL is refused" '
