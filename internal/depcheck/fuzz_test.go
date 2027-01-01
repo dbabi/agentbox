@@ -282,7 +282,7 @@ func FuzzLockfile(f *testing.F) {
 			"  dependencies:\n    b \"^2.0.0\"\n    c \"npm:d@1.x\"\n\nb@^2.0.0:\n  version \"2.0.0\"\n  resolved \"https://npm.example/b/-/b-2.0.0.tgz#" + ones + "\"\n",
 			"@s/a|1.0.0|{sha512}\nb|2.0.0 => https://npm.example|{sha1}\nc|=> npm:d@1.x for @s/a\n"},
 		{"yarn.lock", "# yarn lockfile v1\n\n\n\"@s/d@npm:@jsr/s__d@^1.0.0\":\n  version \"1.0.0\"\n  resolved \"https://npm.jsr.io/~/11/@jsr/s__d/1.0.0.tgz#" + ones + "\"\n  integrity {sha512}\n",
-			"@s/d|1.0.0 => https://npm.jsr.io/@jsr/s__d|{sha512}\n"},
+			"@s/d|1.0.0 => npm:@jsr/s__d from https://npm.jsr.io|{sha512}\n"},
 		{"pnpm-lock.yaml", "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n\nimporters:\n\n  .:\n    dependencies:\n      '@s/a':\n        specifier: ^1.0.0\n        version: 1.0.0(p@2.0.0)\n\npackages:\n\n" +
 			"  '@s/a@1.0.0':\n    resolution: {integrity: {sha512}}\n    engines: {node: '>=6'}\n    cpu: [x64, '!arm']\n    deprecated: |-\n      no\n      more\n\n" +
 			"  d@https://codeload.github.com/x/d/tar.gz/0a1b:\n    resolution: {gitHosted: true, integrity: {sha256}, path: s, tarball: https://codeload.github.com/x/d/tar.gz/0a1b}\n    version: 1.5.0\n\n" +
@@ -295,11 +295,11 @@ func FuzzLockfile(f *testing.F) {
 			"  '@s/a@1.0.0':\n    resolution: {integrity: {sha512}}\n\n  r@runtime:2.0.0:\n    resolution:\n      type: variations\n      variants:\n        - resolution:\n            archive: zip\n            bin:\n" +
 			"              r: bin/r\n            integrity: {sha256}\n            type: binary\n            url: https://e.example/v2.0.0/r.zip\n          targets:\n            - cpu: x64\n              os: linux\n" +
 			"    version: 2.0.0\n\nsnapshots:\n\n  '@s/a@1.0.0(p@2.0.0)':\n    optionalDependencies:\n      y: r@runtime:2.0.0\n",
-			"@s/a|1.0.0|{sha512}\nr|2.0.0 => https://e.example/v*|{sha256}\nx|1.0.0 => npm:@s/a|{sha512}\ny|2.0.0 => npm:r|{sha256}\n"},
+			"@s/a|1.0.0|{sha512}\nr|2.0.0 => https://e.example/v*|{sha256}\nx|1.0.0 => npm:@s/a|{sha512}\ny|2.0.0 => npm:r from https://e.example/v*|{sha256}\n"},
 		{"bun.lock", "{\n  \"lockfileVersion\": 3,\n  \"overrides\": { \"a\": { \"b\": \"1.9.0\" } },\n  \"workspaces\": {\n    \"\": {\n      \"name\": \"r\",\n      \"dependencies\": {\n        \"a\": \"^1.0.0\",\n      },\n    },\n  },\n  \"packages\": {\n" +
 			"    \"a\": [\"a@1.0.0\", \"\", { \"dependencies\": { \"b\": \"^1.0.0\" } }, \"{sha512}\"],\n\n    \"a/b\": [\"c@1.9.0\", \"https://npm.example/c/-/c-1.9.0.tgz\", {}, \"{sha256}\"],\n\n" +
 			"    \"g\": [\"g@github:x/g#0a1b\", {}, \"x-y-0a1b\", \"{sha512}\"],\n\n    \"h\": [\"h@git+https://e.example/h#0a1b\", {}, \"0a1b\", \"{sha384}\"],\n\n    \"w\": [\"w@workspace:w\"],\n  }\n}\n",
-			"a|1.0.0|{sha512}\nb|1.9.0 => https://npm.example/c|{sha256}\ng|=> github:x/g#0a1b@x-y-0a1b|{sha512}\nh|=> git+https://e.example/h#0a1b|{sha384}\nw|=> file:w\n"},
+			"a|1.0.0|{sha512}\nb|1.9.0 => npm:c from https://npm.example|{sha256}\ng|=> github:x/g#0a1b@x-y-0a1b|{sha512}\nh|=> git+https://e.example/h#0a1b|{sha384}\nw|=> file:w\n"},
 	})
 	f.Fuzz(func(t *testing.T, i uint8, b []byte) {
 		k := kinds[int(i)%len(kinds)]
