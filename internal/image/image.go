@@ -763,33 +763,6 @@ func (f *layerFacts) apply(fs map[string]byte) map[string]byte {
 	return out
 }
 
-// CheckRelease checks that the file at p is the one the signed release's SHA256SUMS (sha256sum format) lists as name.
-func CheckRelease(sums, name, p string) error {
-	b, err := os.ReadFile(sums)
-	if err != nil {
-		return err
-	}
-	want := ""
-	for _, l := range strings.Split(string(b), "\n") {
-		if s, n, ok := strings.Cut(l, "  "); ok && n == name {
-			want = s
-		}
-	}
-	fh, err := os.Open(p)
-	if err != nil {
-		return err
-	}
-	defer fh.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, fh); err != nil {
-		return err
-	}
-	if got := hex.EncodeToString(h.Sum(nil)); want == "" || got != want {
-		return refuse(ReleaseSha256, "%s is sha256 %s, the release's SHA256SUMS says %q for %s", p, got, want, name)
-	}
-	return nil
-}
-
 // Sums is SHA256SUMS for files, in sha256sum's format and name order.
 func Sums(files map[string][]byte) []byte {
 	names := make([]string, 0, len(files))

@@ -36,7 +36,7 @@
   {"name": "m7-osfloor", "run": "hack/osfloor-gate.sh install floor"},
   {"name": "os-apply-proposed-tpm2-tang", "run": "hack/apply-gate.sh tpm2+tang install setup proposed"},
   {"name": "m5-keys-tpm2", "run": "AGENTBOX_KEYS_MODE=tpm2 hack/keys-gate.sh install checks apply"},
-  {"name": "m7-image", "run": "hack/image-gate.sh install checks bases"},
+  {"name": "m7-image", "run": "hack/image-gate.sh install bases"},
   {"name": "m7-llm", "run": "hack/llm-gate.sh install checks"},
   {"name": "os-apply-cycles-tpm2", "run": "hack/apply-gate.sh tpm2 install setup cycles"},
   {"name": "m6-pending", "run": "hack/pending-gate.sh install checks recover"},

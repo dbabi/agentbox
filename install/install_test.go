@@ -3,6 +3,7 @@ package install
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,7 +47,7 @@ func stage(t *testing.T, stubs map[string]string) (c *exec.Cmd, box, trace strin
 		"systemd/agentbox-x.service": "[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n",
 		"sysusers.d/agentbox.conf":   "u agentbox-x -\n", "tmpfiles.d/agentbox.conf": "d /run/agentbox-x 0711 root root -\n", "tmpfiles.d/agentbox-disk.conf": "w /x - - - - 1\n",
 		"gen/cedar.schema": "namespace Agentbox {}\n", "seccomp/seccomp-task.json": "{}\n", "git-hooks/pre-receive": "#!/bin/sh\n", "kernel/modprobe": "#!/bin/sh\n",
-		"image/linux-arm64/task.oci.tar": "oci\n", "image/task/Containerfile": "FROM x\n", "SHA256SUMS": "x  image/linux-arm64/task.oci.tar\n", "apt/apt.conf": "//\n",
+		"image/task/Containerfile": "FROM x\n", "SHA256SUMS": "x  image/task/Containerfile\n", "apt/apt.conf": "//\n",
 		"apt/preferences": "#\n", "apt/sources.list.arm64": "#\n", "apt/sources.list.amd64": "#\n", "apt/trusted.gpg.d/a.gpg": "k\n"} {
 		os.MkdirAll(filepath.Dir(filepath.Join(rel, name)), 0o755)
 		os.WriteFile(filepath.Join(rel, name), []byte(body), 0o755)
@@ -113,15 +114,21 @@ func TestSyncBeforeRename(t *testing.T) {
 	if c, err := os.ReadFile(filepath.Join(box, "usr/lib/sysusers.d/agentbox.conf")); err != nil || string(c) != "u agentbox-x -\n" {
 		t.Errorf("sysusers copy: %q %v", c, err)
 	}
-	// the task image's build context, the stub image and the SHA256SUMS rootd checks both against (#102, #757); podman
-	// auto-update masked (#109)
-	for f, want := range map[string]string{"image/task/Containerfile": "FROM x\n", "image/task.oci.tar": "oci\n"} {
-		if c, err := os.ReadFile(r + "1.0.0/" + f); err != nil || string(c) != want {
-			t.Errorf("%s: %q %v", f, c, err)
+	// the release's folder holds these files and no other. The task image's build context is one of them, with the SHA256SUMS that rootd
+	// checks it against (#102, #757), and no image is (#970)
+	var files []string
+	if err := filepath.WalkDir(r+"1.0.0", func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			files = append(files, strings.TrimPrefix(p, r+"1.0.0/"))
 		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(r + "1.0.0/SHA256SUMS"); err != nil {
-		t.Error(err)
+	if g, w := strings.Join(files, " "), "SHA256SUMS apt/apt.conf apt/preferences apt/sources.list apt/trusted.gpg.d/a.gpg bin/agentbox gen/cedar.schema "+
+		"git-hooks/pre-receive image/task/Containerfile kernel/modprobe seccomp/seccomp-task.json systemd/agentbox-x.service sysusers.d/agentbox.conf "+
+		"tmpfiles.d/agentbox-disk.conf tmpfiles.d/agentbox.conf"; g != w {
+		t.Errorf("the release's folder holds\n%s\nwant\n%s", g, w)
 	}
 	for _, f := range []string{"git-hooks/pre-receive", "kernel/modprobe"} { // git and the kernel run them by their path
 		if fi, err := os.Stat(r + "1.0.0/" + f); err != nil {
@@ -130,7 +137,7 @@ func TestSyncBeforeRename(t *testing.T) {
 			t.Errorf("%s: mode %v, want 0755", f, fi.Mode())
 		}
 	}
-	for _, u := range []string{"user/podman-auto-update.timer", "user/podman-auto-update.service", "system/debug-shell.service"} { // and #126
+	for _, u := range []string{"user/podman-auto-update.timer", "user/podman-auto-update.service", "system/debug-shell.service"} { // #109 and #126
 		if l, err := os.Readlink(filepath.Join(box, "etc/systemd", u)); err != nil || l != "/dev/null" {
 			t.Errorf("%s: %q %v, want masked", u, l, err)
 		}
