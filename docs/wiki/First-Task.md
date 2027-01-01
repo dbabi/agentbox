@@ -79,7 +79,7 @@ value for anthropic-api-key (not shown):
 {"ok":true,"restarted":true,"service":"agentbox-keys"}
 ```
 
-For Codex and an OpenAI key, use `api.openai.com:443` and `openai-api-key` in this step, and add `--cli codex` to each `agentbox task new` below.
+For Codex and an OpenAI key, use `api.openai.com:443` and `openai-api-key` in this step, and add `--cli codex` to each `agentbox task new`, here and on other pages.
 
 ## Step 4 of 8: add an agent
 
