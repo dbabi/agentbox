@@ -80,6 +80,7 @@ type pin struct {
 	at                       string // the lockfile, "" for the list of a dependency tree
 	noZip                    bool   // of go: the module's go.mod has a hash, its files have none
 	unsure                   bool   // a file that can have its hash can't be read, or none can have it
+	known                    bool   // of S and from git: the lockfile before this one (from) has its commit, by any name, and no hash there either
 	used                     bool   // of a replace: a require of its file goes by it, in S one whose pin the base doesn't have, so that it has an entry
 	direct                   bool   // of the three files of locks.go: the project names it itself
 
@@ -95,16 +96,20 @@ func (p pin) split() (version, source string) {
 	if p.loose {
 		return "", ""
 	}
-	if version, source = depcheck.Split(p.version); isCommit(p) {
-		version = ""
+	if source = p.commit(); source != "" {
+		return "", source
 	}
-	return version, source
+	return depcheck.Split(p.version)
 }
 
-// isCommit is whether p is an npm package from git. Its commit says which one it is, and its version doesn't count: bun's lockfile has none there.
-func isCommit(p pin) bool {
-	_, source := depcheck.Split(p.version)
-	return p.eco == "npm" && strings.Contains(source, "#")
+// commit is the source of an npm package from git, and "" for any other pin. The commit in it says which package it is. Its version doesn't count, because
+// bun's lockfile has none there, and its own name doesn't, because yarn's has only the one in the project.
+func (p pin) commit() string {
+	_, of := depcheck.Own(p.version)
+	if _, source := depcheck.Split(of); p.eco == "npm" && strings.Contains(source, "#") {
+		return source
+	}
+	return ""
 }
 
 // ask names a pin that no folder goes with: what the package in the folder by asks for in the lockfile of dir, or the project itself

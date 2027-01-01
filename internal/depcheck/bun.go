@@ -172,7 +172,10 @@ func (p *bunPackage) pin(name string) (version, hash string, ok bool) {
 		if at := reGitHub.FindStringSubmatch(what); at != nil {
 			usual = strings.Join(at[1:], "-")
 		}
-		if source = tagged(what, p.texts[1], usual); p.form == "tott" {
+		if source = tagged(what, p.texts[1], usual); own != name {
+			source = alias(own, source)
+		}
+		if p.form == "tott" {
 			integrity = p.texts[2]
 		}
 	case (p.form == "to" || p.form == "tot") && (kind == "http" || kind == "https" || reTarball.MatchString(what)):

@@ -91,7 +91,7 @@ func fault(x *pin, y pin, files bool) string {
 			return depreport.OtherHash
 		}
 	}
-	if y.hash == "" && !y.unsure && (files || !y.noZip) && needsHash(x, y) {
+	if y.hash == "" && !y.unsure && !y.known && (files || !y.noZip) && needsHash(x, y) {
 		return depreport.NoHash
 	}
 	// without a version there is no order. But if a line that takes more than one has a hash now, that can be the hash of an older one. A venv's
@@ -643,6 +643,7 @@ func (d *diff) isBroken(p pin) bool {
 // has, which is odd (#993). Another tool's lockfile has the package from there, and not who asks for it.
 func (d *diff) requests() {
 	source := func(version string) string {
+		_, version = depcheck.Own(version)
 		_, s := depcheck.Split(version)
 		s, _, _ = strings.Cut(s, " for ")
 		return s

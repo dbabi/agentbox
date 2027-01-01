@@ -139,8 +139,9 @@ func (d *diff) jsPins() {
 	}
 	for i, pins := range d.pins[0] {
 		for _, p := range pins {
-			if _, name := folder(i.dir); i.eco == "npm" && p.name != name {
-				d.js.aliases[p.name] = append(d.js.aliases[p.name], name)
+			_, name := folder(i.dir)
+			if own, _, _ := ownOf(p); i.eco == "npm" && own != name {
+				d.js.aliases[own] = append(d.js.aliases[own], name)
 			}
 		}
 	}
@@ -163,10 +164,11 @@ func (d *diff) jsPins() {
 // note puts the pin p into the pins at t: by its name, and an alias by the own name of the package too.
 func (j *js) note(t int, p pin) {
 	keys := [][3]string{jsKey(p)}
-	if own := aliasOf(p); own != "" {
-		if keys = append(keys, aliasKey(p)); t == 0 {
-			j.aliases[own] = append(j.aliases[own], p.name)
-		}
+	if aliasOf(p) != "" {
+		keys = append(keys, aliasKey(p))
+	}
+	if own, _, _ := ownOf(p); t == 0 && own != p.name {
+		j.aliases[own] = append(j.aliases[own], p.name)
 	}
 	for _, key := range keys {
 		if pins := j.pins[t][key]; len(pins) < maxSources {
@@ -855,8 +857,12 @@ func (d *diff) copies(at, version string, y pin) (copyState, error) {
 // sameHash stands in js.versions where another key has the version.
 const sameHash = "hash"
 
-// ownOf is what a package that goes by the pin p can be a copy by: its own name, and the version and the source of the pin.
+// ownOf is what a package that goes by the pin p can be a copy by: its own name, and the version and the source of the pin. One from git goes by its commit
+// alone, with no name.
 func ownOf(p pin) (own, version, source string) {
+	if commit := p.commit(); commit != "" {
+		return "", "", commit
+	}
 	own, p.version = depcheck.Own(p.version)
 	version, source = p.split()
 	return cmp.Or(own, p.name), version, source
