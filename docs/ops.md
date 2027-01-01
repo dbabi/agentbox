@@ -3,7 +3,7 @@
 
 Every op, from `internal/ops/registry.go` (ARCHITECTURE.md §5.1, §5.3). Args and outputs show their audit class when it is not `keep` (§9), and their kind (below) after a colon: an arg must pass its kind, and an output with a kind is one a task sees. A hidden op is on no agent's tool list, since nothing runs it yet.
 
-Registry digest: `e31322a890cc0eb9d0ddb36a19a9ca3a5366b7e69db4d8f1ce8a8853900be181`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
+Registry digest: `d58c04b3f866f8a511f8d210e2f3cebe7bbb87bba5b154da74db0036bbab0ae9`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
 
 | Op | Class | Cedar group | Resource | Args | Outputs | Signature | Bound inputs | Rollback coverage | Reversible | Taints output | Workspace-bindable | Reaches rootd | Batch and quote | Free text | Resolution |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -82,6 +82,7 @@ Registry digest: `e31322a890cc0eb9d0ddb36a19a9ca3a5366b7e69db4d8f1ce8a8853900be1
 | `push.policy.set` | admin | n/a |  | remote, policy |  | to set allow; off is unsigned | remote ID; owner; remote_url; gh_node_id; visibility; policy | n/a |  |  |  | yes |  |  |  |
 | `remote.set` | admin | n/a |  | id, agent, project, url | nodeId, visibility | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `repo.create` | Safe | Safe | Host, Repo | name |  | none | n/a | none |  |  |  | yes | quotable; always exact |  |  |
+| `repo.export` | admin | n/a |  | agent: agent, repo, branch, oid: oid |  | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `repo.import` | admin | n/a |  | agent: agent, repo, oid: oid | oid: oid | always | project; branch; oid; dstOid; commits; files | revert commit |  |  |  | yes |  |  |  |
 | `repo.merge` | live | SideEffect | Repo from `p` | p, srcOid, dstOid | oid: oid, tainted | always | source and target OIDs; taintsMain | revert commit |  |  |  | yes | quotable |  | owned |
 | `repo.push` | live | SideEffect | Repo from `remote` | remote, ref, oid | remote: remote, oid: oid | unless a standing push policy covers a private remote and the task is clean | OID; remote_url; gh_node_id | none |  |  |  | yes | batch push+pr, push+reply; quotable |  | owned |

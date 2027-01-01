@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"cmp"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -17,6 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"agentbox/internal/broker"
 	"agentbox/internal/export"
 	"agentbox/internal/recovery"
 )
@@ -67,23 +67,16 @@ func cmdExport(args []string) error {
 	return exportTo(os.Stdout, string(key))
 }
 
-// exportTo asks rootd for an export to key, and writes the file to out (internal/rootd/export.go has the protocol).
-func exportTo(out *os.File, key string) (err error) {
-	c, err := net.Dial("unix", AdminSocket)
-	if err != nil {
-		return err
+// adminFor is a connection to rootd for the command cmd, which writes a file to out. ended closes it, and gives the reason for err.
+//
+// ssh doesn't tell this command that its user has ended it, and until the call ends no other one can begin. So this looks whether anybody
+// still reads out, and if not, closes the connection. A poll for a hang-up alone finds only that nobody does: Linux says so as an error.
+func adminFor(cmd string, out *os.File) (c net.Conn, ended func(err error) error, err error) {
+	if c, err = net.Dial("unix", AdminSocket); err != nil {
+		return nil, nil, err
 	}
-	defer c.Close()
-	// ssh doesn't tell this command that its user has ended it, and until this export ends no other one can begin. So it looks whether
-	// anybody still reads what it writes. A poll for a hang-up alone finds only that nobody does: Linux says so as an error.
 	over, fd := make(chan struct{}), int32(out.Fd())
-	defer close(over)
 	var unread atomic.Bool
-	defer func() {
-		if err != nil && unread.Load() {
-			err = errors.New("export: nobody reads the file any more, so the export has ended")
-		}
-	}()
 	go func() {
 		for look := time.Tick(500 * time.Millisecond); ; {
 			select {
@@ -98,6 +91,23 @@ func exportTo(out *os.File, key string) (err error) {
 			}
 		}
 	}()
+	return c, func(err error) error {
+		close(over)
+		c.Close()
+		if err != nil && unread.Load() {
+			return errors.New(cmd + ": nobody reads the file any more, so the export has ended")
+		}
+		return err
+	}, nil
+}
+
+// exportTo asks rootd for an export to key, and writes the file to out (internal/rootd/export.go has the protocol).
+func exportTo(out *os.File, key string) (err error) {
+	c, ended, err := adminFor("export", out)
+	if err != nil {
+		return err
+	}
+	defer func() { err = ended(err) }()
 	if _, err := c.Write(encodeLine(map[string]any{"op": export.Op, "key": key})); err != nil {
 		return err
 	}
@@ -139,18 +149,8 @@ func exportTo(out *os.File, key string) (err error) {
 			say("signed. Writing the file")
 		}
 	}
-	for {
-		var n [4]byte
-		if _, err := io.ReadFull(in, n[:]); err != nil {
-			return fmt.Errorf("export: the file is cut short, so delete it: %w", err)
-		}
-		k := int64(binary.BigEndian.Uint32(n[:]))
-		if k == 0 {
-			break
-		}
-		if _, err := io.CopyN(out, in, k); err != nil {
-			return fmt.Errorf("export: the file is cut short, so delete it: %w", err)
-		}
+	if _, err := broker.CopyFrames(out, in); err != nil {
+		return fmt.Errorf("export: the file is cut short, so delete it: %w", err)
 	}
 	if err := next(); err != nil {
 		return fmt.Errorf("%w. The file is cut short, so delete it", err)

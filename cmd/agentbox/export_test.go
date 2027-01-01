@@ -187,34 +187,47 @@ func must1[T any](v T, err error) func(*testing.T) T {
 }
 
 // #117: the key comes from standard input, as over ssh, and once the ssh is gone the export ends, though no signal says so: rootd then
-// takes back the approval that nobody waits for, and the next export can begin.
+// takes back the approval that nobody waits for, and the next export can begin. So does the export of a branch (#1127).
 func TestExportOverSSH(t *testing.T) {
 	dir, _ := exportKeys()
-	ended := make(chan string, 1)
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	fakeAdminTalk(t, func(line string, next func() string, c io.Writer) {
-		io.WriteString(c, `{"agents":1,"bytes":1,"ok":true,"pending":"pnd_1"}`+"\n")
-		time.Sleep(50 * time.Millisecond) // and the command waits, as for a signature
-		r.Close()
-		ended <- line + next()
-	})
 	stderrTo(t)
 	oldIn, oldOut := os.Stdin, os.Stdout
-	defer func() { os.Stdin, os.Stdout = oldIn, oldOut; w.Close() }()
-	os.Stdin, os.Stdout = must1(os.Open(filepath.Join(dir, "recovery.pub")))(t), w
-	if err := run([]string{"export", "--to", "-"}); err == nil || err.Error() != "export: nobody reads the file any more, so the export has ended" {
-		t.Errorf("a client whose ssh is gone: %v", err)
-	}
-	select {
-	case line := <-ended:
-		if !strings.HasPrefix(line, `{"key":"-----BEGIN PUBLIC KEY-----\n`) || !strings.HasSuffix(line, `"op":"box.export"}`) {
-			t.Errorf("rootd got %s", line)
+	defer func() { os.Stdin, os.Stdout = oldIn, oldOut }()
+	os.Stdin = must1(os.Open(filepath.Join(dir, "recovery.pub")))(t)
+	for cmd, c := range map[string]struct {
+		args              []string
+		says, first, last string // what rootd says before it waits, and how the request that it got begins and ends
+	}{
+		"export": {[]string{"--to", "-"}, `{"agents":1,"bytes":1,"ok":true,"pending":"pnd_1"}` + "\n", // and the command waits, as for a signature
+			`{"key":"-----BEGIN PUBLIC KEY-----\n`, `"op":"box.export"}`},
+		"repo export": {[]string{"--agent", "claude", "--repo", "website"}, `{"oid":"3f","ok":true,"stream":true,"tainted":false}` + "\n",
+			`{"agent":"claude","branch":"main"`, `"op":"repo.export","repo":"website"}`},
+	} {
+		ended := make(chan string, 1)
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Error("the call goes on")
+		fakeAdminTalk(t, func(line string, next func() string, to io.Writer) {
+			io.WriteString(to, c.says)
+			time.Sleep(50 * time.Millisecond)
+			r.Close()
+			ended <- line + next()
+		})
+		os.Stdout = w
+		err = run(append(strings.Fields(cmd), c.args...))
+		w.Close()
+		if err == nil || err.Error() != cmd+": nobody reads the file any more, so the export has ended" {
+			t.Errorf("%s: a client whose ssh is gone: %v", cmd, err)
+		}
+		select {
+		case line := <-ended:
+			if !strings.HasPrefix(line, c.first) || !strings.HasSuffix(line, c.last) {
+				t.Errorf("%s: rootd got %s", cmd, line)
+			}
+		case <-time.After(10 * time.Second):
+			t.Errorf("%s: the call goes on", cmd)
+		}
 	}
 }
 

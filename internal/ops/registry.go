@@ -356,6 +356,8 @@ var Registry = withCodes(withTemplates(withAskFields([]Op{
 	}(),
 	{Name: "repo.create", Desc: "Create a local git repo.", Class: Safe, Group: GSafe, Resource: []string{"Host", "Repo"},
 		Args: fields(str("name")), Sig: SigNone, Rollback: CovNone, Rootd: true},
+	// agentbox repo export (#1127): oid is the commit of the branch that the person gets as a git bundle. Nothing on the box changes
+	admin("repo.export", SigNone, str("agent").is(KindAgent), str("repo"), str("branch"), str("oid").is(KindOID)),
 	// agentbox repo import (#974): oid is the commit of the branch that a person sent as a git bundle, and becomes main's. dstOid is main's
 	// before it, commits is how many main gets, and files how many oid has. Only rootd's own stream call of that name asks for it
 	admin("repo.import", SigAlways, str("agent").is(KindAgent), str("repo"), str("oid").is(KindOID)).

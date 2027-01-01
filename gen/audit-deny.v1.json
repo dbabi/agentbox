@@ -1192,6 +1192,7 @@
           "push.policy.set",
           "remote.set",
           "repo.create",
+          "repo.export",
           "repo.import",
           "repo.merge",
           "repo.push",

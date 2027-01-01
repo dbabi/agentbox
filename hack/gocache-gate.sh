@@ -520,8 +520,9 @@ check "A-G6 a test proxy that writes no taint record: the filter's record still 
   f=$(arec CACHE event=fill task=$T | head -1 | cut -d" " -f1) && [ "$g" -lt "$f" ]'
 real
 rm -f $WS/$A1/go1 $WS/$A1/done1 $G/last
-# a hit (m01's .mod, which A-G4 stored for this agent) and a miss: the hit must not be served before the record (#317)
-task $A1 'while [ ! -e /workspace/go1 ]; do sleep 0.1; done; for p in example.com/w/m01/@v/v1.0.0.mod example.com/m/@v/v1.1.0.mod; do curl -s -D - -o /tmp/b --unix-socket /run/agentbox/egress/proxy.sock http://proxy/_cache/go/$p | head -1; echo body=$(wc -c < /tmp/b); done; touch /workspace/done1' > $G/ad 2>&1 &
+# a hit (m01's .mod, which A-G4 stored for this agent) and a miss: the hit must not be served before the record (#317).
+# curl's headers go to a file: with a pipe to head, curl could end at the second line, before it had the body
+task $A1 'while [ ! -e /workspace/go1 ]; do sleep 0.1; done; for p in example.com/w/m01/@v/v1.0.0.mod example.com/m/@v/v1.1.0.mod; do : > /tmp/b; curl -s -D /tmp/h -o /tmp/b --unix-socket /run/agentbox/egress/proxy.sock http://proxy/_cache/go/$p; head -1 /tmp/h; echo body=$(wc -c < /tmp/b); done; touch /workspace/done1' > $G/ad 2>&1 &
 tp=$!; for i in $(seq 600); do [ -s $G/last ] && [ -d /run/agentbox-proxy/t/$(cat $G/last) ] && break; sleep 0.1; done
 systemctl stop agentbox-auditd.service "agentbox-auditd-*.socket"; touch $WS/$A1/go1
 for i in $(seq 300); do [ -e $WS/$A1/done1 ] && break; sleep 0.1; done

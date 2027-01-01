@@ -1618,6 +1618,37 @@
       ],
       "additionalProperties": false
     },
+    "repo.export": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "agent": {
+          "pattern": "^[a-z][a-z0-9-]{0,31}$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "branch": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "oid": {
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        },
+        "repo": {
+          "type": "string",
+          "x-agentbox-audit": "keep"
+        }
+      },
+      "required": [
+        "agent",
+        "repo",
+        "branch",
+        "oid"
+      ],
+      "additionalProperties": false
+    },
     "repo.import": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -3434,6 +3465,11 @@
         "agent",
         "project"
       ],
+      "additionalProperties": false
+    },
+    "repo.export": {
+      "type": "object",
+      "properties": {},
       "additionalProperties": false
     },
     "repo.import": {
@@ -7701,6 +7737,12 @@
         "AUDIT_UNAVAILABLE",
         "BROKER_UNAVAILABLE"
       ]
+    },
+    "repo.export": {
+      "class": "admin",
+      "sig": "none",
+      "rollback": "n/a",
+      "rootd": true
     },
     "repo.import": {
       "class": "admin",

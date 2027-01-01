@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"os"
@@ -1368,13 +1367,16 @@ var svcDir = "/run/agentbox-rootd"
 const maxReply = 1 << 20
 
 // readReply reads one reply line from c, at most maxReply bytes of it.
-func readReply(c net.Conn) ([]byte, error) { return readReplyIn(c, maxReply) }
+func readReply(c net.Conn) ([]byte, error) { return lineIn(bufio.NewReader(c), maxReply) }
 
-// readReplyIn is readReply for a reply of at most most bytes.
-func readReplyIn(c net.Conn, most int) ([]byte, error) {
-	line, err := bufio.NewReader(io.LimitReader(c, int64(most))).ReadBytes('\n')
-	if err == io.EOF && len(line) == most {
-		return nil, fmt.Errorf("reply over %d MiB", most>>20)
+// lineIn is the next line of in, if it has at most most bytes.
+func lineIn(in *bufio.Reader, most int) (line []byte, err error) {
+	for more := true; more; more = err == bufio.ErrBufferFull {
+		var b []byte
+		b, err = in.ReadSlice('\n')
+		if line = append(line, b...); len(line) > most {
+			return nil, fmt.Errorf("reply over %d MiB", most>>20)
+		}
 	}
 	return line, err
 }

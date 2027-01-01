@@ -1,20 +1,26 @@
 package git
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"agentbox/internal/broker"
 	"agentbox/internal/canary"
 	"agentbox/internal/ids"
 )
@@ -193,7 +199,7 @@ func TestBundleRefused(t *testing.T) {
 			}
 			return sent(t, b.s, w, "--branches")
 		}},
-		{"beside main", "not_ahead", "main of claude/app is at " + c2, aside("-b", "beside", c1)},
+		{"beside main", "not_ahead", "main of claude/app is at " + c2 + ", which isn't in the history of your branch. Get main with agentbox repo export --agent claude --repo app, ", aside("-b", "beside", c1)},
 		{"another project's", "not_ahead", "main of claude/app is at " + c2, aside("--orphan", "another")},
 		{"one byte is wrong", "bad_bundle", "git doesn't take the bundle: ", file(func(b []byte) []byte { b[len(b)-40] ^= 1; return b })},
 		{"its end is missing", "bad_bundle", "git doesn't take the bundle: ", file(func(b []byte) []byte { return b[:len(b)-40] })},
@@ -711,3 +717,376 @@ func TestBundleHungUp(t *testing.T) {
 		t.Errorf("a check that never ends: %v", r)
 	}
 }
+
+// asksFor asks on c for a branch of claude's repo project as a bundle, and gives a reader of the answer.
+func asksFor(c net.Conn, project, branch string) *bufio.Reader {
+	l, _ := json.Marshal(map[string]any{"call": "bundle.send", "agent": "claude", "project": project, "ref": "refs/heads/" + branch})
+	c.Write(append(l, '\n'))
+	return bufio.NewReader(c)
+}
+
+func lineOf(t *testing.T, in *bufio.Reader) (m map[string]any) {
+	t.Helper()
+	l, err := in.ReadBytes('\n')
+	if err == nil {
+		err = json.Unmarshal(l, &m)
+	}
+	if err != nil {
+		t.Fatalf("no line: %q, %v", l, err)
+	}
+	return m
+}
+
+// gets is the answer to asksFor: the first line, the bundle and the last line, or a refusal alone.
+func gets(t *testing.T, in *bufio.Reader) (first map[string]any, file []byte, last map[string]any) {
+	t.Helper()
+	if first = lineOf(t, in); first["ok"] != true {
+		return first, nil, nil
+	}
+	var b bytes.Buffer
+	if _, err := broker.CopyFrames(&b, in); err != nil {
+		t.Fatalf("the bundle after %v: %v", first, err)
+	}
+	return first, b.Bytes(), lineOf(t, in)
+}
+
+// cloned is a clone of the branch in the bundle file.
+func cloned(t *testing.T, file []byte, branch string) (dir string) {
+	t.Helper()
+	d := t.TempDir()
+	f, dir := filepath.Join(d, "app.bundle"), filepath.Join(d, "app")
+	if err := os.WriteFile(f, file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, d, "-c", "fetch.fsckObjects=true", "clone", "-q", "-b", branch, f, dir)
+	return dir
+}
+
+// #1127: a person gets a branch as a bundle, with all that it reaches and nothing else. The answer names its commit. It says whether the branch
+// is tainted, and if not, whether a task that fetched it would be. The repo stays as it is, and no record says that anybody read it.
+func TestBundleSent(t *testing.T) {
+	b := newHTTPBox(t)
+	app := Repo(b.s.Root, "claude", "app")
+	w := work(t, "a.txt", "a\n")
+	gitIn(t, w, "push", "-q", app, "main")
+	push := func(branch string, tainted bool) {
+		t.Helper()
+		b.taintedPush = tainted
+		gitIn(t, w, "push", "-q", b.url+"/app", "HEAD:refs/heads/agent/claude/"+branch)
+	}
+	commit(t, w, "b.txt", "b\n")
+	push("clean", false)
+	push("same", true)
+	bad := commit(t, w, "c.txt", "c\n")
+	push("read", true)
+	push("points-there", false)
+	commit(t, w, "d.txt", "d\n")
+	push("on-top", false)
+	gitIn(t, w, "checkout", "-q", "--orphan", "other")
+	commit(t, w, "other.txt", "other\n")
+	push("other", false)
+	putObject(t, app, "blob", "nobody sees this one\n")
+	conn := refConns(t, b.s)
+	c := conn()
+	defer c.Close()
+	audited := len(b.audit.seen("type", "TAINT")) + len(b.audit.seen("type", "READ_INTENT"))
+	check := func(label, branch string, tainted, reaches bool) {
+		t.Helper()
+		before := holds(t, app)
+		first, file, last := gets(t, asksFor(c, "app", branch))
+		tip := gitIn(t, app, "rev-parse", "refs/heads/"+branch)
+		if want := map[string]any{"ok": true, "oid": tip, "tainted": tainted, "reaches": reaches}; fmt.Sprint(first) != fmt.Sprint(want) || fmt.Sprint(last) != "map[ok:true]" {
+			t.Errorf("%s: %v and %v, want %v", label, first, last, want)
+			return
+		}
+		clone := cloned(t, file, branch)
+		objects := func(l string) []string {
+			ids := strings.Fields(l)
+			slices.Sort(ids)
+			return ids
+		}
+		got := objects(gitIn(t, clone, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"))
+		want := objects(gitIn(t, app, "rev-list", "--objects", "--no-object-names", tip))
+		if at := gitIn(t, clone, "rev-parse", "HEAD"); at != tip || !slices.Equal(got, want) {
+			t.Errorf("%s: a clone of the bundle is at %s with %v, want %s with %v", label, at, got, tip, want)
+		}
+		if after := holds(t, app); after != before {
+			t.Errorf("%s: the repo changed from\n%s\nto\n%s", label, before, after)
+		}
+	}
+	check("main", "main", false, false)
+	check("a clean branch", "agent/claude/clean", false, false)
+	check("a tainted push of the same commit", "agent/claude/same", true, false)
+	check("a tainted branch", "agent/claude/read", true, false)
+	check("a clean push of a commit from a tainted one", "agent/claude/points-there", false, true)
+	check("a clean commit on top of it", "agent/claude/on-top", false, true)
+	check("one with no commit of main's", "agent/claude/other", false, false)
+
+	// a merge took the tainted branch to main, and a person reviewed that
+	gitIn(t, app, "update-ref", "refs/heads/main", bad)
+	taint(t, b.s, "claude/app", []string{"refs/heads/main"}, nil)
+	check("main after the merge", "main", true, false)
+	check("a clean commit on that main", "agent/claude/on-top", false, true)
+	if err := dropTainted(b.s.store, "claude/app", "refs/heads/main", nil); err != nil {
+		t.Fatal(err)
+	}
+	check("main after its review", "main", false, false)
+	check("a clean commit on the reviewed main", "agent/claude/on-top", false, false)
+	if n := len(b.audit.seen("type", "TAINT")) + len(b.audit.seen("type", "READ_INTENT")); n != audited {
+		t.Errorf("auditd has %d records of a read, want %d", n, audited)
+	}
+}
+
+// What isn't there gets an answer that names what is. The connection takes the next call after it.
+func TestBundleNotSent(t *testing.T) {
+	b := newHTTPBox(t)
+	w := work(t, "a.txt", "a\n")
+	gitIn(t, w, "push", "-q", Repo(b.s.Root, "claude", "app"), "main", "main:refs/heads/agent/claude/x")
+	testRepo(t, b.s.Root, "claude", "empty")
+	testRepo(t, b.s.Root, "claude", "many")
+	many, branches := Repo(b.s.Root, "claude", "many"), ""
+	gitIn(t, w, "push", "-q", many, "main")
+	for i := range 30 {
+		branches += fmt.Sprintf("agent/claude/b%d, ", i+10)
+		gitIn(t, many, "update-ref", fmt.Sprintf("refs/heads/agent/claude/b%d", i+10), "main")
+	}
+	if err := os.MkdirAll(filepath.Join(b.s.Root, "claude", unmade("half")+"1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	conn := refConns(t, b.s)
+	c := conn()
+	defer c.Close()
+	for _, x := range []struct{ project, branch, word, text string }{
+		{"apps", "main", "no_repo", "claude has no repo apps. It has: app, empty, many"},
+		{"../other/secret", "main", "no_repo", "claude has no repo ../other/secret. It has: app, empty, many"},
+		{"app", "trunk", "no_branch", "claude/app has no branch trunk. It has: agent/claude/x, main"},
+		{"app", "mai", "no_branch", "claude/app has no branch mai. It has: agent/claude/x, main"},
+		{"app", "agent", "no_branch", "claude/app has no branch agent. It has: agent/claude/x, main"},
+		{"app", "--all", "no_branch", "claude/app has no branch --all. It has: agent/claude/x, main"},
+		{"app", "", "no_branch", "claude/app has no branch . It has: agent/claude/x, main"},
+		{"empty", "main", "no_branch", "claude/empty has no branch main. It has none"},
+		{"many", "x", "no_branch", "claude/many has no branch x. It has: " + branches[:400]},
+	} {
+		first, _, _ := gets(t, asksFor(c, x.project, x.branch))
+		if want := map[string]any{"ok": false, "refused": x.word, "detail": x.text}; fmt.Sprint(first) != fmt.Sprint(want) {
+			t.Errorf("%s, %s: %v, want %v", x.project, x.branch, first, want)
+		}
+	}
+	for label, m := range map[string]map[string]any{
+		"no branch": {"agent": "claude", "project": "app", "ref": "refs/tags/v1"},
+		"HEAD":      {"agent": "claude", "project": "app", "ref": "HEAD"},
+		"no agent":  {"agent": "../claude", "project": "app", "ref": "refs/heads/main"},
+	} {
+		m["call"] = "bundle.send"
+		l, _ := json.Marshal(m)
+		c.Write(append(l, '\n'))
+		if r := lineOf(t, bufio.NewReader(c)); r["error"] != "bad bundle.send" {
+			t.Errorf("%s: %v", label, r)
+		}
+	}
+	if r := execLine(b.s, map[string]any{"call": "bundle.send", "agent": "claude", "project": "app", "ref": "refs/heads/main"}); r["error"] != "bad bundle.send" {
+		t.Errorf("without a connection: %v", r)
+	}
+	if first, _, last := gets(t, asksFor(c, "app", "main")); first["ok"] != true || last["ok"] != true {
+		t.Errorf("the branch after all of them: %v, %v", first, last)
+	}
+
+	// a branch that goes while git walks its history isn't in the bundle's head
+	slowGitAt(t, "*'bundle create'*) printf '# v2 git bundle\\n\\n'; echo 'fatal: Refusing to create empty bundle.' >&2; exit 128;;")
+	first, _, _ := gets(t, asksFor(c, "app", "agent/claude/x"))
+	if want := map[string]any{"ok": false, "refused": "no_branch", "detail": "claude/app has no branch agent/claude/x any more"}; fmt.Sprint(first) != fmt.Sprint(want) {
+		t.Errorf("a branch that goes in the middle: %v, want %v", first, want)
+	}
+}
+
+// large is n bytes that no git makes smaller.
+func large(n int) string {
+	r := rand.New(rand.NewPCG(1, 2))
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = byte(r.Uint32())
+	}
+	return string(b)
+}
+
+// One bundle goes out at a time. rootd that hangs up in the middle ends its git with the child that packs, and the next one gets its turn.
+func TestBundleSentInTurn(t *testing.T) {
+	b := newHTTPBox(t)
+	w := work(t, "a.bin", large(4<<20)) // more than the socket holds
+	gitIn(t, w, "push", "-q", Repo(b.s.Root, "claude", "app"), "main")
+	conn := refConns(t, b.s)
+	next := func() <-chan string {
+		done := make(chan string, 1)
+		go func() {
+			c := conn()
+			defer c.Close()
+			in := asksFor(c, "app", "main")
+			l, err := in.ReadBytes('\n')
+			if err == nil {
+				_, err = broker.CopyFrames(io.Discard, in)
+			}
+			last, _ := in.ReadBytes('\n')
+			done <- fmt.Sprint(strings.Contains(string(l), `"ok":true`), err, string(last))
+		}()
+		return done
+	}
+	const whole = "true <nil>{\"ok\":true}\n"
+	c := conn()
+	in := asksFor(c, "app", "main")
+	if first := lineOf(t, in); first["ok"] != true {
+		t.Fatalf("the first: %v", first)
+	}
+	second := next()
+	notYet(t, second, "a bundle beside another one")
+	if _, err := broker.CopyFrames(io.Discard, in); err != nil {
+		t.Error(err)
+	}
+	if last := lineOf(t, in); last["ok"] != true {
+		t.Errorf("the first: %v", last)
+	}
+	c.Close()
+	if got := within(t, second, "the second"); got != whole {
+		t.Errorf("the second: %q", got)
+	}
+
+	c = conn()
+	if first := lineOf(t, asksFor(c, "app", "main")); first["ok"] != true {
+		t.Fatalf("the third: %v", first)
+	}
+	fourth := next()
+	notYet(t, fourth, "a bundle beside one that nobody reads")
+	c.Close()
+	if got := within(t, fourth, "the fourth"); got != whole {
+		t.Errorf("the one after a hang-up: %q", got)
+	}
+
+	// one that takes nothing more ends too, though it doesn't hang up, and what it has then isn't a whole bundle
+	defer func(d time.Duration) { bundleTime = d }(bundleTime)
+	bundleTime = 2 * time.Second
+	c = conn()
+	in = asksFor(c, "app", "main")
+	if first := lineOf(t, in); first["ok"] != true {
+		t.Fatalf("the fifth: %v", first)
+	}
+	if got := within(t, next(), "the sixth"); got != whole {
+		t.Errorf("the one after a client that takes nothing: %q", got)
+	}
+	c.SetReadDeadline(time.Now().Add(20 * time.Second))
+	if _, err := broker.CopyFrames(io.Discard, in); err != io.EOF && err != io.ErrUnexpectedEOF {
+		t.Errorf("the client that took nothing: %v, want an early end", err)
+	}
+	c.Close()
+	bundleTime = time.Minute
+
+	pids := slowGitAt(t, "*'bundle create'*) sleep 60 & echo $! $$ >\"$0.pids\"; wait;;")
+	c = conn()
+	asksFor(c, "app", "main")
+	for end := time.Now().Add(20 * time.Second); len(pids()) < 2; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("no git hangs")
+		}
+	}
+	c.Close()
+	for _, pid := range pids() {
+		for end := time.Now().Add(20 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("process %d goes on after the hang-up", pid)
+			}
+		}
+	}
+	release, err := b.s.sendTurn.take(t.Context(), true) // that call has ended too, before bundleTime goes back
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+}
+
+// A bundle that isn't whole never passes for one: the last line says what went wrong, whenever that was.
+func TestBundleCutShort(t *testing.T) {
+	b := newHTTPBox(t)
+	app := Repo(b.s.Root, "claude", "app")
+	w := work(t, "a.txt", "a\n")
+	tip := commit(t, w, "b.bin", large(1<<20))
+	gitIn(t, w, "push", "-q", app, "main")
+	conn := refConns(t, b.s)
+	defer func(d time.Duration) { bundleTime = d }(bundleTime)
+	for _, c := range []struct {
+		label, sh, why string
+		begun          bool
+		bytes          int // of the bundle
+		time           time.Duration
+	}{
+		{"git says nothing", "exec sleep 60", "nothing of the bundle moved for 1s", false, 0, time.Second},
+		{"git fails at once", "echo 'fatal: no room' >&2; exit 128", "git bundle: exit status 128: fatal: no room", false, 0, time.Minute},
+		{"git fails in the head", "echo '# v2 git bundle'; exit 3", "git bundle: exit status 3", false, 0, time.Minute},
+		{"git ends too early", "echo '# v2 git bundle'; exit 0", "git made no bundle", false, 0, time.Minute},
+		{"git hangs after the head", "printf '# v2 git bundle\\n" + tip + " refs/heads/main\\n\\nPACK'; exec sleep 60", "nothing of the bundle moved for 1s", true, 78, time.Second},
+		{"git fails after the head", "printf '# v2 git bundle\\n" + tip + " refs/heads/main\\n\\nPACK'; echo 'fatal: no room' >&2; exit 128", "git bundle: exit status 128: fatal: no room", true, 78, time.Minute},
+	} {
+		t.Run(c.label, func(t *testing.T) {
+			slowGitAt(t, "*'bundle create'*) "+c.sh+";;")
+			bundleTime = c.time
+			k := conn()
+			defer k.Close()
+			first, file, last := gets(t, asksFor(k, "app", "main"))
+			if !c.begun {
+				last = first
+			}
+			if first["ok"] != c.begun || c.begun && first["oid"] != tip || len(file) != c.bytes || last["ok"] != false || last["error"] != c.why {
+				t.Errorf("%v, %d bytes, %v, want %q", first, len(file), last, c.why)
+			}
+		})
+	}
+	bundleTime = time.Minute
+
+	blob := gitIn(t, app, "rev-parse", "main:a.txt")
+	drop(t, app, blob)
+	k := conn()
+	defer k.Close()
+	if first, _, last := gets(t, asksFor(k, "app", "main")); first["oid"] != tip || last["ok"] != false || !strings.Contains(fmt.Sprint(last["error"]), blob) {
+		t.Errorf("a repo that lacks an object: %v, %v, want its name %s", first, last, blob)
+	}
+	if first, _, _ := gets(t, asksFor(k, "app", "mainz")); first["refused"] != "no_branch" {
+		t.Errorf("the next call on the connection: %v", first)
+	}
+}
+
+// A person with a slow line gets a large repo, however long that takes: only a bundle that doesn't move at all ends. And the answer names the
+// commit that the bundle has, also if a push moves the branch just before git reads it.
+func TestBundleSentSlowly(t *testing.T) {
+	b := newHTTPBox(t)
+	app := Repo(b.s.Root, "claude", "app")
+	w := work(t, "a.bin", large(4<<20))
+	gitIn(t, w, "push", "-q", app, "main")
+	next := commit(t, w, "b.txt", "b\n")
+	gitIn(t, w, "push", "-q", app, "main:refs/heads/next")
+	conn := refConns(t, b.s)
+	slowGitAt(t, "*'"+strings.Join(packConfig, " ")+" bundle create'*refs/heads/main*) git -C '"+app+"' update-ref refs/heads/main "+next+";;") // with its limits
+	defer func(d time.Duration) { bundleTime = d }(bundleTime)
+	bundleTime = 2 * time.Second
+	c := conn()
+	defer c.Close()
+	in := asksFor(c, "app", "main")
+	first := lineOf(t, in)
+	var file bytes.Buffer
+	began := time.Now()
+	slow := writerFunc(func(p []byte) (int, error) {
+		if file.Len()>>18 != (file.Len()+len(p))>>18 { // 16 times
+			time.Sleep(200 * time.Millisecond)
+		}
+		return file.Write(p)
+	})
+	if _, err := broker.CopyFrames(slow, in); err != nil {
+		t.Fatal(err)
+	}
+	if last := lineOf(t, in); first["oid"] != next || last["ok"] != true || time.Since(began) < bundleTime {
+		t.Errorf("%v, %v after %v, want the commit %s", first, last, time.Since(began), next)
+	}
+	if at := gitIn(t, cloned(t, file.Bytes(), "main"), "rev-parse", "HEAD"); at != next {
+		t.Errorf("the bundle has %s, want %s", at, next)
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
