@@ -41,10 +41,10 @@
 #          RESULT in the audit chain, and the agent writes 512 MiB at once. With the task's start snapshot removed too it has no undo.
 # files    agentbox workspace put, get and show (#1138), each over ssh with this host's own tar. 200 MB in one file, 1,003 small ones and an
 #          empty folder go into a clean workspace: each is the agent's and holds the same bytes, the workspace is tainted, and the audit
-#          chain has INTENT, TAINT, RESULT. All of it comes back the same. Names that are taken, a link, a file below a link that the agent
-#          made, a compressed archive and no archive at all are each refused, and nothing changes. So it is, by accident, with an archive that
-#          is cut short, with rootd killed in the middle of a put, and with an agent at its disk limit. rootd killed in the middle of a get
-#          ends the command with an error.
+#          chain has INTENT, TAINT, RESULT. All of it comes back the same, but for two links of the agent: one to /etc, one to another
+#          agent's file. Names that are taken, a link, a file below such a link, a compressed archive and no archive at all are each refused,
+#          and nothing changes. So it is, by accident, with an archive that is cut short, with an ssh that dies and with rootd killed in the
+#          middle of a put, and with an agent at its disk limit. rootd killed in the middle of a get ends the command with an error.
 # Not covered: that such a restore taints the workspace again (hack/clear-gate.sh restore); an attach session's end, which
 # retries an approved restore as a task's end does (rootd's sweep also retries it each minute).
 # PASS/FAIL lines go to .vm/workspace-gate.txt, command output to .vm/workspace-gate.log; exit 1 on any FAIL.
@@ -433,7 +433,7 @@ files)
   rm -rf "$F" && mkdir -p "$F/src/docs/many" "$F/src/docs/empty" "$F/src/out" "$F/new/docs" "$F/back"
   head -c 200000000 /dev/urandom > "$F/src/big.bin" && ln "$F/src/big.bin" "$F/src/other.bin" && head -c 20000000 "$F/src/big.bin" > "$F/src/part.bin"
   echo one > "$F/src/docs/a note.txt"; echo two > "$F/src/docs/größe.txt"; echo three > "$F/new/docs/a note.txt"; echo four > "$F/src/out/agentbox-gate"
-  printf '#!/bin/sh\necho ran\n' > "$F/src/docs/run.sh"; chmod 0755 "$F/src/docs/run.sh"; ln -s /etc/passwd "$F/src/link"
+  printf '#!/bin/sh\necho ran\n' > "$F/src/docs/run.sh"; chmod 0755 "$F/src/docs/run.sh"; ln -s /etc/passwd "$F/src/link"; echo five > "$F/src/theirs"
   i=0; while [ $i -lt 1000 ]; do i=$((i+1)); echo $i > "$F/src/docs/many/$i"; done
   # give AGENT [--replace]: what comes on stdin goes to agentbox workspace put; take AGENT PATH: that comes on stdout. What the box says is in
   # $F/said, and shown. says TEXT: it holds TEXT. sends FOLDER NAME...: this host's tar of those in $F/FOLDER
@@ -480,8 +480,9 @@ PY
 EOF
 
   # --- what is refused changes nothing ---
-  vcheck "setup: the agent makes a link out of its workspace" <<'EOF'
-runuser -u ag-wx -- ln -s /etc $WS/wx/out && looks wx > $G/before && wc -l $G/before
+  vcheck "setup: the agent makes two links out of its workspace, one of them to a file of the agent wy" <<'EOF'
+put wy private.txt "a secret of wy" && runuser -u ag-wx -- ln -s $WS/wy/private.txt $WS/wx/theirs && runuser -u ag-wx -- ln -s /etc $WS/wx/out &&
+  looks wx > $G/before && looks wy > $G/beforey && wc -l $G/before
 EOF
   again() { sends src big.bin docs | refused "/workspace/big.bin is there already, so nothing was put. With --replace the new file takes its place"; }
   hcheck "files: the same once more is refused: the name is taken" again
@@ -489,17 +490,30 @@ EOF
   hcheck "files: a link is refused" alink
   below() { sends src out/agentbox-gate | refused "nothing was put, since at /workspace/out/agentbox-gate the workspace has something else: a link,"; }
   hcheck "files: a file below the link that the agent made is refused" below
+  over() { sends src theirs | refused "nothing was put, since at /workspace/theirs the workspace has something else: a link," && ! sends src theirs | give "wx --replace"; }
+  hcheck "files: a file with the name of the agent's other link is refused, with --replace too" over
   zipped() { tar czf - -C "$F/src" part.bin | refused "what came is no tar archive."; }
   hcheck "files: a compressed archive is refused" zipped
   none() { refused "nothing came. If tar printed an error on your laptop, that is why" < /dev/null; }
   hcheck "files: a put that gets nothing is refused" none
   short() { sends src other.bin | head -c 100000000 | refused "the archive ends in the middle of other.bin, so nothing was put."; }
-  hcheck "files, by accident: an archive that ends after 100 of its 200 MB, as with an ssh that drops, is refused" short
-  vcheck "  ... after all six the workspace is as it was, and nothing came through the link" <<'EOF'
-looks wx | diff $G/before - && [ ! -e /etc/agentbox-gate ]
+  hcheck "files, by accident: an archive that ends after 100 of its 200 MB is refused" short
+  vcheck "  ... after all seven the workspace is as it was, and nothing came through the links" <<'EOF'
+looks wx | diff $G/before - && looks wy | diff $G/beforey - && [ ! -e /etc/agentbox-gate ]
 EOF
 
-  # --- rootd killed in the middle of a put ---
+  # --- an ssh that dies in the middle of a put, then rootd ---
+  mkfifo "$F/pipe"
+  { sends src other.bin | { head -c 100000000; sleep 25; } > "$F/pipe"; } &
+  hack/vm.sh ssh "$A workspace put --agent wx" < "$F/pipe" >> "$LOG" 2>&1 &
+  p=$!
+  vcheck "setup: 90 MB of a file have come, which has no name yet" <<'EOF'
+within 60 holdsopen "$(mainpid)" "$WS/wx/*(deleted)" 90000000
+EOF
+  kill -KILL $p; wait $p || :
+  vcheck "files, by accident: the ssh of a put is killed: rootd lets go of what has come, and the workspace is as it was" <<'EOF'
+within 60 lets "$(mainpid)" "$WS/wx/*(deleted)" && looks wx | diff $G/before -
+EOF
   { rc=0; sends src other.bin | { head -c 100000000; sleep 25; cat; } | give wx > "$F/killed" 2>&1 || rc=$?; echo "exit $rc" >> "$F/killed"; } &
   p=$!
   vcheck "files, by accident: rootd is killed once 90 MB of a file have come, and starts again" <<'EOF'
@@ -521,15 +535,16 @@ EOF
 
   # --- and back ---
   box "cd \$WS/wx && find . -type f | sed 's,^\./,,' | LC_ALL=C sort | tr '\n' '\0' | xargs -0 sha256sum" > "$F/sums"
-  gets() { take wx . | tar xf - -C "$F/back" && says "the box has sent 1004 files, " && says "the workspace is tainted" && says "  /workspace/out"; }
+  gets() { take wx . | tar xf - -C "$F/back" && says "the box has sent 1004 files, " && says "the workspace is tainted" && says "  /workspace/out" && says "  /workspace/theirs"; }
   t=$(date +%s)
-  hcheck "files: agentbox workspace get brings the whole workspace back, 400 MB, and names the link that it leaves out" gets
+  hcheck "files: agentbox workspace get brings the whole workspace back, 400 MB, and names the two links that it leaves out" gets
   log "files: that took $(($(date +%s) - t)) s"
-  same() { sums "$F/back" > "$F/got" && wc -l "$F/got" && cmp "$F/sums" "$F/got" && [ ! -e "$F/back/out" ] && [ -x "$F/back/docs/run.sh" ]; }
+  same() { sums "$F/back" > "$F/got" && wc -l "$F/got" && cmp "$F/sums" "$F/got" && [ "$(ls "$F/back" | tr '\n' ' ')" = "big.bin docs other.bin " ] && [ -x "$F/back/docs/run.sh" ]; }
   hcheck "  ... each file holds the same bytes" same
   nolink() { [ -z "$(take wx out/passwd)" ] && says "/workspace/out is no folder, and the box follows no link" && [ -z "$(take wx out)" ] && says "/workspace/out is a link, and the box follows none" &&
-    [ -z "$(take wx ../wy)" ] && says "the path must be one in the workspace"; }
-  hcheck "files: no get leaves the workspace, by the agent's link or by .." nolink
+    [ -z "$(take wx theirs)" ] && says "/workspace/theirs is a link, and the box follows none" && [ -z "$(take wx ../wy/private.txt)" ] && says "the path must be one in the workspace" &&
+    ! hack/vm.sh ssh "$A workspace show --agent wx theirs" > "$F/said" 2>&1 && says "/workspace/theirs is a link, and the box follows none"; }
+  hcheck "files: no get and no show leaves the workspace, by one of the agent's links or by .." nolink
   shows() { hack/vm.sh ssh "$A workspace show --agent wx 'docs/a note.txt'" | grep -qx three && hack/vm.sh ssh "$A workspace show --agent wx" | tee "$F/list" &&
     grep -qx 'file      200000000  big.bin' "$F/list" && grep -qx 'folder               docs' "$F/list" && grep -qx 'link                 out' "$F/list"; }
   hcheck "files: agentbox workspace show prints a text and lists a folder" shows
