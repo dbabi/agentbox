@@ -25,6 +25,7 @@
 # SEED_SSH_FROM: space-separated prefixes for the seed's --ssh-from (hack/fw-gate.sh); unset, the box takes fw's default.
 # SEED_SSH_KEY: one more OpenSSH public key line for the seed's --ssh-key (hack/cli-gate.sh's identity canary, #137).
 # SEED_EDIT: a sed script for the finished seed's user-data (hack/archive-gate.sh, #891).
+# OWN_IMAGE=1: last, the box builds its own task image, as a user's box does, and its tasks run that one (#970).
 # Test seeds only: the admin password is "x"; the recovery and release-signing keys live in .vm/keys. Never use them for a real box.
 # RELEASE_TAG=<tag> (#99): the published GitHub release <tag> instead of test releases, from a checkout of <tag>: seed,
 # checks and release come from one commit, because firstboot starts the units its own commit's release ships. No make
@@ -403,7 +404,7 @@ echo 'systemctl stop agentbox-firstboot.service' | vmroot # no retry before the 
 # nothing off on a real box
 # #757: a gate's box builds no task image by itself. The build fetches 1 GB and takes minutes of every CPU, which would
 # change every other gate's box; their tasks run the release's stub image on the host's /usr. rootd reads the hook at its
-# first start, so both files are here before the release is. hack/taskimage-gate.sh removes the drop-in.
+# first start, so both files are here before the release is. OWN_IMAGE (below) and hack/taskimage-gate.sh remove the drop-in.
 vmroot <<'EOF'
 install -m 0644 /dev/null /etc/agentbox/test-box
 d=/etc/systemd/system/agentbox-rootd.service.d
@@ -600,6 +601,14 @@ f=$(systemctl show -P ActiveEnterTimestampMonotonic agentbox-firewall.service) n
 EOF
 vm_check "firstboot does not run again" <<'EOF'
 [ "$(systemctl show -P ConditionResult agentbox-firstboot.service)" = no ]
+EOF
+# A build that fails runs again after 5 minutes, then after 10 and 20: a package server that is away for a while costs time and not the run
+[ -z "${OWN_IMAGE:-}" ] || vm_check "without that test setting, the box builds its own task image" <<'EOF'
+B=/var/lib/agentbox/current/bin/agentbox
+rm /etc/systemd/system/agentbox-rootd.service.d/50-gate.conf && systemctl daemon-reload && systemctl restart agentbox-rootd.service || exit 1
+i=0; until $B status | sed -n '/^image$/,/^[^ ]/p' | grep -qx '  state: ready'; do
+  i=$((i+1)); [ $i -lt 540 ] || { $B status; journalctl -b -u agentbox-rootd.service -o cat --no-pager | grep 'task image'; exit 1; }; sleep 10
+done
 EOF
 echo 'journalctl -u agentbox-firstboot.service -u agentbox-reconcile.service -u multi-user.target -o short-precise --no-pager' |
   vmroot > "$VM/gate-$TAG-journal.txt" 2>&1 || :
