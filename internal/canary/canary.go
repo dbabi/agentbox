@@ -93,7 +93,7 @@ func views(c string) []view {
 	}
 }
 
-// Scanner looks for one canary in a stream of writes, so a large git object is scanned with bounded memory. Each view
+// Scanner looks for canaries in a stream of writes, so a large git object is scanned with bounded memory. Each view
 // keeps the tail of what it kept so far, one byte short of its longest needle, so a match across writes is found.
 type Scanner struct {
 	views []view
@@ -103,12 +103,23 @@ type Scanner struct {
 	hit   bool
 }
 
-// New returns a Scanner for c, or nil if c is not a minted canary: an empty or invalid slot scans nothing.
-func New(c string) *Scanner {
-	if !Valid(c) {
+// New returns a Scanner for each of cs that is a minted canary, or nil if none is: an empty or invalid slot scans nothing.
+func New(cs ...string) *Scanner {
+	s := &Scanner{}
+	for _, c := range cs {
+		if !Valid(c) {
+			continue
+		}
+		for i, v := range views(c) {
+			if i == len(s.views) {
+				s.views = append(s.views, view{keep: v.keep})
+			}
+			s.views[i].needles = append(s.views[i].needles, v.needles...)
+		}
+	}
+	if s.views == nil {
 		return nil
 	}
-	s := &Scanner{views: views(c)}
 	s.tails = make([][]byte, len(s.views))
 	for _, v := range s.views {
 		for _, n := range v.needles {
@@ -163,7 +174,7 @@ func (s *Scanner) write(p []byte) {
 	}
 }
 
-// Hit reports whether anything written so far holds the canary.
+// Hit reports whether anything written so far holds one of the canaries.
 func (s *Scanner) Hit() bool { return s != nil && s.hit }
 
 // Scan reports whether data holds canary c in any form the views cover. An invalid c matches nothing.

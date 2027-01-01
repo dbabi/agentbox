@@ -135,6 +135,13 @@ var templates = map[string]template{
 			bv("dstOid", KindOID).opt(), bv("taintsMain", KindBool).opt()},
 		critical: []string{"project", "srcOid", "dstOid", "taintsMain"}, target: []string{"p"},
 	},
+	// a branch of a person's own clone that becomes main (#974). The page names one commit and no files: the person has them in the clone,
+	// and compares the two ids. dstOid is "" while main doesn't exist
+	"repo.import": {
+		fields: []RenderField{av("agent", KindAgent), av("repo", KindIdent), av("oid", KindOID), bv("project", KindIdent), bv("branch", KindRef),
+			bv("oid", KindOID), bv("dstOid", KindOID).opt(), bv("commits", KindCount), bv("files", KindCount)},
+		critical: []string{"project", "branch", "oid", "dstOid", "commits", "files"},
+	},
 	"repo.create": {fields: []RenderField{av("name", KindIdent), bv("agent", KindAgent), bv("project", KindIdent)},
 		critical: []string{"agent", "project"}, target: []string{"name"}},
 	"net.allow_domain": {

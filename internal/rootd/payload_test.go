@@ -1056,7 +1056,8 @@ func m7Cases() []pCase {
 }
 
 // m8Cases are milestone 8's templated ops (#949), with no executor yet, as their binders will bind them: a clear of a
-// workspace and one of a branch, a release, a purge, and a merge that taints main. The last is an export of the box (#117).
+// workspace and one of a branch, a release, a purge, and a merge that taints main. The last two are an export of the box (#117) and an
+// import of a person's own branch (#974).
 func m8Cases() []pCase {
 	clear := map[string]any{"epoch": int64(7), "base": "snap_01JF0000000000000000000001", "treeDigest": sha("tree"), "controlPaths": int64(1),
 		"controlDigest": sha("control"), "added": int64(40), "changed": int64(3), "deleted": int64(0), "notShown": int64(1), "gitMoves": int64(2),
@@ -1073,6 +1074,8 @@ func m8Cases() []pCase {
 			map[string]any{"project": "app", "srcOid": oidB, "dstOid": oidA, "taintsMain": true}},
 		{"box.export", true, map[string]any{"recoveryPub": sha("recovery.pub")},
 			map[string]any{"recoveryPub": sha("recovery.pub"), "manifest": sha("manifest"), "agents": int64(2), "bytes": int64(5 << 30)}},
+		{"repo.import", true, map[string]any{"agent": "claude", "repo": "app", "oid": oidB},
+			map[string]any{"project": "app", "branch": "refs/heads/main", "oid": oidB, "dstOid": oidA, "commits": int64(3), "files": int64(12)}},
 	}
 }
 
@@ -1084,7 +1087,8 @@ func TestBuildPMilestone8(t *testing.T) {
 		"report": {"abc"}, "highRisk": {int64(-1), "", "51"}, "mismatch": {int64(-1), "", true}, "diff": {int64(1)}, "scope": {"agent/Claude", "project/", ""},
 		"author": {"Claude", ""}, "tainted": {"true", ""}, "wsBound": {int64(0), ""}, "title": {int64(1)}, "body": {true}, "bodyHash": {"abc", ""},
 		"state": {"purged", ""}, "project": {"a b", ""}, "srcOid": {"abc", ""}, "dstOid": {"abc"}, "taintsMain": {"true", int64(1)},
-		"recoveryPub": {"abc", ""}, "manifest": {"abc", ""}, "agents": {int64(-1), "2"}, "bytes": {int64(-1), "5"}}
+		"recoveryPub": {"abc", ""}, "manifest": {"abc", ""}, "agents": {int64(-1), "2"}, "bytes": {int64(-1), "5"},
+		"branch": {"main", "refs/tags/v1", ""}, "oid": {"abc", ""}, "files": {int64(-1), "2"}}
 	for _, c := range m8Cases() {
 		build := func(bound map[string]any) (storedP, error) { return buildP(fixedIn(c.name, c.args, bound, c.human)) }
 		st, err := build(c.bound)

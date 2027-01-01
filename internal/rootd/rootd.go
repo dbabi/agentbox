@@ -655,6 +655,8 @@ type server struct {
 	// checks is agent -> one control-path check at a time (controls, #920)
 	checks  keyLocks
 	reviews reviews // the open taint.review calls (review.go, #165)
+	// bundles has the id of each repo.import that has no row yet (repoimport.go, #974)
+	bundles sync.Map
 	// looks has how to end each check that agentbox attach status --changes waits for (changes, #453)
 	looks sync.Map
 	// depcheck compares the installed packages of two trees in a unit (depcheckUnit), and deps has one run at a time on the box (#35).

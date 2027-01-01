@@ -22,14 +22,14 @@ type Bound struct {
 	NodeID     string `json:"ghNodeId,omitempty"`
 	Visibility string `json:"visibility,omitempty"`
 	Project    string `json:"project"`
-	OID        string `json:"oid,omitempty"` // repo.push: the commit pushed; gh.pr.create: the head commit
+	OID        string `json:"oid,omitempty"` // repo.push: the commit pushed; gh.pr.create: the head commit; repo.import: main's next one
 	Ref        string `json:"ref,omitempty"` // repo.push: the remote ref; gh.pr.create: the head ref
 	Base       string `json:"base,omitempty"`
 	Number     int64  `json:"number,omitempty"`
 	Marker     string `json:"marker,omitempty"` // gh.*: the id in the body's op marker
 	BodyHash   string `json:"bodySha256,omitempty"`
 	SrcOID     string `json:"srcOid,omitempty"` // repo.merge
-	DstOID     string `json:"dstOid,omitempty"` // repo.merge: main's commit at bind, "" when main doesn't exist yet
+	DstOID     string `json:"dstOid,omitempty"` // repo.merge, repo.import: main's commit at bind, "" when main doesn't exist yet
 }
 
 // opArgs are the op args an effect needs.
@@ -41,7 +41,7 @@ type opArgs struct {
 // errStale is an effect whose bound state moved (STALE{ref_moved}).
 var errStale = errors.New("ref_moved")
 
-// errUnsynced is a merge that moved main but couldn't sync it to disk: it may not survive a power cut, so rootd
+// errUnsynced is a merge or an import that moved main but couldn't sync it to disk: it may not survive a power cut, so rootd
 // reconciles it.
 var errUnsynced = errors.New("main moved, not synced")
 
@@ -124,18 +124,24 @@ func (s *Server) effect(r ctlReq, b Bound, a opArgs) map[string]any {
 		return ok("outputs", map[string]any{"remote": b.Remote, "id": it.ID, "url": it.URL})
 	case "repo.merge":
 		oid, tainted, err := s.merge(ctx, r.Task, r.Agent, b, r.ID)
-		if errors.Is(err, errStale) {
-			return map[string]any{"ok": false, "stale": "ref_moved"}
-		}
-		if errors.Is(err, errUnsynced) {
-			return map[string]any{"ok": false, "unknown": true, "detail": err.Error()}
-		}
-		if err != nil {
-			return map[string]any{"ok": false, "failed": true, "detail": err.Error()}
-		}
-		return ok("outputs", map[string]any{"oid": oid, "tainted": tainted})
+		return mainMoved(map[string]any{"oid": oid, "tainted": tainted}, err)
+	case "repo.import":
+		return mainMoved(map[string]any{"oid": b.OID}, s.takeBundle(ctx, r.Agent, b, r.ID))
 	}
 	return bad(fmt.Errorf("no effect for %q", r.Name))
+}
+
+// mainMoved is how an effect that moves main ended: with out, or with err.
+func mainMoved(out map[string]any, err error) map[string]any {
+	switch {
+	case errors.Is(err, errStale):
+		return map[string]any{"ok": false, "stale": "ref_moved"}
+	case errors.Is(err, errUnsynced):
+		return map[string]any{"ok": false, "unknown": true, "detail": err.Error()}
+	case err != nil:
+		return map[string]any{"ok": false, "failed": true, "detail": err.Error()}
+	}
+	return ok("outputs", out)
 }
 
 // prOutputs are a pull request's outputs: headOid is GitHub's head.sha, "" when it is no OID, which rootd compares
@@ -178,7 +184,7 @@ func (s *Server) srcTainted(agent string, b Bound) (bool, error) {
 
 // merge is repo.merge's effect (§5.3, §6.3): compare-and-swap of main from dstOid to the merge of srcOid. Merge taint
 // comes first: taint(main) |= taint(src at srcOid), ACKed by auditd before main moves, so no fetch sees the merged
-// main untainted. A merge signature doesn't clear taint. Only merge moves main, and a repo's merges run one at a time
+// main untainted. A merge signature doesn't clear taint. Only merge and takeBundle move main, and a repo's run one at a time
 // from the check of main to the swap (F3.17), so a merge that finds main moved taints nothing. None runs while somebody
 // clears the taint of a branch of the repo (#959). A swap git refuses because main is elsewhere is STALE{ref_moved}; any
 // other refusal fails the merge, git's text in the detail.
@@ -200,7 +206,7 @@ func (s *Server) merge(ctx context.Context, task, agent string, b Bound, id stri
 	if main != b.DstOID {
 		return "", false, errStale
 	}
-	if ok, err := Contains(repo, b.SrcOID); err != nil || !ok {
+	if ok, err := Contains(repo, b.SrcOID, "refs/heads/"); err != nil || !ok {
 		return "", false, fmt.Errorf("source %s is in no branch: %v", b.SrcOID, err)
 	}
 	tainted, err := s.srcTainted(agent, b)
@@ -235,7 +241,7 @@ func (s *Server) merge(ctx context.Context, task, agent string, b Bound, id stri
 // it again. An effect that exec still runs answers retry (ok false, no what). One that ended answers the outcome exec
 // kept, with done, which rootd records as the exec's reply. Else reconcile looks: repo.push compares the remote ref
 // with the bound OID; gh.* lists candidates and matches the token user's item that ends with the op marker;
-// repo.merge checks main.
+// repo.merge and repo.import check main.
 func (s *Server) reconcile(r ctlReq) map[string]any {
 	var b Bound
 	if json.Unmarshal(r.Bound, &b) != nil || !reAgent.MatchString(r.Agent) || !ValidProject(b.Project) {
@@ -300,6 +306,12 @@ func (s *Server) reconcile(r ctlReq) map[string]any {
 		}
 		t, _ := s.srcTainted(r.Agent, b)
 		return ok("found", true, "outputs", map[string]any{"oid": oid, "tainted": t})
+	case "repo.import":
+		found, err := s.tookBundle(ctx, r, b)
+		if err != nil {
+			return bad(err)
+		}
+		return ok("found", found, "outputs", map[string]any{"oid": b.OID})
 	}
 	return bad(fmt.Errorf("no reconcile for %q", r.Name))
 }

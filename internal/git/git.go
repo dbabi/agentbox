@@ -2,7 +2,7 @@
 // repos over smart HTTP on the task's own git.sock, with a root-owned pre-receive hook that keeps pushes inside
 // refs/heads/agent/<name>/, under the daily byte cap, and free of the task's canary (#105). It applies read taint to a
 // task that fetches a tainted ref. It holds the GitHub token and runs the remote writes of the registry ops
-// (repo.push, gh.pr.create, gh.*.comment) and repo.merge, each only when rootd sends it an approved op on
+// (repo.push, gh.pr.create, gh.*.comment), repo.merge and repo.import, each only when rootd sends it an approved op on
 // svc-git.sock, and finds an effect again after a rootd restart (reconcile). It never resolves a name: rootd does,
 // on resolve-git.sock, and the service dials only rootd's answers (§6.3 pinned dialing, internal/dial).
 package git

@@ -748,6 +748,9 @@ func m8Ps() []any {
 	merge := taskP()
 	merge.Name, merge.Args = "repo.merge", map[string]any{"p": "app", "srcOid": oidA, "dstOid": strings.Repeat("0", 40)}
 	merge.Bound = map[string]any{"project": "app", "srcOid": oidA, "dstOid": "", "taintsMain": true}
+	imported := human("repo.import", map[string]any{"agent": "claude", "repo": "app", "oid": oidA},
+		map[string]any{"project": "app", "branch": "refs/heads/main", "oid": oidA, "dstOid": "", "commits": n(3), "files": n(12)})
+	imported.Agent = "claude"
 	return []any{
 		clearing("workspace:claude#2", "snap_01JF0000000000000000000000", "snap_01JF0000000000000000000001", hexOf("7"), hexOf("8"), hexOf("9"), 51, 1),
 		clearing("ref:claude/app:refs/heads/fix", oidA, "", "", "", "", 0, 0),
@@ -759,6 +762,7 @@ func m8Ps() []any {
 		merge,
 		human("box.export", map[string]any{"recoveryPub": hexOf("4")},
 			map[string]any{"recoveryPub": hexOf("4"), "manifest": hexOf("5"), "agents": n(2), "bytes": json.Number("5368709120")}),
+		imported,
 	}
 }
 

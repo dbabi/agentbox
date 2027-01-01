@@ -1,0 +1,86 @@
+package main
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// #974: agentbox repo import gives rootd what comes on standard input, and its end. It tells the human which commit came, what main gets
+// by it and which row waits for a signature. A refusal is an error with rootd's reason, also one that comes before rootd has read it all.
+func TestRepoImportCommand(t *testing.T) {
+	stdin := func(p string) {
+		t.Helper()
+		old := os.Stdin
+		os.Stdin = must1(os.Open(p))(t)
+		t.Cleanup(func() { os.Stdin = old })
+	}
+	file := strings.Repeat("a line of the bundle\n", 200_000) // more than a socket holds
+	in := filepath.Join(t.TempDir(), "in")
+	if err := os.WriteFile(in, []byte(file), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdin(in)
+	oid := strings.Repeat("3f", 20)
+	const first = "reading the branch from standard input. Then the box checks each object of it, which can take minutes for a large repo\n"
+	const id = "pnd_01MB6GMNZCHWSH511751CMM6P2"
+	at := `"branch":"refs/heads/main","oid":"` + oid + `","ok":true`
+	odd := strings.Replace(at, "main", `\u001b[2J`, 1)
+	for _, c := range []struct{ name, early, reply, out, err string }{
+		{name: "a new branch", reply: `{"commits":3,"files":12,"h":"x","main":"","pending":"` + id + `",` + at + "}\n",
+			out: first + "refs/heads/main of your clone is at " + oid + "\nnew commits for main of claude/website: 3. Files in it afterwards: 12. Nothing has changed yet\n" +
+				id + " waits for an approver's signature: on the laptop, run agentbox approve " + id + "\n"},
+		{name: "main is there", reply: `{"main":"` + oid + `",` + at + "}\n",
+			out: first + "main of claude/website has " + oid + " already, refs/heads/main of your clone. There is nothing to do\n"},
+		{name: "main is further on", reply: `{"main":"` + strings.Repeat("a1", 20) + `",` + at + "}\n",
+			out: first + "main of claude/website has " + oid + " already, refs/heads/main of your clone, and is further on, at " + strings.Repeat("a1", 20) + ". There is nothing to do\n"},
+		{name: "an odd name", reply: `{"commits":1,"files":2,"main":"","pending":"` + id + `",` + odd + "}\n",
+			out: first + `refs/heads/\u001b[2J of your clone is at ` + oid + "\nnew commits for main of claude/website: 1. Files in it afterwards: 2. Nothing has changed yet\n" +
+				id + " waits for an approver's signature: on the laptop, run agentbox approve " + id + "\n"},
+		{name: "main is there, by an odd name", reply: `{"main":"` + oid + `",` + odd + "}\n",
+			out: first + "main of claude/website has " + oid + ` already, refs/heads/\u001b[2J of your clone. There is nothing to do` + "\n"},
+		{name: "rootd refuses the bundle", reply: `{"error":"the bundle must have one branch","ok":false,"reason":"one_branch"}` + "\n", err: "repo import: the bundle must have one branch"},
+		{name: "rootd refuses at once", early: `{"error":"no such active agent","ok":false,"reason":"no_agent"}` + "\n", err: "repo import: no such active agent"},
+		{name: "a reason alone", early: `{"ok":false,"reason":"quota_fence"}` + "\n", err: "repo import: quota_fence"},
+		{name: "rootd goes", err: "repo import: rootd has ended the call: EOF. Look at agentbox pending list."},
+		{name: "no such line", reply: "hello\n", err: "repo import: rootd answers with a line that this agentbox doesn't know"},
+	} {
+		got := fakeAdminTalk(t, func(_ string, next func() string, w io.Writer) {
+			if c.early == "" {
+				for next() != "" { // up to the end of what the client sends
+				}
+			}
+			io.WriteString(w, c.early+c.reply)
+		})
+		if _, err := os.Stdin.Seek(0, io.SeekStart); err != nil {
+			t.Fatal(err)
+		}
+		out, err := stdout(t, func() error { return run([]string{"repo", "import", "--agent", "claude", "--repo", "website"}) })
+		if (err == nil) != (c.err == "") || err != nil && !strings.HasPrefix(err.Error(), c.err) || c.err == "" && string(out) != c.out {
+			t.Errorf("%s: %v\n%s\nwant %s\n%s", c.name, err, out, c.err, c.out)
+		}
+		if l := got(); len(l) == 0 || l[0] != `{"agent":"claude","op":"repo.import","repo":"website"}` || c.early == "" && strings.Join(l[1:], "\n")+"\n" != file {
+			t.Errorf("%s: rootd got %d lines, the first %q", c.name, len(l), l[0])
+		}
+	}
+
+	got := fakeAdmin(t, "{}")
+	stdin(os.DevNull)
+	for want, args := range map[string][]string{
+		"  git bundle create - refs/heads/main | ssh BOX agentbox repo import --agent claude --repo website": {"import", "--agent", "claude", "--repo", "website"},
+		"--agent and --repo are required":              {"import", "--agent", "claude"},
+		"repo import: --agent and --repo are required": {"import", "--repo", "website"},
+		"missing subcommand":                           nil,
+		`unknown subcommand "export"`:                  {"export"},
+		`unexpected argument "main"`:                   {"import", "--agent", "claude", "--repo", "website", "main"},
+	} {
+		if err := run(append([]string{"repo"}, args...)); err == nil || !strings.HasSuffix(err.Error(), want) && !strings.Contains(err.Error(), want+": ") {
+			t.Errorf("repo %v: %v, want %s", args, err, want)
+		}
+	}
+	if l := got(); len(l) > 0 {
+		t.Errorf("rootd got %q", l)
+	}
+}

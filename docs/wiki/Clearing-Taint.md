@@ -119,12 +119,13 @@ A fetch of a tainted branch taints the workspace again, so the workspace comes l
 
 ## A project that you already have
 
+Send it to the box from your own clone, also if it is private. [Git and GitHub](Git-and-GitHub.md#bring-in-a-project-you-have) shows how.
+You sign for one commit, and nothing gets tainted.
+
+A task can also clone a public project through the proxy. That taints the task, so the project's first push is a tainted branch.
 Don't read a whole project that you know. Compare its commit with your own clone first.
 The page of a branch starts with [the command for that](Git-and-GitHub.md#review-a-tainted-branch).
 If your clone has the commit on a branch that you trust, the branch holds nothing new, and you can sign without reading the rest.
-
-A task can clone a public project through the proxy. That taints it, so the project's first push is a tainted branch.
-A private project can't come in from GitHub yet (issue #974). Until then, start it on the box.
 
 ## How long a clear lasts
 

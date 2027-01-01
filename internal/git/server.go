@@ -68,7 +68,7 @@ type Server struct {
 	// once it gave up on the first, and then a new agent may take the name (#1014). So a call that rootd gave up on before its
 	// turn came does nothing
 	retireMu sync.Mutex
-	importMu sync.Mutex               // one repo.import at a time
+	importMu sync.Mutex               // one repo.import or bundle.check at a time
 	spools   map[string]chan struct{} // AgentSpools per agent
 
 	opMu    sync.Mutex
@@ -266,6 +266,8 @@ func (s *Server) control(ctx context.Context, line []byte, k *ctlConn) map[strin
 			return bad(err)
 		}
 		return ok("branches", n)
+	case "bundle.check":
+		return s.bundleCheck(ctx, r, k.gone)
 	case "remote.lookup":
 		owner, repo, err := ParseRemoteURL(r.URL)
 		if err != nil {
@@ -306,7 +308,7 @@ func (s *Server) check(r ctlReq) map[string]any {
 	repo := Repo(s.Root, r.Agent, r.Project)
 	out := ok("exists", true)
 	if r.OID != "" {
-		c, err := Contains(repo, r.OID)
+		c, err := Contains(repo, r.OID, "refs/heads/")
 		if err != nil {
 			return bad(err)
 		}
@@ -904,14 +906,14 @@ func (s *Server) handler(t *task) http.Handler {
 	})
 }
 
-// clearStale removes what a git left in repo when a SIGKILL or a power cut ended it, once, before the first push or merge
+// clearStale removes what a git left in repo when a SIGKILL or a power cut ended it, once, before the first push, merge or import
 // into repo since the service started: its lock files (#829), and what it was writing below objects/, which no git reads.
 // That can be all that a push brought, or a new pack of the whole repo. To git a lock is held as long as its file is there:
 // with a stale objects/maintenance.lock every later maintenance of the repo skips, and says nothing, so each push adds a
 // pack that none removes; with a stale lock of a ref, every push to it fails. packed-refs.new counts as one: git writes the
 // next packed-refs there, never over a file that is there, so with a stale one every push that deletes a packed ref fails.
-// Each such file here is stale: only this service's pushes and merges write in a repo, systemd ends every process of the
-// service's last run, a detached maintenance too, before it starts this one, and no push or merge of this run goes on
+// Each such file here is stale: only this service's pushes, merges and imports write in a repo, systemd ends every process of the
+// service's last run, a detached maintenance too, before it starts this one, and none of the three goes on in this run
 // before this has.
 // shortcut: a git that is killed alone, while the service runs on, leaves them until the next start. The OOM killer
 // leaves none: systemd stops the service whose process it took, and starts it again.

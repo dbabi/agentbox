@@ -2,7 +2,7 @@
 # Git service gate (PLAN.md row 7-8; ARCHITECTURE.md §5.2, §5.3, §6.3; issues #19 and #105, and the git items of
 # PROPOSALS-v5.3 C-G4) on the local QEMU VM, none mode, through the real rootd, agentboxd, auditd, agentbox-git
 # and rootless podman.
-#   hack/git-gate.sh [install|release|checks|floor|admit|batch ...]   default: install checks
+#   hack/git-gate.sh [install|release|checks|floor|admit|batch|import ...]   default: install checks
 # install  hack/gate.sh none: the unattended install and the release pipeline, so agentbox-git, its units, the hook
 #          and git arrive the real way.
 # release  installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box
@@ -132,6 +132,16 @@
 #          STALE{taint_moved} with no INTENT and re-pends the whole batch, free; a member alone is batch_member, the
 #          batch's H under agentbox-approve-v1 bad_signature, and approve.sock's get and a phone's approval refused. On
 #          the Mac: each batch the laptop approved has one heads line.
+# import   the same stub and box setup as checks, then a private project that only the Mac has (#974): a clone with three
+#          commits, no remote and a file with the name of its branch. The Mac sends main of it with the wiki's own command,
+#          git bundle create - refs/heads/main | ssh BOX agentbox repo import. A shallow clone of it is refused with the
+#          command that gets the rest. agentbox approve
+#          on the Mac shows the whole commit id; its first 8 digits sign nothing, and what git rev-parse prints in the
+#          clone signs it. Then main of gg's new repo website is at that commit, by boxadmin's signature, and
+#          git/.incoming is empty after rootd's next sweep. A task clones it: it has the Mac's commit and the bytes of the
+#          files, and stays clean. The task's own commit goes to the stub under a standing push policy with no ask. Then
+#          the Mac commits once more, sends and signs again, and the next task's clone has that commit too. The same
+#          command once more finds nothing to do.
 # Not covered: a real GitHub repo and token: the one request to GitHub itself carries the stub's fake token.
 # PASS/FAIL lines go to .vm/git-gate.txt, command output to .vm/git-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
@@ -165,9 +175,9 @@ up() { [ -f "$VM/git-gate.fwd" ] && running && return 0; ! running || vm_off; rm
 # journal: the services' journals, the check output and the stub's log, for the evidence
 journal() { echo 'journalctl -b -u agentbox-git -u agentbox-rootd -o short-precise --no-pager | tail -600; cat /run/gg/check.log' | root > "$VM/git-gate-journal.txt" 2>&1 || :
   cp "$VM/git-gate/stub.log" "$VM/git-gate-stub.txt" 2>/dev/null || :; }
-# guest PHASE: run checks.sh PHASE on the box with the stub's port and token
+# guest PHASE [ARG...]: run checks.sh PHASE on the box with the stub's port and token
 guest() {
-  { printf 'mkdir -p /run/gg && cat > /run/gg/checks.sh <<"GGEOF"\nUP=%s TOKEN=%s\n' "$UP_PORT" "$TOKEN"; cat hack/git-gate/checks.sh; printf 'GGEOF\nsh /run/gg/checks.sh %s\n' "$1"; } |
+  { printf 'mkdir -p /run/gg && cat > /run/gg/checks.sh <<"GGEOF"\nUP=%s TOKEN=%s\n' "$UP_PORT" "$TOKEN"; cat hack/git-gate/checks.sh; printf 'GGEOF\nsh /run/gg/checks.sh %s\n' "$*"; } |
     root >"$VM/guest.out" 2>>"$LOG" || :
   while IFS= read -r l; do case $l in PASS*|FAIL*) log "$l" ;; *) printf '%s\n' "$l" >>"$LOG" ;; esac; done <"$VM/guest.out"
   grep -q '^fails=' "$VM/guest.out" || log "FAIL the $1 block on the VM did not finish (see $LOG)"
@@ -209,6 +219,37 @@ heads() { cat "$L/approved"; [ "$(grep -c ' vm$' "$L/approved")" -ge 14 ] && [ "
 # each, naming its row
 bheads() { cat "$L/approved"; [ "$(grep -c ' vm$' "$L/approved")" = 5 ] || return 1
   while read -r id _; do [ "$(grep -c "\"id\":\"$id\"" "$L/home/.agentbox/heads")" = 1 ] || return 1; done < "$L/approved"; }
+# The import stage's half on the Mac (#974). $W is a clone that no other place has. made FILE: a commit of FILE in it
+made() { head -c 100000 /dev/urandom > "$W/$1" && git -C "$W" add "$1" && git -C "$W" -c user.name=t -c user.email=t@example.com commit -qm "$1"; }
+tip() { git -C "$W" rev-parse refs/heads/main; }
+# sends CLONE REPO: main of CLONE goes to the box as gg's REPO by the wiki's command; $L/import.out has what it printed
+sends() { git -C "$1" bundle create - refs/heads/main | ssh -F "$L/ssh.conf" ggbox agentbox repo import --agent gg --repo "$2" > "$L/import.out" 2>&1; rc=$?
+  cat "$L/import.out"; return $rc; }
+shallow() { git clone -q --depth 1 "file://$W" "$L/shallow" && ! sends "$L/shallow" shallow && grep -qF "git fetch --unshallow" "$L/import.out" &&
+  ! grep -q pnd_ "$L/import.out"; }
+# asks COMMITS FILES: main of $W waits for a signature as row $P, with COMMITS new commits and then FILES files
+asks() { sends "$W" website && P=$(sed -n 's/^\(pnd_[0-9A-Z]*\) waits for .*/\1/p' "$L/import.out") && [ -n "$P" ] &&
+  grep -qxF "refs/heads/main of your clone is at $(tip)" "$L/import.out" &&
+  grep -qF "new commits for main of gg/website: $1. Files in it afterwards: $2. " "$L/import.out"; }
+# types TEXT: the Mac's agentbox approve of $P, with TEXT typed at its question; $L/$P.out has what it printed
+types() { printf '%s\n' "$1" | env -i PATH=/usr/bin:/bin HOME="$L/home" TERM=dumb "$L/agentbox" approve --box ggbox --ssh-config "$L/ssh.conf" \
+    --key "$VM/id_vm" "$P" > "$L/$P.out" 2>&1; rc=$?; cat "$L/$P.out"; return $rc; }
+short() { ! types "$(tip | cut -c 1-8)" && grep -qF "$(tip)" "$L/$P.out" && grep -qF "git rev-parse refs/heads/main in your own clone must print the same id" "$L/$P.out"; }
+same() { sends "$W" website && grep -qF "main of gg/website has $(tip) already, " "$L/import.out" && ! grep -q pnd_ "$L/import.out"; }
+imports() {
+  W="$L/website" P=
+  git init -q -b main "$W" && made a && made b && made main || die "make the Mac's clone"
+  hcheck "#974: main of a shallow clone is refused with the command that gets the rest, and nothing waits" shallow
+  hcheck "#974: git bundle create - refs/heads/main | ssh BOX agentbox repo import, in a clone that only the Mac has, with a file named main: the box names its commit, 3 new commits and 3 files, and waits for a signature" asks 3 3
+  hcheck "  ... agentbox approve on the Mac shows the whole id and the git rev-parse to compare it with; its first 8 digits sign nothing" short
+  hcheck "  ... what git rev-parse prints in the clone signs it" types "$(tip)"
+  guest import first "$P" "$(tip)" "$(cd "$W" && git hash-object -- * | tr '\n' ' ')"
+  made d || die "one more commit in the Mac's clone"
+  hcheck "#974: after one more commit that only the Mac has, the same command brings that one" asks 1 4
+  hcheck "  ... and what git rev-parse prints now signs it" types "$(tip)"
+  guest import again "$P" "$(tip)" "$(cd "$W" && git hash-object -- * | tr '\n' ' ')"
+  hcheck "  ... the same command once more: main is there already, and nothing waits" same
+}
 # laptop: in $L, the Mac's agentbox, built from this checkout (so its registry is the box's), an ssh config with the VM
 # key, a HOME of its own for the heads file, and the throwaway keys the box half adds as approvers, never the operator's
 laptop() {
@@ -236,7 +277,7 @@ release)
     systemctl restart agentbox-rootd.service agentboxd.service && systemctl start agentbox-git-svc.socket && systemctl restart agentbox-git.service' |
     root >>"$LOG" 2>&1 || die "install.sh $V failed; see $LOG"
   log "installed release $V" ;;
-checks|floor|admit|batch)
+checks|floor|admit|batch|import)
   K="$VM/git-gate"
   rm -rf "$K" && mkdir -p "$K/stub"
   TOKEN=gatetoken-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
@@ -263,14 +304,14 @@ checks|floor|admit|batch)
   ! grep -q '^[0-9:]* FAIL' "$OUT" || { journal; die "the box setup failed; see $OUT and $VM/git-gate-journal.txt"; }
   signer >>"$LOG" 2>&1 &
   WPID=$!
-  case $s in checks) guest main; guest policy; guest last ;; *) guest "$s" ;; esac
+  case $s in checks) guest main; guest policy; guest last ;; import) imports ;; *) guest "$s" ;; esac
   pkill -P $WPID 2>/dev/null || :; kill $WPID 2>/dev/null || :
   [ "$s" != checks ] || hcheck "#303: every approval was the laptop CLI's, by approver #1's VM key but for approver lapse's one, each with its heads line" heads
   [ "$s" != batch ] || hcheck "#358: the laptop CLI approved 5 batches, each with one heads line, written before it sent the signature" bheads
   journal
   # the next stage starts its own stub on the same port, with a token and CA of its own
   kill $SPID 2>/dev/null || :; wait $SPID 2>/dev/null || :; rm -rf "$L" ;;
-*) die "unknown stage $s (install, release, checks, floor, admit, batch)" ;;
+*) die "unknown stage $s (install, release, checks, floor, admit, batch, import)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 ! grep -q '^[0-9:]* FAIL' "$OUT" || die "git gate failed; see $OUT and $LOG"

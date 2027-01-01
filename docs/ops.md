@@ -3,7 +3,7 @@
 
 Every op, from `internal/ops/registry.go` (ARCHITECTURE.md §5.1, §5.3). Args and outputs show their audit class when it is not `keep` (§9), and their kind (below) after a colon: an arg must pass its kind, and an output with a kind is one a task sees. A hidden op is on no agent's tool list, since nothing runs it yet.
 
-Registry digest: `3510bfe54ed95b02dc1d64632fcf2450b29a06881411db5618f6f94eb5428aa5`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
+Registry digest: `e31322a890cc0eb9d0ddb36a19a9ca3a5366b7e69db4d8f1ce8a8853900be181`. It is the hex SHA-256 over each file a release ships in `gen/`, as its name, NUL, its bytes and NUL. `pending.get` carries it, and the laptop CLI signs only a P whose digest is its own (§5.4).
 
 | Op | Class | Cedar group | Resource | Args | Outputs | Signature | Bound inputs | Rollback coverage | Reversible | Taints output | Workspace-bindable | Reaches rootd | Batch and quote | Free text | Resolution |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -82,6 +82,7 @@ Registry digest: `3510bfe54ed95b02dc1d64632fcf2450b29a06881411db5618f6f94eb5428a
 | `push.policy.set` | admin | n/a |  | remote, policy |  | to set allow; off is unsigned | remote ID; owner; remote_url; gh_node_id; visibility; policy | n/a |  |  |  | yes |  |  |  |
 | `remote.set` | admin | n/a |  | id, agent, project, url | nodeId, visibility | none | n/a | n/a |  |  |  | yes |  |  |  |
 | `repo.create` | Safe | Safe | Host, Repo | name |  | none | n/a | none |  |  |  | yes | quotable; always exact |  |  |
+| `repo.import` | admin | n/a |  | agent: agent, repo, oid: oid | oid: oid | always | project; branch; oid; dstOid; commits; files | revert commit |  |  |  | yes |  |  |  |
 | `repo.merge` | live | SideEffect | Repo from `p` | p, srcOid, dstOid | oid: oid, tainted | always | source and target OIDs; taintsMain | revert commit |  |  |  | yes | quotable |  | owned |
 | `repo.push` | live | SideEffect | Repo from `remote` | remote, ref, oid | remote: remote, oid: oid | unless a standing push policy covers a private remote and the task is clean | OID; remote_url; gh_node_id | none |  |  |  | yes | batch push+pr, push+reply; quotable |  | owned |
 | `secret.set` | admin | n/a |  | name, value (drop) |  | none | n/a | n/a |  |  |  | yes |  |  |  |
@@ -125,6 +126,7 @@ Each op a human can approve: the template's lines in order, `a` an arg and `b` a
 | `passkey.confirm` | a regId (ident), b regId (ident), b credIdHash (digest), b coseKeyHash (digest), b createdAt (number), b aaguid (ident) | regId, credIdHash, aaguid |  |
 | `push.policy.set` | a remote (remote), a policy (ident), b remoteId (remote), b owner (agent), b remoteUrl (ident), b ghNodeId (ident), b visibility (ident), b policy (ident) | remoteId, remoteUrl, visibility, policy |  |
 | `repo.create` | a name (ident), b agent (agent), b project (ident) | agent, project | name |
+| `repo.import` | a agent (agent), a repo (ident), a oid (oid), b project (ident), b branch (ref), b oid (oid), b dstOid (oid, optional), b commits (count), b files (count) | project, branch, oid, dstOid, commits, files |  |
 | `repo.merge` | a p (ident), a srcOid (oid), a dstOid (oid), b project (ident), b srcOid (oid), b dstOid (oid, optional), b taintsMain (bool, optional) | project, srcOid, dstOid, taintsMain | p |
 | `repo.push` | a remote (remote), a ref (ref), a oid (oid), b remote (remote), b remoteUrl (ident), b visibility (ident), b ghNodeId (ident), b project (ident), b ref (ref), b oid (oid) | remoteUrl, visibility, ref, oid | remote, ref |
 | `taint.clear` | a subject (subject), a contentId (contentid), b epoch (number), b base (contentid, optional), b treeDigest (digest, optional), b controlPaths (count), b controlDigest (digest, optional), b added (count), b changed (count), b deleted (count), b notShown (count), b gitMoves (count), b commits (count), b report (digest, optional), b highRisk (count), b mismatch (count), b diff (text) | subject, contentId, epoch, controlPaths, highRisk, mismatch, notShown | subject |
