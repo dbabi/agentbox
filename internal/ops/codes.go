@@ -248,12 +248,14 @@ var CodeTable = []CodeDef{
 		Slots: []string{slotWhat, slotResetsAt}, Remedy: rhuman, Admin: "agentbox budget set", Note: "`agent`: the day share that pays for the task, its chain's first agent's (#1013); names no agent",
 		WhatMsg: map[string]string{
 			"agent": "Today's LLM budget for this task has less left than this request may cost. It starts anew at 00:00 UTC. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set.",
-			"trace": "The LLM budget of this task and all that it started has less left than this request may cost. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set."}},
+			"trace": "The LLM budget of this session, or of this task's whole chain, has less left than this request may cost. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set."}},
 	{Name: "KEYS_UPSTREAM", Next: Retry, By: []string{"keys"}, HTTP: 502, Msg: "The LLM vendor could not be reached.",
 		Whats: cat(ws(Retry, "unreachable", "timeout"), ws(Human, "auth", "reflect", "login")), Slots: []string{slotWhat, slotAfterMs}, Remedy: rretry,
 		WhatRemedy: map[string][]RemedyKind{"auth": rhuman, "reflect": rhuman, "login": rhuman}, Admin: "agentbox secret set",
 		WhatAdmin: map[string]string{"login": "agentbox attach login"}, AfterMs: 10000,
-		WhatMsg: map[string]string{"login": "Anthropic refused this session's Claude login; make a new one with claude setup-token and save it with agentbox attach login."},
+		WhatMsg: map[string]string{"login": "Anthropic refused this session's Claude login; make a new one with claude setup-token and save it with agentbox attach login.",
+			"auth":    "This box has no API key that the LLM vendor accepts. An admin stores one with: agentbox secret set --name anthropic-api-key (for OpenAI: openai-api-key)",
+			"reflect": "The LLM vendor's reply held the credential that the box sends with each request, so the box passed none of it on. An admin may want to replace that credential with agentbox secret set."},
 		Note: "504 for `timeout`, also when nft drops the SYN (#290); `reflect`: the vendor's reply held the injected key or the session's login, raw or encoded; none of it reached the task (#18); " +
 			"`login`: the vendor's 401 or 403 for the login of an attach session, human{agentbox attach login} (#370)"},
 	{Name: "BROKER_UNAVAILABLE", Next: Retry, By: []string{"forwarder"}, HTTP: 503, Msg: "A box service is unavailable; retry after {afterMs} ms.",

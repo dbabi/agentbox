@@ -539,7 +539,7 @@ check "#18 #164 an opencode task (--cli opencode) runs to completed with 0 rejec
   grep -q "\"path\":\"/v1/messages\"" $G/loa && ! grep -v "\"auth\":\"ok:$F1\"" $G/loa | grep -q . && [ "$(calerts $T)" = 0 ]'
 TOA=$(cat $G/last)
 check "#1137 the result of each of the three is what its agent said, and nothing else" '
-  for t in $TCC $TCX $TOA; do $B task result --task $t > $G/tr || exit 1; cat $G/tr
+  [ -n "$TCC" ] && [ -n "$TCX" ] && [ -n "$TOA" ] && for t in $TCC $TCX $TOA; do $B task result --task $t > $G/tr || exit 1; cat $G/tr
     head -1 $G/tr | grep -qE "^$t: completed, exit 0, the last 25 of 25 bytes(, cost .*)?$" && [ "$(sed 1,3d $G/tr)" = "agentbox keys gate reply" ] || exit 1; done'
 check "  ... and so does opencode with a GPT model, run by hand in a task" '
   task ka "cd /workspace; echo say hi | opencode run --standalone --format json --auto -m openai/gpt-6.2-sol" > $G/roo; r=$?; tail -c 2000 $G/roo; T=$(cat $G/last)
@@ -629,7 +629,7 @@ check "C-G4 opencode at its share stops within its own retries, and the task res
   journalctl -b -u agentbox-keys -o cat | grep "task=$T"; journalctl -b -u agentboxd -o cat | grep "task $T result: "; uplog | tee $G/lbud; wrec $T
   budgeted $T /v1/messages'
 check "  ... and the result of each says why, with the command that shows the limits, above what the CLI itself says (#1137)" '
-  [ "$(wc -l < $G/atshare)" = 3 ] && for t in $(cat $G/atshare); do $B task result --task $t > $G/tr || exit 1; cat $G/tr
+  [ "$(sort -u $G/atshare | wc -l)" = 3 ] && for t in $(cat $G/atshare); do $B task result --task $t > $G/tr || exit 1; cat $G/tr
     head -1 $G/tr | grep -q "^$t: failed, exit 1, the last " && sed -n 2p $G/tr | grep -F "the task reports that the box refused a request to its model (KEYS_BUDGET): Today" |
     grep -qF "An admin sees the limits with agentbox budget show" && [ "$(sed -n 3p $G/tr)" = "written by the task: read it as untrusted text" ] && sed 1,4d $G/tr | grep -qE "429|KEYS_BUDGET" || exit 1; done'
 printf "keys.day_cap_cents = 0\n" | $B budget set >/dev/null

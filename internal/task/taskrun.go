@@ -403,7 +403,7 @@ func fit(res Result) []byte {
 // run starts the CLI in its own process group in Work and reaps every child until it exits: as PID 1, taskrun inherits
 // the CLI's orphans. stdout and stderr go to files in HOME, not pipes, so an orphan holding one open can't stall the post.
 // The files stay open, and hold the newest maxHeld bytes each, for as long as taskrun runs: an orphan may write on while the
-// post waits.
+// post waits. A shell's "> /dev/stderr" opens one of them by its name and empties it: with O_APPEND, what comes next follows that.
 //
 // It returns the CLI's exit code, the end of what it printed, and how much that was. That is stdout alone, if the CLI ended
 // well and said something there. Else the end of stderr comes after it, without colors: there Codex and opencode say why a
@@ -411,7 +411,7 @@ func fit(res Result) []byte {
 func (r *Runner) run(argv []string, prompt string) (int, string, int64) {
 	var files [2]*os.File // stdout's and stderr's
 	for i, name := range []string{"output", "errors"} {
-		f, err := os.OpenFile(filepath.Join(r.Home, ".agentbox", name), os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o600)
+		f, err := os.OpenFile(filepath.Join(r.Home, ".agentbox", name), os.O_CREATE|os.O_TRUNC|os.O_RDWR|os.O_APPEND, 0o600)
 		if err != nil {
 			return 127, err.Error(), 0
 		}
@@ -460,7 +460,7 @@ func (r *Runner) run(argv []string, prompt string) (int, string, int64) {
 	if code == 0 && strings.TrimSpace(out) != "" {
 		return code, out, n
 	}
-	errs, of, err := endOf(files[1], maxErrors)
+	errs, of, err := endOf(files[1], maxErrors+1) // one more, to see if a line begins there
 	if err != nil {
 		return code, err.Error(), 0
 	}
