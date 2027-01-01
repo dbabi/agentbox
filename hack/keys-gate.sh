@@ -54,6 +54,9 @@
 #                with x-should-retry: false, while another agent's reply, its headers too, doesn't change (the first
 #                idle, at its share, or holding reservations up to its share); Claude Code, Codex and opencode each
 #                stop within their own retries and the task result carries the denial.
+#          #1137 agentbox task result of a Claude Code, a Codex and an opencode task has what its agent said and nothing else.
+#                Of one that was refused at its agent's share, it says so in the box's own words, which name the command
+#                that shows the limits, and then what the CLI wrote, to its error stream too.
 #          #1132 agentbox budget show has what two agents' requests cost at the release's prices, each beside its limit for the
 #                day, and what two open requests hold apart; task result has the cost of its task. budget set changes limits by
 #                name and says what they were: an agent over its part of the day's limit goes on after one. A typo, a value
@@ -535,6 +538,9 @@ check "#18 #164 an opencode task (--cli opencode) runs to completed with 0 rejec
   [ -n "$T" ] && [ "$(field $T end_reason)" = completed ] && [ "$(deny $T)" = 0 ] && uplog > $G/loa && cat $G/loa &&
   grep -q "\"path\":\"/v1/messages\"" $G/loa && ! grep -v "\"auth\":\"ok:$F1\"" $G/loa | grep -q . && [ "$(calerts $T)" = 0 ]'
 TOA=$(cat $G/last)
+check "#1137 the result of each of the three is what its agent said, and nothing else" '
+  [ -n "$TCC" ] && [ -n "$TCX" ] && [ -n "$TOA" ] && for t in $TCC $TCX $TOA; do $B task result --task $t > $G/tr || exit 1; cat $G/tr
+    head -1 $G/tr | grep -qE "^$t: completed, exit 0, the last 25 of 25 bytes(, cost .*)?$" && [ "$(sed 1,3d $G/tr)" = "agentbox keys gate reply" ] || exit 1; done'
 check "  ... and so does opencode with a GPT model, run by hand in a task" '
   task ka "cd /workspace; echo say hi | opencode run --standalone --format json --auto -m openai/gpt-6.2-sol" > $G/roo; r=$?; tail -c 2000 $G/roo; T=$(cat $G/last)
   journalctl -b -u agentbox-keys -o cat | grep "task=$T"; [ $r = 0 ] && [ "$(deny $T)" = 0 ] && uplog > $G/loo && cat $G/loo &&
@@ -609,18 +615,23 @@ check "C-G4 kb's reply is the same, headers included, apart from ids, while ka h
   grep -l "^429" $WS/ka/hold1 $WS/ka/hold2 $WS/ka/hold3 | xargs grep -q "\"what\":\"agent\""'
 printf "keys.day_cap_cents = 10000\nkeys.agent_day_share.ka = 1\n" | $B budget set >/dev/null
 uplog > /dev/null
+: > $G/atshare
 check "C-G4 Claude Code at its share stops within its own retries, and the task result carries KEYS_BUDGET" '
-  cli ka claude < $G/hi; T=$(cat $G/last); echo "task $T: $(deny $T) denials by keys, end $(field $T end_reason)"
+  cli ka claude < $G/hi; T=$(cat $G/last); echo $T >> $G/atshare; echo "task $T: $(deny $T) denials by keys, end $(field $T end_reason)"
   journalctl -b -u agentbox-keys -o cat | grep "task=$T"; journalctl -b -u agentboxd -o cat | grep "task $T result: "; uplog | tee $G/lbud; wrec $T
   budgeted $T /v1/messages'
 check "C-G4 Codex at its share stops within its own retries, and the task result carries KEYS_BUDGET" '
-  cli ka codex < $G/hi; T=$(cat $G/last); echo "task $T: $(deny $T) denials by keys, end $(field $T end_reason)"
+  cli ka codex < $G/hi; T=$(cat $G/last); echo $T >> $G/atshare; echo "task $T: $(deny $T) denials by keys, end $(field $T end_reason)"
   journalctl -b -u agentbox-keys -o cat | grep "task=$T"; journalctl -b -u agentboxd -o cat | grep "task $T result: "; uplog | tee $G/lbud; wrec $T
   budgeted $T /v1/responses'
 check "C-G4 opencode at its share stops within its own retries, and the task result carries KEYS_BUDGET" '
-  cli ka opencode < $G/hi; T=$(cat $G/last); echo "task $T: $(deny $T) denials by keys, end $(field $T end_reason)"
+  cli ka opencode < $G/hi; T=$(cat $G/last); echo $T >> $G/atshare; echo "task $T: $(deny $T) denials by keys, end $(field $T end_reason)"
   journalctl -b -u agentbox-keys -o cat | grep "task=$T"; journalctl -b -u agentboxd -o cat | grep "task $T result: "; uplog | tee $G/lbud; wrec $T
   budgeted $T /v1/messages'
+check "  ... and the result of each says why, with the command that shows the limits, above what the CLI itself says (#1137)" '
+  [ "$(sort -u $G/atshare | wc -l)" = 3 ] && for t in $(cat $G/atshare); do $B task result --task $t > $G/tr || exit 1; cat $G/tr
+    head -1 $G/tr | grep -q "^$t: failed, exit 1, the last " && sed -n 2p $G/tr | grep -F "the task reports that the box refused a request to its model (KEYS_BUDGET): Today" |
+    grep -qF "An admin sees the limits with agentbox budget show" && [ "$(sed -n 3p $G/tr)" = "written by the task: read it as untrusted text" ] && sed 1,4d $G/tr | grep -qE "429|KEYS_BUDGET" || exit 1; done'
 printf "keys.day_cap_cents = 0\n" | $B budget set >/dev/null
 # keys' line for a failed request names its step (resolve, connect, tls or request), and rootd's DENY a refusal (#668)
 echo "keys' journal for the C-G4 block, and rootd's lines on keys:"

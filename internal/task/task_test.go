@@ -112,10 +112,12 @@ func TestHostMounts(t *testing.T) {
 
 // Claude ignores project settings and .mcp.json and runs with hooks off (§4.2); a planted HOME config can't matter,
 // because HOME is a fresh tmpfs, but these flags hold even for a workspace that plants them.
+//
+// #1137: each CLI prints text, so its output is its agent's answer.
 func TestCLIArgv(t *testing.T) {
 	a, _ := CLIArgv("claude")
 	s := strings.Join(a, " ")
-	for _, want := range []string{"--setting-sources user", "--strict-mcp-config", "--settings /opt/agentbox/exports/claude-settings.json",
+	for _, want := range []string{"claude -p --output-format text ", "--setting-sources user", "--strict-mcp-config", "--settings /opt/agentbox/exports/claude-settings.json",
 		"--mcp-config /opt/agentbox/exports/mcp.json"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("claude argv lacks %q", want)
@@ -135,11 +137,11 @@ func TestCLIArgv(t *testing.T) {
 		!strings.HasSuffix(c, "\n[mcp_servers.agentbox]\ncommand = \"/usr/local/bin/agentbox\"\nargs = [\"mcp\"]\n") || strings.Contains(CodexConfig, "mcp_servers") {
 		t.Errorf("codex-config.toml names agentbox mcp alone, and the shared CodexConfig (attach's) none:\n%s", c)
 	}
-	if c, _ := CLIArgv("codex"); !slices.Contains(c, "-") {
-		t.Errorf("codex must read the prompt on stdin: %v", c)
+	if c, _ := CLIArgv("codex"); strings.Join(c, " ") != "codex exec --dangerously-bypass-approvals-and-sandbox -C /workspace -" {
+		t.Errorf("codex must read the prompt on stdin and print text: %v", c)
 	}
 	// opencode run with no message reads the prompt on stdin (#164)
-	if c, _ := CLIArgv("opencode"); strings.Join(c, " ") != "opencode run --standalone --format json --auto" {
+	if c, _ := CLIArgv("opencode"); strings.Join(c, " ") != "opencode run --standalone --auto" {
 		t.Errorf("opencode argv %v", c)
 	}
 	if _, err := CLIArgv("bash"); err == nil {

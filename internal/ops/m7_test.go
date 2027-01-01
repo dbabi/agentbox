@@ -98,6 +98,21 @@ func TestLoginDenials(t *testing.T) {
 	if d := Deny(KeysUpstream, "auth", Slots{By: "keys"}); d.Remedy[0].Admin != "agentbox secret set" {
 		t.Errorf("the box's own key: %s", d.JSON())
 	}
+	// #1137: a task's answer shows only the message, so that names the commands
+	for what, msg := range map[string]string{"auth": "This box has no API key that the LLM vendor accepts. An admin stores one with: agentbox secret set --name anthropic-api-key (",
+		"reflect": "The LLM vendor's reply held the credential that the box sends with each request, so the box passed none of it on. "} {
+		if d := Deny(KeysUpstream, what, Slots{By: "keys"}); !strings.HasPrefix(d.Msg, msg) || !strings.Contains(d.Msg, "agentbox secret set") || d.Next != Human {
+			t.Errorf("%s: %s", what, d.JSON())
+		}
+	}
+	for what, msg := range map[string]string{
+		"agent": "has less left than this request may cost. It starts anew at 00:00 UTC. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set.",
+		"trace": "The LLM budget of this session, or of this task's whole chain, has less left than this request may cost. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set.",
+	} {
+		if d := Deny(KeysBudget, what, Slots{By: "keys"}); d.Remedy[0].Admin != "agentbox budget set" || !strings.HasSuffix(d.Msg, msg) || d.Next != Human {
+			t.Errorf("%s: %s", what, d.JSON())
+		}
+	}
 	i := slices.IndexFunc(CodeTable, func(d CodeDef) bool { return d.Name == "KEYS_UPSTREAM" })
 	c := slices.Clone(CodeTable)
 	c[i].WhatAdmin = map[string]string{"logon": "agentbox attach login"}
