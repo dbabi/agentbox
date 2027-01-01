@@ -94,6 +94,7 @@ const NoHooks = "nohooks"
 // .git/config can't re-enable hooks or fsmonitor, or name its own pager, editor or ssh command, and git finds no bare
 // repo by itself. A new repo gets no example hooks, which would be control paths (#165). Filters, aliases and diff
 // drivers can't be pinned this way; the control-path gate covers them (.git/ and every git dir are control paths).
+// task.GitSystem names the file that has the agent's email, as in a task (#1135).
 var GitEnv = []string{
 	"GIT_CONFIG_COUNT=7",
 	"GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=" + Exports + "/" + NoHooks,
@@ -104,6 +105,7 @@ var GitEnv = []string{
 	"GIT_CONFIG_KEY_5=core.sshCommand", "GIT_CONFIG_VALUE_5=ssh",
 	"GIT_CONFIG_KEY_6=safe.bareRepository", "GIT_CONFIG_VALUE_6=explicit",
 	"GIT_TEMPLATE_DIR=" + Exports + "/" + NoHooks,
+	task.GitSystem,
 }
 
 // GitConfigs are git's per-user config files in session-home; EmptyGitConfig, in the exports, is bound read-only over
@@ -171,7 +173,7 @@ func AgentPaths(root, agent, id string) Paths {
 	}
 }
 
-// WriteExports writes the attach exports for one agent (root-owned, read-only to the session). The standing text (§8) is
+// WriteExports writes the attach exports for the agent dir is named after (root-owned, read-only to the session). The standing text (§8) is
 // claudeMd in Claude Code's settings, which it takes from managed settings alone: a file of rootd's in ~/.claude would be
 // a changed control file.
 func WriteExports(dir, text string) error {
@@ -189,7 +191,8 @@ func WriteExports(dir, text string) error {
 		set["claudeMd"] = text
 	}
 	b, _ := json.MarshalIndent(set, "", "  ")
-	for name, body := range map[string][]byte{SettingsFile: append(b, '\n'), "codex-config.toml": []byte(CodexConfig), EmptyGitConfig: nil} {
+	for name, body := range map[string][]byte{SettingsFile: append(b, '\n'), "codex-config.toml": []byte(CodexConfig), EmptyGitConfig: nil,
+		task.GitConfig: task.GitConfigFor(filepath.Base(dir))} {
 		if err := writeFile(filepath.Join(dir, name), body); err != nil {
 			return err
 		}
@@ -256,7 +259,7 @@ func Prepare(root, id, agent, cli string, extra []string, uid, gid int, tty, ter
 	env := append([]string{
 		"HOME=" + Home, "USER=ag-" + agent, "LOGNAME=ag-" + agent, "TERM=" + term, "LANG=C.UTF-8",
 		"PATH=/usr/local/bin:/usr/bin:/bin", "SHELL=/bin/bash", "CODEX_HOME=" + CodexHome,
-		"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", task.GitEmail(agent),
+		"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
 		// the model route is keys, as a task's (#90). The token takes over at once, with no approval prompt, so Claude
 		// Code never sends a login that its own /login saved in session-home. UseLogin puts the person's saved login in
 		// its place (#370)

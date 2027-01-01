@@ -940,25 +940,30 @@ func TestReviewManyHidden(t *testing.T) {
 	}
 }
 
-// gitEnvs is what git finds in its environment in a task of the agent claude and in its attach session.
+// gitEnvs is what git finds in its environment in a task and in an attach session.
 func gitEnvs() map[string][]string {
-	envs := map[string][]string{"an attach session": append(slices.Clone(attach.GitEnv), task.GitEmail("claude"))} // as attach.Prepare
-	for argv := task.Argv(task.Spec{Agent: "claude"}); len(argv) > 1; argv = argv[1:] {
-		if argv[0] == "-e" && (strings.HasPrefix(argv[1], "GIT_") || strings.HasPrefix(argv[1], "EMAIL=")) {
+	envs := map[string][]string{"an attach session": attach.GitEnv}
+	for argv := task.Argv(task.Spec{}); len(argv) > 1; argv = argv[1:] {
+		if argv[0] == "-e" && strings.HasPrefix(argv[1], "GIT_") {
 			envs["a task"] = append(envs["a task"], argv[1])
 		}
 	}
 	return envs
 }
 
-// #1135: in a task and in an attach session a plain commit passes, with the agent's email. A repo's own email wins. Without the
-// variable, git makes one from this machine's name, or refuses. The name comes from the user's comment, which a test can't set.
+// #1135: in a task and in an attach session a plain commit passes, with the agent's email. The repo's own email wins, and so
+// does one in the image's /etc/gitconfig. Without the variable, git makes one from this machine's name, or refuses. The name
+// comes from the user's comment, which a test can't set.
 func TestCommitHasEmail(t *testing.T) {
+	exports := filepath.Join(t.TempDir(), "claude")
 	email := func(env []string, own string) string {
 		d := t.TempDir()
 		git := func(args ...string) (string, error) {
 			c := exec.Command("git", append([]string{"-C", d}, args...)...)
-			c.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + d, "GIT_CONFIG_NOSYSTEM=1"}, env...)
+			c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + d}
+			for _, v := range env {
+				c.Env = append(c.Env, strings.ReplaceAll(v, attach.Exports, exports))
+			}
 			b, err := c.CombinedOutput()
 			return strings.TrimSpace(string(b)), err
 		}
@@ -979,15 +984,27 @@ func TestCommitHasEmail(t *testing.T) {
 		}
 		return out
 	}
-	for name, env := range gitEnvs() {
-		if got, want := email(env, ""), "claude@localhost claude@localhost"; got != want {
-			t.Errorf("%s: a commit has the author and committer %q, want %q", name, got, want)
+	const agents = "claude@localhost claude@localhost"
+	for name, write := range map[string]func(dir, text string) error{"a task": task.WriteExports, "an attach session": attach.WriteExports} {
+		must(t, os.RemoveAll(exports), write(exports, ""))
+		env, file, image := gitEnvs()[name], filepath.Join(exports, task.GitConfig), filepath.Join(t.TempDir(), "gitconfig")
+		b, err := os.ReadFile(file)
+		must(t, err)
+		if !strings.Contains(string(b), "/etc/gitconfig") {
+			t.Fatalf("%s: git reads no /etc/gitconfig: %q", name, b)
+		}
+		must(t, os.WriteFile(file, []byte(strings.ReplaceAll(string(b), "/etc/gitconfig", image)), 0o644)) // the image's, not this machine's
+		if got := email(env, ""); got != agents {
+			t.Errorf("%s: a commit has the author and committer %q, want %q", name, got, agents)
 		}
 		if got, want := email(env, "me@example.com"), "me@example.com me@example.com"; got != want {
 			t.Errorf("%s: a commit in a repo with its own email has %q, want %q", name, got, want)
 		}
-		without := slices.DeleteFunc(slices.Clone(env), func(v string) bool { return strings.HasPrefix(v, "EMAIL=") })
-		if got := email(without, ""); strings.Contains(got, "claude@localhost") {
+		must(t, os.WriteFile(image, []byte("[user]\n\temail = image@example.com\n"), 0o644))
+		if got, want := email(env, ""), "image@example.com image@example.com"; got != want {
+			t.Errorf("%s: a commit with an email in the image's own file has %q, want %q", name, got, want)
+		}
+		if got := email(slices.DeleteFunc(slices.Clone(env), func(v string) bool { return v == task.GitSystem }), ""); got == agents {
 			t.Errorf("%s: without the variable a commit has %q too: this test shows nothing here", name, got)
 		}
 	}

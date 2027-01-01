@@ -346,7 +346,7 @@ not listed: new objects that no commit, tag or staged file here uses
 git dir, 1 commit: website/.git/
     commit 3b1f...
     author, at 2026-12-24T07:56:40Z, time zone +0000:
-        agent <agent@box>
+        agentbox agent claude <claude@localhost>
     message:
         notes
     patch against its parent 7e14...:
