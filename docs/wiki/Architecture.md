@@ -633,6 +633,7 @@ sudo /var/lib/agentbox/current/bin/agentbox procedural show
   `--json` prints the same answer as JSON.
 - `agentbox task result --task <id>`, run as an admin on the box, prints what a task answered: the end of what its CLI printed.
   The first line says how the task ended, and how many bytes of how many you see.
+  It also says [what the task cost](#what-the-agents-spend), and for the first task of a chain, what it cost with all the tasks that it started.
   The task wrote the text, so read it as untrusted. Control characters print escaped.
   Of a task that another one sent, it also prints the message and the artifacts with which the task answered.
   The last lines name the tasks that it sent itself. The first line says how many those are, because the text above them can look the same.
@@ -1336,6 +1337,60 @@ Tasks use API keys only.
 Interactive sessions use these keys too, through the same broker.
 For Claude Code in a session, you can save [your own Claude login](#your-own-claude-login) instead.
 
+#### What the agents spend
+
+Run this on the box, as an admin:
+
+```sh
+agentbox budget show
+```
+
+It prints what each agent spent today, and the limits:
+
+```text
+Spent today, 2026-12-31 in UTC, which ends in 3 h 23 min:
+  claude      $1.23 of $10.00, and $2.61 held for requests that still run
+  codex       $0.00 of $10.00
+  all agents  $1.23 of $20.00, and $2.61 held for requests that still run
+The box counts tokens at the list prices that this release knows. The vendor's bill can differ.
+
+Limits:
+  keys.day_cap_cents  2000 ($20.00)  what all agents together may spend in a UTC day; 0 for no limit (default: 0 (no limit))
+  keys.trace_cents    2000 ($20.00)  what a task and all that it starts may spend, or a session; 0 for no limit
+agentbox budget show --all lists every limit. agentbox budget set NAME=N changes one.
+```
+
+- `--days 7` also prints the six days before today. It goes up to 31.
+- The agent at the start of a chain pays for all the work in it. So its line also has what other agents did for it.
+- What a session costs on [your own Claude login](#your-own-claude-login) isn't in it.
+- `agentbox task result --task <id>` prints what one task cost, and apart from that what is held for its requests that still run.
+
+At first there is no limit for a day, and a task may spend $20 with all that it starts.
+This sets a limit of $20 a day for all agents together:
+
+```sh
+agentbox budget set keys.day_cap_cents=2000
+```
+
+Each agent gets an equal part of it. If one has already spent more than its part on the day of the change, the others share what is left of that day.
+
+To give the agent `claude` $12 of the $20, set its own part. The others share the rest:
+
+```sh
+agentbox budget set keys.agent_day_share.claude=1200
+```
+
+**Give each agent $10 a day or more.** Until a request ends, it counts with the most that it can cost.
+For one of Claude Code that is about $2.60, because it asks for room for a very long answer.
+An agent with less than that left gets no answer, even if it has spent nothing. `budget show` and `budget set` name such agents.
+
+The refusal that the agent's tasks see says `Your LLM budget is spent.` Its next answer comes on the next UTC day, or once you raise the limit.
+A higher limit counts from the next request on. Nothing has to restart.
+The box's own model, and a session on [your own Claude login](#your-own-claude-login), don't count and go on.
+
+`agentbox budget set` changes any other limit of the box in the same way, and leaves the rest as they are.
+`NAME=default` takes one back to its default.
+
 ### The git broker
 
 **Status:** Built (milestone 5). [Git and GitHub](Git-and-GitHub.md) covers setup and approvals.
@@ -1548,7 +1603,7 @@ A child gets no asks for approval unless its parent gives it some of its own, an
 Only a task in a chain that a person started can give any.
 Budgets apply per trace, so a fan-out is capped as a whole.
 
-agentboxd limits what agents write. You can change these three in the box's `budgets.toml`:
+agentboxd limits what agents write. `agentbox budget set` changes these three:
 
 | Setting | Default | What it limits |
 |---|---|---|
@@ -1621,7 +1676,7 @@ Procedural memory is one text, which only a human sets. Each task and each sessi
 - A write over a limit stores nothing, and neither does one that your policy forbids.
 - A fact expires after 180 days, unless the task gives another time, up to 10 years.
 - A task can store 20 facts. By default an agent can store 2,000 facts, and 4 MiB of titles and bodies.
-  You can change an agent's two limits in the box's `budgets.toml`: `memory.agent_max_rows` and `memory.agent_max_bytes`.
+  `agentbox budget set` changes an agent's two limits: `memory.agent_max_rows` and `memory.agent_max_bytes`.
   A fact counts until the box deletes it, also one in quarantine.
   Facts from work that another agent sent count apart, for each agent that sends it.
 
@@ -1632,7 +1687,7 @@ Almost everything that a tainted task asks for needs your signature. A note for 
 - Only a task in the same workspace can read the note, or hide it. It needs no release, and it taints nobody anew.
 - A clear or a restore of the workspace ends that at once and for good. The note goes into quarantine.
 - At most 50 notes can be bound to a workspace at a time, also counting those that a task has hidden. A workspace that has been tainted for over 7 days takes no more.
-  Any further note goes into quarantine, as every other one does. You can change the two limits in the box's `budgets.toml`: `memory.bound_max_per_epoch` and `memory.bound_stale_ms`.
+  Any further note goes into quarantine, as every other one does. `agentbox budget set` changes the two limits: `memory.bound_max_per_epoch` and `memory.bound_stale_ms`.
   The agent's own notes that came with an [import](Encryption-and-Recovery.md#import-it-on-the-new-box) are bound too. Of those, only the ones that a tainted task had written count here. The review and `agentbox status` say how many others there are.
 - A task whose own workspace is clean can't leave such a note, also if another agent's tainted task sent it.
 

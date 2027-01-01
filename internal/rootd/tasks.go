@@ -1194,7 +1194,7 @@ func (t *tasks) list() reply {
 }
 
 // result answers `agentbox task result` (admin) with agentboxd's own row of the task (#950): its state, and its result
-// with the end of what its CLI printed.
+// with the end of what its CLI printed. What it cost stands beside that (addCost).
 func (t *tasks) result(id string) reply {
 	if !ids.Is(ids.Task, id) {
 		return fail("bad_request")
@@ -1205,6 +1205,9 @@ func (t *tasks) result(id string) reply {
 	}
 	if err != nil {
 		return reply{"ok": false, "error": "agentboxd: " + err.Error()}
+	}
+	if rep["ok"] == true {
+		t.addCost(rep, id)
 	}
 	return rep
 }

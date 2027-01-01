@@ -1,5 +1,5 @@
 // Package budgets is control/budgets.toml (ARCHITECTURE.md App. E): the box's caps, which the admin op budget.set
-// replaces as a whole, and the per-agent LLM day shares rootd derives from it (§6.3). rootd, the proxy and keys read
+// replaces as a whole or changes by name, and the per-agent LLM day shares rootd derives from it (§6.3). rootd, the proxy and keys read
 // it. It takes a strict subset of TOML: one `key = <integer>` per line, each within its key's range, `#` comments and
 // blank lines, and only keys this release knows.
 package budgets
@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"regexp"
@@ -56,6 +57,48 @@ var Defaults = map[string]int64{
 	"bus.messages_day": 500, "bus.artifact_bytes": 64 << 20, "bus.keep_days": 7,
 	"memory.agent_max_rows": 2000, "memory.agent_max_bytes": 4 << 20, "memory.bound_max_per_epoch": 50,
 	"memory.bound_stale_ms": 7 * dayMs, digestKey: dayMs,
+}
+
+// What is what each key limits, for agentbox budget show (#1132). The key's name has the unit: cents, bytes, days, ms, or a count.
+var What = map[string]string{
+	"alerts.task_ends_hour":      "alerts in an hour that say that a task ended; 0 for none",
+	"ask.agent_24h":              "asks of one agent in 24 hours",
+	"ask.agent_ops_24h":          "operations that one agent asks for in 24 hours",
+	"ask.agent_recon_deny_24h":   "operations that one agent prices in 24 hours and may not do, before you get an alert",
+	"ask.agent_recon_items_24h":  "operations that one agent prices in 24 hours, before you get an alert",
+	"ask.daemon_per_day":         "asks in 24 hours of all tasks that no person started",
+	"ask.enum_deny_trace":        "operations that a task and all that it starts price and may not do, before you get an alert",
+	"ask.per_daemon_task":        "asks of a task that no person started",
+	"ask.per_task":               "asks of a task that a person starts without --asks",
+	"ask.quote_items_task":       "operations that one task may price",
+	"ask.quote_items_trace":      "operations that a task and all that it starts may price",
+	"ask.recon_deny":             "operations that a task prices and may not do, without one ask, before you get an alert",
+	"ask.recon_items":            "operations that a task prices without one ask, before you get an alert",
+	"bus.artifact_bytes":         "text that one agent has stored on the bus, counted for each agent that began the work",
+	"bus.keep_days":              "days that a task's prompt and answer stay after its end",
+	"bus.messages_day":           "tasks, updates and messages of one agent in a UTC day, counted for each agent that began the work",
+	"cache.agent_fill_day_bytes": "Go modules that one agent may add to its cache in a UTC day",
+	"cache.agent_max_bytes":      "size of one agent's cache of Go modules",
+	"cache.max_idle_days":        "days that a Go module stays in the cache without use",
+	"cache.task_fill_max_bytes":  "Go modules that one task may add to the cache",
+	"cache.task_fill_max_files":  "files of Go modules that one task may add to the cache",
+	"cas.max_bytes":              "size of the store for app builds, OS packages and old files; 0 for a tenth of the disk",
+	"deploy.ctx_max_bytes":       "files that one build of an app may take",
+	"disk.reserve_bytes":         "room on the disk that has to stay free",
+	"git.gh_reads_hour":          "reads from GitHub of one agent in an hour",
+	"git.push_bytes_day":         "pushes of one agent in a UTC day",
+	"kernel.stale_alert_days":    "days that the kernel may be behind before you get an alert",
+	"kernel.stale_deny_days":     "days that the kernel may be behind before no new task starts",
+	"keys.day_cap_cents":         "what all agents together may spend in a UTC day; 0 for no limit",
+	"keys.trace_cents":           "what a task and all that it starts may spend, or a session; 0 for no limit",
+	"memory.agent_max_bytes":     "text of one agent's notes in shared memory",
+	"memory.agent_max_rows":      "notes of one agent in shared memory",
+	"memory.bound_max_per_epoch": "notes that the tasks of a tainted workspace may leave until its next clear; 0 for none",
+	"memory.bound_stale_ms":      "age of a taint up to which its tasks may leave such notes",
+	"memory.digest_interval_ms":  "time between two messages about new notes of an agent; 0 for none",
+	"onfailure.tasks_per_day":    "tasks in a day that look into a failed service of the box",
+	"os.plan_max_bytes":          "packages that one change of the OS may download",
+	"workspace.snapshots_task":   "snapshots that one task may take of its workspace",
 }
 
 const (
@@ -112,6 +155,29 @@ var (
 	reAgent = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 )
 
+// known: this release has the key k, or it is an agent's day share.
+func known(k string) bool {
+	_, ok := Defaults[k]
+	a, share := strings.CutPrefix(k, SharePrefix)
+	return ok || share && reAgent.MatchString(a)
+}
+
+// check says why k can't be v.
+func check(k string, v int64) error {
+	if !known(k) {
+		return fmt.Errorf("unknown key %s", k)
+	}
+	if !inRange(k, v) {
+		least, most := ends(k)
+		or0 := ""
+		if k == digestKey {
+			or0 = ", or 0 for none"
+		}
+		return fmt.Errorf("%s is out of range: %d to %d%s", k, least, most, or0)
+	}
+	return nil
+}
+
 // Budgets are the values a file sets.
 type Budgets map[string]int64
 
@@ -129,29 +195,52 @@ func Parse(s string) (Budgets, error) {
 			return nil, fmt.Errorf("budgets: line %d: not key = <integer>", i+1)
 		}
 		k := m[1]
-		if _, ok := Defaults[k]; !ok && !(strings.HasPrefix(k, SharePrefix) && reAgent.MatchString(k[len(SharePrefix):])) {
-			return nil, fmt.Errorf("budgets: line %d: unknown key %s", i+1, k)
-		}
-		v, err := strconv.ParseInt(m[2], 10, 64)
-		if err != nil || !inRange(k, v) {
-			least, most := ends(k)
-			or0 := ""
-			if k == digestKey {
-				or0 = ", or 0 for none"
-			}
-			return nil, fmt.Errorf("budgets: line %d: %s is out of range: %d to %d%s", i+1, k, least, most, or0)
+		v, _ := strconv.ParseInt(m[2], 10, 64) // one past int64 is int64's end, which no key takes
+		if err := check(k, v); err != nil {
+			return nil, fmt.Errorf("budgets: line %d: %w", i+1, err)
 		}
 		if _, dup := b[k]; dup {
 			return nil, fmt.Errorf("budgets: line %d: %s is set twice", i+1, k)
 		}
 		b[k] = v
 	}
-	if s, err := b.explicit(); err != nil {
+	if err := b.sharesFit(); err != nil {
 		return nil, err
-	} else if c := b.Get("keys.day_cap_cents"); len(s) > 0 && c == 0 {
-		return nil, errors.New("budgets: day shares need keys.day_cap_cents")
 	}
 	return b, nil
+}
+
+// With is b with each key of change at its new value, or at its default again where that is nil (#1132). It is checked as a file is.
+func (b Budgets) With(change map[string]*int64) (Budgets, error) {
+	n := Budgets{}
+	maps.Copy(n, b)
+	for _, k := range slices.Sorted(maps.Keys(change)) {
+		v := change[k]
+		if v == nil {
+			if !known(k) {
+				return nil, fmt.Errorf("budgets: unknown key %s", k)
+			}
+			delete(n, k)
+			continue
+		}
+		if err := check(k, *v); err != nil {
+			return nil, fmt.Errorf("budgets: %w", err)
+		}
+		n[k] = *v
+	}
+	if err := n.sharesFit(); err != nil {
+		return nil, err
+	}
+	return n, nil
+}
+
+// sharesFit: the explicit day shares come to no more than the box cap, and without one there are none.
+func (b Budgets) sharesFit() error {
+	s, err := b.explicit()
+	if err == nil && len(s) > 0 && b.Get("keys.day_cap_cents") == 0 {
+		err = errors.New("budgets: day shares need keys.day_cap_cents")
+	}
+	return err
 }
 
 // Read reads path; a missing file is no budgets set.

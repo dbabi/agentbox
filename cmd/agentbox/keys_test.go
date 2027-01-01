@@ -26,4 +26,8 @@ func TestKeysLimits(t *testing.T) {
 		lim.SplitAt != sh.At || len(lim.Split) != 2 || lim.Split["ga"] != keys.Cents(60) || lim.Split["gb"] != keys.Cents(40) {
 		t.Fatalf("%+v %v", lim, err)
 	}
+	// #1132: the report of what each agent spent asks for no agent's limits: the box's own, with each share
+	if lim, err := limitsFrom(sp, bp, ""); err != nil || lim.Agent != 0 || !lim.Capped || lim.Box != keys.Cents(100) || len(lim.Split) != 2 {
+		t.Errorf("of no agent: %+v %v", lim, err)
+	}
 }

@@ -54,6 +54,12 @@
 #                with x-should-retry: false, while another agent's reply, its headers too, doesn't change (the first
 #                idle, at its share, or holding reservations up to its share); Claude Code, Codex and opencode each
 #                stop within their own retries and the task result carries the denial.
+#          #1132 agentbox budget show has what two agents' requests cost at the release's prices, each beside its limit for the
+#                day, and what two open requests hold apart; task result has the cost of its task. budget set changes limits by
+#                name and says what they were: an agent over its part of the day's limit goes on after one. A typo, a value
+#                past its range and a share without a limit for the day change nothing, and six changes at once are all in the
+#                file. With agentbox-keys stopped, budget show prints the limits, says why there is no more, and fails. The
+#                box's admin needs no sudo for it.
 #          last, the real vendors (#336): with the gate's DNS answers, NAT table, allow_private4 tuple and CA gone,
 #                rootd resolves the real api.anthropic.com and api.openai.com into keys_dst4 or keys_dst6, a task's
 #                requests reach them, each vendor refuses the gate's fake key, keys answers 502 KEYS_UPSTREAM{auth} in
@@ -592,6 +598,7 @@ chown ag-ka $WS/ka/hold.sh; rm -f $WS/ka/hold1 $WS/ka/hold2 $WS/ka/hold3
 task ka "sh /workspace/hold.sh" > $G/hold 2>&1 &
 HT=$!
 for i in $(seq 300); do [ -n "$(ls $WS/ka/hold1 $WS/ka/hold2 $WS/ka/hold3 2>/dev/null)" ] && break; sleep 0.2; done
+$B budget show > $G/bheld
 task kb "$KB" > $G/kb2
 ls $WS/ka > $G/held
 wait $HT
@@ -619,6 +626,61 @@ printf "keys.day_cap_cents = 0\n" | $B budget set >/dev/null
 echo "keys' journal for the C-G4 block, and rootd's lines on keys:"
 journalctl -b -u agentbox-keys -o short-precise --since "$C4"
 journalctl -b -u agentbox-rootd -o short-precise --since "$C4" | grep -E "svc=keys|resolve-keys" || :
+
+# --- #1132: what the agents spent, and a limit by its name ---
+BT=/var/lib/agentbox/control/budgets.toml
+# spent NAME LIMIT < FILE: the cents of NAME's line in what budget show printed, whose limit for the day is $LIMIT
+spent() { python3 -c 'import re, sys
+m = re.search(r"(?m)^  %s +(under )?\$(\d+)\.(\d\d) of \$%s$" % (sys.argv[1], re.escape(sys.argv[2])), sys.stdin.read())
+print(0 if m[1] else int(m[2] + m[3]))' "$1" "$2"; }
+near() { [ $(($1 - $2)) -ge -1 ] && [ $(($1 - $2)) -le 1 ]; } # two rounded sums can be a cent apart
+# usd NANODOLLARS: the price that budget show prints
+usd() { if [ $1 -gt 0 ] && [ $1 -lt 10000000 ]; then echo 'under $0.01'; else c=$((($1 + 5000000) / 10000000)); printf '$%d.%02d\n' $((c / 100)) $((c % 100)); fi; }
+check "#1132 budget show has what two open requests of ka hold, apart from what it spent" '
+  cat $G/bheld; w=" ka $(usd $S) of "; tr -s " " < $G/bheld | grep -F "$w" | grep -qE ", and [$]4\.0[0-9] held for requests that still run$"'
+printf "keys.day_cap_cents = 10000\nkeys.agent_day_share.ka = 1\n" | $B budget set >/dev/null
+check "#1132 budget set changes limits by name, leaves the others, and says what they were" '
+  $B budget set keys.agent_day_share.ka=default bus.keep_days=8 > $G/bs && $B budget set keys.day_cap_cents=100000 >> $G/bs; r=$?; cat $G/bs $BT; [ $r = 0 ] &&
+  grep -qxF "keys.agent_day_share.ka is now an equal part of the rest. It was 1 (\$0.01)." $G/bs && grep -qxF "bus.keep_days is now 8. It was the default, 7." $G/bs &&
+  grep -qxF "keys.day_cap_cents is now 100000 (\$1000.00). It was 10000 (\$100.00)." $G/bs && [ "$(grep -v "^#" $BT | tr "\n" " ")" = "bus.keep_days = 8 keys.day_cap_cents = 100000 " ]'
+# the stand-in counts an input token for 4 bytes of a request, and claude-opus-5-5 costs $4 a million: $1.00 and $0.50
+python3 - $WS <<'P'
+import json, sys
+for a, n in (("ka", 1000000), ("kb", 500000)):
+    b = {"model": "claude-opus-5-5", "max_tokens": 64, "messages": [{"role": "user", "content": ""}]}
+    b["messages"][0]["content"] = "a" * (n - len(json.dumps(b)))
+    open("%s/%s/big.json" % (sys.argv[1], a), "w").write(json.dumps(b))
+P
+for a in ka kb; do chown ag-$a:ag-$a $WS/$a/big.json; done
+check "#1132 budget show has what two agents spent, each beside its limit for the day, and both together" '
+  $B budget show > $G/b0 && task ka "$(ask big)" > $G/big1 && cp $G/last $G/bigt && task kb "$(ask big)" > $G/big2 && $B budget show > $G/b1; r=$?; cat $G/b0 $G/b1
+  [ $r = 0 ] && head -1 $G/big1 | grep -qx 200 && head -1 $G/big2 | grep -qx 200 &&
+  near $(($(spent ka 500.00 < $G/b1) - $(spent ka 500.00 < $G/b0))) 100 && near $(($(spent kb 500.00 < $G/b1) - $(spent kb 500.00 < $G/b0))) 50 &&
+  near $(($(spent "all agents" 1000.00 < $G/b1) - $(spent "all agents" 1000.00 < $G/b0))) 150'
+check "#1132 task result says what its task cost" '
+  for x in "$(cat $G/bigt) \$1.00" "$(cat $G/last) \$0.50"; do
+    $B task result --task ${x%% *} > $G/tr || exit 1; head -1 $G/tr; case "$(head -1 $G/tr)" in *", cost ${x#* }") ;; *) exit 1 ;; esac; done'
+check "#1132 an agent over its part of the day limit gets KEYS_BUDGET, and its next request passes after one budget set" '
+  $B budget set keys.day_cap_cents=100 > $G/o0 && task ka "$(ask hi)" > $G/o1; cat $G/o0 $G/o1; head -1 $G/o1 | grep -qx 429 && grep -q "\"what\":\"agent\"" $G/o1 &&
+  grep -q "^Less is left today than one request of Claude Code may cost, .2\.56 and its input\. So the box refuses it for: ka, kb" $G/o0 &&
+  $B budget set keys.day_cap_cents=100000 && task ka "$(ask hi)" > $G/o2; cat $G/o2; head -1 $G/o2 | grep -qx 200'
+check "#1132 a typo in a name of a limit or an agent, a value past its range, a share without a limit for the day and a part of a cent change nothing" '
+  cp $BT $G/bt && for x in keys.day_cap=5 keys.agent_day_share.kz=5 bus.keep_days=0 "keys.day_cap_cents=default keys.agent_day_share.ka=5" keys.trace_cents=10.5; do
+    ! $B budget set $x > $G/bs 2>&1 || exit 1; cat $G/bs; cmp $BT $G/bt || exit 1; done'
+check "#1132 six changes at once are all in the file, beside the limits that it had, and budget show lists them" '
+  set -- ask.agent_24h=31 git.gh_reads_hour=101 cache.max_idle_days=31 kernel.stale_alert_days=8 memory.agent_max_rows=1999 bus.messages_day=501
+  for x in "$@"; do $B budget set $x > $G/six-$x 2>&1 & done; wait; cat $G/six-* $BT
+  for x in "$@"; do grep -qxF "${x%%=*} = ${x#*=}" $BT || exit 1; done
+  grep -qxF "keys.day_cap_cents = 100000" $BT && grep -qxF "bus.keep_days = 8" $BT && $B budget show > $G/b2 && cat $G/b2 && [ "$(grep -c "(default: " $G/b2)" = 8 ]'
+check "#1132 with agentbox-keys stopped, budget show prints the limits, says why there is no more, and fails" '
+  systemctl stop agentbox-keys-svc.socket agentbox-keys.service && $B budget show > $G/bd 2>&1; r=$?; cat $G/bd
+  systemctl start agentbox-keys-svc.socket agentbox-keys.service && [ $r = 1 ] && ! grep -q "^Spent" $G/bd && grep -q "^  keys.day_cap_cents  *100000 (.1000.00)  " $G/bd &&
+  grep -q "agentbox-keys doesn.t say what was spent: " $G/bd && $B budget show > $G/b3 && grep -q "^Spent today, " $G/b3'
+check "#1132 the admin of the box needs no sudo for it" '
+  runuser -u boxadmin -- agentbox budget show --days 31 --all > $G/ba && [ "$(grep -c "^  all agents " $G/ba)" = 31 ] && grep -q "^  workspace.snapshots_task " $G/ba &&
+  runuser -u boxadmin -- agentbox budget set bus.keep_days=default && ! grep -q "^bus.keep_days" $BT'
+printf "" | $B budget set >/dev/null
+uplog > /dev/null
 
 # --- #18, #287: the local LLM, the real agentbox-llm@task behind agentbox-llm-proxy@task ---
 # the model the host staged: the fetch unit, its gate condition met (hack/gate.sh's drop-in), finds a staged file that
