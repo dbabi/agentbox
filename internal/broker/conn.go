@@ -2,6 +2,7 @@ package broker
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
 	"log"
@@ -73,6 +74,27 @@ func HungUp(c net.Conn) bool {
 		}
 	})
 	return err != nil || perr != nil || n > 0
+}
+
+// Frame is b as one of the box's sockets carries a part of a stream: after its length. The frame of no bytes ends the stream, so whoever
+// reads it can tell a whole one from one that was cut short.
+func Frame(b []byte) []byte { return append(binary.BigEndian.AppendUint32(nil, uint32(len(b))), b...) }
+
+// CopyFrames writes to w what the frames of r hold, up to the one that ends them.
+func CopyFrames(w io.Writer, r io.Reader) error {
+	for {
+		var n [4]byte
+		if _, err := io.ReadFull(r, n[:]); err != nil {
+			return err
+		}
+		k := int64(binary.BigEndian.Uint32(n[:]))
+		if k == 0 {
+			return nil
+		}
+		if _, err := io.CopyN(w, r, k); err != nil {
+			return err
+		}
+	}
 }
 
 func (l *listener) Accept() (net.Conn, error) {
