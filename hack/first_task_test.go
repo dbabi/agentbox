@@ -1,6 +1,7 @@
 package hack
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -8,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // firstTask runs walk.py's check over the four pages that hack/first-task-gate.sh walks, with old replaced by new in one of them.
@@ -143,13 +145,38 @@ func TestFirstTaskMatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("python3", "-I", "-c", `import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("walk", "first-task-gate/walk.py")
-walk = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(walk)
-print(*(walk.matches(*row) for row in json.load(sys.stdin)))`)
+	cmd := exec.Command("python3", "-I", "-c", loadWalk+"print(*(walk.matches(*row) for row in json.load(sys.stdin)))")
 	cmd.Stdin = strings.NewReader(string(b))
 	if out, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != strings.Join(want, " ") {
 		t.Errorf("%v: got %s\nwant %s", err, out, strings.Join(want, " "))
+	}
+}
+
+const loadWalk = `import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("walk", "first-task-gate/walk.py")
+walk = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(walk)
+`
+
+// TestFirstTaskRun is how the walk runs a command: on a terminal, with an answer typed at its prompt, and never longer than its limit.
+func TestFirstTaskRun(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	const killed = `"\n(killed after 1 s)\n"]`
+	for _, c := range []struct{ name, script, begins, ends string }{
+		{"its exit status", "test -t 0 && test -t 1 && echo hi; exit 3", `[3, "hi\n"]`, ""},
+		{"an answer", "printf 'Type yes: '; read x; echo got $x", `[0, "Type yes: yes\ngot yes\n"]`, ""},
+		{"a question that nobody expects", "printf 'Really? '; read x; echo got $x", `[-9, "Really? `, killed[1:]},
+		{"a command that hangs", "echo hi; sleep 60", `[-9, "hi\n`, killed[1:]},
+		{"output without end", "yes", `[-9, "y\ny\n`, killed[1:]},
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		out, err := exec.CommandContext(ctx, "python3", "-I", "-c", loadWalk+`walk.ENV = dict(os.environ)
+print(json.dumps(walk.run(["sh", "-c", sys.argv[1]], "/", [("Type [^\n]*:", "yes")], 1)))`, c.script).CombinedOutput()
+		cancel()
+		if got := strings.TrimSpace(string(out)); err != nil || !strings.HasPrefix(got, c.begins) || !strings.HasSuffix(got, c.ends) {
+			t.Errorf("%s: %v, %.200q … %q", c.name, err, got, got[max(0, len(got)-60):])
+		}
 	}
 }
