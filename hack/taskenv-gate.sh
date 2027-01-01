@@ -190,7 +190,7 @@ wrec() { for i in $(seq 50); do cat $A/seg-*.jsonl | grep "\"type\":\"WITNESS\""
 down() { for v; do touch $G/down-$v; done; }
 task() { o=$WS/$1/.gate-out; rm -f $o $WS/$1/.gate-rc
   printf '(\n%s\n) </dev/null > /workspace/.gate-out 2>&1; echo $? > /workspace/.gate-rc\n' "$2" |
-    $B task new --agent $1 --cli sh --deadline 5m > $G/new; r=$?
+    $B task new --agent $1 --cli sh --deadline 5m > $G/new 2>&1; r=$?
   rm -f $G/down-*
   sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' $G/new > $G/last
   [ $r = 0 ] && [ -s $G/last ] || { cat $G/new; return 99; }
