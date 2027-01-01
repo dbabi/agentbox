@@ -25,6 +25,7 @@
   {"name": "m8-memory", "run": "hack/memory-gate.sh install write quarantine read-taint bound session epoch cap forget review purge digest exports postinstall note audit-down canary retire ids"},
   {"name": "m9-export", "run": "hack/export-gate.sh install export"},
   {"name": "m9-import", "run": "AGENTBOX_EXPORT_MODE=tpm2 hack/export-gate.sh install import"},
+  {"name": "m9-first-task", "run": "hack/first-task-gate.sh install checks"},
   {"name": "m9-repo-import", "run": "hack/git-gate.sh install import"},
   {"name": "m7-workspace", "run": "hack/workspace-gate.sh install hold restore phone room"},
   {"name": "os-apply-cycles-tpm2-tang", "run": "hack/apply-gate.sh tpm2+tang install setup cycles"},

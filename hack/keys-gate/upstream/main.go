@@ -8,7 +8,8 @@
 // OpenAI replies come as a reasoning model's (see responses), and Codex spawns a sub-agent, so the corpus also holds
 // what Codex sends back from those. A GATE-COMPACT marker in a request makes its reply report a full context window, so
 // Codex compacts before its next request (see compaction), a GATE-SCAN marker makes a CLI's tool call run the task
-// secret scan (see scanMarker), and a GATE-ASK marker makes it write a file (see askMarker). Test fixture: never
+// secret scan (see scanMarker), and a GATE-ASK marker makes it write a file (see askMarker). For a prompt that /_ctl/<token>/play
+// names, the tool call runs the command given there, and the answer is the text given there (#1131). Test fixture: never
 // shipped.
 //
 //	upstream -listen 127.0.0.1:7901 -token HEX -out DIR [-keys anthropic=K1,openai=K2,login=L] [-record FILE]   over TLS
@@ -55,6 +56,7 @@ type state struct {
 	mu     sync.Mutex
 	keys   map[string][]string // vendor -> accepted keys, in the order set
 	log    []string
+	play   []part
 	record *os.File
 	seq    int
 }
@@ -134,8 +136,11 @@ func certs() (tls.Certificate, []byte, error) {
 	return tls.Certificate{Certificate: [][]byte{der, caDER}, PrivateKey: sk}, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), nil
 }
 
-// control: POST /keys?vendor=V with one key per line sets the keys V accepts; GET /log returns the request lines since
-// the last read.
+// part is what the model does with a prompt that holds Prompt: its one tool call runs Run, and then it answers Say (#1131).
+type part struct{ Prompt, Run, Say string }
+
+// control: POST /keys?vendor=V with one key per line sets the keys V accepts; POST /play takes a JSON list of parts; GET
+// /log returns the request lines since the last read.
 func (s *state) control() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("POST /keys", func(w http.ResponseWriter, r *http.Request) {
@@ -145,6 +150,17 @@ func (s *state) control() http.Handler {
 		s.keys[r.FormValue("vendor")] = ks
 		s.mu.Unlock()
 		fmt.Fprintf(w, "%d keys\n", len(ks))
+	})
+	m.HandleFunc("POST /play", func(w http.ResponseWriter, r *http.Request) {
+		var ps []part
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&ps); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.mu.Lock()
+		s.play = ps
+		s.mu.Unlock()
+		fmt.Fprintf(w, "%d parts\n", len(ps))
 	})
 	m.HandleFunc("GET /log", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -373,7 +389,15 @@ func (s *state) reply(w http.ResponseWriter, r *http.Request, vendor, p string, 
 	if mode == "echo-sse" {
 		text = "sse " + key
 	}
-	tool := toolTurn(vendor, p, body, mode)
+	run := ""
+	s.mu.Lock()
+	for _, x := range s.play {
+		if bytes.Contains(body, []byte(x.Prompt)) {
+			run, text = strings.ReplaceAll(x.Run, "%", "%%"), x.Say // toolTurn formats its command
+		}
+	}
+	s.mu.Unlock()
+	tool := toolTurn(vendor, p, body, mode, run)
 	switch {
 	case vendor == "anthropic" && p == "/v1/messages/count_tokens":
 		json.NewEncoder(w).Encode(map[string]int{"input_tokens": len(body)/4 + 1})
@@ -429,9 +453,9 @@ func mcpTurn(body []byte) string {
 // shell. The CLI runs each (or refuses it) and sends the output back, so its next request holds the tool_use,
 // tool_result and thinking, or the custom_tool_call, function_call and their outputs; the sub-agent's request holds its
 // task, and the parent's last request the sub-agent's answer, as agent_message items. In a GATE-SCAN or GATE-ASK prompt
-// the one tool call is the marker's. It is nil for anything else: the gate's own requests, the sub-agent, a compaction
+// the one tool call is the marker's, and with only not empty it runs only. It is nil for anything else: the gate's own requests, the sub-agent, a compaction
 // request and the requests after it get text.
-func toolTurn(vendor, p string, body []byte, mode string) *call {
+func toolTurn(vendor, p string, body []byte, mode, only string) *call {
 	var req struct {
 		Stream   bool              `json:"stream"`
 		Tools    []json.RawMessage `json:"tools"`
@@ -443,8 +467,7 @@ func toolTurn(vendor, p string, body []byte, mode string) *call {
 	if mode != "" || compaction(body) != "" || json.Unmarshal(body, &req) != nil || !req.Stream {
 		return nil
 	}
-	only := "" // a marker's command: the CLI's one tool call
-	switch {
+	switch { // a marker's command: the CLI's one tool call
 	case bytes.Contains(body, []byte(scanMarker)):
 		only = scanCmd
 	case bytes.Contains(body, []byte(askMarker)):

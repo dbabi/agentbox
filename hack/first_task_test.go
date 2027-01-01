@@ -1,0 +1,132 @@
+package hack
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// firstTask runs walk.py's check over the three pages that hack/first-task-gate.sh walks, with old replaced by new in one of them.
+func firstTask(t *testing.T, page, old, new string) (string, error) {
+	t.Helper()
+	root := t.TempDir()
+	for _, f := range []string{"hack/first-task-gate/walk.py", "docs/wiki/First-Task.md", "docs/wiki/Getting-Started.md", "docs/wiki/Git-and-GitHub.md"} {
+		b, err := os.ReadFile("../" + f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(b)
+		if page != "" && strings.HasSuffix(f, "/"+page) {
+			if !strings.Contains(text, old) {
+				t.Fatalf("%s has no %q", page, old)
+			}
+			text = strings.Replace(text, old, new, 1)
+		}
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, f)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, f), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := exec.Command("python3", "-I", filepath.Join(root, "hack/first-task-gate/walk.py"), "check").CombinedOutput()
+	return string(out), err
+}
+
+// TestFirstTaskPage holds docs/wiki/First-Task.md, and the sections that it sends its reader to, to the walk of hack/first-task-gate.sh (#1131):
+// each command is one that the walk knows, in its order, and the page says where it runs. So a page can't show a command that the gate doesn't run.
+// The box says each text of the page's table.
+func TestFirstTaskPage(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	if out, err := firstTask(t, "", "", ""); err != nil || strings.Contains(out, "FAIL") {
+		t.Errorf("the pages as they are: %v\n%s", err, out)
+	}
+	const login = "```sh\nssh box\n```\n"
+	for _, c := range []struct{ name, page, old, new, fail string }{
+		{"another command", "First-Task.md", "agentbox agent add --name claude", "agentbox agent create --name claude", "FAIL First-Task.md has the 16 commands"},
+		{"one command less", "First-Task.md", login, "", "FAIL First-Task.md has the 16 commands"},
+		{"one command more", "First-Task.md", "agentbox pending list\n   ```\n", "agentbox pending list\n   ```\n   ```sh\n   agentbox status\n   ```\n", "FAIL First-Task.md has the 16 commands"},
+		{"no word on where it runs", "First-Task.md", "here `claude`. On the box:", "here `claude`:", "FAIL First-Task.md says of each command where it runs"},
+		{"a link to a section that isn't there", "Git-and-GitHub.md", "# Get the work into your clone", "# Get the work", "FAIL First-Task.md links to Git-and-GitHub.md#get-the-work-into-your-clone"},
+		{"another command in a section of another page", "Getting-Started.md", "sudo sh -c 'rm /etc/", "sudo rm '/etc/", "FAIL Getting-Started.md#step-9-optional-give-an-agent-a-first-task has the 2 commands"},
+	} {
+		if out, err := firstTask(t, c.page, c.old, c.new); err == nil || !strings.Contains(out, c.fail) {
+			t.Errorf("%s: %v, want %q in\n%s", c.name, err, c.fail, out)
+		}
+	}
+
+	page, err := os.ReadFile("../docs/wiki/First-Task.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var says string
+	for _, f := range []string{"../internal/ops/codes.go", "../internal/rootd/taskimage.go"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		says += string(b)
+	}
+	_, table, _ := strings.Cut(string(page), "\n## If it doesn't work\n")
+	rows := regexp.MustCompile("(?m)^\\| `([^`]+)` \\|").FindAllStringSubmatch(table, -1)
+	if len(rows) != 4 {
+		t.Errorf("the page's table has %d texts, want 4", len(rows))
+	}
+	for _, r := range rows {
+		if !strings.Contains(says, r[1]) {
+			t.Errorf("no text of the box holds the page's %q", r[1])
+		}
+	}
+}
+
+// TestFirstTaskMatch is how the walk compares what a command prints with what the page says: `...` is anything in its line, and a line of only
+// `...` any number of lines, with blanks before it only lines that begin with as many.
+func TestFirstTaskMatch(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	const page = "...\nimage\n  agents: [\"claude\"]\n  ...\n  state: ready\n..."
+	status := func(image, decide string) string {
+		return "release\n  booted: 1\nimage\n  agents: [\"claude\"]\n  id: a\n  release: b\n  state: " + image + "\ndecide\n  state: " + decide + "\n"
+	}
+	cases := []struct {
+		want, got string
+		same      bool
+	}{
+		{page, status("ready", "off"), true},
+		{page, status("failed", "off"), false},
+		{page, status("failed", "ready"), false},
+		{"claude  $... of $10.00", "claude      $0.04 of $10.00\n", true},
+		{"claude  $... of $10.00", "claude      $0.04 of $10.00\nmore\n", false},
+		{"claude  $... of $10.00", "claude\n$0.04 of $10.00\n", false},
+		{"head\n\n...", "head\n\none\ntwo\n", true},
+		{"head\n\n...", "head\none\n", false},
+		{"a (b) [c].", "a (b) [c].\n", true},
+		{"a (b) [c].", "a (b) [c]!\n", false},
+	}
+	var in [][2]string
+	var want []string
+	for _, c := range cases {
+		in = append(in, [2]string{c.want, c.got})
+		want = append(want, map[bool]string{true: "True", false: "False"}[c.same])
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("python3", "-I", "-c", `import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("walk", "first-task-gate/walk.py")
+walk = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(walk)
+print(*(walk.matches(*pair) for pair in json.load(sys.stdin)))`)
+	cmd.Stdin = strings.NewReader(string(b))
+	if out, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != strings.Join(want, " ") {
+		t.Errorf("%v: got %s\nwant %s", err, out, strings.Join(want, " "))
+	}
+}

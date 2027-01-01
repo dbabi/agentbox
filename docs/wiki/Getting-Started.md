@@ -246,7 +246,27 @@ sudo poweroff
 
 `os status` prints the booted and committed boot entries and each generation with its kernels. The name `agentbox` alone works too, because the box puts a link to the binary on `PATH` at each boot. To change a package, see [Generations and Updates](Generations-and-Updates.md).
 
-### Step 9: clean up
+### Step 9 (optional): give an agent a first task
+
+[Your First Task](First-Task.md) takes a new box to the first answer of an agent. You can follow it in this VM.
+It needs an API key from Anthropic, and what the agent asks the model costs money.
+
+Do this first, while the VM runs as in step 8:
+
+1. Give the VM the short name `box`. On the Mac, in the checkout:
+   ```sh
+   printf '\nHost box\n  HostName 127.0.0.1\n  Port 2222\n  User boxadmin\n  IdentityFile "%s/.vm/id_vm"\n  UserKnownHostsFile "%s/.vm/known_hosts"\n' "$PWD" "$PWD" >> ~/.ssh/config
+   ```
+2. Let the box build its real task image. The gate had told it to use a small stub. In the VM:
+   ```sh
+   sudo sh -c 'rm /etc/systemd/system/agentbox-rootd.service.d/50-gate.conf && systemctl daemon-reload && systemctl restart agentbox-rootd'
+   ```
+
+Then begin with `ssh box` in step 1 of that page. It reaches only the VM on your Mac, so type `yes` when it asks about the key.
+In place of `~/.ssh/id_ed25519`, use `.vm/id_vm`.
+Once you have reset the VM, take the lines from `Host box` on out of `~/.ssh/config`.
+
+### Step 10: clean up
 
 These commands delete the VM's disk and state, and the scratch directory of step 5 with everything in it.
 
