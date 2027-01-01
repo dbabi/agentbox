@@ -1,7 +1,6 @@
 package task
 
 import (
-	"archive/tar"
 	"bufio"
 	"bytes"
 	"crypto/sha256"
@@ -26,7 +25,6 @@ import (
 	"agentbox/internal/image"
 	"agentbox/internal/keys"
 	"agentbox/internal/ops"
-	"agentbox/internal/taskenv"
 	"agentbox/internal/taskrun"
 )
 
@@ -37,8 +35,7 @@ func TestArgv(t *testing.T) {
 	id := "task_01JD000000000000000000000Z"
 	a := Argv(Spec{Task: id, Agent: "claude", UID: 70001, GID: 70001, Runtime: 7200 * time.Second, Deadline: time.UnixMilli(1_800_000_000_000),
 		Workspace: "/var/lib/agentbox/data/workspaces/claude", Seccomp: "/var/lib/agentbox/control/seccomp-task.json",
-		Image: "localhost/agentbox-task:x", HostUsr: []string{"/usr/bin"},
-		Env: []string{"-e", "GOPROXY=off"}, Witness: "/run/agentbox-witness/t/" + id})
+		Image: "sha256:0123", Env: []string{"-e", "GOPROXY=off"}, Witness: "/run/agentbox-witness/t/" + id})
 	s := strings.Join(a, " ")
 	for _, want := range []string{
 		"systemd-run --user -M ag-claude@ --unit=agentbox-task-" + id + ".service --collect",
@@ -50,11 +47,10 @@ func TestArgv(t *testing.T) {
 		"-v /run/agentbox-gate/t/" + id + ":/run/agentbox/gate:ro -v /run/agentbox-proxy/t/" + id + ":/run/agentbox/egress:ro",
 		"-v /run/agentbox-keys/t/" + id + ":/run/agentbox/llm:ro -v /run/agentbox-git/t/" + id + ":/run/agentbox/git:ro",
 		"-v /run/agentbox-witness/t/" + id + ":/run/agentbox/witness:ro -v /var/lib/agentbox/control/exports/claude:/opt/agentbox/exports:ro -v /var/lib/agentbox/current/bin/agentbox:/usr/local/bin/agentbox:ro",
-		"-v /usr/bin:/usr/bin:ro",
 		"-e GIT_CONFIG_COUNT=3 -e GIT_CONFIG_KEY_0=core.hooksPath -e GIT_CONFIG_VALUE_0=/opt/agentbox/exports/nohooks -e GIT_CONFIG_KEY_1=core.fsmonitor -e GIT_CONFIG_VALUE_1=false",
 		"-e GIT_CONFIG_KEY_2=safe.bareRepository -e GIT_CONFIG_VALUE_2=explicit -e GIT_TEMPLATE_DIR=/opt/agentbox/exports/nohooks -e GIT_CONFIG_SYSTEM=/opt/agentbox/exports/gitconfig",
 		"-e AGENTBOX_DEADLINE=1800000000000",
-		"-e GOPROXY=off localhost/agentbox-task:x /usr/local/bin/agentbox taskrun",
+		"-e GOPROXY=off sha256:0123 /usr/local/bin/agentbox taskrun",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("argv lacks %q:\n%s", want, s)
@@ -65,12 +61,17 @@ func TestArgv(t *testing.T) {
 			t.Errorf("argv has %q", bad)
 		}
 	}
-	for i, v := range a[1:] { // agentboxd's databases are in no bind, nor is a directory above them (#34)
+	// each bind is of agentbox's own, so nothing of the host's /usr or /etc is in a task (#757), /etc/ssl/private for one
+	// (#522). agentboxd's databases are in none, nor is a directory above them (#34)
+	for i, v := range a[1:] {
 		if a[i] == "--mount" && !strings.HasPrefix(v, "type=tmpfs,") {
 			t.Errorf("--mount %s: only a -v binds a path of the host", v)
 		}
 		src, _, _ := strings.Cut(v, ":")
 		src = strings.TrimSuffix(filepath.Clean(src), "/") + "/"
+		if a[i] == "-v" && !regexp.MustCompile(`^(/var/lib/agentbox/(data/workspaces|control/exports|current/bin)|/run/agentbox-[a-z]+/t)/.`).MatchString(src) {
+			t.Errorf("bind %s: a path that isn't one of the task's", v)
+		}
 		for _, d := range []string{"/var/lib/agentbox/memory/", "/var/lib/agentbox/state/"} {
 			if a[i] == "-v" && (strings.HasPrefix(d, src) || strings.HasPrefix(src, d)) {
 				t.Errorf("bind %s has %s", v, d)
@@ -79,34 +80,6 @@ func TestArgv(t *testing.T) {
 	}
 	if n := strings.Count(s, "systemd-run"); n != 1 {
 		t.Errorf("%d systemd-run calls", n)
-	}
-}
-
-// #522: the release image mounts the host's /etc/ssl/certs read-only, so curl, Python and git in a task find the CA
-// bundle. Its links point into /usr/share/ca-certificates, which the image mounts too. No host mount is
-// /etc/ssl/private, where the host keeps its TLS keys, or a dir above it, and the skeleton holds only the mount point.
-func TestHostMounts(t *testing.T) {
-	s := " " + strings.Join(Argv(Spec{Task: "task_x", Agent: "a", HostUsr: usrDirs}), " ") + " "
-	if !strings.Contains(s, " -v /etc/ssl/certs:/etc/ssl/certs:ro ") {
-		t.Errorf("argv lacks the host's /etc/ssl/certs, read-only:\n%s", s)
-	}
-	for _, d := range usrDirs {
-		if d == "/etc/ssl/private" || strings.HasPrefix("/etc/ssl/private", d+"/") {
-			t.Errorf("host mount %s holds /etc/ssl/private", d)
-		}
-	}
-	if _, err := os.Stat("/etc/ssl/certs"); err == nil && !slices.Contains(HostUsr(), "/etc/ssl/certs") {
-		t.Error("HostUsr leaves out this host's /etc/ssl/certs")
-	}
-	var ssl []string
-	tr := tar.NewReader(bytes.NewReader(Skeleton()))
-	for h, err := tr.Next(); err == nil; h, err = tr.Next() {
-		if strings.HasPrefix(h.Name, "etc/ssl") {
-			ssl = append(ssl, h.Name)
-		}
-	}
-	if !slices.Equal(ssl, []string{"etc/ssl/", "etc/ssl/certs/"}) {
-		t.Errorf("the skeleton's etc/ssl entries are %q, want the mount point alone", ssl)
 	}
 }
 
@@ -166,18 +139,8 @@ func TestCLIArgv(t *testing.T) {
 // #77, #121: the image's policy files lock what user and project config can't change back; the generated Codex
 // config sends the model API to the forwarder and turns the same switches off.
 func TestPolicyFiles(t *testing.T) {
-	files := map[string]string{}
-	tr := tar.NewReader(bytes.NewReader(Skeleton()))
-	for {
-		h, err := tr.Next()
-		if err != nil {
-			break
-		}
-		c, _ := io.ReadAll(tr)
-		files[h.Name] = string(c)
-	}
 	var m map[string]any
-	if err := json.Unmarshal([]byte(files["etc/claude-code/managed-settings.json"]), &m); err != nil {
+	if err := json.Unmarshal([]byte(ClaudeManagedJSON()), &m); err != nil {
 		t.Fatal(err)
 	}
 	for _, k := range []string{"allowManagedHooksOnly", "allowManagedMcpServersOnly", "allowManagedPermissionRulesOnly", "disableAllHooks"} {
@@ -189,11 +152,10 @@ func TestPolicyFiles(t *testing.T) {
 	if b, _ := json.Marshal(m["allowedMcpServers"]); string(b) != `[{"serverCommand":["/usr/local/bin/agentbox","mcp"]}]` {
 		t.Errorf("allowedMcpServers %s: want agentbox mcp alone, by command", b)
 	}
-	r := files["etc/codex/requirements.toml"]
 	for _, want := range []string{"\nallowed_web_search_modes = []\n", "\nallow_managed_hooks_only = true\n", "\n[features]\nhooks = false\nplugins = false\n",
 		"\ncheck_for_update_on_startup = false\n", "\n[feedback]\nenabled = false\n",
 		"\n[mcp_servers.agentbox.identity]\ncommand = { executable = \"/usr/local/bin/agentbox\", args = [{ match = \"exact\", value = \"mcp\" }] }\n"} {
-		if !strings.Contains(r, want) {
+		if !strings.Contains(CodexRequirements, want) {
 			t.Errorf("requirements.toml lacks %q", want)
 		}
 	}
@@ -222,16 +184,6 @@ func TestPolicyFiles(t *testing.T) {
 // #164: opencode's system config denies every kind of thing a workspace or HOME config can add, and then allows agentbox
 // mcp and keys' two providers alone. The last policy that matches decides, so a deny after its allow would win.
 func TestOpencodeConfig(t *testing.T) {
-	var file string
-	tr := tar.NewReader(bytes.NewReader(Skeleton()))
-	for h, err := tr.Next(); err == nil; h, err = tr.Next() {
-		if b, _ := io.ReadAll(tr); h.Name == "etc/opencode/opencode.json" && h.Mode == 0o644 {
-			file = string(b)
-		}
-	}
-	if file == "" || file != OpencodeJSON() {
-		t.Fatalf("the skeleton's opencode.json is %q", file)
-	}
 	var c struct {
 		Model        string
 		Instructions []string
@@ -245,7 +197,7 @@ func TestOpencodeConfig(t *testing.T) {
 			Models   map[string]struct{ Compatibility map[string]bool }
 		}
 	}
-	if err := json.Unmarshal([]byte(file), &c); err != nil {
+	if err := json.Unmarshal([]byte(OpencodeJSON()), &c); err != nil {
 		t.Fatal(err)
 	}
 	last := func(action, resource string) string {
@@ -283,26 +235,6 @@ func TestOpencodeConfig(t *testing.T) {
 	for _, m := range ms {
 		if v, ok := a.Models[m].Compatibility["supportsThinkingBlockBinding"]; !ok || v {
 			t.Errorf("%s: compatibility %v", m, a.Models[m].Compatibility)
-		}
-	}
-}
-
-func TestSkeletonStable(t *testing.T) {
-	a, b := Skeleton(), Skeleton()
-	if string(a) != string(b) || !strings.HasPrefix(Image(), "localhost/agentbox-task:") {
-		t.Fatal("the skeleton tar must be the same bytes every time")
-	}
-	tr := tar.NewReader(bytes.NewReader(a))
-	for {
-		h, err := tr.Next()
-		if err != nil {
-			t.Fatal("no etc/resolv.conf in the skeleton:", err)
-		}
-		if h.Name == "etc/resolv.conf" {
-			if c, _ := io.ReadAll(tr); string(c) != taskenv.ResolvConf {
-				t.Fatalf("resolv.conf %q", c)
-			}
-			return
 		}
 	}
 }

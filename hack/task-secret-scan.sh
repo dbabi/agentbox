@@ -22,9 +22,8 @@ fail=0
 finding() { echo "$*"; fail=$((fail + 1)); }
 die() { echo "task-secret-scan: $*"; exit 2; }
 
-# MOUNTS: mount point, file system type, root (a glob), ro or rw, and who adds it: argv (task.Argv; argv?, the host /usr
-# dirs, only in the stub image: task.HostUsr) or podman (podman?, the masks and read-only binds podman puts over /proc
-# and /sys paths, only where the kernel has the path)
+# MOUNTS: mount point, file system type, root (a glob), ro or rw, and who adds it: argv (task.Argv) or podman (podman?,
+# the masks and read-only binds podman puts over /proc and /sys paths, only where the kernel has the path)
 MOUNTS='
 / overlay / ro argv
 /tmp tmpfs / rw argv
@@ -37,15 +36,6 @@ MOUNTS='
 /run/agentbox/witness tmpfs /agentbox-witness/t/task_* ro argv
 /opt/agentbox/exports btrfs */control/exports/* ro argv
 /usr/local/bin/agentbox btrfs */releases/*/bin/agentbox ro argv
-/usr/bin btrfs */usr/bin ro argv?
-/usr/sbin btrfs */usr/sbin ro argv?
-/usr/lib btrfs */usr/lib ro argv?
-/usr/lib64 btrfs */usr/lib64 ro argv?
-/usr/libexec btrfs */usr/libexec ro argv?
-/usr/share btrfs */usr/share ro argv?
-/etc/alternatives btrfs */etc/alternatives ro argv?
-/etc/ld.so.cache btrfs */etc/ld.so.cache ro argv?
-/etc/ssl/certs btrfs */etc/ssl/certs ro argv?
 /proc proc / rw podman
 /dev tmpfs / rw podman
 /dev/pts devpts / rw podman

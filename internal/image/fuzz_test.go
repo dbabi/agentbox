@@ -158,22 +158,6 @@ func FuzzCheckParts(f *testing.F) {
 	})
 }
 
-// FuzzCheckRelease: a file passes only if SHA256SUMS has the line "<its sha256>  <name>".
-func FuzzCheckRelease(f *testing.F) {
-	a := []byte("task image")
-	f.Add(Sums(map[string][]byte{"image/linux-arm64/task.oci.tar": a, "install.sh": []byte("x")}), "image/linux-arm64/task.oci.tar", a)
-	f.Add(Sums(map[string][]byte{"image/linux-arm64/task.oci.tar": a}), "image/linux-amd64/task.oci.tar", a)
-	tmp := f.TempDir()
-	f.Fuzz(func(t *testing.T, sums []byte, name string, b []byte) {
-		if refused(t, CheckRelease(put(t, tmp, "SHA256SUMS", sums), name, put(t, tmp, "a", b))) {
-			return
-		}
-		if line := "\n" + strings.TrimPrefix(digest(b), "sha256:") + "  " + name + "\n"; !strings.Contains("\n"+string(sums)+"\n", line) {
-			t.Fatalf("passed: SHA256SUMS %q has no line %q", sums, line)
-		}
-	})
-}
-
 // line is one entry of a fuzzed layer: its clean absolute path, its type, and its link target or its bytes.
 type line struct {
 	p    string
