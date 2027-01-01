@@ -3,7 +3,7 @@
 # #950, #985 and #995) on the local QEMU VM, UEFI, none mode, through the real rootd, agentboxd and auditd and rootless podman.
 #   hack/tasks-gate.sh [install|checks|slow ...]   default: install checks, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline, so podman, the units, the seccomp
-#          profile and the PAM line arrive the real way.
+#          profile and the PAM line arrive the real way. Last, the box builds its own task image (#970).
 # checks   An agent (`agentbox agent add`, rootd's agent.add) runs tasks started with `agentbox task new` on
 #          rootd-admin.sock, dispatched by agentboxd, launched by rootd; prompts reach the task on stdin and run as sh
 #          scripts (AGENTBOX_TEST_CLI=sh on agentboxd). A prompt of gate.MaxPrompt bytes as JSON counts it, full of '<'
@@ -172,7 +172,7 @@ signer() {
 
 for s; do case $s in
 install)
-  hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
+  OWN_IMAGE=1 hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 checks)
   # the laptop: in $L, the Mac's agentbox, built from this checkout, an ssh config with the VM key, and a HOME of its own
@@ -222,6 +222,8 @@ newg() { newt --agent gs --cli sh --deadline 2m; }
 newc() { newt --agent gt --cli "$1" --deadline "$2"; }
 field() { $B task list | python3 -c 'import json,sys; t=[x for x in json.load(sys.stdin)["tasks"] if x["task"]==sys.argv[1]]; v=t[0].get(sys.argv[2],"") if t else ""
 print(v if isinstance(v,str) else json.dumps(v,separators=(",",":")))' "$1" "$2"; }
+# equipped AGENT: it has its copy of the box's own task image. That takes a minute or two, and a start waits 30 s for it
+equipped() { i=0; until $B status | grep -q "^  agents: .*\"$1\""; do i=$((i+1)); [ $i -lt 600 ] || return 1; sleep 1; done; }
 wait_end() { i=0; while [ -z "$(field "$1" end_reason)" ]; do i=$((i+1)); [ $i -lt $(( $2 * 5 )) ] || return 1; sleep 0.2; done; }
 wait_file() { i=0; while [ ! -e "$1" ]; do i=$((i+1)); [ $i -lt $(( $2 * 5 )) ] || return 1; sleep 0.2; done; }
 pod() { runuser -u ag-gt -- env HOME=$H XDG_RUNTIME_DIR=/run/user/$U XDG_CONFIG_HOME=$X/config XDG_DATA_HOME=$X/data CONTAINERS_STORAGE_CONF=$X/config/containers/storage.conf podman "$@"; }
@@ -281,6 +283,8 @@ systemctl daemon-reload
 check "agentboxd with AGENTBOX_TEST_CLI=sh, and the three broker stand-ins" 'systemctl restart agentboxd.service && systemctl start agentbox-proxy-stub agentbox-keys-stub agentbox-git-stub &&
   systemctl is-active -q agentboxd && systemctl is-active -q agentbox-proxy-stub && systemctl is-active -q agentbox-keys-stub && systemctl is-active -q agentbox-git-stub'
 
+check "gt has its copy of the box's own task image" 'equipped gt'
+
 # --- a first task: the container's shape ---
 echo 'id -u > /workspace/t1.uid; ls /sys/class/net > /workspace/t1.net
 grep -E "^(CapEff|NoNewPrivs|Seccomp):" /proc/self/status > /workspace/t1.status; grep -E " /(home/agent|tmp) " /proc/mounts > /workspace/t1.mounts
@@ -290,7 +294,8 @@ agentbox why --errno EROFS > /workspace/t1.why; echo done > /workspace/t1.done' 
 check "task new: rootd starts the task agentboxd dispatched; it runs the prompt from stdin and completes" 'T1=$(new 2m < /tmp/tg-p) && echo $T1 > /tmp/tg-t1 && cp /tmp/tg-new /tmp/tg-new1 &&
   wait_end $T1 60 && [ "$(field $T1 end_reason)" = completed ] && [ "$(cat $W/t1.done)" = done ]'
 T1=$(cat /tmp/tg-t1 2>/dev/null || :)
-check "  ... rootd loaded the task image into the agent's podman before the launch" 'pod image exists $(pod images --format "{{.Repository}}:{{.Tag}}" | grep agentbox-task)'
+check "  ... the agent's podman has the image under the name that agentbox status gives its first 12 digits" '
+  i=$($B status | sed -n "/^image$/,/^[^ ]/s/^  image: sha256:\(.\{12\}\).*/\1/p") && [ -n "$i" ] && pod image exists localhost/agentbox-task:$i'
 check "  ... on a fresh box it starts clean (untainted)" 'grep -q "\"tainted\":false" /tmp/tg-new1'
 check "  ... and agent list and status say that gt's workspace is clean (#951)" 'told "{\"state\":\"clean\",\"epoch\":0}" clean'
 check "  ... provenance from rootd: origin admin:<request>, chain [human:root, agent:gt] (the CLI ran as root)" '[ "$(field $T1 origin | cut -c1-10)" = admin:req_ ] &&
@@ -388,7 +393,7 @@ check "  ... hooks are off for every settings source (disableAllHooks, the skill
   grep -qx "  \"disableAllHooks\": true" /var/lib/agentbox/control/exports/gt/claude-settings.json &&
   python3 -c "import json,sys; sys.exit(json.load(open(sys.argv[1])) != {\"mcpServers\": {\"agentbox\": {\"command\": \"/usr/local/bin/agentbox\", \"args\": [\"mcp\"]}}})" /var/lib/agentbox/control/exports/gt/mcp.json &&
   [ "$(cat $W/t3.git)" = /opt/agentbox/exports/nohooks ] && [ -z "$(ls -A /var/lib/agentbox/control/exports/gt/nohooks)" ]'
-# in /usr/bin, which the stub task image mounts from the host
+# on the host, for the control: a task has the image's own
 mkdir -p /tmp/cc && tar -xzf /tmp/claude.tgz -C /tmp/cc package/claude && install -m 0755 /tmp/cc/package/claude /usr/bin/claude
 rm -rf /tmp/cc /tmp/claude.tgz
 # by hand: a fresh HOME, not the task's (its generated user settings turn hooks off), every settings source, a trusted
@@ -439,9 +444,11 @@ check "  ... the next task starts tainted: rootd reports it, and auditd's view o
 touch $W/t5.go
 
 # --- #13: user-unit and container-config escapes ---
-echo 'ls -A /run/user > /workspace/t6.runuser 2>&1; systemctl --user status >/dev/null 2>&1 && echo reached > /workspace/t6.bus; echo done > /workspace/t6.done' > /tmp/tg-p
-check "from a task: no user bus and no /run/user, so no way to reach the user manager" 'T6=$(new 2m < /tmp/tg-p) && wait_end $T6 60 &&
-  [ -f $W/t6.done ] && [ ! -e $W/t6.bus ] && { [ ! -s $W/t6.runuser ] || grep -q "No such file" $W/t6.runuser; }'
+# every socket that a task has, and the variables that would name a user bus
+echo 'ls -A /run/user > /workspace/t6.runuser 2>&1
+{ find / \( -path /proc -o -path /sys \) -prune -o -type s -print 2>/dev/null; env | grep -e ^XDG_RUNTIME_DIR= -e ^DBUS_; } > /workspace/t6.socks; echo done > /workspace/t6.done' > /tmp/tg-p
+check "from a task: no /run/user, and no socket but agentbox's own, so no way to reach the user manager" 'T6=$(new 2m < /tmp/tg-p) && wait_end $T6 60 && cat $W/t6.socks &&
+  [ -f $W/t6.done ] && grep -q "^/run/agentbox/gate/" $W/t6.socks && ! grep -v "^/run/agentbox/" $W/t6.socks && { [ ! -s $W/t6.runuser ] || grep -q "No such file" $W/t6.runuser; }'
 check "as the agent uid on the host: no user unit, containers.conf, storage.conf or HOME config can be written" '
   ! runuser -u ag-gt -- mkdir -p $X/config/systemd/user && ! runuser -u ag-gt -- touch $X/config/containers/containers.conf &&
   ! runuser -u ag-gt -- sh -c "echo x >> $X/config/containers/storage.conf" && ! runuser -u ag-gt -- mkdir $H/.config &&
@@ -510,11 +517,10 @@ PY
 # BTRFS_IOC_SUBVOL_CREATE, the same with the high 32 bits set, SNAP_CREATE_V2, FICLONE, GET_FEATURES (plain and high
 # bits), and TCGETS, which is no btrfs ioctl
 C="0x5000940e 0xffffffff5000940e 0x50009417 0x40049409 0x80189439 0xdead000080189439 0x5401"
-{ echo "cat > /tmp/ioctl.py <<'PY'"; cat /tmp/tg-ioctl.py; echo PY; echo "python3 /tmp/ioctl.py /workspace $C > /workspace/t13.ioctl 2>&1"
-  echo 'btrfs subvolume create /workspace/sv > /workspace/t13.btrfs 2>&1; echo $? >> /workspace/t13.btrfs'; } > /tmp/tg-p
-check "a task's btrfs ioctls fail with EOPNOTSUPP (95), also with the high cmd bits set; a btrfs subvolume create fails" 'T13=$(new 2m < /tmp/tg-p) && wait_end $T13 60 &&
+{ echo "cat > /tmp/ioctl.py <<'PY'"; cat /tmp/tg-ioctl.py; echo PY; echo "python3 /tmp/ioctl.py /workspace $C > /workspace/t13.ioctl 2>&1"; } > /tmp/tg-p
+check "a task's btrfs ioctls fail with EOPNOTSUPP (95), also with the high cmd bits set: it can make no subvolume" 'T13=$(new 2m < /tmp/tg-p) && wait_end $T13 60 &&
   cat $W/t13.ioctl && for c in 0x5000940e 0xffffffff5000940e 0x50009417 0x40049409 0x80189439 0xdead000080189439; do grep -qx "$c -1 95" $W/t13.ioctl || exit 1; done &&
-  grep -q "^0x5401 -1 25$" $W/t13.ioctl && grep -qi "not supported" $W/t13.btrfs && [ ! -e $W/sv ]'
+  grep -q "^0x5401 -1 25$" $W/t13.ioctl && [ ! -e $W/sv ]'
 # #205: copy_file_range within one btrfs is a reflink; the binary's extents are outside 1/N. btrfs filesystem du:
 # total minus exclusive is what a file shares with any other file
 cat > /tmp/tg-p <<'P'
@@ -633,7 +639,8 @@ check "  ... the box still loads a module on demand, with that unit running and 
 # --- #106: the isolation probe, one broken layer at a time ---
 # A wrapper bound over /usr/bin/podman changes only a task's `podman run` while /run/tg-break exists: its line is
 # extra podman args, and /workspace/.tg-break.sh runs in the container before taskrun. While /run/tg-gitsib names a dir,
-# that dir replaces the task's own git socket dir as the source of /run/agentbox/git.
+# that dir replaces the task's own git socket dir as the source of /run/agentbox/git. The image has no ip: for a link and
+# a route that script waits, while root on the host adds them to the container's network namespace.
 cp /usr/bin/podman /usr/local/bin/podman-real
 cat > /usr/local/bin/tg-podman <<'W'
 #!/bin/sh
@@ -648,8 +655,9 @@ exec /usr/local/bin/podman-real run $(cat /run/tg-break) "$@" /usr/bin/sh -c '. 
 W
 chmod 0755 /usr/local/bin/tg-podman && mount --bind /usr/local/bin/tg-podman /usr/bin/podman && modprobe dummy
 mkdir -p /tmp/tg-sib && python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("/tmp/tg-sib/gate.sock")' && chown -R ag-gt /tmp/tg-sib
-printf 'export PATH=/usr/sbin:/usr/bin:$PATH\nip link add tg0 type dummy\n' > /tmp/tg-b-netdev
-printf 'export PATH=/usr/sbin:/usr/bin:$PATH\nip link set lo up\nip route add default dev lo\n' > /tmp/tg-b-route
+echo 'touch /workspace/tb.up; while [ ! -e /workspace/tb.go ]; do sleep 0.1; done' | tee /tmp/tg-b-netdev > /tmp/tg-b-route
+echo 'ip link add tg0 type dummy' > /tmp/tg-n-netdev
+echo 'ip link set lo up && ip route add default dev lo' > /tmp/tg-n-route
 : > /tmp/tg-b-sibling
 echo 'exec 2>/workspace/tb-err' > /tmp/tg-b-gitsib # taskrun's stderr, which names the probe's finding
 cat > /tmp/tg-b-abstract <<'S'
@@ -657,14 +665,15 @@ python3 -c 'import socket, time; s = socket.socket(socket.AF_UNIX); s.bind(b"\0a
 while [ ! -e /tmp/ab ]; do sleep 0.05; done
 S
 # brk MODE CHECK [ARGS]: a task launched with ARGS and /tmp/tg-b-MODE stops with TASK_ISOLATION_PROBE on CHECK, and its
-# prompt never runs
-brk() { echo "${3:-}" > /run/tg-break && cp /tmp/tg-b-$1 $W/.tg-break.sh && rm -f $W/tb-ran && echo 'touch /workspace/tb-ran' > /tmp/tg-p &&
-  T=$(new 2m < /tmp/tg-p) && wait_end $T 60 && [ "$(field $T end_reason)" = failed ] && [ ! -e $W/tb-ran ] &&
+# prompt never runs. joined MODE: once that script waits, /tmp/tg-n-MODE has run in the container's network namespace
+joined() { wait_file $W/tb.up 60 && p=$(pgrep -u $U -f '^/usr/bin/sh -c \. /workspace/\.tg-break') && echo "container's sh: $p" && nsenter -t $p -n sh /tmp/tg-n-$1 && touch $W/tb.go; }
+brk() { echo "${3:-}" > /run/tg-break && cp /tmp/tg-b-$1 $W/.tg-break.sh && rm -f $W/tb-ran $W/tb.* && echo 'touch /workspace/tb-ran' > /tmp/tg-p &&
+  T=$(new 2m < /tmp/tg-p) && { [ ! -e /tmp/tg-n-$1 ] || joined $1; } && wait_end $T 60 && [ "$(field $T end_reason)" = failed ] && [ ! -e $W/tb-ran ] &&
   journalctl -b -u agentbox-rootd -o cat | grep -q "ALERT task $T (agent gt): TASK_ISOLATION_PROBE: the $2 check failed" &&
   journalctl -b -u agentboxd -o cat | grep -q "task $T result: .*isolation probe [0-9]* ms \"$2\"" && echo "$T $2" >> /tmp/tg-brk; }
 : > /tmp/tg-brk
-check "isolation probe: a network interface (a dummy link) fails the launch with TASK_ISOLATION_PROBE, before the CLI" 'brk netdev netdev --cap-add=NET_ADMIN'
-check "  ... a default route (via lo) fails it" 'brk route route --cap-add=NET_ADMIN'
+check "isolation probe: a network interface (a dummy link) fails the launch with TASK_ISOLATION_PROBE, before the CLI" 'brk netdev netdev'
+check "  ... a default route (via lo) fails it" 'brk route route'
 check "  ... a sibling task's socket dir mounted at its host path fails it" 'brk sibling sibling_socket "-v /tmp/tg-sib:/run/agentbox-gate/t/task_01SIBLING:ro"'
 # the /run listing passes this one: only the mount's root in mountinfo shows the sibling's dir
 check "  ... so does one mounted at the task's own path: /run/agentbox/git from a sibling's git dir, named by the probe (#223)" '
@@ -678,7 +687,7 @@ check "#950: a task dispatched just before an agentboxd restart still fetches it
   rm -f $W/th.* $W/tbig.out && echo > /run/tg-break && cp /tmp/tg-b-hold $W/.tg-break.sh && p=$(systemctl show -P MainPID agentboxd) && T=$(new 5m < /tmp/tg-big) &&
   wait_file $W/th.up 60 && systemctl restart agentboxd && again $p && [ ! -e $W/th.past ] && ! pgrep -u $U -x agentbox && touch $W/th.go &&
   wait_end $T 60 && [ "$(field $T end_reason)" = completed ] && cmp /tmp/tg-big.body $W/tbig.out'
-rm -f /run/tg-break /run/tg-gitsib $W/.tg-break.sh $W/tb-err $W/th.* /tmp/tg-b-*; umount /usr/bin/podman; sleep 2
+rm -f /run/tg-break /run/tg-gitsib $W/.tg-break.sh $W/tb-err $W/tb.* $W/th.* /tmp/tg-b-* /tmp/tg-n-*; umount /usr/bin/podman; sleep 2
 rm -rf /usr/local/bin/tg-podman /usr/local/bin/podman-real /tmp/tg-sib /run/agentbox-git/t/task_01SIBLING
 check "  ... each one is an ALERT in auditd's chain naming its check, and an ntfy alert" 'sleep 2; cat /var/lib/agentbox/audit/seg-*.jsonl > /tmp/tg-audit &&
   [ "$(wc -l < /tmp/tg-brk)" = 5 ] && while read -r T c; do grep "\"reason\":\"TASK_ISOLATION_PROBE\"" /tmp/tg-audit | grep "\"task\":\"$T\"" | grep -q "\"check\":\"$c\"" || exit 1; done < /tmp/tg-brk &&
@@ -777,7 +786,7 @@ rm -f /tmp/tg-stuck /tmp/tg-at1 /tmp/tg-at2 $W/ta.ran
 echo 'touch /workspace/tl.up; i=0; while [ ! -e /workspace/tl.go ] && [ $i -lt 200 ]; do sleep 0.5; i=$((i+1)); done' > /tmp/tg-l
 long() { rm -f $W/tl.*; t=$(new 2m < /tmp/tg-l) && wait_file $W/tl.up 60; } # a task, $t, that runs until tl.go
 killum() { long && systemctl kill -s KILL --kill-whom=main user@$U.service && wait_end $t 60 && [ "$(field $t end_reason)" = failed ]; }
-back() { i=0; until systemctl is-active -q user@$U.service && systemctl is-active -q agentboxd.service; do i=$((i+1)); [ $i -lt 100 ] || return 1; sleep 0.2; done; } # they restart with rootd
+back() { i=0; until systemctl is-active -q user@$U.service && systemctl is-active -q agentboxd.service; do i=$((i+1)); [ $i -lt 100 ] || return 1; sleep 0.2; done; equipped gt; } # they restart with rootd, which looks at each copy
 # healed: the next task completes, the pause process is in the user manager, and no container is left, a dead one's neither
 healed() { rm -f $W/tp.done; t=$(new 2m < /tmp/tg-p) && wait_end $t 60 && [ "$(field $t end_reason)" = completed ] && [ -f $W/tp.done ] && pause_ok || return 1
   i=0; until c=$(upod ps -aq) && [ -z "$c" ]; do i=$((i+1)); [ $i -lt 20 ] || return 1; sleep 0.5; done; }
@@ -922,7 +931,7 @@ check "  ... with the file and its snapshot gone, the next task starts and compl
 W2=/var/lib/agentbox/data/workspaces/gs GHT=ghp_$(head -c 600 /dev/urandom | tr -dc A-Za-z0-9 | head -c 36)
 scans() { journalctl -b -u agentbox-rootd -o cat | grep "secret scan $1: "; }
 check "#104: agent add gs: rootd scans the new workspace in its no-network unit" '$B agent add --name gs >/dev/null && U2=$(id -u ag-gs) && i=0;
-  until systemctl is-active -q user@$U2.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done && scans gs | grep -q "0 hits, .*netdevs \[lo\]$"'
+  until systemctl is-active -q user@$U2.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done && scans gs | grep -q "0 hits, .*netdevs \[lo\]$" && equipped gs'
 runuser -u ag-gs -- mkdir -p $W2/notes && runuser -u ag-gs -- sh -c "printf 'x\nGH_TOKEN=%s\n' $GHT > $W2/notes/creds.txt"
 echo 'echo ran > /workspace/gs.ran' > /tmp/tg-p
 check "  ... a planted GitHub token blocks its first task; the block names the file and the token type, never the token" '
@@ -971,8 +980,9 @@ check "  ... a gt task that fills its tmpfs HOME past gt's part ends failed: at 
   [ "$(field $T end_reason)" = failed ] && [ ! -e $W/oom.survived ] && clean $T && [ "$(ev oom_group_kill)" -gt "$k0" ] &&
   grep -q "constraint=CONSTRAINT_MEMCG,.*,oom_memcg=/user.slice/user-$U.slice," /tmp/tg-oomk && ! grep -q "global_oom" /tmp/tg-oomk &&
   grep -qF "Tasks in /user.slice/user-$U.slice/user@$U.service/app.slice/agentbox-task-$T.service are going to be killed due to memory.oom.group set" /tmp/tg-oomk'
-check "  ... and its end freed the tmpfs: gt's slice now holds under half its limit" 'cat $SL/memory.max $SL/memory.current &&
-  [ "$(cat $SL/memory.current)" -lt $(( $(cat $SL/memory.max) / 2 )) ]'
+# memory.current won't do: it counts what gt's slice has read of its image too
+check "  ... and its end freed the tmpfs: of gt's limit under a twentieth is in tmpfs files now" 's=$(sed -n "s/^shmem //p" $SL/memory.stat) && echo "$s of $(cat $SL/memory.max), $(cat $SL/memory.current) in all" &&
+  [ "$s" -lt $(( $(cat $SL/memory.max) / 20 )) ]'
 check "  ... gs's task ran on through it and completes, and so does gt's next task" 'touch $W2/gs.go && wait_end $TS 60 &&
   [ "$(field $TS end_reason)" = completed ] && [ -e $W2/gs.ran ] && echo "echo ok > /workspace/oom.after" > /tmp/tg-p && t=$(new 2m < /tmp/tg-p) &&
   wait_end $t 60 && [ "$(field $t end_reason)" = completed ] && [ -e $W/oom.after ]'
@@ -1200,8 +1210,22 @@ echo "fails=$fails"
 EOF
   ;;
 slow)
-  # #985: 20 MiB a second, and for about 8 s of every 22 nothing at all. The loop ends with this gate too
   up
+  # Only w1 runs tasks, and has room for its copy of the task image beside the 7 GB that they write. The others make its part
+  # of the RAM small, and have no room for a copy: ten of those are 23 GB
+  guest <<'EOF'
+fails=0
+B=/var/lib/agentbox/current/bin/agentbox
+check() { if (eval "$2") >>/tmp/tg-check.log 2>&1; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
+: > /tmp/tg-check.log
+loaded() { $B status | grep -q '^  agents: .*"w1"' && journalctl -b -u agentbox-rootd -o cat | grep "task image: agent w" > /tmp/tg-loads && [ "$(wc -l < /tmp/tg-loads)" -ge 9 ]; }
+check "slow: ten agents are there. w1, which runs the tasks, has its copy of the box's own task image, and the disk limit of the others is too small for one" '
+  $B agent add --name w1 --disk-bytes 16000000000 && for i in $(seq 2 10); do $B agent add --name w$i --disk-bytes 67108864 || exit 1; done
+  i=0; until loaded; do i=$((i+1)); [ $i -lt 900 ] || break; sleep 1; done; cut -c1-300 /tmp/tg-loads; loaded'
+cat /tmp/tg-check.log
+echo "fails=$fails"
+EOF
+  # #985: 20 MiB a second, and for about 8 s of every 22 nothing at all. The loop ends with this gate too
   hack/vm.sh slow 20971520 >>"$LOG" 2>&1 || die "hack/vm.sh slow; see $LOG"
   : > "$VM/stops"
   while sleep 12 && kill -0 $$; do hack/vm.sh slow 1 && echo stopped >> "$VM/stops"; sleep 6; hack/vm.sh slow 20971520 || :; done >>"$LOG" 2>&1 &
@@ -1229,8 +1253,7 @@ writes() { cat > /tmp/tg-s; _r=0; for _i in 1 2; do _k=$(kills) _l=$(wc -l < /tm
   [ "$E" = completed ] && [ "$_m" -ge $N ] && [ "$(kills)" = "$_k" ] && [ $_w -le 48 ] || _r=1; done; return $_r; }
 
 mkdir -p $RS/agentboxd.service.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-tg.conf; systemctl daemon-reload
-check "slow: ten agents are there, on a disk that writes 20 MiB a second at most. Each one's part is 7.5% of RAM, as with eight agents beside an app" 'systemctl restart agentboxd &&
-  for i in $(seq 10); do $B agent add --name w$i || exit 1; done
+check "slow: the disk writes 20 MiB a second at most, and each agent's part is 7.5% of RAM, as with eight agents beside an app" 'systemctl restart agentboxd &&
   s=$(date +%s); dd if=/dev/urandom of=/var/lib/agentbox/data/tg-speed bs=1M count=200 conv=fsync; s=$(( $(date +%s) - s )); rm /var/lib/agentbox/data/tg-speed
   m=$(cat /sys/fs/cgroup/user.slice/user-$(id -u ag-w1).slice/memory.max) && r=$(( $(sed -n "s/^MemTotal: *\([0-9]*\) kB/\1/p" /proc/meminfo) * 1024 )) && echo "200 MiB in $s s; $m of $r bytes" &&
   [ $s -ge 8 ] && [ $(( m * 1000 / r )) -ge 74 ] && [ $(( m * 1000 / r )) -le 75 ]'
