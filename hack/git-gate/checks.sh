@@ -23,6 +23,9 @@ sq() { python3 -c 'import sqlite3,sys; r=sqlite3.connect("file:"+sys.argv[1]+"?m
 pstate() { sq $DB 'select state from pending where id=?' "$1"; }
 presult() { sq $DB 'select coalesce(reason,"")||" "||coalesce(result,"") from pending where id=?' "$1"; }
 taint() { sq $TDB 'select tainted from taint where subject=?' "$1"; }
+# equipped AGENT waits for its copy of the task image; a box that builds none (floor, admit and batch) has nothing to wait for
+equipped() { ! $B status | grep -qx "  state: test image" || return 0
+  i=0; until $B status | grep -q "^  agents: .*\"$1\""; do i=$((i+1)); [ $i -lt 600 ] || return 1; sleep 1; done; }
 # new AGENT < script: start a task as the human; print its id
 new() { $B task new --agent "$1" --cli sh --deadline 5m > $G/new.out && sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' $G/new.out; }
 field() { $B task list | python3 -c 'import json,sys; t=[x for x in json.load(sys.stdin)["tasks"] if x["task"]==sys.argv[1]]; v=t[0].get(sys.argv[2],"") if t else ""
@@ -300,7 +303,8 @@ rm -rf $G/sign && mkdir -m 0755 $G/sign && chown boxadmin $G/sign
 check "#24, #303: approver #1 is boxadmin with the VM key, which the Mac's laptop CLI signs every approval with" '
   $B approver list | grep -q "\"name\":\"boxadmin\",\"sshPub\":\"$(cut -d " " -f 1,2 /etc/agentbox/approver-1.pub)\",[^}]*\"createdAt\":[0-9]*}" &&
   [ "$(stat -c %U $G/sign)" = boxadmin ]'
-check "four agents: gg for clean work, gt for tainted work, go another agent, gr for GitHub reads" 'for a in gg gt go gr; do $B agent list | grep -q "\"name\":\"$a\",\"active\":true" || $B agent add --name $a || exit 1; done'
+check "four agents: gg for clean work, gt for tainted work, go another agent, gr for GitHub reads" 'for a in gg gt go gr; do $B agent list | grep -q "\"name\":\"$a\",\"active\":true" || $B agent add --name $a || exit 1; done
+  for a in gg gt go gr; do equipped $a || exit 1; done'
 check "remote.set reads the node id and visibility from GitHub and makes the local repo; an off-GitHub URL is refused" '
   $B remote set --id gg-origin --agent gg --project app --url https://github.com/acme/app &&
   $B remote set --id gg-lib --agent gg --project lib --url https://github.com/acme/other &&
@@ -320,9 +324,10 @@ push refs/heads/agent/gg/clean clean
 push refs/heads/main main
 push refs/heads/main main2
 # timed on CLOCK_MONOTONIC, the clock the service's floor sleeps on. curl times on CLOCK_MONOTONIC_RAW, which runs up to
-# 8% apart from it while chrony slews a fresh boot's clock
+# 8% apart from it while chrony slews a fresh boot's clock. The connection comes before the clock starts: Python reads two
+# modules of the image for it, and that took 23 ms right after the disk had taken four images (#970)
 for p in nosuch other; do python3 -c 'import http.client, sys, time
-c = http.client.HTTPConnection("127.0.0.1", 8082, timeout=10); t = time.monotonic()
+c = http.client.HTTPConnection("127.0.0.1", 8082, timeout=10); c.connect(); t = time.monotonic()
 c.request("GET", "/%s/info/refs?service=git-upload-pack" % sys.argv[1]); r = c.getresponse(); d = time.monotonic() - t
 open("/workspace/404-%s.body" % sys.argv[1], "wb").write(r.read()); print(r.status, "%.6f" % d)' $p > /workspace/404-$p.meta; done
 # the decoys are checked here; env, the canary twice in it, stays in the workspace for the credential scan (#289)
@@ -768,7 +773,7 @@ PY
   ssh-keygen -Y verify -f $G/allowed -I boxadmin -n agentbox-approve-v1 -s $G/sig-$1 < $G/sig-$1.h
 }
 check "#303: agent gp, with its private remote gp-origin and its public remote gp-pub, neither with a push policy" '
-  { $B agent list | grep -q "\"name\":\"gp\"" || $B agent add --name gp >/dev/null; } &&
+  { $B agent list | grep -q "\"name\":\"gp\"" || $B agent add --name gp >/dev/null; } && equipped gp &&
   $B remote set --id gp-origin --agent gp --project app --url https://github.com/acme/pp >/dev/null &&
   $B remote set --id gp-pub --agent gp --project app --url https://github.com/acme/pub >/dev/null &&
   [ "$(ppol gp-origin) $(ppol gp-pub)" = "off off" ] && $B remote list --agent gp | grep -q "\"id\":\"gp-pub\",[^}]*\"visibility\":\"public\""'

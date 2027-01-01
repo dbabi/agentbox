@@ -1,6 +1,6 @@
 #!/bin/sh
 # Kernel floor gate (#116, milestone 7; ARCHITECTURE.md §3.3 Updates and Fallback, §15 row 11-12) on the local QEMU VM,
-# UEFI (the default, the host's arch) or bios (amd64). Agent uk's tasks are real ones, each a sleep on the release's stub image.
+# UEFI (the default, the host's arch) or bios (amd64). Agent uk's tasks are real ones, each a sleep on the image that the box built (#970).
 #   hack/kernel-gate.sh [uefi|bios] [install|index|fallback|lag ...]   default: install fallback lag (m7-kernel)
 # install   hack/gate.sh none: the unattended install and the release pipeline, then setup: the test hooks and agent uk. gen-1
 #           has two kernels, the ISO's and the newer one that the install took from Ubuntu's updates. setup alone does its
@@ -197,13 +197,14 @@ P
 nohold
 hook; systemctl restart agentboxd.service
 $B agent list | grep -q '"name":"uk"' || $B agent add --name uk >/dev/null
+i=0; until $B status | grep -q "^  agents: .*\"uk\""; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done # its copy of the image
 EOF
   log "PASS setup: the hooks and agent uk"
 }
 
 for s; do case $s in
 install)
-  hack/gate.sh none "$BOOT" >>"$LOG" 2>&1 || die "hack/gate.sh none $BOOT failed; see $VM/gate-$TAG.txt"
+  OWN_IMAGE=1 hack/gate.sh none "$BOOT" >>"$LOG" 2>&1 || die "hack/gate.sh none $BOOT failed; see $VM/gate-$TAG.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, reconcile, no failed units)"
   setup ;;
 setup) setup ;;
