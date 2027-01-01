@@ -151,6 +151,8 @@ remote.set agent: get not_found, approve refused
 remote.set human: get not_found, approve refused
 repo.create agent: get not_found, approve refused
 repo.create human: get not_found, approve refused
+repo.export agent: get not_found, approve refused
+repo.export human: get not_found, approve refused
 repo.import agent: get not_found, approve refused
 repo.import human: get not_found, approve refused
 repo.merge agent: get not_found, approve refused

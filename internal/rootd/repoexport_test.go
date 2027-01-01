@@ -152,7 +152,7 @@ func TestRepoExportRefused(t *testing.T) {
 		{name: "a retired agent", before: retire, word: "no_agent"},
 		{name: "no such repo", repo: "websites", word: "no_repo", detail: "claude has no repo websites. It has: website"},
 		{name: "a path", repo: "../claude/website", word: "no_repo", detail: "claude has no repo ../claude/website. It has: website"},
-		{name: "no such branch", branch: "master", word: "no_branch", detail: "claude/website has no branch master. It has: main"},
+		{name: "no such branch", branch: "trunk", word: "no_branch", detail: "claude/website has no branch trunk. It has: main"},
 		{name: "an odd branch", branch: hostileNames, word: "no_branch", detail: "claude/website has no branch " + shown},
 		{name: "agentbox-git is down", before: func() { svcDir = t.TempDir() }, word: "git_unavailable", detail: "dial unix"},
 		{name: "it says nothing", before: says(), word: "git_unavailable", detail: "EOF"},

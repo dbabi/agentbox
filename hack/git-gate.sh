@@ -261,7 +261,7 @@ halves() { refs=$(git -C "$W" for-each-ref)
 whole() { takes && fetches main "$(tip)"; }
 reads() { takes --branch agent/gg/read && fetches agent/gg/read "$1" && grep -qF "a tainted task wrote a part of it, and nobody has reviewed that. " "$L/export.out" &&
   grep -qxF "  agentbox taint review ref:gg/website:refs/heads/agent/gg/read" "$L/export.out"; }
-nosuch() { ! takes --branch master && [ ! -s "$L/website.bundle" ] && grep -qF "gg/website has no branch master. It has: agent/gg/read, agent/gg/site, agent/gg/work, main" "$L/export.out"; }
+nosuch() { ! takes --branch trunk && [ ! -s "$L/website.bundle" ] && grep -qF "gg/website has no branch trunk. It has: agent/gg/read, agent/gg/site, agent/gg/work, main" "$L/export.out"; }
 # tipof BRANCH: its commit in gg's website on the box
 tipof() { echo "git -c safe.directory='*' -C /var/lib/agentbox/git/gg/website.git rev-parse 'refs/heads/$1'" | root; }
 imports() {

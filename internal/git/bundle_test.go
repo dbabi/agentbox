@@ -850,7 +850,7 @@ func TestBundleNotSent(t *testing.T) {
 	for _, x := range []struct{ project, branch, word, text string }{
 		{"apps", "main", "no_repo", "claude has no repo apps. It has: app, empty"},
 		{"../other/secret", "main", "no_repo", "claude has no repo ../other/secret. It has: app, empty"},
-		{"app", "master", "no_branch", "claude/app has no branch master. It has: agent/claude/x, main"},
+		{"app", "trunk", "no_branch", "claude/app has no branch trunk. It has: agent/claude/x, main"},
 		{"app", "mai", "no_branch", "claude/app has no branch mai. It has: agent/claude/x, main"},
 		{"app", "agent", "no_branch", "claude/app has no branch agent. It has: agent/claude/x, main"},
 		{"app", "--all", "no_branch", "claude/app has no branch --all. It has: agent/claude/x, main"},
