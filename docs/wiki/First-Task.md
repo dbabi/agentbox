@@ -92,6 +92,7 @@ agentbox agent add --name claude
 ## Step 5 of 8: wait for the task image
 
 A task runs in a container. The box builds the image for it by itself, and began when it first started.
+In a VM with four CPUs that took about 9 minutes. Over a slow connection it takes longer.
 See how far it is. On the box:
 
 ```sh

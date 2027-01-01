@@ -389,8 +389,8 @@ var DeniedFlags = []string{"--dangerously-bypass-hook-trust", "--trust"}
 // tools to Bash, Read and Edit, which --tools can't widen. hack/cli-gate.sh checks the instructions canary and the tool
 // list against each pinned Claude Code, in case a release makes bare the -p default (#120). opencode's --standalone gives
 // the run a server of its own, on 127.0.0.1 in the task, and --auto approves its tool calls, as the others' flags do.
-// Each prints text, which is its agent's answer and nothing else (#1137): as JSON, it is an object per step. Codex and
-// opencode write their steps, and why a run failed, to stderr (run).
+// Each prints text, which is its agent's answer and nothing else (#1137). Codex and opencode write their steps, and why a run
+// failed, to stderr (run).
 func CLIArgv(cli string) ([]string, error) {
 	switch cli {
 	case "claude":

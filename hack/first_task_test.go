@@ -51,6 +51,7 @@ func TestFirstTaskPage(t *testing.T) {
 	for _, c := range []struct{ name, page, old, new, fail string }{
 		{"another command", "First-Task.md", "agentbox agent add --name claude", "agentbox agent create --name claude", "FAIL First-Task.md has the 16 commands"},
 		{"one command less", "First-Task.md", login, "", "FAIL First-Task.md has the 16 commands"},
+		{"the last command gone", "First-Task.md", "   ```sh\n   agentbox pending list\n   ```\n", "", "FAIL First-Task.md has the 16 commands"},
 		{"one command more", "First-Task.md", "agentbox pending list\n   ```\n", "agentbox pending list\n   ```\n   ```sh\n   agentbox status\n   ```\n", "FAIL First-Task.md has the 16 commands"},
 		{"no word on where it runs", "First-Task.md", "here `claude`. On the box:", "here `claude`:", "FAIL First-Task.md says of each command where it runs"},
 		{"a link to a section that isn't there", "Git-and-GitHub.md", "# Get the work into your clone", "# Get the work", "FAIL First-Task.md links to Git-and-GitHub.md#get-the-work-into-your-clone"},
@@ -87,7 +88,7 @@ func TestFirstTaskPage(t *testing.T) {
 
 // TestFirstTaskMatch is how the walk compares what a command prints with what the page says: `...` is anything in its line, and a line of only
 // `...` any number of lines, with blanks before it only lines that begin with as many. With samples a number and a commit's first digits
-// stand for any other.
+// stand for any other, and other lines may come first.
 func TestFirstTaskMatch(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
@@ -120,6 +121,9 @@ func TestFirstTaskMatch(t *testing.T) {
 		{sample, "main of a/b is at " + id + "\nthe whole file, no bytes. pnd_01ABC of 31\n", false, true},
 		{sample, "main of a/b is at " + id + "\nthe whole file, 7 bytes. pnd_02ABC of 31\n", false, true},
 		{sample, "main of a/c is at " + id + "\nthe whole file, 7 bytes. pnd_01ABC of 31\n", false, true},
+		{"the end", "a line before\nthe end\n", true, true},
+		{"the end", "a line before\nthe end\n", false, false},
+		{"the end", "the end\na line after\n", false, true},
 	}
 	var in [][3]any
 	var want []string

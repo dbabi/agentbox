@@ -95,24 +95,20 @@ func TestLoginDenials(t *testing.T) {
 			t.Errorf("%v %d %s", err, Status(d), d.JSON())
 		}
 	}
-	// #1131: what a new box meets first. A task's answer shows only the message, so that names the command, and the vendor's own state doesn't
-	for what, c := range map[string]struct {
-		code       Code
-		admin, msg string
-	}{
-		"auth":            {KeysUpstream, "agentbox secret set", "agentbox secret set --name anthropic-api-key (for OpenAI: openai-api-key)"},
-		"not_allowlisted": {KeysUpstream, "agentbox egress allow", "agentbox egress allow --svc keys --entry api.anthropic.com:443 (for OpenAI: api.openai.com:443)"},
-		"agent":           {KeysBudget, "agentbox budget set", "has less left than this request may cost. It starts anew at 00:00 UTC. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set."},
-		"trace":           {KeysBudget, "agentbox budget set", "this task and all that it started has less left than this request may cost. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set."},
-	} {
-		d := Deny(c.code, what, Slots{By: "keys"})
-		if len(d.Remedy) != 1 || d.Remedy[0].Kind != RemHuman || d.Remedy[0].Admin != c.admin || !strings.HasSuffix(d.Msg, c.msg) || d.Next != Human {
+	if d := Deny(KeysUpstream, "not_allowlisted", Slots{By: "keys"}); len(d.Remedy) != 1 || d.Remedy[0].Admin != "agentbox egress allow" || d.Next != Human || // #1131
+		!strings.HasSuffix(d.Msg, "agentbox egress allow --svc keys --entry api.anthropic.com:443 (for OpenAI: api.openai.com:443)") {
+		t.Errorf("a vendor that isn't on the list: %s", d.JSON())
+	}
+	// #1137: a task's answer shows only the message, so that names the commands
+	for what, msg := range map[string]string{"auth": "This box has no API key that the LLM vendor accepts. An admin stores one with: agentbox secret set --name anthropic-api-key (",
+		"reflect": "The LLM vendor's reply held the credential that the box sends with each request, so the box passed none of it on. "} {
+		if d := Deny(KeysUpstream, what, Slots{By: "keys"}); !strings.HasPrefix(d.Msg, msg) || !strings.Contains(d.Msg, "agentbox secret set") || d.Next != Human {
 			t.Errorf("%s: %s", what, d.JSON())
 		}
 	}
-	for what, msg := range map[string]string{ // #1137: a task's answer shows only the message, so that names the commands
+	for what, msg := range map[string]string{
 		"agent": "has less left than this request may cost. It starts anew at 00:00 UTC. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set.",
-		"trace": "this task and all that it started has less left than this request may cost. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set.",
+		"trace": "The LLM budget of this session, or of this task's whole chain, has less left than this request may cost. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set.",
 	} {
 		if d := Deny(KeysBudget, what, Slots{By: "keys"}); d.Remedy[0].Admin != "agentbox budget set" || !strings.HasSuffix(d.Msg, msg) || d.Next != Human {
 			t.Errorf("%s: %s", what, d.JSON())

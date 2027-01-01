@@ -90,7 +90,7 @@ func TestRunErrors(t *testing.T) {
 	for i := range 2000 {
 		steps += fmt.Sprintf("step %d\n", i)
 	}
-	last := steps[len(steps)-maxErrors:]
+	last := steps[len(steps)-8192:]
 	for _, c := range []struct {
 		name, script string
 		code         int
@@ -103,9 +103,11 @@ func TestRunErrors(t *testing.T) {
 		{"it failed and didn't say why", `printf half; exit 1`, 1, "half", 4},
 		{"a good end, and only white space", `printf ' \n'; echo step 1 >&2`, 0, " \nstep 1\n", 9},
 		{"nothing at all", `:`, 0, "", 0},
-		{"colors", `printf '\033[0m\n> build\n\033[91m\033[1mError: \033[0mno\033[2J key\n' >&2; exit 1`, 1, "\n> build\nError: no\x1b[2J key\n", 27},
+		{"colors", `printf '\033[0m\n> build\n\033[91;1mError: \033[0mno\033[2J key\n' >&2; exit 1`, 1, "\n> build\nError: no\x1b[2J key\n", 27},
 		{"2000 steps", `i=0; while [ $i -lt 2000 ]; do echo "step $i"; i=$((i + 1)); done >&2; exit 1`, 1, last[strings.Index(last, "\n")+1:], len(steps)},
-		{"one long line", `head -c 20000 /dev/zero | tr '\0' x >&2; echo >&2; exit 1`, 1, strings.Repeat("x", maxErrors-1) + "\n", 20001},
+		{"2000 lines of 8 bytes", `yes 1234567 | head -n 2000 >&2; exit 1`, 1, strings.Repeat("1234567\n", 1024), 16000},
+		{"one long line", `head -c 20000 /dev/zero | tr '\0' x >&2; echo >&2; exit 1`, 1, strings.Repeat("x", 8192) + "\n", 20001},
+		{"stderr opened by its name", `echo number one >&2; echo two > /dev/stderr; echo three >&2; exit 1`, 1, "two\nthree\n", 10},
 		{"a long answer", `head -c 70000 /dev/zero | tr '\0' x; echo why >&2; exit 1`, 1, strings.Repeat("x", MaxResultOutput-5) + "\nwhy\n", 70005},
 		{"a process that it left behind", `while [ ! -e go ]; do sleep 0.1; done >&2 & echo why >&2; exit 1`, 1, "why\n", 4},
 	} {
