@@ -95,8 +95,20 @@ func TestLoginDenials(t *testing.T) {
 			t.Errorf("%v %d %s", err, Status(d), d.JSON())
 		}
 	}
-	if d := Deny(KeysUpstream, "auth", Slots{By: "keys"}); d.Remedy[0].Admin != "agentbox secret set" {
-		t.Errorf("the box's own key: %s", d.JSON())
+	// #1131: what a new box meets first. A task's answer shows only the message, so that names the command, and the vendor's own state doesn't
+	for what, c := range map[string]struct {
+		code       Code
+		admin, msg string
+	}{
+		"auth":            {KeysUpstream, "agentbox secret set", "agentbox secret set --name anthropic-api-key (for OpenAI: openai-api-key)"},
+		"not_allowlisted": {KeysUpstream, "agentbox egress allow", "agentbox egress allow --svc keys --entry api.anthropic.com:443 (for OpenAI: api.openai.com:443)"},
+		"agent":           {KeysBudget, "agentbox budget set", "is spent for today. It starts anew at 00:00 UTC. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set."},
+		"trace":           {KeysBudget, "agentbox budget set", "this task and all that it started is spent. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set."},
+	} {
+		d := Deny(c.code, what, Slots{By: "keys"})
+		if len(d.Remedy) != 1 || d.Remedy[0].Kind != RemHuman || d.Remedy[0].Admin != c.admin || !strings.HasSuffix(d.Msg, c.msg) || d.Next != Human {
+			t.Errorf("%s: %s", what, d.JSON())
+		}
 	}
 	i := slices.IndexFunc(CodeTable, func(d CodeDef) bool { return d.Name == "KEYS_UPSTREAM" })
 	c := slices.Clone(CodeTable)
@@ -124,7 +136,7 @@ func milestone7AppendOnly(t *testing.T) {
 	added := 0
 	for _, w := range []string{"snapshots_task:human", "file_too_large:fix", "kernel_floor:stop", "image_env:fix", "image_label:fix",
 		"image_workdir:fix", "image_user:fix", "image_checkpoint:fix", "image_layers:fix", "image_config:fix", "app:fix", "login:human",
-		"live_apps:human", "memory:fix", "chain:stop"} { // the last is milestone 8's (#949)
+		"live_apps:human", "memory:fix", "chain:stop", "not_allowlisted:human"} { // the last two are milestone 8's (#949) and 9's (#1131)
 		if bytes.Contains(m6, []byte(" "+w)) || !bytes.Contains(g, []byte(" "+w)) {
 			t.Errorf("%s: not a new what", w)
 			continue
@@ -144,8 +156,8 @@ func milestone7AppendOnly(t *testing.T) {
 			}
 		}
 	}
-	if added != 15 {
-		t.Errorf("%d new whats, want 15", added)
+	if added != 16 {
+		t.Errorf("%d new whats, want 16", added)
 	}
 }
 

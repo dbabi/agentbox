@@ -245,14 +245,21 @@ var CodeTable = []CodeDef{
 		WhatMsg:    map[string]string{"login": "A Claude login works only in an attach session of the agent it was saved for, and Anthropic requests from that session take no other credential."},
 		WhatRemedy: map[string][]RemedyKind{"max_tokens": rfix, "server_tool": rfix, "dropped_field": rfix}, Admin: "agentbox task show"},
 	{Name: "KEYS_BUDGET", Next: Human, By: []string{"keys"}, HTTP: 429, Msg: "Your LLM budget is spent.", Whats: ws(Human, "agent", "trace"),
-		Slots: []string{slotWhat, slotResetsAt}, Remedy: rhuman, Admin: "agentbox budget set", Note: "`agent`: the day share that pays for the task, its chain's first agent's (#1013); names no agent"},
+		Slots: []string{slotWhat, slotResetsAt}, Remedy: rhuman, Admin: "agentbox budget set", Note: "`agent`: the day share that pays for the task, its chain's first agent's (#1013); names no agent",
+		WhatMsg: map[string]string{
+			"agent": "The LLM budget that pays for this task is spent for today. It starts anew at 00:00 UTC. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set.",
+			"trace": "The LLM budget of this task and all that it started is spent. An admin sees the limits with agentbox budget show, and raises one with agentbox budget set."}},
 	{Name: "KEYS_UPSTREAM", Next: Retry, By: []string{"keys"}, HTTP: 502, Msg: "The LLM vendor could not be reached.",
-		Whats: cat(ws(Retry, "unreachable", "timeout"), ws(Human, "auth", "reflect", "login")), Slots: []string{slotWhat, slotAfterMs}, Remedy: rretry,
-		WhatRemedy: map[string][]RemedyKind{"auth": rhuman, "reflect": rhuman, "login": rhuman}, Admin: "agentbox secret set",
-		WhatAdmin: map[string]string{"login": "agentbox attach login"}, AfterMs: 10000,
-		WhatMsg: map[string]string{"login": "Anthropic refused this session's Claude login; make a new one with claude setup-token and save it with agentbox attach login."},
+		Whats: cat(ws(Retry, "unreachable", "timeout"), ws(Human, "auth", "reflect", "login", "not_allowlisted")), Slots: []string{slotWhat, slotAfterMs}, Remedy: rretry,
+		WhatRemedy: map[string][]RemedyKind{"auth": rhuman, "reflect": rhuman, "login": rhuman, "not_allowlisted": rhuman}, Admin: "agentbox secret set",
+		WhatAdmin: map[string]string{"login": "agentbox attach login", "not_allowlisted": "agentbox egress allow"}, AfterMs: 10000,
+		WhatMsg: map[string]string{"login": "Anthropic refused this session's Claude login; make a new one with claude setup-token and save it with agentbox attach login.",
+			// the two that a new box meets first, so each names its whole command (#1131)
+			"auth":            "This box has no API key that the LLM vendor accepts. An admin stores one with: agentbox secret set --name anthropic-api-key (for OpenAI: openai-api-key)",
+			"not_allowlisted": "This box may not reach the LLM vendor yet. An admin allows it with: agentbox egress allow --svc keys --entry api.anthropic.com:443 (for OpenAI: api.openai.com:443)"},
 		Note: "504 for `timeout`, also when nft drops the SYN (#290); `reflect`: the vendor's reply held the injected key or the session's login, raw or encoded; none of it reached the task (#18); " +
-			"`login`: the vendor's 401 or 403 for the login of an attach session, human{agentbox attach login} (#370)"},
+			"`login`: the vendor's 401 or 403 for the login of an attach session, human{agentbox attach login} (#370); " +
+			"`auth`: no key is stored, or the vendor's 401 or 403; `not_allowlisted`: the vendor's host isn't on the keys service's list, human{agentbox egress allow} (#1131)"},
 	{Name: "BROKER_UNAVAILABLE", Next: Retry, By: []string{"forwarder"}, HTTP: 503, Msg: "A box service is unavailable; retry after {afterMs} ms.",
 		Whats: ws(Retry, "gate", "egress", "llm", "git"), Slots: []string{slotWhat, slotAfterMs}, Remedy: rretry, AfterMs: 5000,
 		Note: "also a gate reply that fails the in-task check"},

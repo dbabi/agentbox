@@ -41,6 +41,9 @@ func cmdTask(args []string) error {
 		if *ack > 0 {
 			req["ackSecrets"] = *ack
 		}
+		if isTTY(os.Stdin) {
+			fmt.Fprintln(os.Stderr, "Type what the agent should do. Then press Enter and Ctrl-D.")
+		}
 		p, err := io.ReadAll(io.LimitReader(os.Stdin, gate.MaxPrompt+1))
 		if err != nil {
 			return err
@@ -54,6 +57,7 @@ func cmdTask(args []string) error {
 				req["asks"] = *asks
 			}
 		})
+		return taskNew(req)
 	case "stop":
 		id := fs.String("task", "", "task id")
 		if err := parse(fs, args[1:]); err != nil {
@@ -89,6 +93,18 @@ func cmdTask(args []string) error {
 		return fmt.Errorf("task: unknown subcommand %q", args[0])
 	}
 	return adminCall(req, "task "+args[0])
+}
+
+// taskNew is `agentbox task new`: rootd answers once the task runs, long before it has an answer. So it also says how to read that (#1131), on
+// stderr, since scripts read the reply on stdout.
+func taskNew(req map[string]any) error {
+	line, err := adminLine(req, "task new")
+	fmt.Print(printable(string(line)))
+	var rep struct{ Task string }
+	if err == nil && json.Unmarshal(line, &rep) == nil && ids.Is(ids.Task, rep.Task) {
+		fmt.Fprintf(os.Stderr, "The task runs. Once it has ended, this prints its answer: agentbox task result --task %s\n", rep.Task)
+	}
+	return err
 }
 
 // taskUndo is `agentbox task undo --task T`: nothing changes until an approver signs the restore. It also says what the restore keeps, since

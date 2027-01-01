@@ -15,6 +15,7 @@ import (
 	"agentbox/internal/ids"
 	"agentbox/internal/keys"
 	"agentbox/internal/rootd/gens"
+	"agentbox/internal/rootd/resolve"
 )
 
 // The brokers' credentials (#108, ARCHITECTURE.md §4.3): secret.set encrypts each value with systemd-creds into
@@ -26,6 +27,24 @@ const CredStore = "/var/lib/agentbox/control/credstore.encrypted"
 // Credentials are the names secret.set takes, and the service that owns each. Every broker unit's
 // LoadCredentialEncrypted= lines name exactly its own (systemd/agentbox-keys.service, systemd/agentbox-git.service).
 var Credentials = map[string]string{"anthropic-api-key": "keys", "openai-api-key": "keys", "github-token": "git"}
+
+// credHosts are the hosts that each credential is for. Its service can't use the value before service.list names them (§6.2).
+var credHosts = map[string][]string{"anthropic-api-key": {"api.anthropic.com:443"}, "openai-api-key": {"api.openai.com:443"},
+	"github-token": {"github.com:443", "api.github.com:443"}}
+
+// unlisted are the hosts of the credential name that its service svc may not reach yet, so that secret set can name the next
+// command (#1131). With lists that don't load it is none: the service's own refusal says more then.
+func (s *server) unlisted(svc, name string) []string {
+	l, err := resolve.LoadLists(s.cfg.EgressDir)
+	if err != nil {
+		log.Printf("secret.set %s: the egress lists: %v", name, err)
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(credHosts[name]), func(h string) bool {
+		e, err := resolve.ParseEntry(h)
+		return err != nil || l.Allowed(svc, "", e)
+	})
+}
 
 // MaxSecret is the longest value secret.set takes: vendor keys and GitHub tokens are a few hundred bytes.
 const MaxSecret = 4096
@@ -236,5 +255,9 @@ func (s *server) secretSet(r request) reply {
 	if aerr != nil {
 		return reply{"ok": false, "error": "the secret changed, but the audit RESULT was not ACKed: " + aerr.Error()}
 	}
-	return reply{"ok": true, "service": "agentbox-" + svc, "restarted": restarted}
+	rep := reply{"ok": true, "service": "agentbox-" + svc, "restarted": restarted}
+	if hosts := s.unlisted(svc, r.Name); len(hosts) > 0 {
+		rep["unlisted"] = hosts
+	}
+	return rep
 }

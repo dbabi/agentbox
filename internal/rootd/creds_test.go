@@ -103,6 +103,43 @@ func TestSecretSet(t *testing.T) {
 	}
 }
 
+// #1131: a stored value is of no use while its service may not reach the host that it is for, so the reply names each such
+// host. Another service's list counts for nothing, and lists that don't load stop no secret.set.
+func TestSecretSetUnlisted(t *testing.T) {
+	dir := t.TempDir()
+	s := &server{cfg: Config{CredStore: t.TempDir(), EgressDir: dir, Restart: func(string, bool) error { return nil },
+		Encrypt: func(string, string) ([]byte, error) { return []byte("ENC"), nil }},
+		audit: func(map[string]any) error { return nil }}
+	for _, c := range []struct {
+		list, name string
+		want       []string
+	}{
+		{"", "anthropic-api-key", []string{"api.anthropic.com:443"}},
+		{"", "openai-api-key", []string{"api.openai.com:443"}},
+		{"", "github-token", []string{"github.com:443", "api.github.com:443"}},
+		{"keys api.openai.com:443\n", "anthropic-api-key", []string{"api.anthropic.com:443"}},
+		{"git api.anthropic.com:443\nkeys api.anthropic.com:8443\n", "anthropic-api-key", []string{"api.anthropic.com:443"}},
+		{"keys api.anthropic.com:443\n", "anthropic-api-key", nil},
+		{"git github.com:443\n", "github-token", []string{"api.github.com:443"}},
+		{"git github.com:443\ngit api.github.com:443\n", "github-token", nil},
+		{"keys\n", "anthropic-api-key", nil}, // no list that loads
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "service.list"), []byte(c.list), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rep := s.secretSet(request{Op: "secret.set", Name: c.name, Value: ptr("not-a-real-one")})
+		got, _ := rep["unlisted"].([]string)
+		if _, has := rep["unlisted"]; rep["ok"] != true || !slices.Equal(got, c.want) || has != (c.want != nil) {
+			t.Errorf("%s with %q listed: %v, want %v", c.name, c.list, rep, c.want)
+		}
+	}
+	for name := range Credentials {
+		if len(credHosts[name]) == 0 {
+			t.Errorf("no host for %s", name)
+		}
+	}
+}
+
 // An INTENT auditd refuses (F1.26, #362): secret.set encrypts nothing, stores nothing and restarts nothing.
 func TestSecretSetIntentRefused(t *testing.T) {
 	dir := t.TempDir()
