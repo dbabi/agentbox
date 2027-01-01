@@ -429,6 +429,41 @@ func TestRepoImportServe(t *testing.T) {
 	over("no admin", v)
 }
 
+// #1127: so does repo.export. A client that goes in the middle of the file ends it.
+func TestRepoExportServe(t *testing.T) {
+	r := newCloneRig(t)
+	r.large(t)
+	r.approve(t, r.imports(t, "website"))
+	asIDs(t, map[string]uint32{"agentbox": uint32(os.Getuid())}, map[string]uint32{"agentbox-admin": uint32(os.Getgid())})
+	start := func(sock string) *reviewer {
+		cli, srv := pair(t)
+		v := &reviewer{t: t, c: cli, in: bufio.NewReader(cli), ended: make(chan struct{})}
+		go func() { r.s.serve(sock, srv); close(v.ended) }()
+		cli.Write(encode(reply{"op": opRepoExport, "agent": "claude", "repo": "website", "branch": "main"})) // fails if rootd has closed on a peer that is no admin by then
+		return v
+	}
+	if first, file, last := start(sockAdmin).whole(); first != r.first(t, false) || len(file) < 4<<20 || last != `{"ok":true}` {
+		t.Errorf("an export: %s, %d bytes, %s", first, len(file), last)
+	}
+	v := start(sockAdmin)
+	v.next()
+	v.c.Close()
+	select {
+	case <-v.ended:
+	case <-time.After(20 * time.Second):
+		t.Fatal("a client that goes: rootd still serves it")
+	}
+	v = start(sockGate)
+	v.c.CloseWrite() // rootd.sock takes the next request on the same connection
+	if got := v.last(); got != `{"ok":false,"reason":"bad_request"}` {
+		t.Errorf("rootd.sock: %s", got)
+	}
+	asIDs(t, nil, map[string]uint32{"agentbox-admin": uint32(os.Getgid()) + 1})
+	if got := start(sockAdmin).last(); got != "closed" {
+		t.Errorf("no admin: %s", got)
+	}
+}
+
 // #920: one control-path check of an agent runs at a time. Whoever asked for another waits, until they hang up; a client that
 // only ends its input still gets its reply.
 func TestChangesWait(t *testing.T) {

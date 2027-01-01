@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"io"
 	"os"
 	"path/filepath"
@@ -73,12 +74,77 @@ func TestRepoImportCommand(t *testing.T) {
 		"--agent and --repo are required":              {"import", "--agent", "claude"},
 		"repo import: --agent and --repo are required": {"import", "--repo", "website"},
 		"missing subcommand":                           nil,
-		`unknown subcommand "export"`:                  {"export"},
+		`unknown subcommand "list"`:                    {"list"},
 		`unexpected argument "main"`:                   {"import", "--agent", "claude", "--repo", "website", "main"},
 	} {
 		if err := run(append([]string{"repo"}, args...)); err == nil || !strings.HasSuffix(err.Error(), want) && !strings.Contains(err.Error(), want+": ") {
 			t.Errorf("repo %v: %v, want %s", args, err, want)
 		}
+	}
+	if l := got(); len(l) > 0 {
+		t.Errorf("rootd got %q", l)
+	}
+}
+
+// #1127: agentbox repo export puts the bundle alone on standard output. Standard error has the branch's commit, whether anybody has to review
+// it first, and the command that takes it into a clone. An export that ends early is an error, and it says that there is no whole file.
+func TestRepoExportCommand(t *testing.T) {
+	file := []byte(strings.Repeat("a line of the bundle\n", 1000))
+	oid := strings.Repeat("3f", 20)
+	line := `{"oid":"` + oid + `","ok":true,"stream":true,"tainted":false}` + "\n"
+	for _, c := range []struct {
+		name, branch, reply, err string
+		out                      []byte
+		said                     string
+	}{
+		{name: "main", reply: line + framed(file) + `{"ok":true}` + "\n", out: file,
+			said: "main of claude/website is at " + oid + "\nthe file is whole. In your clone on the laptop, run this with its name in place of FILE:\n  git fetch FILE main\n"},
+		{name: "a tainted branch", branch: "agent/claude/fix", reply: strings.Replace(line, "false", "true", 1) + framed(file) + `{"ok":true}` + "\n", out: file,
+			said: "agent/claude/fix of claude/website is at " + oid + "\na tainted task wrote a part of it, and nobody has reviewed that. Review it on the box before you run anything of it:\n" +
+				"  agentbox taint review ref:claude/website:refs/heads/agent/claude/fix\nthe file is whole. In your clone on the laptop, run this with its name in place of FILE:\n  git fetch FILE agent/claude/fix\n"},
+		{name: "no such repo", reply: `{"error":"claude has no repo website. It has: app","ok":false,"reason":"no_repo"}` + "\n", err: "repo export: claude has no repo website. It has: app"},
+		{name: "a reason alone", reply: `{"ok":false,"reason":"no_agent"}` + "\n", err: "repo export: no_agent"},
+		{name: "it fails in the middle", reply: line + framed(file[:9000]) + `{"error":"no space","ok":false}` + "\n", err: "repo export: no space. The file is cut short, so delete it", out: file[:9000],
+			said: "main of claude/website is at " + oid + "\n"},
+		{name: "rootd goes in the middle", reply: line + framed(file[:9000])[:8000], err: "repo export: the file is cut short, so delete it: EOF", out: file[:7992], said: "main of claude/website is at " + oid + "\n"},
+		{name: "rootd goes at the end", reply: line + framed(file), err: "repo export: rootd has ended the call: EOF. The file is cut short, so delete it", out: file, said: "main of claude/website is at " + oid + "\n"},
+		{name: "rootd goes at once", err: "repo export: rootd has ended the call: EOF"},
+		{name: "no such line", reply: "hello\n", err: "repo export: rootd answers with a line that this agentbox doesn't know"},
+	} {
+		got := fakeAdminBytes(t, []byte(c.reply))
+		text := stderrTo(t)
+		args, branch := []string{"repo", "export", "--agent", "claude", "--repo", "website"}, "main"
+		if c.branch != "" {
+			args, branch = append(args, "--branch", c.branch), c.branch
+		}
+		out, err := stdout(t, func() error { return run(args) })
+		if (err == nil) != (c.err == "") || err != nil && err.Error() != c.err || !bytes.Equal(out, c.out) {
+			t.Errorf("%s: %v\nwant %s\nand %d bytes, want %d", c.name, err, c.err, len(out), len(c.out))
+		}
+		if said, _ := os.ReadFile(text); string(said) != c.said {
+			t.Errorf("%s: it says\n%s\nwant\n%s", c.name, said, c.said)
+		}
+		if l := got(); len(l) != 1 || l[0] != `{"agent":"claude","branch":"`+branch+`","op":"repo.export","repo":"website"}` {
+			t.Errorf("%s: rootd got %q", c.name, l)
+		}
+	}
+
+	got := fakeAdmin(t, "{}")
+	for want, args := range map[string][]string{
+		"repo export: --agent and --repo are required": {"--agent", "claude"},
+		"--agent and --repo are required":              {"--repo", "website"},
+		`unexpected argument "main"`:                   {"--agent", "claude", "--repo", "website", "main"},
+	} {
+		if out, err := stdout(t, func() error { return run(append([]string{"repo", "export"}, args...)) }); err == nil || !strings.Contains(err.Error(), want) || len(out) > 0 {
+			t.Errorf("repo export %v: %v, and %d bytes; want %s", args, err, len(out), want)
+		}
+	}
+	old := os.Stdout
+	os.Stdout = must1(os.OpenFile(os.DevNull, os.O_WRONLY, 0))(t)
+	err := run([]string{"repo", "export", "--agent", "claude", "--repo", "website", "--branch", "agent/claude/fix"})
+	os.Stdout = old
+	if want := "  ssh BOX agentbox repo export --agent claude --repo website --branch agent/claude/fix > website.bundle"; err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Errorf("a file to a terminal: %v, want %s", err, want)
 	}
 	if l := got(); len(l) > 0 {
 		t.Errorf("rootd got %q", l)

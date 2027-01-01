@@ -75,7 +75,7 @@ func repoExport(args []string) (err error) {
 	say := func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) }
 	say("%s of %s/%s is at %s", *branch, *agent, *repo, m.OID)
 	if m.Tainted {
-		say("a tainted task wrote a part of it, and nobody has reviewed that. Read it before you run anything of it. On the box, this shows it:\n  agentbox taint review %s",
+		say("a tainted task wrote a part of it, and nobody has reviewed that. Review it on the box before you run anything of it:\n  agentbox taint review %s",
 			git.RefSubject(*agent, *repo, "refs/heads/"+*branch))
 	}
 	if err := broker.CopyFrames(os.Stdout, in); err != nil {
