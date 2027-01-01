@@ -625,7 +625,7 @@ Each trial must fall back with no console input. In all but the sixth, the commi
 Then five trials must commit:
 
 1. One with nothing broken.
-2. One with 1.5 GiB free and a reserve of 1 GiB. A new task must be refused with `disk_full` and leave nothing behind. Health must alert once, though it runs more than once. With the space back, a task must run.
+2. One with 1.5 GiB free and a reserve of 1 GiB. A new task must be refused with `disk_full` and leave nothing behind. Health must alert once, though it runs more than once. With the space back, a task must start.
 3. One on a box where DNS did not answer before the change either.
 4. One on a box whose only default route is IPv6.
 5. One on a box that is offline, with no default route and no DNS server. systemd's wait for the network fails there at each boot, and that must not count as a broken unit.
