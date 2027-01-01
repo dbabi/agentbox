@@ -382,6 +382,8 @@ func TestJSNames(t *testing.T) {
 					"routine (same pins): npm package-lock.json, package-lock.json\n"},
 			{"one from git, and an edit, and npm's lockfile goes", fromGit.with(files{"package-lock.json": npm(`"node_modules/g": {"version": "1.0.0", "resolved": "git+https://e.example/g.git#` + one + `"}`)}), files{"package-lock.json": gone, g + "/index.js": "edited"},
 				"drift, 1 changed (files changed, same version): " + of + ", node_modules/g: node_modules/g/index.js\n"},
+			{"one from git, and an edit, and npm's lockfile with another commit goes", fromGit.with(files{"package-lock.json": npm(`"node_modules/g": {"version": "1.0.0", "resolved": "git+https://e.example/g.git#` + two + `"}`)}), files{"package-lock.json": gone, g + "/index.js": "edited"},
+				"drift, 1 changed (files changed, same version): " + was + ", node_modules/g: node_modules/g/index.js\n"},
 			{"a second source for the same version, and an edit", lock("a 1.0.0 1").with(unpacked(a, "1.0.0", "a")), lock(otherA[tool], "a 1.0.0 1").with(files{a + "/index.js": "edited"}),
 				"drift, 1 changed (files changed, same version): npm a 1.0.0, node_modules/a: node_modules/a/index.js\n" + second},
 			{"a new package with two sources", lock("b 1.0.0 2"), lock("a 1.0.0 1", otherA[tool], "b 1.0.0 2").with(unpacked(a, "1.0.0", "a")),

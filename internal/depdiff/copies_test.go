@@ -69,6 +69,7 @@ func TestJSCopies(t *testing.T) {
 				"changed, 2 added (same files as another copy of it): npm a 1.0.0, packages/p/node_modules/a: FILES(packages/p/node_modules/a)\n"},
 			{"with a lockfile of its own, and an edit", base, in(lock("a 1.0.0 1").with(unpacked(a, "1.0.0", "edited"))), oddP},
 			{"with a lockfile of its own that has another hash", base, in(lock("a 1.0.0 9").with(unpacked(a, "1.0.0", "edited"))), oddP},
+			{"with a lockfile of its own that has another hash, and it says v1.0.0", base, in(lock("a 1.0.0 9").with(unpacked(a, "v1.0.0", "edited"))), oddP},
 			{"with a lockfile of npm's that has another version", base, in(files{"package-lock.json": npm(a + " 2.0.0 51")}.with(unpacked(a, "1.0.0", "edited"))),
 				"drift, 2 added (files changed, same version): npm a 2.0.0, packages/p/node_modules/a: FILES(packages/p/node_modules/a)\n"},
 			{"with a first pin", lock("b 1.0.0 2").with(both), lock("a 1.0.0 1", "b 1.0.0 2").with(unpacked(d, "1.0.0", "a")),
