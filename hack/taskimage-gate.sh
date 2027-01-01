@@ -2,7 +2,7 @@
 # Task image gate (#757; ARCHITECTURE.md §2, §4.2, §13) on the local QEMU VM, UEFI, none mode, through the real
 # rootd, agentboxd and auditd: the box builds its own task image, and its tasks and attach sessions run it. It needs the
 # internet and takes about an hour.
-#   hack/taskimage-gate.sh [uefi|bios] [install|build|checks|fetch|clis ...]   default: all five, in order
+#   hack/taskimage-gate.sh [uefi|bios] [install|build|checks|fetch ...]   default: all four, in order
 # uefi (default) and bios are hack/gate.sh's boot modes; only install uses them.
 # install  hack/gate.sh none: the unattended install and the release pipeline. Its rootd runs with
 #          AGENTBOX_TEST_NO_IMAGE_BUILD=1, so the box has built nothing yet.
@@ -30,7 +30,7 @@
 #          A removed agent's archive holds no copy of the image.
 # fetch    #336 C.2: a task's curl fetches https://registry.npmjs.org/left-pad and https://pypi.org/simple/pip/ through
 #          the egress proxy, with both on common.list.
-# clis     hack/cli-gate.sh checks on this box, whose tasks run the image it built (its lines are in .vm/cli-gate.txt).
+# The agent CLIs in the image have gates of their own: hack/cli-gate.sh.
 # PASS/FAIL lines go to .vm/taskimage-gate.txt, command output to .vm/taskimage-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -39,7 +39,7 @@ cd "$ROOT"
 VM="$ROOT/.vm"
 BOOT=uefi; case ${1:-} in uefi|bios) BOOT=$1; shift ;; esac
 G=none; [ "$BOOT" = uefi ] || G=none-bios # gate.sh writes .vm/gate-$G.txt
-[ $# -gt 0 ] || set -- install build checks fetch clis
+[ $# -gt 0 ] || set -- install build checks fetch
 OUT="$VM/taskimage-gate.txt" LOG="$VM/taskimage-gate.log"
 mkdir -p "$VM"
 : > "$OUT"
@@ -108,9 +108,7 @@ EOF
 
 for s; do case $s in
 install)
-  # the second key that hack/cli-gate.sh's install seeds: its checks, which clis runs, look for the comment
-  [ -f "$VM/id_canary" ] || ssh-keygen -q -t ed25519 -N "" -C canary.person@example.invalid -f "$VM/id_canary"
-  SEED_SSH_KEY=$(cat "$VM/id_canary.pub") hack/gate.sh none "$BOOT" >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-$G.txt"
+  hack/gate.sh none "$BOOT" >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-$G.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 build)
   up
@@ -334,12 +332,7 @@ check "  ... each by one CONNECT, which tainted the task" 'T=$(cat $G/id); cat $
   [ "$(cat $G/taints | xargs)" = "proxy:pypi.org:443 proxy:registry.npmjs.org:443" ]'
 EOF
   postlude; } | guest ;;
-clis)
-  r=0; KEEP_VM=1 hack/cli-gate.sh checks >>"$LOG" 2>&1 || r=$?
-  n=$(grep -c ' PASS ' "$VM/cli-gate.txt") || :
-  if [ $r = 0 ]; then log "PASS hack/cli-gate.sh checks on the image the box built: $n checks"
-  else log "FAIL hack/cli-gate.sh checks on the image the box built: exit $r, $n checks passed"; grep ' FAIL \| ABORT ' "$VM/cli-gate.txt" | cut -d' ' -f2- | while IFS= read -r l; do log "  $l"; done; fi ;;
-*) die "unknown stage $s (install, build, checks, fetch or clis)" ;;
+*) die "unknown stage $s (install, build, checks or fetch)" ;;
 esac; done
 [ -n "${KEEP_VM:-}" ] || echo 'systemctl poweroff' | root >/dev/null 2>&1 || :
 grep -q '^[0-9:]* FAIL' "$OUT" && { echo "task image gate: FAIL; see $OUT"; exit 1; }
