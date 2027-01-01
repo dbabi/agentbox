@@ -4,7 +4,7 @@
 # against the release's own agentbox-proxy.
 #   hack/gocache-gate.sh [install|release|checks|clear ...]   default: install checks clear
 # install  hack/gate.sh none: the unattended install and the release pipeline, so rootd, agentboxd, taskrun, the proxy
-#          and their units arrive the real way.
+#          and their units arrive the real way. Then, for checks, the box builds its own task image (OWN_IMAGE=1).
 # release  installs this checkout as a new release on the box install made, with its own install.sh, for iterating;
 #          checks and clear boot into it.
 # checks   a fake proxy.golang.org on the host (hack/gocache-gate/upstream: synthetic modules, TLS from a test CA) on
@@ -15,8 +15,8 @@
 #          192.88.96.61, which rootd checks and adds to proxy_dst4, and nat rules in the gate's own table send each on
 #          to its fake at 10.0.2.2, through approved allow_private4 tuples for agentbox-proxy (as hack/proxy-gate.sh
 #          does). A drop-in gives the release's proxy the test CA (SSL_CERT_FILE) and the test checksum key
-#          (AGENTBOX_TEST_SUMDB). hack/gate-image gets the test CA; agents ga to ge, each but gc with both deputy hosts on
-#          its list (gc has neither). Every task is `agentbox task new` run as a sh script
+#          (AGENTBOX_TEST_SUMDB). podman gives each container a CA bundle with the test CA; agents ga to ge, each with a
+#          copy of the box's own task image (#970), and each but gc with both deputy hosts on its list (gc has neither). Every task is `agentbox task new` run as a sh script
 #          (AGENTBOX_TEST_CLI=sh) by taskrun, which starts the Go module filter because rootd set the cache GOPROXY.
 #          The proxy's journal is the socket trace: it logs each cache request line, each tunnel and its bytes, and
 #          each refusal.
@@ -123,6 +123,7 @@ upstreams() {
 
 for s; do case $s in
 install)
+  case " $* " in *" checks "*) export OWN_IMAGE=1 ;; esac # the tasks of clear start no container
   hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 release)
@@ -140,7 +141,6 @@ checks)
   up
   printf 'TOKEN=%s\nUP_PORT=%s\nSUM_PORT=%s\n' "$TOKEN" "$UP_PORT" "$SUM_PORT" > "$K/env"
   tar -C "$K" -cf - env ca.pem vkey gosum fixture standin gate-dns | hack/vm.sh ssh 'rm -rf /tmp/gate-cache && mkdir /tmp/gate-cache && tar -C /tmp/gate-cache -xf -'
-  tar -cf - -C "$ROOT/image" task -C "$ROOT/hack" gate-image | hack/vm.sh ssh 'rm -rf /tmp/gate-image && mkdir /tmp/gate-image && tar -C /tmp/gate-image -xf -'
   guest <<'EOF'
 fails=0
 cd / # runuser keeps the working dir, and the agent can't enter the admin's home
@@ -156,7 +156,7 @@ E=/var/lib/agentbox/control/egress
 WS=/var/lib/agentbox/data/workspaces
 C=/var/lib/agentbox/data/cache
 DB=/var/lib/agentbox/rootd.db
-IMG=localhost/agentbox-task:gate
+CC=/etc/containers/containers.conf.d/50-gocache-gate.conf
 RS=/run/systemd/system
 G=/var/tmp/gate
 P=$G/standin.log # the test builds' own request log
@@ -254,22 +254,14 @@ dns() { systemctl stop gc-dns.service 2>/dev/null; systemctl reset-failed gc-dns
   systemd-run -q --unit=gc-dns $G/gate-dns -listen 127.0.0.153:53 -upstream 10.0.2.3:53 -a proxy.golang.org=$PUB -a sum.golang.org=$SPUB -a ping.gate.test=192.88.96.99 $dnsargs || return 1
   for n in $(seq 50); do resolvectl flush-caches; resolvectl query -4 ping.gate.test >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }
 
-# --- setup: the image with the test CA, five agents, proxy.golang.org's name and route, the proxy's test CA and key ---
-# right after boot the slirp DNS can miss a first lookup: wait for it, and try the build again once. The build's RUN
-# steps use the box's own resolver (--network=host): on some host networks slirp answers DNS over IPv6 only, and a
-# build container gets the IPv4 server
-for i in $(seq 30); do getent hosts registry-1.docker.io >/dev/null && break; sleep 2; done
-build1() { podman build -q --network=host -t $IMG -f /tmp/gate-image/gate-image/Containerfile /tmp/gate-image/task </dev/null >/dev/null; }
-build() { build1 || { sleep 10; build1; }; }
-# podman save won't write over the archive an earlier run on this box left
-check "hack/gate-image builds on the box, with the gate's CA in its trust store" 'build &&
-  cp $K/ca.pem $G/gate-ca.crt && printf "FROM %s\nCOPY gate-ca.crt /usr/local/share/ca-certificates/gate-ca.crt\nRUN update-ca-certificates >/dev/null\n" $IMG > $G/Containerfile &&
-  podman build -q -t $IMG-ca -f $G/Containerfile $G </dev/null >/dev/null && rm -f $G/image.tar && podman save -o $G/image.tar $IMG-ca && chmod 0644 $G/image.tar'
-# the load as rootd's own: in the agent's user manager, with a bound on its page cache (#757)
+# --- setup: five agents with the box's own task image, which trusts the test CA, proxy.golang.org's name and route, the proxy's test CA and key ---
+check "every container trusts the gate's CA: podman mounts the box's own CA bundle, with that one in it, over the image's" '
+  cat /etc/ssl/certs/ca-certificates.crt $K/ca.pem > /etc/containers/gate-ca.crt && chmod 0644 /etc/containers/gate-ca.crt && mkdir -p ${CC%/*} &&
+  printf "[containers]\nvolumes = [\"/etc/containers/gate-ca.crt:/etc/ssl/certs/ca-certificates.crt:ro\"]\n" > $CC'
+# equipped AGENT...: each has its copy of the image. That takes a minute or two, and a start waits 30 s for it
+equipped() ( for e; do i=0; until $B status | grep -q "^  agents: .*\"$e\""; do i=$((i+1)); [ $i -lt 600 ] || exit 1; sleep 1; done; done )
 for a in $A1 $A2 $A3 $A4 $A5; do
-  check "agent add $a, and the task image in its podman" '{ $B agent add --name $a || $B agent list | grep -q "\"name\":\"$a\""; } && u=$(id -u ag-$a) &&
-    i=0; until systemctl is-active -q user@$u.service; do i=$((i+1)); [ $i -lt 50 ] || exit 1; sleep 0.2; done &&
-    systemd-run --user -M ag-$a@ --wait --quiet --collect -p MemoryHigh=256M /usr/bin/podman load -q -i $G/image.tar </dev/null'
+  check "agent add $a, with its copy of the box's own task image" '{ $B agent add --name $a || $B agent list | grep -q "\"name\":\"$a\""; } && equipped $a'
   find $WS/$a -mindepth 1 -delete 2>/dev/null || :
 done
 mkdir -p $E && for a in $A1 $A2 $A4 $A5; do printf '# gate: the human-added deputy hosts\nproxy.golang.org:443\nsum.golang.org:443\n' > $E/$a.list; done
@@ -300,13 +292,14 @@ check "the fake upstreams answer on 10.0.2.2:$UP_PORT and :$SUM_PORT (as root): 
   up -o /dev/null -w "%{http_code}" $UP/sumdb/sum.golang.org/latest | grep -qx 404 && up $SUM/latest | grep -q "^go.sum database tree$"'
 mkdir -p $RS/agentboxd.service.d $RS/agentbox-rootd.service.d $RS/agentbox-proxy.service.d
 printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-gocache.conf
-printf '[Service]\nEnvironment=AGENTBOX_TEST_TASK_IMAGE=%s-ca\nExecStart=\nExecStart=%s rootd --sweep-interval 10s\n' $IMG $B > $RS/agentbox-rootd.service.d/50-gocache.conf
+printf '[Service]\nExecStart=\nExecStart=%s rootd --sweep-interval 10s\n' $B > $RS/agentbox-rootd.service.d/50-gocache.conf
 printf '[Service]\nEnvironment=SSL_CERT_FILE=%s/ca.pem "AGENTBOX_TEST_SUMDB=%s"\n' $RG "$(cat $K/vkey)" > $RS/agentbox-proxy.service.d/50-gocache.conf
 systemctl daemon-reload
-check "agentboxd with AGENTBOX_TEST_CLI=sh, rootd with the gate's image and a 10 s cache sweep, the proxy with the test CA and checksum key" '
+# rootd looks at each agent's copy again at its start
+check "agentboxd with AGENTBOX_TEST_CLI=sh, rootd with a 10 s cache sweep, the proxy with the test CA and checksum key" '
   systemctl restart agentbox-rootd.service agentboxd.service && systemctl try-restart agentbox-proxy.service &&
   systemctl is-active -q agentbox-rootd && systemctl is-active -q agentboxd && systemctl show -P ExecStart agentbox-rootd.service | grep -q "sweep-interval 10s" &&
-  systemctl show -P Environment agentbox-proxy.service | grep -q AGENTBOX_TEST_SUMDB='
+  systemctl show -P Environment agentbox-proxy.service | grep -q AGENTBOX_TEST_SUMDB= && equipped $A1 $A2 $A3 $A4 $A5'
 uplog > /dev/null
 cp -r $K/fixture $WS/$A1/fx && cp $K/vkey $WS/$A1/.vkey && chown -R ag-$A1:ag-$A1 $WS/$A1
 
@@ -900,9 +893,8 @@ for p in $UP_PORT $SUM_PORT; do
   python3 -c "import sqlite3; c=sqlite3.connect(\"$DB\"); c.execute(\"delete from set_elements where set_name=\x27allow_private4\x27 and element=\x27$PU . 10.0.2.2 . $p\x27\"); c.commit()"
 done
 $B egress refill >/dev/null
-rm -f $RS/agentboxd.service.d/50-gocache.conf $RS/agentbox-rootd.service.d/50-gocache.conf $RS/agentbox-proxy.service.d/50-gocache.conf; systemctl daemon-reload
+rm -f $RS/agentboxd.service.d/50-gocache.conf $RS/agentbox-rootd.service.d/50-gocache.conf $RS/agentbox-proxy.service.d/50-gocache.conf $CC /etc/containers/gate-ca.crt; systemctl daemon-reload
 systemctl restart agentbox-rootd.service agentboxd.service; systemctl try-restart agentbox-proxy.service
-podman rmi -f $IMG-ca $IMG >/dev/null 2>&1
 check "no task is left live" '[ "$($B task list | python3 -c "import json,sys; print(sum(1 for t in json.load(sys.stdin)[\"tasks\"] if \"end_reason\" not in t))")" = 0 ]'
 check "fwcheck passes, and allow_private4 is empty again" '$B fwcheck && ! nft list set inet agentbox allow_private4 | grep -q "10.0.2.2"'
 check "the audit chain verifies" '$B audit verify'
