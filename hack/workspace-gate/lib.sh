@@ -208,7 +208,7 @@ swells() { runuser -u "ag-$1" -- fallocate -l "$2" "$WS/$1/more" 2>&1; }
 # looks AGENT: a line for each thing in its workspace, with all that a change of it would change
 looks() { find "$WS/$1" -printf '%P %y %m %u %s %i %T@ %l\n' | LC_ALL=C sort; }
 # within SECONDS CMD...: until CMD succeeds
-within() { end=$(($(date +%s) + $1)); shift; until "$@"; do [ "$(date +%s)" -lt $end ] || return 1; sleep 0.2; done; }
+within() { left=$(($1 * 5)); shift; until "$@"; do left=$((left-1)); [ $left -gt 0 ] || return 1; sleep 0.2; done; }
 # mainpid: rootd's process; restarted PID: it is another one than PID, and answers; holdsopen PID PATTERN SIZE: PID has a file open whose path
 # matches PATTERN, of SIZE bytes or more
 mainpid() { systemctl show -p MainPID --value agentbox-rootd.service; }

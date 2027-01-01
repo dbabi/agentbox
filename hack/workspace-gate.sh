@@ -453,13 +453,13 @@ agent wx && agent wy --disk-bytes 1073741824 && [ "$(taint $(wsub wx))" = 0 ] &&
 EOF
   failed && die "the box setup failed; see $OUT and $LOG"
 
-  puts() { sends src big.bin docs | give wx && says '1003 files are in the workspace of wx now, ' && says '  /workspace/big.bin' && says '  agentbox taint review wx'; }
+  puts() { sends src big.bin docs | give wx && says '1004 files are in the workspace of wx now, ' && says '  /workspace/big.bin' && says '  agentbox taint review wx'; }
   t=$(date +%s)
-  hcheck "files: agentbox workspace put takes 200 MB in one file and a folder with 1,002 small ones from this host's tar, over ssh" puts
+  hcheck "files: agentbox workspace put takes 200 MB in one file and a folder with 1,003 small ones from this host's tar, over ssh" puts
   log "files: that took $(($(date +%s) - t)) s"
   (cd "$F/src" && find big.bin docs -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 shasum -a 256) > "$F/sums"
   { echo "cat > \$G/sums <<'SUMS'"; cat "$F/sums"; echo SUMS; cat <<'EOF'
-cd $WS/wx && [ "$(wc -l < $G/sums) $(find . -type f | wc -l)" = "1003 1003" ] && sha256sum --quiet -c $G/sums && [ -z "$(find . ! -user ag-wx)" ] &&
+cd $WS/wx && [ "$(wc -l < $G/sums) $(find . -type f | wc -l)" = "1004 1004" ] && sha256sum --quiet -c $G/sums && [ -z "$(find . ! -user ag-wx)" ] &&
   [ "$(stat -c %a docs docs/empty docs/run.sh docs/many/7 | tr '\n' ' ')" = "755 755 755 644 " ] &&
   runuser -u ag-wx -- sh -c '[ "$(sh docs/run.sh)" = ran ] && echo more >> docs/many/8 && rm docs/many/7 && rmdir docs/empty'
 EOF
@@ -475,7 +475,7 @@ end = [r for r in rows if r["type"] == "RESULT" and r["body"].get("opId") == op.
 print(json.dumps(put + taint + end, indent=1))
 args = op.get("args", {})
 sys.exit(not ([len(put), len(taint), len(end)] == [1, 1, 1] and put[0]["seq"] < taint[0]["seq"] < end[0]["seq"] and op["origin"] == "admin" and op["chain"] == ["human:boxadmin"]
-    and args["files"] == 1003 and args["names"] == ["big.bin", "docs"] and args["sha256"] == sys.argv[3] and taint[0]["body"]["subject"] == sys.argv[2] and end[0]["body"]["status"] == "executed"))
+    and args["files"] == 1004 and args["names"] == ["big.bin", "docs"] and args["sha256"] == sys.argv[3] and taint[0]["body"]["subject"] == sys.argv[2] and end[0]["body"]["status"] == "executed"))
 PY
 EOF
 
@@ -500,7 +500,7 @@ looks wx | diff $G/before - && [ ! -e /etc/agentbox-gate ]
 EOF
 
   # --- rootd killed in the middle of a put ---
-  { sends src other.bin | { head -c 100000000; sleep 25; cat; } | give wx > "$F/killed" 2>&1; echo "exit $?" >> "$F/killed"; } &
+  { rc=0; sends src other.bin | { head -c 100000000; sleep 25; cat; } | give wx > "$F/killed" 2>&1 || rc=$?; echo "exit $rc" >> "$F/killed"; } &
   p=$!
   vcheck "files, by accident: rootd is killed once 90 MB of a file have come, and starts again" <<'EOF'
 p=$(mainpid) && within 60 holdsopen $p "$WS/wx/*(deleted)" 90000000 && kill -KILL $p && within 60 restarted $p
@@ -521,7 +521,7 @@ EOF
 
   # --- and back ---
   box "cd \$WS/wx && find . -type f | sed 's,^\./,,' | LC_ALL=C sort | tr '\n' '\0' | xargs -0 sha256sum" > "$F/sums"
-  gets() { take wx . | tar xf - -C "$F/back" && says "the box has sent 1003 files, " && says "the workspace is tainted" && says "  /workspace/out"; }
+  gets() { take wx . | tar xf - -C "$F/back" && says "the box has sent 1004 files, " && says "the workspace is tainted" && says "  /workspace/out"; }
   t=$(date +%s)
   hcheck "files: agentbox workspace get brings the whole workspace back, 400 MB, and names the link that it leaves out" gets
   log "files: that took $(($(date +%s) - t)) s"

@@ -275,7 +275,7 @@ func unpackFrom(d *wsfs.Delivery, in *watched) (*unpacked, error) {
 			u.sums = append(u.sums, hex.EncodeToString(sum.Sum(nil))+"  "+rel+"\n")
 			u.add(rel, false)
 		case tar.TypeSymlink:
-			return nil, bad("%s is a link, and the box takes only files and folders. With the option h, tar sends what a link leads to", told(h.Name))
+			return nil, bad("%s is a link, and the box takes only files and folders. With tar chf - in place of tar cf - your laptop sends what a link leads to", told(h.Name))
 		case tar.TypeLink:
 			return nil, bad("%s is a second name of %s (a hard link), and the box takes only files and folders. Make a copy of the folder with cp -R, and send that",
 				told(h.Name), told(h.Linkname))

@@ -261,7 +261,7 @@ func TestWorkFilesPutRefused(t *testing.T) {
 		{"more after the end", append(slices.Clone(good), 'x'), "bad_archive", "more comes after the end of the archive, so nothing was put. Send one archive at a time"},
 		{"a second one after the end", append(slices.Clone(good), good...), "bad_archive", "more comes after the end of the archive, so nothing was put. Send one archive at a time"},
 		{"a link", archiveOf(t, inTar{name: "a", text: "a"}, inTar{name: "l", kind: tar.TypeSymlink, link: "/etc/passwd"}), "bad_archive",
-			"l is a link, and the box takes only files and folders. With the option h, tar sends what a link leads to"},
+			"l is a link, and the box takes only files and folders. With tar chf - in place of tar cf - your laptop sends what a link leads to"},
 		{"a second name", archiveOf(t, inTar{name: "a", text: "a"}, inTar{name: "l", kind: tar.TypeLink, link: "a"}), "bad_archive",
 			"l is a second name of a (a hard link), and the box takes only files and folders. Make a copy of the folder with cp -R, and send that"},
 		{"a device", archiveOf(t, inTar{name: "null", kind: tar.TypeChar}), "bad_archive", "null is neither a file nor a folder, and the box takes nothing else"},
