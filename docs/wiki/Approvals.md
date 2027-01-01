@@ -438,6 +438,8 @@ The box looks for packages in three kinds of folder: `node_modules`, `vendor`, a
 - One tool ran the install script of a package, and the other one didn't, as with `esbuild`. That package shows as `drift`.
 - The project changed to bun 1.3, or away from it. bun 1.3 gives the files of commands other permissions, so each package with a command shows as `drift` once.
 - The project has a registry of its own, and changed to pnpm or away from it. pnpm's lockfile doesn't name that registry. A package that got a new version in the same step shows as `anomaly`, with `other source`. So change the tool first, and upgrade later.
+- A package comes from GitHub and not from a registry. npm, bun and the other two each write its address in another way. It shows as `anomaly`, with `other source`.
+- A package comes from the address of an archive, and the project changed to yarn 1. That lockfile has only a weaker hash for it. It shows as `anomaly`, with `same version, other hash`.
 
 ### Limits
 

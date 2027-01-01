@@ -321,11 +321,17 @@ func TestJSNames(t *testing.T) {
 	eachTool(t, func(tool string, lock func(...string) files) []row {
 		aliased := lock(myA(tool, "1.0.0", '1')).with(asA(alias, "1.0.0", "a"))
 		fromGit := lock(gitG[tool](one)).with(unpacked(g, "1.0.0", "g"))
+		byNPM := func(asks, has string) files { // the project asks for g from the first of these, and the entry has it from the second
+			return files{"package-lock.json": npm(`"": {"name": "app", "dependencies": {"g": "git+https://`+asks+`"}}`, `"node_modules/g": {"version": "1.0.0", "resolved": "git+https://`+has+`"}`)}
+		}
+		const first, second1, elsewhere = "e.example/g.git#" + one, "e.example/g.git#" + two, "f.example/g.git#" + one
 		const at = " => git+https://e.example/g.git#"
 		was, is := "npm g 1.0.0"+at+one, " to 1.0.0"+at+two
+		of, to := was, was // from npm's lockfile, and to it
 		from, second := "npm a 1.0.0 => https://e.example/a.tgz", "anomaly (other source): npm a 1.0.0 to 1.0.0 => https://e.example/a.tgz, LOCK\n"
 		if tool == "bun.lock" { // it has no version for one that isn't from the registry
 			was, is = "npm g"+at+one, " to"+at+two
+			of, to = "npm g 1.0.0"+at+one+" to"+at+one, was+" to 1.0.0"+at+one
 			from, second = "npm a => https://e.example/a.tgz", "routine (no code changed): npm a => https://e.example/a.tgz, LOCK\n"
 		}
 		rows := []row{
@@ -356,8 +362,22 @@ func TestJSNames(t *testing.T) {
 				"drift, 1 changed (files changed, same version): " + was + ", node_modules/g: node_modules/g/index.js\n"},
 			{"one from git, and an edit that says another version", fromGit, unpacked(g, "3.0.0", "edited"),
 				"drift, 2 changed (files changed, same version): " + was + ", node_modules/g: FILES(node_modules/g)\n"},
+			{"one from git, from npm", byNPM(first, first).with(unpacked(g, "1.0.0", "g")), fromGit.with(files{"package-lock.json": gone}), "routine (same pins): npm LOCK, LOCK\n"},
+			{"one from git, from npm, and an edit", byNPM(first, first).with(unpacked(g, "1.0.0", "g")), fromGit.with(files{"package-lock.json": gone, g + "/index.js": "edited"}),
+				"drift, 1 changed (files changed, same version): " + of + ", node_modules/g: node_modules/g/index.js\n" + "routine (same pins): npm LOCK, LOCK\n"},
+			{"one from git, to npm", fromGit, byNPM(first, first).with(files{tool: gone}), "routine (same pins): npm package-lock.json, package-lock.json\n"},
+			{"one from git, to npm, and an edit", fromGit, byNPM(first, first).with(files{tool: gone, g + "/index.js": "edited"}),
+				"drift, 1 changed (files changed, same version): " + to + ", node_modules/g: node_modules/g/index.js\n" + "routine (same pins): npm package-lock.json, package-lock.json\n"},
+			{"one from git, to npm, in another commit", fromGit, byNPM(second1, second1).with(files{tool: gone, g + "/index.js": "g2"}),
+				"anomaly, 1 changed (other source): " + was + " to 1.0.0" + at + two + ", node_modules/g: node_modules/g/index.js\nanomaly (no hash): npm g" + at + two + ", package-lock.json\n"},
+			{"one from git, to npm, and the project asks for it elsewhere", fromGit, byNPM(elsewhere, first).with(files{tool: gone}),
+				"anomaly (no hash): npm g => git+https://" + elsewhere + ", package-lock.json\n" + "routine (same pins): npm package-lock.json, package-lock.json\n"},
+			{"one from git, to npm, and an entry from elsewhere", fromGit, byNPM(first, elsewhere).with(files{tool: gone}),
+				"anomaly (other source): " + was + " to 1.0.0 => git+https://" + elsewhere + ", package-lock.json\n"},
+			{"one from git, to npm, in another directory", fromGit, files{"sub/package-lock.json": byNPM(first, first)["package-lock.json"]},
+				"anomaly (no hash): npm g 1.0.0" + at + one + ", sub/package-lock.json\nanomaly (no hash): npm g" + at + one + ", sub/package-lock.json\n"},
 			{"one from git, and an edit, and npm's lockfile goes", fromGit.with(files{"package-lock.json": npm(`"node_modules/g": {"version": "1.0.0", "resolved": "git+https://e.example/g.git#` + one + `"}`)}), files{"package-lock.json": gone, g + "/index.js": "edited"},
-				"drift, 1 changed (files changed, same version): " + was + ", node_modules/g: node_modules/g/index.js\n"},
+				"drift, 1 changed (files changed, same version): " + of + ", node_modules/g: node_modules/g/index.js\n"},
 			{"a second source for the same version, and an edit", lock("a 1.0.0 1").with(unpacked(a, "1.0.0", "a")), lock(otherA[tool], "a 1.0.0 1").with(files{a + "/index.js": "edited"}),
 				"drift, 1 changed (files changed, same version): npm a 1.0.0, node_modules/a: node_modules/a/index.js\n" + second},
 			{"a new package with two sources", lock("b 1.0.0 2"), lock("a 1.0.0 1", otherA[tool], "b 1.0.0 2").with(unpacked(a, "1.0.0", "a")),
@@ -864,6 +884,7 @@ func TestJSLimits(t *testing.T) {
 	delete(many, a+"/package.json")
 	const more = "2 added (%s): npm a 1.0.0, node_modules/a: FILES(node_modules/a)\n"
 	check("the last of many copies", &maxCopied, maxCopied, row{"", many, unpacked(a, "1.0.0", fmt.Sprint("copy ", maxCopies-1)), "changed, " + fmt.Sprintf(more, "same files as another copy of it")})
+	check("the last of many copies that two lockfiles have", &maxCopied, maxCopied, row{"", many.with(files{"bun.lock": bunLock("a 1.0.0 1", "b 1.0.0 2")}), unpacked(a, "1.0.0", fmt.Sprint("copy ", maxCopies-1)), "changed, " + fmt.Sprintf(more, "same files as another copy of it")})
 	check("one copy more", &maxCopied, maxCopied, row{"", many, unpacked(a, "1.0.0", fmt.Sprint("copy ", maxCopies)), "drift, " + fmt.Sprintf(more, "files changed, same version")})
 
 	long := func(n int) files {
@@ -1179,6 +1200,61 @@ func TestStores(t *testing.T) {
 						"routine (removed): npm my-a 1.0.0 => npm:a, LOCK\n", tool.lock)}.check(t, "")
 			}
 		})
+	}
+}
+
+// TestBunTags: bun puts a file into a package from git or from an address of its own that says which one it is. That is no part of the package.
+func TestBunTags(t *testing.T) {
+	const a, d, g, tag = "node_modules/a", "node_modules/b/node_modules/a", "node_modules/g", "/.bun-tag"
+	const one, two = "abababababababababababababababababababab", "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+	lock := func(pins ...string) files { return files{"bun.lock": bunLock(append(pins, "b 1.0.0 2")...)} }
+	address, says := lock(otherA["bun.lock"]), "sha512-"+digest('9', 64)
+	without := address.with(unpacked(a, "1.0.0", "a"), unpacked("node_modules/b", "1.0.0", "b"))
+	with := without.with(files{a + tag: says})
+	git := func(commit string) files { return lock(gitG["bun.lock"](commit)).with(files{g + tag: commit}) }
+	in := func(entry string) string { return "node_modules/.bun/" + entry + "/node_modules/a" }
+	const old, now = "a@https+++e.example+a.tgz", "a@https+++e.example+a.tgz+0123456789abcdef"
+	const its, itsD = "npm a => https://e.example/a.tgz, node_modules/a: ", "npm a => https://e.example/a.tgz, " + d + ": " + d + "/.bun-tag FILES(" + d + ")\n"
+	const commits = "npm g => git+https://e.example/g.git#" + one + " to => git+https://e.example/g.git#" + two + ", node_modules/g: "
+	const linked, odd = "changed, 1 added (only links to it changed): " + its + a + tag + "\n", "drift, 1 added (files changed, same version): " + its + a + tag + "\n"
+	const text = "changed (same pins, other text): npm bun.lock, bun.lock\n"
+	for _, r := range []row{
+		{"a first install", lock().with(unpacked("node_modules/b", "1.0.0", "b")), with, "new, 3 added (new code): " + its + "node_modules/a/.bun-tag FILES(node_modules/a)\n"},
+		{"by a newer bun", without, files{a + tag: says}, linked},
+		{"by a newer bun, and an edit", without, files{a + tag: says, a + "/index.js": "edited"}, "drift, 1 added, 1 changed (files changed, same version): " + its + "node_modules/a/.bun-tag node_modules/a/index.js\n"},
+		{"by an older bun", with, files{a + tag: gone}, "routine, 1 deleted (only links to it changed): npm a => https://e.example/a.tgz, node_modules/a\n"},
+		{"from the registry", without.with(lock("a 1.0.0 9")), address.with(files{a + tag: says}),
+			text + strings.Replace(linked, "npm a", "npm a 1.0.0 to", 1)},
+		{"to the registry", with, lock("a 1.0.0 9").with(files{a + tag: gone}),
+			text + "routine, 1 deleted (only links to it changed): npm a => https://e.example/a.tgz, node_modules/a\n"},
+		{"another copy", without, unpacked(d, "1.0.0", "a").with(files{d + tag: says}), "changed, 3 added (same files as another copy of it): " + itsD},
+		{"another copy, and an edit", without, unpacked(d, "1.0.0", "edited").with(files{d + tag: says}), "drift, 3 added (files changed, same version): " + itsD},
+		{"another copy, from the registry", with, lock("a 1.0.0 9").with(unpacked(d, "1.0.0", "a")),
+			text + "changed, 2 added (same files as another copy of it): npm a 1.0.0, node_modules/b/node_modules/a: FILES(node_modules/b/node_modules/a)\n"},
+		{"in a store, by a newer bun", address.with(unpacked(in(old), "1.0.0", "a"), files{a: link + ".bun/" + old + "/" + a}), unpacked(in(old), "", "").removed().with(unpacked(in(now), "1.0.0", "a"), files{in(now) + tag: says, a: link + ".bun/" + now + "/" + a}),
+			"changed, 3 added, 1 changed (same files as another copy of it): npm a => https://e.example/a.tgz, " + in(now) + ": " + in(now) + "/.bun-tag FILES(" + in(now) + ") node_modules/a\n" +
+				"routine, 2 deleted (removed): npm a => https://e.example/a.tgz, " + in(old) + "\n"},
+		{"another commit with the same files", git(one).with(unpacked(g, "1.0.0", "g")), git(two), "anomaly, 1 changed (other source): " + commits + "node_modules/g/.bun-tag\n"},
+		{"another commit", git(one).with(unpacked(g, "1.0.0", "g")), git(two).with(unpacked(g, "1.1.0", "g11")), "anomaly, 3 changed (other source): " + commits + "node_modules/g/.bun-tag FILES(node_modules/g)\n"},
+		{"from yarn", files{"yarn.lock": yarnLock(otherA["yarn.lock"], "b 1.0.0 2")}.with(unpacked(a, "1.0.0", "a"), unpacked("node_modules/b", "1.0.0", "b")), files{"yarn.lock": gone, "bun.lock": address["bun.lock"], a + tag: says},
+			strings.Replace(linked, "npm a", "npm a 1.0.0 => https://e.example/a.tgz to", 1) + "routine (same pins): npm bun.lock, bun.lock\n"},
+		{"the longest one", without, files{a + tag: strings.Repeat("x", 256)}, linked},
+
+		{"one that is too long", without, files{a + tag: strings.Repeat("x", 257)}, odd},
+		{"an empty one", without, files{a + tag: ""}, odd},
+		{"a program", without, files{a + tag: "run()"}, odd},
+		{"a program after its word", without, files{a + tag: says + "\nrun()"}, odd},
+		{"a program in place of it", with, files{a + tag: "run()"}, strings.Replace(odd, "added", "changed", 1)},
+		{"a program in another copy", without, unpacked(d, "1.0.0", "a").with(files{d + tag: "run()"}), "drift, 3 added (files changed, same version): " + itsD},
+		{"a link", without, files{a + tag: link + "index.js"}, odd},
+		{"a folder", without, files{a + tag + "/index.js": says}, strings.Replace(odd, tag, tag+"/index.js", 1)},
+		{"further down", without, files{a + "/lib" + tag: says}, strings.Replace(odd, tag, "/lib"+tag, 1)},
+		{"in no package", without, files{"node_modules" + tag: says}, "new, 1 added (new code): npm .bun-tag, node_modules/.bun-tag: node_modules/.bun-tag\n"},
+		{"among the commands", without, files{"node_modules/.bin" + tag: says}, "drift, 1 added (files changed, in no lockfile): npm .bin, node_modules/.bin: node_modules/.bin/.bun-tag\n"},
+		{"in a project of yarn's", files{"yarn.lock": yarnLock(otherA["yarn.lock"])}.with(unpacked(a, "1.0.0", "a")), files{a + tag: says}, strings.Replace(odd, "npm a", "npm a 1.0.0", 1)},
+	} {
+		r.want = inFull(r.want, "bun.lock")
+		r.check(t, "")
 	}
 }
 

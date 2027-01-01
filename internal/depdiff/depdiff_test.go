@@ -517,6 +517,7 @@ func TestNPM(t *testing.T) {
 			"changed, 1 changed (new version, changed code): npm a 1.2.0 to 1.3.0, node_modules/a: node_modules/a/index.js\n"},
 		{"npm's own list alone", base.with(files{"node_modules/.package-lock.json": "{}"}), files{"node_modules/.package-lock.json": "{ }"},
 			"drift, 1 changed (files changed, in no lockfile): npm .package-lock.json, node_modules/.package-lock.json: node_modules/.package-lock.json\n"},
+		{"npm's own list goes", base.with(files{"node_modules/.package-lock.json": "{}"}), files{"node_modules/.package-lock.json": gone}, ""},
 	} {
 		r.check(t, t.TempDir())
 	}
@@ -554,6 +555,9 @@ func TestNPMPins(t *testing.T) {
 			"routine, direct (no code changed): npm b 1.0.0, package-lock.json\n" +
 				"routine (no code changed): npm c 1.0.0, package-lock.json\n"},
 		{"a downgrade", lock(a), lock("node_modules/a 1.1.9 3"), "anomaly (downgrade): npm a 1.2.0 to 1.1.9, package-lock.json\n"},
+		{"another hash at the same address, and no version", lock(fmt.Sprintf(`"node_modules/a": {"version": "1.2.0", "resolved": "https://e.example/a.tgz", "integrity": "sha512-%s"}`, digest('1', 64))),
+			lock(fmt.Sprintf(`"node_modules/a": {"resolved": "https://e.example/a.tgz", "integrity": "sha512-%s"}`, digest('2', 64))),
+			"anomaly (versions can't be compared): npm a 1.2.0 => https://e.example/a.tgz to => https://e.example/a.tgz, package-lock.json\n"},
 		{"another hash", lock(a), lock("node_modules/a 1.2.0 3"), "anomaly (same version, other hash): npm a 1.2.0, package-lock.json\n"},
 		{"no hash any more", lock(a), lock("node_modules/a 1.2.0 0"), "anomaly (no hash): npm a 1.2.0, package-lock.json\n"},
 		{"new, with no hash", lock(a), lock(a, "node_modules/b 1.0.0 0"), "anomaly (no hash): npm b 1.0.0, package-lock.json\n"},

@@ -21,7 +21,7 @@ func equal(x, y pin) bool {
 		return true
 	}
 	python := x.eco == "python"
-	return x.name == y.name && (x.version == y.version || python && keyOf(x) == keyOf(y)) &&
+	return x.name == y.name && (x.version == y.version || keyOf(x) == keyOf(y)) &&
 		(x.hash == "" || y.unsure || python && within(y.hash, x.hash)) && (y.followed || !x.followed)
 }
 
@@ -185,6 +185,8 @@ func (d *diff) toolLists() error {
 				return err
 			}
 			told = told || some
+		} else if c.verb == deleted { // npm makes it again, and the other tools have none
+			continue
 		}
 		switch {
 		case odd, !told && c.verb != added:
@@ -638,18 +640,26 @@ func (d *diff) isBroken(p pin) bool {
 
 // requests adds an entry for each pin of npm that goes with no folder and is new, changed or gone: what a package asks for by a source of
 // its own. If nobody asks for a package from there any more, npm can take the registry's in place of the one that the lockfile still
-// has, which is odd (#993).
+// has, which is odd (#993). Another tool's lockfile has the package from there, and not who asks for it.
 func (d *diff) requests() {
-	source := func(p pin) string {
-		_, s := depcheck.Split(p.version)
+	source := func(version string) string {
+		_, s := depcheck.Split(version)
 		s, _, _ = strings.Cut(s, " for ")
 		return s
 	}
-	asked := map[[3]string]bool{} // in the lockfile of a directory, for a name, from a source: by any package of S
+	asked := [2]map[[3]string]bool{{}, {}} // in the lockfile of a directory, for a name, from a source: by any package of S; and of the base what another tool had
+	for _, f := range d.sortedFiles(1, npmLocks...) {
+		if from := d.from(f.path); from != f.path {
+			for _, l := range d.files[0][from].pins {
+				asked[0][[3]string{path.Dir(from), l.Name, source(l.Version)}] = true
+			}
+		}
+	}
 	for a, now := range d.asks[1] {
 		for _, y := range now {
-			asked[[3]string{a.dir, a.name, source(y)}] = true
-			if !slices.ContainsFunc(d.asks[0][a], func(x pin) bool { return equal(x, y) }) {
+			from := [3]string{a.dir, a.name, source(y.version)}
+			asked[1][from] = true
+			if !asked[0][from] && !slices.ContainsFunc(d.asks[0][a], func(x pin) bool { return equal(x, y) }) {
 				d.alone(id{eco: "npm", dir: a.dir, name: a.name}, d.asks[0][a], now, y)
 			}
 		}
@@ -660,7 +670,7 @@ func (d *diff) requests() {
 		}
 		for _, x := range base {
 			class, why, y := "", depreport.Removed, (*pin)(nil)
-			if !asked[[3]string{a.dir, a.name, source(x)}] {
+			if !asked[1][[3]string{a.dir, a.name, source(x.version)}] {
 				if y = d.answer(a); y != nil {
 					class, why = depreport.Anomaly, depreport.OtherSource
 				}

@@ -191,7 +191,7 @@ func (d *diff) see(t int) func(wsfs.Entry) error {
 				switch {
 				case link && e.Rel == p.Dir:
 					d.js.links[t][e.Rel] = to
-				case !link && t == 0:
+				case !link && t == 0 && path.Base(p.Dir) == ".bin":
 					d.js.scripts = append(d.js.scripts, e.Rel)
 				}
 				if err := e.Keep(len(e.Rel) + len(to) + 64); err != nil {

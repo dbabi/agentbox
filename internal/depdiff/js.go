@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -33,6 +34,11 @@ const (
 	maxCopies   = 8       // how many copies of a package in the base one of S is compared with
 )
 
+// bunTag is a file that bun puts into a package from git or from an address of its own. It has one word: the commit, or the hash of the archive.
+const bunTag = ".bun-tag"
+
+var reTag = regexp.MustCompile(`^[\w+/=.-]{1,256}$`)
+
 // natives are the packages whose commands bun links straight to a program that a package for this platform has. The names of those begin like this.
 var natives = map[string]string{"esbuild": "@esbuild/", "@anthropic-ai/claude-code": "@anthropic-ai/claude-code-"}
 
@@ -47,7 +53,7 @@ type js struct {
 	dirs  map[string]bool      // the directories with one that has a pin, in either tree
 	in    map[string]bool      // of a node_modules/: whether its packages go by one
 	links [2]map[string]string // the links in the place of a package, and where they lead
-	ties  []change             // the links and the scripts of a .bin/ that changed
+	ties  []change             // the links, the scripts of a .bin/ and the tags of bun that changed
 	put   map[string]bool      // the places where a link to a package changed
 
 	scripts []string        // the files in a .bin/ of the base, but for those that knows has read
@@ -109,9 +115,9 @@ func (d *diff) byName(rel string) bool {
 	return in
 }
 
-// isTie is whether the path rel, which p has in the node_modules/ at tree, only ties packages: a link in the place of one, or anything in a .bin/.
+// isTie is whether the path rel, which p has in the node_modules/ at tree, is one that a tool made: a link in the place of a package, anything in a .bin/, or a tag.
 func isTie(p depreport.Package, tree, rel string, link bool) bool {
-	return p.Eco == "npm" && p.Dir != tree && (link && rel == p.Dir || path.Base(p.Dir) == ".bin")
+	return p.Eco == "npm" && p.Dir != tree && (link && rel == p.Dir || path.Base(p.Dir) == ".bin" || rel == p.Dir+"/"+bunTag)
 }
 
 // jsPins takes the pins of these lockfiles, and pairs those of S with those of the base.
@@ -520,6 +526,15 @@ func (d *diff) isBuns(t int, rel string) bool {
 	return false
 }
 
+// isTag is whether the file at rel in tree t is a tag of bun's and has no more in it than that.
+func (d *diff) isTag(t int, rel string) bool {
+	if path.Base(rel) != bunTag || !d.isBuns(t, rel) {
+		return false
+	}
+	b, _ := d.readJS(t, rel)
+	return reTag.Match(b)
+}
+
 // jsPackages sorts what changed in the trees that go by such a lockfile. A package that came in the archive of another one is part of that one.
 //
 // A link, or a script of pnpm's, that says no more than the lists and the package.json files do goes with the package that it leads to if that one changed,
@@ -561,14 +576,18 @@ func (d *diff) jsPackages() {
 		if c.verb == deleted {
 			t = 0
 		}
+		in, _, _ := d.venvs.Of(d.roots[t], c.path, false, true)
+		of := id{eco: "npm", dir: d.home(in.Dir)}
+		if d.isTag(t, c.path) {
+			ties = append(ties, tie{change: c, to: of.dir})
+			continue
+		}
 		if to == "" {
 			var says string
 			to, says = d.script(t, c.path)
 			known = d.knows(says)
 		}
 		p, ok := d.target(t, c.path, to)
-		in, _, _ := d.venvs.Of(d.roots[t], c.path, false, true)
-		of := id{eco: "npm", dir: d.home(in.Dir)}
 		switch {
 		case ok && (c.verb == deleted || known && d.isPlain(t, c.path, p)):
 			q := tie{change: c, to: d.home(p.at), asker: asker(c.path)}
@@ -814,9 +833,10 @@ func (d *diff) copies(at, version string, y pin) (copyState, error) {
 	if v != "" {
 		v = plainVersion(version)
 	}
-	state, dirs := noCopy, slices.Concat(d.js.versions[[3]string{own, v, source}], d.js.versions[[3]string{own, sameHash, y.hash}])
-	slices.Sort(dirs)
-	dirs = slices.Compact(dirs)
+	state, dirs := noCopy, d.js.versions[[3]string{own, v, source}]
+	if len(dirs) == 0 && y.hash != "" {
+		dirs = d.js.versions[[3]string{own, sameHash, y.hash}]
+	}
 	if dir, ok := strings.CutPrefix(source, "file:"); ok && d.js.linked[path.Join(path.Dir(y.at), dir)] {
 		state = unsureCopy
 	}
@@ -867,15 +887,14 @@ func (d *diff) noteCopy(own, from string) {
 	}
 	for _, p := range pins {
 		own, v, source := ownOf(p)
-		keys := [][3]string{{own, version, source}}
-		if v == "" || source != "" {
-			keys = append(keys, [3]string{own, "", source})
-		}
-		if p.hash != "" && (v == "" || plainVersion(v) == version) {
+		keys := [][3]string{{own, version, source}, {own, "", source}}
+		if v == "" || plainVersion(v) == version {
 			keys = append(keys, [3]string{own, sameHash, p.hash})
 		}
 		for _, key := range keys {
-			d.js.versions[key] = append(d.js.versions[key], from)
+			if dirs := d.js.versions[key]; len(dirs) == 0 || dirs[len(dirs)-1] != from {
+				d.js.versions[key] = append(dirs, from)
+			}
 		}
 	}
 }

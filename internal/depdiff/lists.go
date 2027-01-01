@@ -95,7 +95,16 @@ func (p pin) split() (version, source string) {
 	if p.loose {
 		return "", ""
 	}
-	return depcheck.Split(p.version)
+	if version, source = depcheck.Split(p.version); isCommit(p) {
+		version = ""
+	}
+	return version, source
+}
+
+// isCommit is whether p is an npm package from git. Its commit says which one it is, and its version doesn't count: bun's lockfile has none there.
+func isCommit(p pin) bool {
+	_, source := depcheck.Split(p.version)
+	return p.eco == "npm" && strings.Contains(source, "#")
 }
 
 // ask names a pin that no folder goes with: what the package in the folder by asks for in the lockfile of dir, or the project itself

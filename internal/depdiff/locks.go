@@ -219,6 +219,9 @@ type key struct{ name, version, source string }
 
 func keyOf(p pin) key {
 	version, source := depcheck.Split(p.version)
+	if isCommit(p) {
+		version = ""
+	}
 	return key{p.name, depcheck.Key(p.eco, version), source}
 }
 
@@ -357,14 +360,17 @@ type pair struct{ was, now *pin }
 func (d *diff) pairs(from, p, eco string) (pairs []pair) {
 	was, now := d.pinned(0, from), d.pinned(1, p)
 	old, version, hashed := map[key]*pin{}, map[key]*pin{}, map[key]*pin{} // the pins of the base, by all of a key, without the source, and by the hash in place of the version
+	inVersion := func(p *pin) key {
+		v, _ := depcheck.Split(p.version)
+		return key{group(p), depcheck.Key(eco, v), ""}
+	}
 	for i := range was {
 		x := &was[i]
-		k := keyOf(*x)
-		if old[k] = x; k.version != "" {
-			version[key{group(x), k.version, ""}] = x
+		if old[keyOf(*x)] = x; inVersion(x).version != "" {
+			version[inVersion(x)] = x
 		}
 		if x.hash != "" {
-			hashed[key{k.name, x.hash, ""}] = x
+			hashed[key{x.name, x.hash, ""}] = x
 		}
 	}
 	used := map[*pin]bool{}
@@ -385,8 +391,7 @@ func (d *diff) pairs(from, p, eco string) (pairs []pair) {
 		used[x] = true
 	}
 	for _, y := range fresh {
-		k := keyOf(*y)
-		x := cmp.Or(old[k], version[key{group(y), k.version, ""}])
+		x := cmp.Or(old[keyOf(*y)], version[inVersion(y)])
 		if x == nil {
 			news = append(news, y)
 			continue
