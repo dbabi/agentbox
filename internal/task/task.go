@@ -116,9 +116,15 @@ func Argv(s Spec) []string {
 		"-e", "GIT_CONFIG_COUNT=3", "-e", "GIT_CONFIG_KEY_0=core.hooksPath", "-e", "GIT_CONFIG_VALUE_0=/opt/agentbox/exports/nohooks",
 		"-e", "GIT_CONFIG_KEY_1=core.fsmonitor", "-e", "GIT_CONFIG_VALUE_1=false",
 		"-e", "GIT_CONFIG_KEY_2=safe.bareRepository", "-e", "GIT_CONFIG_VALUE_2=explicit",
-		"-e", "GIT_TEMPLATE_DIR=/opt/agentbox/exports/nohooks") // else each clone has 14 example hooks, all control paths (#165)
+		"-e", "GIT_TEMPLATE_DIR=/opt/agentbox/exports/nohooks", // else each clone has 14 example hooks, all control paths (#165)
+		"-e", GitEmail(s.Agent))
 	return append(append(a, s.Env...), s.Image, "/usr/local/bin/agentbox", "taskrun")
 }
+
+// GitEmail is the variable that gives git the email of an agent's commits, in a task and in an attach session (#1135). Git
+// takes the name from the comment of the agent's user, but finds no email by itself there, and refuses to commit. It is not
+// GIT_AUTHOR_EMAIL or a git setting here: those win over the repo's own. The form is that of the box's own merges (git.Ident).
+func GitEmail(agent string) string { return "EMAIL=" + agent + "@localhost" }
 
 // LLM is the in-task LLM forwarder (taskrun.Channels), and LLMKey the placeholder key the CLIs send it: the keys
 // broker swaps in the real one (§4.3).
