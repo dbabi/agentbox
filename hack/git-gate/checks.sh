@@ -324,9 +324,10 @@ push refs/heads/agent/gg/clean clean
 push refs/heads/main main
 push refs/heads/main main2
 # timed on CLOCK_MONOTONIC, the clock the service's floor sleeps on. curl times on CLOCK_MONOTONIC_RAW, which runs up to
-# 8% apart from it while chrony slews a fresh boot's clock
+# 8% apart from it while chrony slews a fresh boot's clock. The connection comes before the clock starts: Python reads two
+# modules of the image for it, and that took 23 ms right after the disk had taken four images (#970)
 for p in nosuch other; do python3 -c 'import http.client, sys, time
-c = http.client.HTTPConnection("127.0.0.1", 8082, timeout=10); t = time.monotonic()
+c = http.client.HTTPConnection("127.0.0.1", 8082, timeout=10); c.connect(); t = time.monotonic()
 c.request("GET", "/%s/info/refs?service=git-upload-pack" % sys.argv[1]); r = c.getresponse(); d = time.monotonic() - t
 open("/workspace/404-%s.body" % sys.argv[1], "wb").write(r.read()); print(r.status, "%.6f" % d)' $p > /workspace/404-$p.meta; done
 # the decoys are checked here; env, the canary twice in it, stays in the workspace for the credential scan (#289)
