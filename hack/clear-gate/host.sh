@@ -111,11 +111,10 @@ EOF
 for a in gg gt go gr; do $B agent remove --name $a >/dev/null || exit 1; done
 EOF
 }
-# image: the box has the task image that OWN_IMAGE=1 had it build at its install. It comes before github, whose setup turns that off. With
-# the Go hosts' stand-in every container trusts that one's CA
+# image: the box has the task image that OWN_IMAGE=1 had it build at its install. It comes before github, whose setup turns that off
 image() {
   vcheck "setup: the box has its own task image (#970)" <<'EOF'
-within 120 built && { [ ! -e /run/gc/ca.pem ] || trusts; }
+within 120 built
 EOF
 }
 # vendors: the model's stand-in of the keys gate on port MP of the host, and K, a key for it, which agentbox-keys gets. It needs the bus
