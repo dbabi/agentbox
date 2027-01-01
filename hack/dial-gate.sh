@@ -58,7 +58,7 @@ phase() { echo "sh /run/dg/checks.sh $1" | vmroot | tee -a "$OUT"; }
 for stage; do
   case $stage in
   install)
-    hack/gate.sh none "$BOOT"
+    OWN_IMAGE=1 hack/gate.sh none "$BOOT"
     up
     ;;
   release)
