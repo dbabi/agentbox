@@ -1,6 +1,6 @@
 // Command taskimage makes a release's task image on this host the way rootd makes it on a box (#757): the same pinned
-// inputs, units and checks (internal/image/build). The task-image workflow runs it as root on an amd64 runner, which
-// needs systemd 257 or later, podman and the agentbox-pull user. It prints the archive's path and config digest.
+// inputs, units and checks (internal/image/build). The task-image workflow runs it as root on an amd64 and on an arm64
+// runner, which need systemd 257 or later, podman and the agentbox-pull user. It prints the archive's path and config digest.
 //
 //	taskimage -release DIR -dir DIR -agentbox PATH
 package main
