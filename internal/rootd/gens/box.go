@@ -626,7 +626,7 @@ func dropGens(top string, all, drop []int) error {
 
 // deleteGens is dropGens without the qgroup check, which the caller has afterDelete run with ids.
 func deleteGens(top string, all, drop []int) (ids []string, err error) {
-	if err := stillBound(top, all, drop); err != nil || len(drop) == 0 {
+	if err := stillBound(top, all, drop); err != nil {
 		return nil, err
 	}
 	for _, d := range drop {

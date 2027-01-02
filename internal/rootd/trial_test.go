@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,6 +49,7 @@ func TestTrial(t *testing.T) {
 	}{
 		{"no trial", nil, "gen-3", "gen-3", "", false},
 		{"an OS change's trial", &change, "gen-4", "gen-3", "", false},
+		{"an OS change's trial in a boot that can't be told", &change, "gen-4", "gen-3", "booted", false},
 		{"an update that waits for its reboot", &update, "gen-3", "gen-3", "", false},
 		{"an update's trial", &update, "gen-4", "gen-3", "", true},
 		{"its commit is under way", &update, "gen-4", "gen-4", "", false},
@@ -121,6 +123,25 @@ func adminOps(t *testing.T) []string {
 		t.Fatalf("admin's operations: %q", all)
 	}
 	return all
+}
+
+// TestTrialList: of what is taken in a trial only health's and the commit's own calls and a stop change anything, and those
+// are taken; each other one reads, by its name (#1167).
+func TestTrialList(t *testing.T) {
+	changes := []string{"os.healthy", "os.settled", "quota.check", "maint.run", "task.stop"}
+	for _, op := range changes {
+		if !slices.Contains(inTrial[sockAdmin], op) {
+			t.Errorf("%s isn't taken", op)
+		}
+	}
+	reads := regexp.MustCompile(`^status$|\.(status|list|list_live|show|result|output|get|bound|who|check)$`)
+	for sock, ops := range inTrial {
+		for _, op := range ops {
+			if !slices.Contains(changes, op) && !reads.MatchString(op) {
+				t.Errorf("%s %s is taken, and its name isn't a read's", sock, op)
+			}
+		}
+	}
 }
 
 // TestTrialRefuses: while an update is on trial rootd refuses every operation that isn't named in inTrial, so a new one too:
