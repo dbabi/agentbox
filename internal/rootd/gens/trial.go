@@ -24,7 +24,7 @@ func Arm(b Built, op, plan string, noReboot bool, top string) (*Pending, error) 
 		fmt.Fprintf(os.Stderr, "agentbox: ALERT: no rollback to %s: %v\n", b.Gen, err)
 		alert("", "agentbox: os apply", "an OS rollback did not start: the box keeps running the committed generation")
 	default:
-		err = discardBuild(top, b.Gen, err)
+		err = discardBuild(top, b.Gen, b.Release, err)
 	}
 	return p, err
 }
@@ -67,7 +67,8 @@ func arm(b Built, op, plan string, noReboot bool, top string) (*Pending, error) 
 	if err != nil {
 		return nil, err
 	}
-	p := &Pending{Gen: b.Gen, Kernel: b.Kernel, Entry: b.Entry, Plan: plan, BootID: bid, Op: op, Replaces: cur, NoReboot: noReboot, Base: b.Base, ServiceState: b.ServiceState, BootMarks: b.BootMarks}
+	p := &Pending{Gen: b.Gen, Kernel: b.Kernel, Entry: b.Entry, Plan: plan, BootID: bid, Op: op, Replaces: cur, NoReboot: noReboot, Base: b.Base, ServiceState: b.ServiceState,
+		Release: b.Release, BootMarks: b.BootMarks}
 	pb, _ := json.Marshal(p)
 	if err := WriteAtomic(filepath.Join(StateDir, "pending.json"), append(pb, '\n'), 0o600); err != nil {
 		return nil, err
@@ -120,8 +121,13 @@ func restoreSaved(c string) error {
 
 // SettleBoot is what a boot leaves to settle (§3.3 steps 6 and 8): it ends a trial the box fell back from, and on the
 // committed generation restores saved_entry and says whether a new boot loader booted the box (settleChain, #742). A
-// running trial's grubenv is its commit's.
-func SettleBoot() error {
+// running trial's grubenv is its commit's. Then the system of an update that failed goes: no row has a --disarm that deletes
+// it, and agentbox can't run in it, as the data is the older release's again. top is the mounted btrfs top level.
+func SettleBoot(top string) error {
+	was, err := ReadPending()
+	if err != nil {
+		return err
+	}
 	if _, err := Settle(); err != nil {
 		return err
 	}
@@ -133,7 +139,11 @@ func SettleBoot() error {
 	if err != nil || c != Entry(gen, k) {
 		return err
 	}
-	return errors.Join(restoreSaved(c), settleChain())
+	err = errors.Join(restoreSaved(c), settleChain())
+	if was != nil && was.Release != "" {
+		err = errors.Join(err, PruneGens(top))
+	}
+	return err
 }
 
 // Disarm ends row op's generation gen with no reboot (#29): one its reboot never came for, one that was built and never
@@ -164,7 +174,8 @@ func Disarm(gen, op, top string) error {
 			return err
 		}
 		fmt.Fprintf(os.Stderr, "agentbox: ALERT: trial %s disarmed: the box never rebooted into it\n", p.Entry)
-		alert("", "agentbox: os apply", "os apply took back a one-time boot that no reboot came for: the box keeps running the committed generation")
+		alertEnd(p.Release, "is taken back, as no restart came: the release from before runs on",
+			"os apply took back a one-time boot that no reboot came for: the box keeps running the committed generation")
 	}
 	return drop(top, gen)
 }

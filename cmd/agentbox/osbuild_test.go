@@ -51,7 +51,7 @@ func TestOsbuildApply(t *testing.T) {
 	}
 	applyBox.disarm = func(gen, op, top string) error { step("disarm " + gen + " " + op + " " + top); return work }
 	applyBox.commit = func(gen, top string) error { step("commit " + gen + " " + top); return work }
-	applyBox.settle = func() error { step("settle"); return work }
+	applyBox.settle = func(top string) error { step("settle " + top); return work }
 	applyBox.fixGrub = func() error { step("fixgrub"); return work }
 	applyBox.save = func(gen string) error { step("save " + gen); return work }
 	h := strings.Repeat("ab", 32)
@@ -83,7 +83,7 @@ func TestOsbuildApply(t *testing.T) {
 		{"rollback on a base with a network, for root's own reboot", append(back[:len(back):len(back)], "--base-route", "--base-dns", "--base-tailscale", "--no-reboot"), nil, "private, mount, lock, back to gen-1 7.0-1 agentbox-gen-1-7.0-1 pnd_1 pnd_1 {true true true} true /top, unlock"},
 		{"disarm", disarm, nil, "private, mount, lock, disarm gen-4 pnd_1 /top, unlock"},
 		{"commit", commit, nil, "private, mount, lock, commit gen-4 /top, unlock"},
-		{"settle", append(id[:4:4], "--settle"), nil, "private, mount, lock, settle, unlock"},
+		{"settle", append(id[:4:4], "--settle"), nil, "private, mount, lock, settle /top, unlock"},
 		{"fixgrub", append(id[:4:4], "--fixgrub"), nil, "private, mount, lock, fixgrub, unlock"},
 		{"service snapshots", append(id[:4:4], "--service-snapshots"), nil, "private, mount, lock, save gen-4, unlock"},
 		{"build in the host's namespace", build, func() { private = gens.ErrHostMounts }, "private"},

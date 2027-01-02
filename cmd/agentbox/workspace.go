@@ -121,19 +121,26 @@ func countOf(n int64, one, many string) string {
 	return fmt.Sprintf("%d %s", n, many)
 }
 
-// withPath parses args, which have at most one PATH, before or after the flags.
-func withPath(fs *flag.FlagSet, args []string) (string, error) {
-	var at []string
+// paths parses args, which have paths before, between or after the flags.
+func paths(fs *flag.FlagSet, args []string) (at []string, err error) {
 	for {
 		if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
-			return "", err
+			return nil, err
 		} else if err != nil {
-			return "", errUsage
+			return nil, errUsage
 		}
 		if fs.NArg() == 0 {
-			break
+			return at, nil
 		}
 		at, args = append(at, fs.Arg(0)), fs.Args()[1:]
+	}
+}
+
+// withPath is paths for at most one.
+func withPath(fs *flag.FlagSet, args []string) (string, error) {
+	at, err := paths(fs, args)
+	if err != nil {
+		return "", err
 	}
 	if len(at) > 1 {
 		return "", fmt.Errorf("%s: expected one PATH, not %d. If a name has a blank, ssh needs quotes of both kinds: ssh BOX \"agentbox %[1]s --agent A 'my file.pdf'\"", fs.Name(), len(at))

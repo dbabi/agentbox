@@ -306,6 +306,7 @@ Each service runs as its own Linux user, with only the access it needs.
   For app bases, `osbuild-pull@` fetches an image by its pinned digest, as the unprivileged user `agentbox-pull`, and rootd checks every byte before it keeps the image.
 - `osbuild-apply@` also saves the state of ntfy and Tailscale before a trial that changes either, sets up the trial's one-time boot, takes it back if the reboot never comes, commits a healthy trial, and puts the boot files right after a fallback. The commit of a signed change also writes [the boot loader](Generations-and-Updates.md#the-boot-loader).
   rootd's own sandbox can't write to `/bootpart`, so it starts such a unit for every write there. The `agentbox os` commands only ask rootd.
+- `update-agentbox.service` runs only during [an update of agentbox](Release-Pipeline.md#8-update-the-release-on-a-box). The command starts it, not rootd. It builds the new system, sets up its one-time boot and restarts the box.
 - agentboxd parses untrusted input from agents, so it runs unprivileged and with no network.
   An attacker who takes it over can drive tasks that are not tainted.
   They still can't run any operation that needs a signature.
