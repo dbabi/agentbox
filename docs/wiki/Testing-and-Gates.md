@@ -1648,10 +1648,12 @@ Then some of the tasks run once more, with one thing that is different:
 | What is different | Tasks | What has to hold |
 |---|---|---|
 | Go doesn't use the box's module cache | 5 | Each task has the same taint and the same signatures. |
-| A person's rule makes every note of a tainted task wait for a review | 5 | The number of signatures is the same. |
-| A task asks for a push and its pull request one after the other | 2 | A person signs more often, for the same operations. |
+| A person's rule makes every note of a tainted task wait for a review | 5 | The number of signatures is the same. Each note waits. Without the rule none does. |
+| A task asks for a push and its pull request, or a push and its reply, one after the other | 2 | A person signs more often, for the same operations. |
 | A task sees that it was refused, but not why, and asks again | 1 | A person doesn't sign less. |
 | The person comes 5 minutes after the task has ended | 1 | Its request still waits, and runs once it is signed. |
+
+The first two rows have every task that uses the module cache or a note. A unit test checks that.
 
 ### The playbook, tried with a coding agent
 
@@ -2321,6 +2323,7 @@ Milestone 9 has had no full run yet. Each row here ran on the branch of its chan
 | The suites of the task environment and the Go cache run on the image that the box builds (#970) | `m4-taskenv` 43, `m5-gocache` 130 | 53207589793 for the first, 53216035246 for the second |
 | The suites that cut the power, and two of OS updates, run without the stand-in image (#970) | `m8-powercut` 31, `os-apply-powercuts-tpm2` 153, `os-apply-health-none` 176 | 53210013025 |
 | No test uses the stand-in image any more, and it is gone from the release (#970) | `m4-tasks` 156, `m4-attach` 128, `m7-workspace` 94, `m9-export` 44, `m7-app-accounts` 49, `m7-os-exec` 58, `m6-batch` 60, `m7-filewrite` 35, `m7-image` 30, `m7-taskimage` 63, `w3-rootd` 120, `m6-cedar` 80, `m5-git` 119, `w4-registry` 21, `m6-pending` 66, `m6-phone` 239, `m7-update` 101, `m7-app-reboot` 14, `m7-os-units` 36, `m9-first-task` 93 | 53234188637 for the first four, 53224628882 for the next four, 53219155724 for the next six, 53222952799 for the others |
+| The benchmark counts the notes that a person would have to review (#1156) | `m9-bench-mix` 109 | 53238749688 |
 
 1. The same suite with the code before the change failed the checks that are new.
 2. The first try of `m4-attach` failed one check, because of #1115.
