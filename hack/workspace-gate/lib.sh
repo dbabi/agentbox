@@ -231,10 +231,11 @@ cnsetup() {
     { grep -qx cn.gate.test:443 $M/control/egress/common.list 2>/dev/null || echo cn.gate.test:443 >> $M/control/egress/common.list; } &&
     resolvectl query -4 cn.gate.test | grep -qF $CN
 }
-# setup: rootd starts tasks with no launch, and with the snapshot hook while $HOLD exists; agentboxd runs tasks as sh
+# setup: rootd starts tasks with no launch, so it gives no agent the task image that the box builds, and with the snapshot hook while $HOLD
+# exists; agentboxd runs tasks as sh
 setup() {
   mkdir -p $RS/agentbox-rootd.service.d $RS/agentboxd.service.d &&
-    printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_SNAPSHOT_HOLD=%s\n' $HOLD > $RS/agentbox-rootd.service.d/50-workspace.conf &&
+    printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_NO_IMAGE_BUILD=1 AGENTBOX_TEST_SNAPSHOT_HOLD=%s\n' $HOLD > $RS/agentbox-rootd.service.d/50-workspace.conf &&
     printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > $RS/agentboxd.service.d/50-workspace.conf &&
     rm -f $HOLD && systemctl daemon-reload && systemctl restart agentbox-rootd.service agentboxd.service &&
     systemctl is-active -q agentbox-rootd.service && systemctl is-active -q agentboxd.service

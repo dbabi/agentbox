@@ -4,12 +4,15 @@
 # shellcheck disable=SC2034 # the gate's calls read these
 . /run/pg/lib.sh
 . /run/wg/lib.sh
-RV=/var/tmp/clear-gate-page IMG=localhost/agentbox-task:clear-gate TAR=/var/tmp/clear-gate-image.tar REG=reg.gate.test REG4=192.88.96.50
+RV=/var/tmp/clear-gate-page REG=reg.gate.test REG4=192.88.96.50
 cd / # runuser keeps the working dir, and no agent can enter the admin's home
 # within SECONDS CMD...: until CMD is true, at most SECONDS
 within() { left=$(($1 * 5)); shift; until "$@"; do left=$((left-1)); [ $left -gt 0 ] || return 1; sleep 0.2; done; }
 # renew NAME [OPTION...]: a new agent NAME, in place of one that an earlier run left
-renew() { { ! $B agent list | grep -q "\"name\":\"$1\",\"active\":true" || $B agent remove --name "$1" >/dev/null; } && $B agent add --name "$@" >/dev/null && [ "$(taint "$(wsub "$1")")" = 0 ]; }
+renew() {
+  { ! $B agent list | grep -q "\"name\":\"$1\",\"active\":true" || $B agent remove --name "$1" >/dev/null; } && $B agent add --name "$@" >/dev/null &&
+    [ "$(taint "$(wsub "$1")")" = 0 ] && { [ ! -e /run/gc/ca.pem ] || trusts "$1"; }
+}
 # dirty AGENT NAME TEXT: a task of AGENT taints itself, and so the workspace, writes TEXT to the file NAME there, and ends
 dirty() { t=$(tnew "$1") && [ -n "$t" ] && taintself "$1" "$t" && put "$1" "$2" "$3" && tdone "$1" "$t" && [ "$(taint "$(wsub "$1")")" = 1 ]; }
 # live AGENT TASK: TASK of AGENT has not ended, and its gate answers; over TASK: it has ended
@@ -183,12 +186,13 @@ roomy() { proxytaint | grep -qF '"ok":true'; }
 # --- depcheck, for deps (#35) ---
 # packages: the page's part about them, up to the project's own files
 packages() { sed -n '/^== dependency packages: /,/^== files ==$/p' $RV | head -n 80; }
-# trusts: the gate's image trusts the CA of the fake proxy.golang.org, which taskrun asks from inside a task before the proxy's cache
-# may serve a module
+# trusts AGENT: each container of AGENT trusts the CA of the fake proxy.golang.org too, which taskrun asks from inside a task before the
+# proxy's cache may serve a module: AGENT's podman mounts the box's own CA bundle, with that one in it, over the image's. The setting is
+# AGENT's alone, since the root of an app's ingress shim has no place for such a mount
 trusts() {
-  mkdir -p $G/trusts && cp /run/gc/ca.pem $G/trusts/gate-ca.crt &&
-    printf 'FROM %s\nCOPY gate-ca.crt /usr/local/share/ca-certificates/\nRUN update-ca-certificates >/dev/null\n' $IMG > $G/trusts/Containerfile &&
-    podman build -q -t $IMG -f $G/trusts/Containerfile $G/trusts </dev/null
+  confd=$M/control/xdg/$1/config/containers/containers.conf.d
+  cat /etc/ssl/certs/ca-certificates.crt /run/gc/ca.pem > /etc/containers/gate-ca.crt && chmod 0644 /etc/containers/gate-ca.crt && mkdir -p "$confd" &&
+    printf '[containers]\nvolumes = ["/etc/containers/gate-ca.crt:/etc/ssl/certs/ca-certificates.crt:ro"]\n' > "$confd/50-clear-gate.conf"
 }
 # flips AGENT MODULE@VERSION: another bit in the middle of the first file of that module's zip in AGENT's cache. A second call puts it back
 flips() { python3 - "$M/data/cache/$1/blobs" "$2" <<'PY'
@@ -273,17 +277,18 @@ PY
 # same FILE FILE: both are one file, or one directory
 same() { [ "$(stat -Lc %d:%i "$1")" = "$(stat -Lc %d:%i "$2")" ]; }
 
-# --- tasks that rootd launches, for deps, npm, npm-push, branches and history ---
-# launches: rootd starts each task in a container of the gate's image, until the next setup
+# --- the box's own task image, for attach sessions, and for the tasks of deps, npm, npm-push, branches and history ---
+# built: the box has it. loads AGENT...: waits until each has its copy, which takes one to two minutes after launches or sessions
+built() { $B status | sed -n '/^image$/,/^[^ ]/p' | grep -qx '  state: ready'; }
+loads() ( for a; do i=0; until $B status | grep -q "^  agents: .*\"$a\""; do i=$((i+1)); [ $i -lt 900 ] || exit 1; sleep 1; done; done )
+# launches: until the next setup rootd gives each agent a copy, and starts each task in a container of it
 launches() {
-  printf '[Service]\nEnvironment=AGENTBOX_TEST_TASK_IMAGE=%s\n' $IMG > $RS/agentbox-rootd.service.d/50-workspace.conf &&
-    systemctl daemon-reload && systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service
+  rm -f $RS/agentbox-rootd.service.d/50-workspace.conf && systemctl daemon-reload && systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service
 }
-# loads AGENT: the gate's image in AGENT's podman, through its user manager and with a bound on its page cache, as rootd's own
-# image load (#757)
-loads() {
-  within 30 systemctl is-active -q "user@$(id -u "ag-$1").service" &&
-    systemd-run --user -M "ag-$1@" --wait --quiet --collect -p MemoryHigh=256M /usr/bin/podman load -q -i $TAR </dev/null
+# sessions AGENT...: until the next setup rootd gives each agent a copy, for attach sessions, and still starts tasks with no launch
+sessions() {
+  sed -i 's/ AGENTBOX_TEST_NO_IMAGE_BUILD=1//' $RS/agentbox-rootd.service.d/50-workspace.conf && systemctl daemon-reload &&
+    systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service && loads "$@"
 }
 # reaches NAME=ADDR=PORT...: NAME answers ADDR, which goes to the stand-in at 10.0.2.2:PORT for the user FOR alone (agentbox-proxy),
 # admitted by its allow_private4 tuple. The git gate's gate-dns starts again with these names more

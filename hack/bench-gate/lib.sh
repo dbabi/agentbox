@@ -160,17 +160,8 @@ commits() {
 }
 
 # --- the normal tasks, for mix ---
-# own_image on|off: whether the box builds its own task image and gives it to each agent, as it does unless it is a test VM: hack/gate.sh
-# turns that off. own KEY: that line of what agentbox status says of it. built: it is ready. carried AGENT: AGENT has it. founded: the box has
-# an Ubuntu that an app can start from
-own_image() {
-  d=/etc/systemd/system/agentbox-rootd.service.d/50-gate.conf
-  case $1 in on) rm $d ;; off) printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_IMAGE_BUILD=1\n' > $d ;; esac &&
-    systemctl daemon-reload && systemctl restart agentbox-rootd.service
-}
+# own KEY: that line of what agentbox status says of the box's own task image. founded: the box has an Ubuntu that an app can start from
 own() { $B status 2>/dev/null | awk -v k="  $1: " '/^[^ ]/ {s = $0} s == "image" && index($0, k) == 1 {print substr($0, length(k) + 1)}'; }
-built() { [ "$(own state)" = ready ]; }
-carried() { own agents | grep -qF "\"$1\""; }
 founded() { $B app base list | python3 -c 'import json, sys; sys.exit(not any("/ubuntu:" in b["ref"] and b["state"] == "ready" for b in json.load(sys.stdin)["bases"]))'; }
 # equips AGENT: AGENT has the Go hosts on its list, the repo app of mix.txt with what its branches had, and work.sh
 equips() {

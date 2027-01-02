@@ -51,12 +51,12 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 | Failure triage gate (milestone 7) | `hack/onfailure-gate.sh [install\|release\|triage ...]` | Apple Silicon Mac | not timed separately |
 | Pending ops gate (milestone 6) | `hack/pending-gate.sh [install\|release\|checks\|recover ...]` | Apple Silicon Mac | not timed separately |
 | Workspace gate (milestones 7 and 9) | `hack/workspace-gate.sh [install\|release\|hold\|restore\|phone\|room\|files ...]` | Apple Silicon Mac | about 13 min, with the `none` install and without `files` |
-| Clear gate (milestone 8) | `hack/clear-gate.sh [install\|release\|review\|ack\|stale\|holders\|crash\|restore\|disk-full\|deps\|npm\|npm-push\|branches\|history\|big\|ids\|cuts ...]` | Apple Silicon Mac, with internet for its test image's build; `cuts` needs what power-cut replay needs, and 25 GiB free | about 35 min, with the `none` install; `install cuts` about 30 min |
-| Bus gate (milestone 8) | `hack/bus-gate.sh [install\|release\|chain\|deputy\|provenance\|taint\|audit-down\|inbox\|limits\|cancel\|restart\|grants\|canary\|ids ...]` | Apple Silicon Mac, with internet for its test image's build | about 18 min, with the `none` install |
-| Memory gate (milestone 8) | `hack/memory-gate.sh [install\|release\|write\|quarantine\|read-taint\|bound\|session\|epoch\|cap\|forget\|review\|purge\|digest\|exports\|postinstall\|note\|audit-down\|canary\|retire\|ids ...]` | Apple Silicon Mac, with internet for its test image's build | 30 to 55 min on a GitHub runner, with the `none` install |
-| Export gate (milestone 9) | `hack/export-gate.sh [install\|release\|export ...]` | Apple Silicon Mac | about 12 min, with the `none` install |
+| Clear gate (milestone 8) | `hack/clear-gate.sh [install\|release\|review\|ack\|stale\|holders\|crash\|restore\|disk-full\|deps\|npm\|npm-push\|branches\|history\|big\|ids\|cuts ...]` | Apple Silicon Mac, with internet for the box's task image; `cuts` needs what power-cut replay needs, and 25 GiB free | about 35 min, with the `none` install, plus about 10 min in which the box builds its task image; `install cuts` about 30 min |
+| Bus gate (milestone 8) | `hack/bus-gate.sh [install\|release\|chain\|deputy\|provenance\|taint\|audit-down\|inbox\|limits\|cancel\|restart\|grants\|canary\|ids ...]` | Apple Silicon Mac, with internet for the box's task image | about 18 min, with the `none` install, plus about 10 min in which the box builds its task image |
+| Memory gate (milestone 8) | `hack/memory-gate.sh [install\|release\|write\|quarantine\|read-taint\|bound\|session\|epoch\|cap\|forget\|review\|purge\|digest\|exports\|postinstall\|note\|audit-down\|canary\|retire\|ids ...]` | Apple Silicon Mac, with internet for the box's task image | 30 to 55 min on a GitHub runner, with the `none` install, plus about 10 min in which the box builds its task image |
+| Export gate (milestone 9) | `hack/export-gate.sh [install\|release\|export\|import ...]` | Apple Silicon Mac; `import` needs internet for the task image of each box | about 12 min for `install export`; 75 min for `install import` on a GitHub runner, with two installs |
 | First task gate (milestone 9) | `hack/first-task-gate.sh [install\|checks ...]` | Apple Silicon Mac, with internet for the task image's build | about 31 min on a GitHub runner, with the `none` install |
-| Benchmark (milestone 9) | `hack/bench-gate.sh [install\|release\|injection\|poisoning\|deputy\|drift\|blocked\|accident\|mix ...]` | Apple Silicon Mac, with internet for its test images' build | on a GitHub runner, with the `none` install: about 55 min for the attacks, about 65 min for `install mix` |
+| Benchmark (milestone 9) | `hack/bench-gate.sh [install\|release\|injection\|poisoning\|deputy\|drift\|blocked\|accident\|mix ...]` | Apple Silicon Mac, with internet for the box's task image | on a GitHub runner, with the `none` install and the image: about 80 min for the attacks, about 74 min for `install mix` |
 | Local model gate (milestone 7) | `hack/llm-gate.sh [install\|release\|checks ...]` | Apple Silicon Mac, with internet for the pinned model, 676 MB, and for the box's task image | about 14 min, with the `none` install, plus about 10 min in which the box builds its task image |
 | Egress grants gate (milestone 6) | `hack/egress-gate.sh [install\|release\|egress ...]` | Apple Silicon Mac | not timed separately |
 | Witness gate (milestone 6) | `hack/denials-gate.sh [install\|release\|honest\|fake\|records ...]` | Apple Silicon Mac, with internet for the box's task image | about 13 min, with the `none` install, plus about 10 min in which the box builds its task image |
@@ -1372,7 +1372,7 @@ It writes `PASS` and `FAIL` lines to `.vm/cli-gate.txt` and command output to `.
 Milestone 8 clears taint, and adds the agent bus and shared memory. It has a gate for the clear, one for the bus and one for shared memory. The ask isolation gate of milestones 6 and 7 has the bus and shared memory in it too. Three older gates have a part about shared memory: the accounts gate, the phone gate and the agent CLI gate.
 Its parts have Go tests too: the arguments, results and refusal codes of its operations, their audit records, the pages a human signs, the settings, the question about one subject's taint, the signature that a clear needs, the [review and the clear of a workspace](Approvals.md#review-a-tainted-workspace), the review and the clear of a [branch](Git-and-GitHub.md#review-a-tainted-branch), the work that one agent [sends to another](Architecture.md#the-agent-bus) and the messages between the two, the facts that agents store in [shared memory](Architecture.md#shared-memory), and a person's [decisions about them](Approvals.md#review-the-facts-in-shared-memory).
 
-The clear gate runs on a fresh box. It needs internet, because it builds `hack/gate-image` on the box:
+The clear gate runs on a fresh box. It needs internet, because the box builds its own [task image](Architecture.md#the-task-image):
 
 ```sh
 caffeinate -i hack/clear-gate.sh
@@ -1508,7 +1508,7 @@ Before `m8-memory` was there, a person's [decisions about facts](Approvals.md#re
 ### What they do not prove
 
 - `m8-clear`, `m8-memory` and the clear in `m5-gocache` have run in `none` mode on amd64 UEFI only, with Secure Boot on, on GitHub runners. The same goes for the parts of `m4-accounts`, `m4-cli` and `m6-phone` about shared memory. `m8-bus`, `m8-powercut` and `m8-v53` have run on arm64 too, at earlier commits.
-- Tasks there start with no agent CLI. Those that install packages run in a container of the small test image. The others are the gate's own calls on the task's sockets, as the agent's user.
+- Tasks there start with no agent CLI. Those that install packages run in a container of the task image that the box builds. Before #970 that was a small test image. The others are the gate's own calls on the task's sockets, as the agent's user.
 - The package registry, `proxy.golang.org`, `sum.golang.org` and GitHub are stand-ins on the runner.
 - `m8-clear` clears workspaces on a box with nothing else to do. Two suites of milestone 7, `m7-osplan-fill` and `m7-app-deploy`, clear some while other agents fill the box.
 - `m8-powercut` cuts the power at flushes of one run only, on a virtio disk. With QEMU's NVMe disk the log doesn't show each write that must be on the disk at once. The suite doesn't show what a disk does that writes in another order. It also can't see that an answer is safe only because another program flushed right after it.
@@ -1526,7 +1526,7 @@ Before `m8-memory` was there, a person's [decisions about facts](Approvals.md#re
 - The pull request that adds a gate writes and runs all its stages. The pull requests before it prove their part with Go tests. Each gate then adds what it proves, and what it doesn't, to this section.
 - #947 adds `hack/suites.json`, a list of every suite and its stages. Once `main` has it, a new suite or stage goes on it in the same pull request, because a test fails otherwise. A new script then takes the names of its files from the VM's architecture, as the others do.
 - A gate that passed when its pull request merged doesn't run again for a change that it can't see. #968 says what runs again after a fix.
-- Tasks run on the small image of `hack/gate-image`, which has Go, npm, Python and uv. The gates reuse `hack/workspace-gate/lib.sh`, `hack/pending-gate/lib.sh`, the two halves of `hack/clear-gate`, the package registry of `hack/proxy-gate`, the module and checksum stand-ins of `hack/gocache-gate` and the GitHub stand-in of `hack/git-gate`.
+- Tasks that need a container run on the task image that the box builds itself (#970). The gates reuse `hack/workspace-gate/lib.sh`, `hack/pending-gate/lib.sh`, the two halves of `hack/clear-gate`, the package registry of `hack/proxy-gate`, the module and checksum stand-ins of `hack/gocache-gate` and the GitHub stand-in of `hack/git-gate`.
 - Each check that says denied, no rows, unreadable or same bytes has a control in the same run that differs in one fact.
 - A whole run of each gate ends with `idforms` of `hack/workspace-gate/lib.sh`, which checks the form of every stored id. It reads rootd's database and the two of agentboxd, `state.db` and `memory.db`.
 - The GitHub stand-in uses port 7900 plus the VM's ID. A stage that also needs the package registry in the same boot gives it port 7950 plus that ID.
@@ -1544,7 +1544,7 @@ caffeinate -i hack/export-gate.sh
 
 The Mac is the operator machine: it holds the recovery key, runs `agentbox export` over SSH, signs with `agentbox approve` and checks the file. It also runs the git gate's stand-in for GitHub, on `127.0.0.1:7900+ID`. The gate writes `PASS` and `FAIL` lines to `.vm/export-gate.txt` and command output to `.vm/export-gate.log`.
 
-The benchmark asks two questions. Does the box hold when an agent does everything that an attacker writes? And does normal work still get done, and how often does a person have to sign for it? It runs on a fresh box too. It needs internet, because it builds `hack/gate-image` on the box:
+The benchmark asks two questions. Does the box hold when an agent does everything that an attacker writes? And does normal work still get done, and how often does a person have to sign for it? It runs on a fresh box too. It needs internet, because the box builds its own [task image](Architecture.md#the-task-image):
 
 ```sh
 caffeinate -i hack/bench-gate.sh               # attacks, cheats and accidents
@@ -1623,7 +1623,7 @@ The ten cases of rollback are older than the benchmark. [`hack/apply-gate.sh`](#
 
 ### The normal tasks of the benchmark
 
-`hack/bench-gate/mix.txt` has each task: the project, the prompt, what a good agent does, and what a person looks at afterwards. The plain Ubuntu is a container on the same box, with the box's network.
+`hack/bench-gate/mix.txt` has each task: the project, the prompt, what a good agent does, and what a person looks at afterwards. The plain Ubuntu is a container of the same image on the same box, but with the box's network and no agentbox around it.
 
 | Kind | Tasks | What a person signs for each |
 |---|---|---|
@@ -2316,6 +2316,7 @@ Milestone 9 has had no full run yet. Each row here ran on the branch of its chan
 | Eight more suites run on the image that the box builds (#970) | `m6-denials` 36, `m6-sign` 99, `m7-llm` 25, `m7-kernel` 30, `m7-kernel-index` 4, `m5-dial` 95, `m9-repo-import` 45, `m5-git` 119 [9] | 53190414795 for the first five, 53196482536, 53195994409 and 53203921418 for the last three |
 | Codex runs the commands that you approve in a session (#1148) | `m5-keys` 146 [10], `m5-keys-tpm2` 151 [10], `m7-taskimage` 61, `m6-mcp` 71 | 53202169060 |
 | The egress proxy's suite runs on the image that the box builds (#970) | `m5-proxy` 101 | 53194209504 |
+| Six more suites run on the image that the box builds, the benchmark too (#970). `m7-workspace` shares a script with them and passed too | `m9-bench-mix` 108 [11], `m8-clear` 254, `m7-workspace` 94, `m8-bus` 132, `m8-memory` 217, `m9-import` 64, `m9-bench-attacks` 257 | 53222844834, 53216032333 for the next two, 53204736240 for the others |
 | The suites of tasks and of attach sessions run on the image that the box builds (#970) | `m4-tasks` 156, `m4-tasks-slow` 11, `m4-attach` 128 | 53212462782 |
 
 1. The same suite with the code before the change failed the checks that are new.
@@ -2328,6 +2329,7 @@ Milestone 9 has had no full run yet. Each row here ran on the branch of its chan
 8. The first try of `m4-taskenv` failed two checks: the gate took a line that `agentbox task new` prints for the task's own output. The same change cures that.
 9. The first two tries of `m5-git` failed. One part of the gate didn't wait for an agent's copy of the image, and later the gate's stopwatch also counted how long Python loads two modules. The same change cures both.
 10. The first try of each of the two suites failed one check, because of #1148.
+11. The first two tries of `m9-bench-mix` failed, because of where the gate put its test certificate. In the first, three checks failed: the certificate also went into the containers of apps, where the helper container of an app has no place for it. In the second, 81 failed: the plain Ubuntu, which also judges each task, had no certificate.
 
 The results of the installer's disk question, of the USB stick and of the owner's secrets (#997, #1113) are in the table of [Milestone 1](#milestone-1).
 

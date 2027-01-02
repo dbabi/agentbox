@@ -3,7 +3,8 @@
 # (AGENTBOX_EXPORT_MODE=tpm2: tpm2), through the real rootd, auditd, agentboxd, agentbox-git and btrfs. The laptop is the host: it holds
 # the recovery key, runs agentbox export over ssh, signs with its own agentbox approve, checks the file, and decrypts it for the import.
 #   hack/export-gate.sh [install|release|export|import ...]   default: all but release
-# install    hack/gate.sh none, or tpm2: the unattended install and the release pipeline.
+# install    hack/gate.sh none, or tpm2: the unattended install and the release pipeline. For the stage import the box then builds its own
+#            task image (OWN_IMAGE=1).
 # release    installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box that
 #            install made.
 # export     One agent has a workspace of over 300 MB, which something writes to the whole time, a repo and a task that runs. The other
@@ -29,7 +30,8 @@
 #            stage: the new box lacks what the others set up.
 # Not covered: the import of a box with more than one earlier box in its past.
 # The export stage's tasks have no container (AGENTBOX_TEST_NO_LAUNCH). Both stages share the clear gate's set-up, so the git gate's
-# GitHub stand-in (hack/git-gate/stub) runs on the host's loopback, port 7900+ID. The image of the import's tasks is built on the VM, online.
+# GitHub stand-in (hack/git-gate/stub) runs on the host's loopback, port 7900+ID. The import's tasks run in containers of the task image that
+# each of the two boxes builds itself (#970).
 # PASS/FAIL lines go to .vm/export-gate.txt, command output to .vm/export-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -39,6 +41,7 @@ VM="$ROOT/.vm"
 [ $# -gt 0 ] || set -- install export import
 STAGES=" $* " MODE=${AGENTBOX_EXPORT_MODE:-none}
 case $MODE in none|tpm2) ;; *) echo "AGENTBOX_EXPORT_MODE is none or tpm2" >&2; exit 2 ;; esac
+case $STAGES in *" import "*) export OWN_IMAGE=1 ;; esac # for both installs
 OUT="$VM/export-gate.txt" LOG="$VM/export-gate.log"
 mkdir -p "$VM"
 : > "$OUT"
@@ -79,7 +82,7 @@ ready() {
   up "$GH_PORT"
   CHECKED=1
   libs
-  case $STAGES in *" import "*) image ;; esac # before gate-dns answers for github.com, which the image's build downloads from
+  case $STAGES in *" import "*) image ;; esac
   github
   ! failed || die "the box setup failed; see $OUT and $LOG"
 }
@@ -226,8 +229,8 @@ import)
 renew ix && t=$(tnew ix) && [ -n "$t" ] && rpc ix "$t" memory.write '{"scope":"agent/ix","title":"gone","body":"what a removed agent knew"}' && tdone ix "$t" && keeps ix &&
   ! $B agent remove --name ix && [ "$(facts)" = "gone active " ] && owes ix
 EOF
-  vcheck "import: rootd launches tasks in the gate's image. ia has the repos app and lib, and ib has one" <<'EOF'
-for a in ia ib; do loads $a && tools $a || exit 1; done; launches && seed ia app lib && seed ib app
+  vcheck "import: rootd launches tasks in the box's own task image. ia has the repos app and lib, and ib has one" <<'EOF'
+launches && loads ia ib && tools ia && tools ib && seed ia app lib && seed ib app
 EOF
   vcheck "import: a clean task of ia pushes a branch, writes a fact of its own and one for the project, and sends ib a task, which answers, and a message" <<'EOF'
 run ia clean <<'S' && [ "$(taint "task:$(cat $G/clean.task)") $(taint "$(wsub ia)")" = "0 0" ] && [ "$(facts)" = "gone active own active shared quarantined " ]
@@ -260,7 +263,6 @@ EOF
   hcheck "  ... the laptop signs it" signs
   hcheck "  ... the file is whole: the recovery key opens it, and finds the agents ia and ib" whole
   MAN=$(sed -n 's/^manifest: SHA-256 //p' "$X.out") SIZE=$(plain | wc -c | tr -d ' ')
-  box 'cat $TAR' > "$L/image.tar"
 
   # --- the machine installed again ---
   reinstall
@@ -334,13 +336,12 @@ EOF
   vm_off
   up "$GH_PORT"
   libs
-  put "$L/image.tar" /var/tmp/clear-gate-image.tar 0644
   vcheck "import: after a reboot ia, which holds more than its limit, can't write, until agentbox agent add gives it a higher one" <<'EOF'
 more() { runuser -u ag-ia -- sh -c 'head -c 1000000 /dev/urandom > "$1"' sh $WS/ia/more; }
 ! more && $B agent add --name ia --disk-bytes 9000000000 >/dev/null && more && rm $WS/ia/more
 EOF
-  vcheck "import: the audit log verifies, and rootd launches tasks of both agents in the gate's image" <<'EOF'
-setup && $B audit verify && for a in ia ib; do loads $a || exit 1; done && launches
+  vcheck "import: the audit log verifies, and rootd launches tasks of both agents in this box's own task image" <<'EOF'
+setup && $B audit verify && launches && loads ia ib
 EOF
   RC=ref:ia/app:refs/heads/agent/ia/clean RD=ref:ia/app:refs/heads/agent/ia/dirty RM=ref:ia/app:refs/heads/main RL=ref:ia/lib:refs/heads/main W=$(box 'wsub ia') || :
   review ia
