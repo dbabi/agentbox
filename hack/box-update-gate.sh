@@ -289,7 +289,7 @@ failing() {
   boots "holding; breaks '$2 && cd / && idler' > \$N/breaks.out 2>&1 &
 \$B update \$N/new.tgz --yes > \$N/update.out 2>&1"
   { cat <<'EOF'; printf '%s\n' "$does"; } | vcheck "an update where $1: the new system starts, and has copied the data before that"
-cat $N/breaks.out; tail -n 20 $N/update.out; m=$(gen); [ $m != gen-1 ] && ontrial $m && files $A/os/before > $N/before && [ -s $N/before ] &&
+cat $N/breaks.out; tail -n 20 $N/update.out; m=$(gen); [ $m != gen-1 ] && ontrial $m && files $A/os/before > $N/before && [ -s $N/before ] || exit 1
 EOF
   boots deadline
   vcheck "  ... the boot deadline brings the older release back, and each file of the data is as it was before the trial" <<'EOF'
