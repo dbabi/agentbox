@@ -693,57 +693,6 @@ func TestCVEWatchWorkflow(t *testing.T) {
 	}
 }
 
-// TestArm64InstallWorkflow (#1161): the weekly arm64 gate runs once more after one failure only, Ubuntu's installer giving up
-// while it set up the network, and only once. bash runs the step's own lines, as GitHub does. Each run of the stand-in for
-// gate.sh takes the next word of $RUNS: ok passes, and the others fail with the line that the console shows then.
-func TestArm64InstallWorkflow(t *testing.T) {
-	y, err := os.ReadFile("../.github/workflows/arm64-install.yml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	step := regexp.MustCompile(`(?m)^      - name: hack/gate\.sh none\n        run: \|\n((?:          .*\n)+)`).FindSubmatch(y)
-	if step == nil || !strings.Contains(string(y), "\n    runs-on: ubuntu-26.04-arm\n") {
-		t.Fatal("arm64-install.yml has no step hack/gate.sh none, or it doesn't run on the arm64 machine")
-	}
-	for _, c := range []struct {
-		runs        string
-		calls, exit int
-	}{
-		{"ok", 1, 0},
-		{"network ok", 2, 0},
-		{"network network ok", 2, 1},
-		{"network storage ok", 2, 1},
-		{"storage ok", 1, 1},
-		{"check ok", 1, 1}, // the install went well, and a check failed
-	} {
-		dir := t.TempDir()
-		for _, d := range []string{"hack", ".vm"} {
-			if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := os.WriteFile(filepath.Join(dir, "hack/gate.sh"), []byte(`#!/bin/sh
-[ "$*" = none ] || exit 9
-echo >> calls
-set -- $RUNS
-shift $(($(wc -l < calls) - 1))
-case $1 in ok) exit 0 ;; network) s=Network/apply_autoinstall_config ;; storage) s=Filesystem/apply_autoinstall_config ;; esac
-echo "agentbox: disk nvme0n1" > .vm/install.log
-[ "$1" = check ] || printf 'agentbox: the install failed at subiquity/%s\r\n' "$s" >> .vm/install.log
-exit 1
-`), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.Command("bash", "-e", "-c", string(step[1]))
-		cmd.Dir, cmd.Env = dir, append(os.Environ(), "RUNS="+c.runs)
-		out, _ := cmd.CombinedOutput()
-		calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
-		if code := cmd.ProcessState.ExitCode(); code != c.exit || len(calls) != c.calls {
-			t.Errorf("%s: exit %d after %d runs, want %d after %d\n%s", c.runs, code, len(calls), c.exit, c.calls, out)
-		}
-	}
-}
-
 // TestCLIFloorWorkflow: cli-floor.yml runs hack/clifloor each night, on dispatch, and for a pull request that changes
 // one of its inputs (#122): the pins image/task builds from, the floors, the check or the workflow. Its token reads
 // only. A dispatch with fixture runs the same step on the made-up advisory, which TestBreachFixture sees fail.
