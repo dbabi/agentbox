@@ -5,8 +5,9 @@
 # install  hack/gate.sh none: the unattended install and the release pipeline. It leaves two releases on the disk, 0.0.0-gate and
 #          0.0.1-gate, and the system is for 0.0.1-gate.
 # refuse   the record says that the data is 0.0.0-gate's. The boot ends, SSH answers and the firewall is up. No service that opens
-#          agentbox's data runs, nor in the two minutes after, in which health is due again and again. The PC's screen and an
-#          SSH login say why. A second such boot leaves every file of the data as it was. With the right record all runs again.
+#          agentbox's data runs, nor when one is started by hand, nor in the two minutes after, in which health is due again and
+#          again. The PC's screen and an SSH login say why. A second such boot leaves every file of the data as it was. With the
+#          right record all runs again.
 # data     what a boot does in an update, by the shipped unit, on the real btrfs with its quotas. In a boot as above nothing uses
 #          the data, so the gate can play both releases. A trial's first start copies the data, and the way back brings each file back
 #          with its mode, owner, time and content, also a row that only SQLite's log had. git/ and its copy stay in quota group 2/0,
@@ -64,6 +65,10 @@ past() { sync; echo "$1" | tee /sys/fs/btrfs/*-*/quota_override > /dev/null; }
 services() { systemctl list-units --plain --no-legend --state=active,activating,reloading 'agentbox*.service' | cut -d' ' -f1 | grep -vx agentbox-release.service | sort | tr '\n' ' '; }
 # idle: none but those runs, and no process has a file of agentbox's open
 idle() { services; [ "$(services)" = "$IDLE" ] && ! ls -l /proc/[0-9]*/fd 2>/dev/null | grep -F -- "-> $A/"; }
+# never: in this boot neither reconcile nor health has begun, not even beside a check that fails a moment later
+never() { ! journalctl -b -u agentbox-reconcile.service -u agentbox-health.service -o cat | grep '^Starting'; }
+# refused: how often the check has found another release's data in this boot
+refused() { journalctl -b -u agentbox-release.service -o cat | grep -c '^agentbox-release: The data is'; }
 # well: the whole box runs, and no text on the screen says anything else
 well() {
   systemctl --failed --no-pager --plain --no-legend
@@ -78,7 +83,7 @@ files() {
 }
 # parents DIR: the quota groups that hold the group of that subvolume
 parents() { btrfs --format=json qgroup show -p $A | python3 -I -c 'import json, sys; print(*[p for q in json.load(sys.stdin)["qgroup-show"] if q["qgroupid"] == sys.argv[1] for p in q["parents"]])' "0/$(btrfs inspect-internal rootid "$1")"; }
-counted() { [ "$(cat /sys/fs/btrfs/*-*/qgroups/inconsistent)" = 0 ] && [ "$(cat /sys/fs/btrfs/*-*/quota_override)" = 0 ]; }
+counted() { set -- "$(cat /sys/fs/btrfs/*-*/qgroups/inconsistent)" "$(cat /sys/fs/btrfs/*-*/quota_override)"; echo "inconsistent $1, quota_override $2"; [ "$1$2" = 00 ]; }
 # arm: what an update leaves for the trial, with this very system as the trial's
 arm() { printf '{"gen":"gen-1","kernel":"%s","entry":"agentbox-gen-1-%s","plan":"gate","replaces":"gen-1","noReboot":true,"release":"%s"}\n' "$K" "$K" $NEW > $A/os/pending.json; }
 # check: the shipped unit once more, and how long it took
@@ -90,7 +95,7 @@ check() {
 }
 sql() { python3 -I -c 'import os, sqlite3, sys
 c = sqlite3.connect("/var/lib/agentbox/rootd.db", isolation_level=None)
-for s in sys.argv[2:]: print(*c.execute(s).fetchall())
+for s in sys.argv[2:]: print(*c.execute(s).fetchall(), flush=True)
 c.close() if sys.argv[1] == "close" else os._exit(0)' "$@"; }
 LIB
 . $N/lib.sh
@@ -107,7 +112,7 @@ gen=gen-1" ] && files $A/os/before | diff $N/before - && files $A | diff $N/befo
 for s in state memory git; do [ "$(btrfs property get -ts $A/os/before/$s ro)" = ro=true ] || exit 1; done
 EOF
   vcheck "  ... the copy of git/ is in quota group 2/0 as git/ is, and no quota count is lost" <<'EOF'
-[ "$(parents $A/git)" = 2/0 ] && [ "$(parents $A/os/before/git)" = 2/0 ] && counted
+echo "$(parents $A/git), $(parents $A/os/before/git)"; [ "$(parents $A/git)" = 2/0 ] && [ "$(parents $A/os/before/git)" = 2/0 ] && counted
 EOF
   vcheck "  ... the new release changes the databases, the repos, a key's folder and a mode" <<'EOF'
 past 1; trap 'past 0' EXIT
@@ -120,7 +125,7 @@ root_is $OLD && sed -i 's/^gen=.*/gen=gen-9/' $A/os/data-release && check && [ "
   [ ! -e $A/os/before ] && [ "$(readlink $A/current)" = releases/$OLD ] && grep -qxF "The update to agentbox $NEW failed." $ISSUE
 EOF
   vcheck "  ... git/ is in quota group 2/0, no quota count is lost, and SQLite finds the row that only its log had" <<'EOF'
-[ "$(parents $A/git)" = 2/0 ] && counted && [ "$(sql leave "pragma integrity_check" "select x from box_update")" = "('ok',)
+parents $A/git; x=$(sql leave "pragma integrity_check" "select x from box_update"); echo "$x"; [ "$(parents $A/git)" = 2/0 ] && counted && [ "$x" = "('ok',)
 ('old',)" ]
 EOF
 }
@@ -136,7 +141,7 @@ refuse)
 [ "$(systemctl show -P Result agentbox-release)" = exit-code ] && journalctl -b -u agentbox-release.service -o cat | grep -xF "agentbox-release: The data is agentbox $OLD's, and this system is for $NEW."
 EOF
   vcheck "  ... SSH answers, the firewall is up, and no service that opens agentbox's data runs" <<'EOF'
-systemctl is-active agentbox-firewall.service && nft list chain inet agentbox input | grep -q 'policy drop' && idle
+systemctl is-active agentbox-firewall.service && nft list chain inet agentbox input | grep -q 'policy drop' && idle && never
 EOF
   vcheck "  ... the PC's screen and a login over SSH say why, and what to do" <<'EOF'
 cat $ISSUE; tr -c ' -~' '?' < /dev/vcs1 | fold -w $(od -An -tu1 -j1 -N1 /dev/vcsa1) | sed 's/ *$//' | grep . > $N/screen; tail -n 12 $N/screen
@@ -144,13 +149,16 @@ for l in 'agentbox did not start.' "The data is agentbox $OLD's, and this system
   grep -qxF "$l" $N/screen && /etc/update-motd.d/60-agentbox | grep -qxF "$l" || exit 1
 done
 EOF
+  vcheck "  ... a start of reconcile, of rootd or of the agent's user waits for another check, which fails too" <<'EOF'
+a=$(refused); for u in agentbox-reconcile agentbox-rootd user@70001; do ! systemctl start $u.service || exit 1; done
+b=$(refused); echo "$a checks, then $b"; [ "$b" -ge $((a + 3)) ] && idle && never
+EOF
   vcheck "  ... two minutes later health has asked for the check again, and still nothing runs" <<'EOF'
-n() { journalctl -b -u agentbox-release.service -o cat | grep -c '^agentbox-release: The data is'; }
-n; sleep 125; n; [ "$(n)" -ge 3 ] && idle && files $A > $N/first
+a=$(refused); sleep 125; b=$(refused); echo "$a checks, then $b"; [ "$b" -ge $((a + 2)) ] && idle && never && files $A > $N/first
 EOF
   again :
   vcheck "  ... a second such boot changes no file of the data" <<'EOF'
-idle && files $A | diff $N/first -
+idle && never && files $A | diff $N/first -
 EOF
   again 'data_is $NEW'
   vcheck "with the right record all runs again" <<'EOF'
