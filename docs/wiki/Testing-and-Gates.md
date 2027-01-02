@@ -21,7 +21,7 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 | Disk question gate | `hack/gate.sh ask [uefi\|bios]` | Apple Silicon Mac | like the install gate |
 | Disk guard gate | `hack/gate.sh dup-serial` | Apple Silicon Mac | about 1.5 min |
 | Failed install gate | `hack/archive-gate.sh [seed\|cut ...]` | Apple Silicon Mac | about 30 min: `seed` about 8 min, `cut` about 23 min |
-| Box update gate | `hack/box-update-gate.sh [uefi\|bios] [install\|refuse\|data\|update ...]` | Apple Silicon Mac, with internet for the Ubuntu archive | @@MIN@@ |
+| Box update gate | `hack/box-update-gate.sh [uefi\|bios] [install\|refuse\|data\|update\|fails\|cuts\|kept ...]` | Apple Silicon Mac, with internet for the Ubuntu archive | @@MIN@@ |
 | `os.apply` gates | `hack/apply-gate.sh none\|tpm2\|tpm2+tang [uefi\|bios] [scenario ...]` | Apple Silicon Mac | about 90 min for all five scenarios on arm64 |
 | Service state gate (milestone 7) | `hack/service-state-gate.sh none [uefi\|bios] [install\|fallback\|cuts\|commit\|phone\|update ...]` | Apple Silicon Mac, with internet for the Ubuntu archive, Tailscale's package repository and ntfy's release on GitHub | about 1 h on a GitHub runner, with the `none` install |
 | Update gate (milestone 7) | `hack/update-gate.sh [install\|policy\|agent\|busy\|nightly\|floor\|held\|window ...]` | Apple Silicon Mac, with internet for the Ubuntu archive and Tailscale's package repository | about 50 min on a GitHub runner, with the `none` install |
@@ -484,8 +484,9 @@ The `PASS` and `FAIL` lines go to `.vm/archive-gate.txt`.
 ### Box update gate: `hack/box-update-gate.sh`
 
 ```sh
-hack/box-update-gate.sh                  # all stages
-hack/box-update-gate.sh install refuse   # only a box whose data is another release's
+hack/box-update-gate.sh                      # install, refuse, data and update
+hack/box-update-gate.sh install fails kept   # updates that fail, and power cuts while a new release is being kept
+hack/box-update-gate.sh install cuts         # a power cut at each step of the data's way there and back
 ```
 
 This gate tests [an update of agentbox](Release-Pipeline.md#8-update-the-release-on-a-box), and what [each boot does for one](Release-Pipeline.md#the-release-check-of-each-boot):
@@ -497,6 +498,11 @@ This gate tests [an update of agentbox](Release-Pipeline.md#8-update-the-release
   - In the first update a service of the new release can't start. While that release is on trial, the box must have the new unit and user, and no longer a unit that only the older release had. It must take nothing new and say so. Then the older release must come back by itself, with its data, and delete the new system. `agentbox status` and the audit log must name the update that failed.
   - In the second one the terminal goes while the new system is being built, and the update must go on. The new release must be kept, although somebody made a subvolume in the older system, which btrfs then can't delete. The box must say so, and that system must not be in GRUB's menu any more.
   - Once that system is deleted by hand, nothing of the older release may be left. The box must take new things again.
+- **`fails`** runs three updates that must fail. In the first the new release's program doesn't start, in the second its system can look up no name, and in the third rootd is killed 8 seconds after each start. Each time the older release must come back by itself, and the PC's screen and an SSH login must say so. Each file of its data must be as it was before the trial, and each quota limit too. The last two change the data first.
+- **`cuts`** cuts the power after every single command that copies the data for a trial, and after every one that brings it back. Each of these cuts comes twice: once the older system starts after it, and once the new one, as if somebody had picked it in GRUB's menu. Each system must find the data of its own release, whole. That takes about 90 restarts.
+- **`kept`** cuts the power before each of four steps of what keeps a new release. The release must be kept all the same. Twice the older system starts in between, from GRUB's menu: none of its services may run, and the screen must say why. Then the box must take one more update.
+
+A power cut is a reset of the VM here. What Linux has not written yet is lost, but not what the disk has already taken.
 
 The `PASS` and `FAIL` lines go to `.vm/box-update-gate.txt`.
 
