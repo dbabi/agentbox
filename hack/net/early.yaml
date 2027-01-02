@@ -1,0 +1,16 @@
+    - |
+      mv /usr/sbin/netplan /usr/sbin/netplan.real
+      cat > /usr/sbin/netplan <<'EOF'
+      #!/bin/sh
+      # each line of netplan's own log with the time since the start of the PC
+      [ "$1" = apply ] || exec /usr/sbin/netplan.real "$@"
+      [ ! -e /run/np-long ] || export SYSTEMD_BUS_TIMEOUT=900
+      up() { cut -d' ' -f1 /proc/uptime; }
+      echo "NP $(up) start, SYSTEMD_BUS_TIMEOUT=$SYSTEMD_BUS_TIMEOUT, load $(cat /proc/loadavg)" > /dev/console
+      ( while [ ! -e /run/np.rc ]; do sleep 15; echo "NP $(up) load $(cat /proc/loadavg)"; top -b -n 1 -w 150 | sed -n '7,14p' | sed 's/^/NP top /'; done ) > /dev/console 2>&1 &
+      { /usr/sbin/netplan.real --debug "$@" 2>&1; echo $? > /run/np.rc; } | while IFS= read -r l; do echo "NP $(up) $l"; done > /dev/console
+      echo "NP $(up) end, exit status $(cat /run/np.rc)" > /dev/console
+      exit "$(cat /run/np.rc)"
+      EOF
+      chmod 755 /usr/sbin/netplan
+      echo "NP $(cut -d' ' -f1 /proc/uptime) the wrapper is in place" > /dev/console

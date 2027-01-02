@@ -1,0 +1,8 @@
+    - |
+      { echo "NE $(cat /proc/uptime) load $(cat /proc/loadavg)"
+        grep -A 30 'CalledProcessError' /var/log/installer/subiquity-server-debug.log | tail -n 60 | sed 's/^/NE sub /'
+        systemctl status --no-pager -l systemd-networkd.service | sed 's/^/NE stat /'
+        journalctl -b -o short-monotonic --no-pager -u systemd-networkd.service -u systemd-networkd.socket -u systemd-udevd.service | tail -n 120 | sed 's/^/NE net /'
+        journalctl -b -o short-monotonic --no-pager _PID=1 | tail -n 80 | sed 's/^/NE pid1 /'
+        echo "NE end"
+      } > /dev/console 2>&1
