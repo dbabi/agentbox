@@ -137,9 +137,11 @@ run_qemu() {
   case $ARCH in
   # virt-11.0: from 11.1 on, virt under HVF uses the in-kernel GICv3, where resolute's AAVMF hangs before its boot
   # manager runs. 11.0 keeps QEMU's emulated GICv2.
-  arm64) set -- qemu-system-aarch64 -machine virt-11.0 -accel hvf -cpu host \
-    -drive "if=pflash,format=raw,readonly=on,file=$(qopt "$VM/fw/$CODE")" \
-    -drive "if=pflash,format=raw,file=$(qopt "$VM/vars.fd")" "$@" ;;
+  arm64) set -- -drive "if=pflash,format=raw,readonly=on,file=$(qopt "$VM/fw/$CODE")" \
+    -drive "if=pflash,format=raw,file=$(qopt "$VM/vars.fd")" "$@"
+    case $(uname -s) in Darwin) set -- -machine virt-11.0 -accel hvf -cpu host "$@" ;;
+    *) set -- -machine virt -accel tcg,thread=multi -cpu neoverse-n1 "$@" ;; esac
+    set -- qemu-system-aarch64 "$@" ;;
   # SeaBIOS is QEMU's default x86 firmware: only a uefi install leaves a vars.fd. The Secure Boot build of OVMF needs SMM,
   # and keeps its variables from everything outside it. KVM where the host has it (Linux CI), else TCG. The i6300esb is
   # amd64's only: arm64 virt has no watchdog device, so that VM boots the seed's softdog fallback (ARCHITECTURE §3.3)
