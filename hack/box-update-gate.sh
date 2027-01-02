@@ -498,7 +498,7 @@ kept)
   setup 0.0.1-gate $NEWER
   give $NEWER
   boots 'mkdir -p $N/hold && (cd $N/hold && touch previous older-generations data-release older-releases) && (cd / && dropin osbuild-apply@.service "[Service]" Environment=AGENTBOX_TEST_OS_HOLD=$N/hold) && systemctl daemon-reload &&
-sql close "create table box_update(x)" && $B update $N/new.tgz --yes > $N/update.out 2>&1'
+sql close "drop table if exists box_update" "create table box_update(x)" && $B update $N/new.tgz --yes > $N/update.out 2>&1'
   vcheck "an update to $NEWER, which runs on trial and writes a row of its own" <<'EOF'
 tail -n 20 $N/update.out; gen > $N/m; [ "$(gen)" != gen-1 ] && ontrial "$(gen)" && newest && sql close "insert into box_update values ('new')"
 EOF
