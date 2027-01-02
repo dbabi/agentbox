@@ -1,6 +1,6 @@
 // Command release builds an agentbox release; run it as `make release` from the repo root (PLAN.md milestones row
 // 1–2). It writes agentbox-<ver>.tgz (install.sh, the systemd units, the sysusers.d and tmpfiles.d files, the op
-// registry's generated gen/ files, the task seccomp profile, the task image per architecture, LICENSE,
+// registry's generated gen/ files, the task seccomp profile, the build context of the task image, LICENSE,
 // THIRD-PARTY-NOTICES, SHA256SUMS of all of these, agentbox for linux/arm64 and linux/amd64) and
 // agentbox-<ver>.tgz.minisig, and the laptop CLI (#352): agentbox-cli-<ver>-<os>-<arch>.tar.gz, agentbox with LICENSE,
 // its THIRD-PARTY-NOTICES, and the playbook and the page of problems for a coding agent that sets up a PC (#997), for
@@ -32,7 +32,6 @@ import (
 	"agentbox/internal/image"
 	"agentbox/internal/ops"
 	"agentbox/internal/seccomp"
-	"agentbox/internal/task"
 
 	"golang.org/x/mod/module"
 )
@@ -162,14 +161,6 @@ func build(version, key, repo, out string, sign bool) (string, []byte, error) {
 		return "", nil, err
 	}
 	files = append(files, file{"seccomp/seccomp-task.json", sp, 0o644})
-	// the task image, so the release signature covers its bytes (#102)
-	for _, arch := range []string{"arm64", "amd64"} {
-		ip := filepath.Join(tmp, "task-"+arch+".oci.tar")
-		if err := os.WriteFile(ip, task.Archive(arch), 0o644); err != nil {
-			return "", nil, err
-		}
-		files = append(files, file{task.ArchiveName(arch), ip, 0o644})
-	}
 	// THIRD-PARTY-NOTICES: the license and notice files of the modules linked into the box's two binaries (#361);
 	// LICENSE, agentbox's own, is one of inputs
 	np := filepath.Join(tmp, "THIRD-PARTY-NOTICES")
@@ -177,7 +168,7 @@ func build(version, key, repo, out string, sign bool) (string, []byte, error) {
 		return "", nil, err
 	}
 	files = append(files, file{"THIRD-PARTY-NOTICES", np, 0o644})
-	// SHA256SUMS: rootd checks the task image against it before every load
+	// SHA256SUMS: rootd checks the build context of the task image against it before each build
 	all := map[string][]byte{}
 	for _, fl := range files {
 		b, err := os.ReadFile(fl.src)

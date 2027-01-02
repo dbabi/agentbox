@@ -559,8 +559,8 @@ X=$(date +%s | tail -c 6) PA=pa$X PB=pb$X PC=pc$X PD=pd$X W=web$X AP=api$X
 check "agent add $PA --disk-bytes 64 MiB, $PB and $PC" 'ag add --name $PA --disk-bytes $((64 << 20)) && ag add --name $PB && ag add --name $PC'
 NA=$(( $(id -u ag-$PA) - 70000 )) NB=$(( $(id -u ag-$PB) - 70000 ))
 RD=/run/systemd/system/agentbox-rootd.service.d
-# $PD's app comes with $PD, in the quota fence below
-mkdir -p $RD && printf '[Service]\nEnvironment=AGENTBOX_TEST_APPS=%s/%s,%s/%s,%s/%s,%s/%s AGENTBOX_TEST_QUOTA_HOLD=/run/agentbox-quota-hold\n' $PA $W $PA $AP $PB $W $PD $W > $RD/50-gate-apps.conf
+# $PD's app comes with $PD, in the quota fence below, whose task new has no launch: this box has no task image (#970)
+mkdir -p $RD && printf '[Service]\nEnvironment=AGENTBOX_TEST_NO_LAUNCH=1 AGENTBOX_TEST_APPS=%s/%s,%s/%s,%s/%s,%s/%s AGENTBOX_TEST_QUOTA_HOLD=/run/agentbox-quota-hold\n' $PA $W $PA $AP $PB $W $PD $W > $RD/50-gate-apps.conf
 systemctl daemon-reload && systemctl restart agentbox-rootd.service
 M1=$(sq "select m from apps where owner_n=? and name=? and state!='retired'" $NA $W) M2=$(sq "select m from apps where owner_n=? and name=? and state!='retired'" $NA $AP)
 M3=$(sq "select m from apps where owner_n=? and name=? and state!='retired'" $NB $W)

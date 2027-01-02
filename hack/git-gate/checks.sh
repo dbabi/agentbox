@@ -24,7 +24,7 @@ pstate() { sq $DB 'select state from pending where id=?' "$1"; }
 presult() { sq $DB 'select coalesce(reason,"")||" "||coalesce(result,"") from pending where id=?' "$1"; }
 taint() { sq $TDB 'select tainted from taint where subject=?' "$1"; }
 # equipped AGENT waits for its copy of the task image; a box that builds none (floor, admit and batch) has nothing to wait for
-equipped() { ! $B status | grep -qx "  state: test image" || return 0
+equipped() { ! $B status | sed -n '/^image$/,/^[^ ]/p' | grep -qx "  state: off" || return 0
   i=0; until $B status | grep -q "^  agents: .*\"$1\""; do i=$((i+1)); [ $i -lt 600 ] || return 1; sleep 1; done; }
 # new AGENT < script: start a task as the human; print its id
 new() { $B task new --agent "$1" --cli sh --deadline 5m > $G/new.out && sed -n 's/.*"task":"\(task_[0-9A-Z]*\)".*/\1/p' $G/new.out; }

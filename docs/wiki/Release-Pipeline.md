@@ -109,7 +109,6 @@ The tarball holds these entries:
 | `gen/` | The files generated from the [operation registry](Architecture.md#the-operation-registry), which rootd checks at start |
 | `seccomp/seccomp-task.json` | The seccomp profile for tasks |
 | `image/task/` | The build context of the task image, which each box builds after the install: the `Containerfile`, the pins of every input, and the policy files that the image holds |
-| `image/linux-amd64/task.oci.tar`, `image/linux-arm64/task.oci.tar` | A stub task image for each architecture. Only test VMs run it. |
 | `LICENSE` | agentbox's license, Apache-2.0 |
 | `THIRD-PARTY-NOTICES` | The license and notice files of each Go module linked into the two binaries |
 | `SHA256SUMS` | The SHA-256 of every other entry |

@@ -426,7 +426,6 @@ func removeHome(home, name string) error {
 // It mounts session-home where a task has its tmpfs HOME. The unit's stdio is the PTY rootd owns; podman -t relays it.
 type Podman struct {
 	Seccomp, Image string
-	HostUsr        []string // the host dirs the stub task image mounts read-only (task.HostUsr)
 	// Ensure makes sure, before each session, that the agent's podman works and has the task image, and names it; nil:
 	// Image
 	Ensure func(agent string) (string, error)
@@ -472,9 +471,6 @@ func (p Podman) Argv(s Session) []string {
 		a = append(a, "-v", v)
 	}
 	a = append(a, "-v", task.Binary+":/usr/local/bin/agentbox:ro")
-	for _, m := range p.HostUsr {
-		a = append(a, "-v", m+":"+m+":ro")
-	}
 	for _, e := range s.Env {
 		a = append(a, "-e", e)
 	}

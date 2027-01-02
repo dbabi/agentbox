@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -125,8 +124,6 @@ type TaskConfig struct {
 	// Setup is the podman call in the agent's user manager that makes its pause process there, when Pause finds none
 	// live (podmanSetup); nil skips it.
 	Setup func(Account) error
-	// EnsureImage makes sure the agent's podman has Image; nil skips it.
-	EnsureImage func(Account) error
 	// Launch runs the task's one systemd-run (task.Argv) and returns when the unit has started.
 	Launch func(argv []string) error
 	// RunAs runs a command as uid outside the bridge (the task.stop podman rm backup).
@@ -149,11 +146,7 @@ type TaskConfig struct {
 	// those canaries (#289); nil: none (tests)
 	SecretScan func(acct Account, key []byte, canaries []string) ([]secrets.Hit, int, error)
 	Seccomp    string
-	// Image is a gate's own task image, with HostUsr the host dirs the stub mounts (StubImage); "" on a box, whose tasks
-	// run the image it built (taskimage.go)
-	Image   string
-	HostUsr []string
-	Now     func() time.Time
+	Now        func() time.Time
 	// GoingDown reports whether systemd is shutting the box down: a task that fails then is lost with it (#136); nil: no
 	GoingDown func() bool
 	// Space is quota.Space, which task.start refuses disk_full by (#741); nil: no check (tests)
@@ -161,6 +154,9 @@ type TaskConfig struct {
 	// NoLaunch is AGENTBOX_TEST_NO_LAUNCH=1, a test box's own: task.start runs every step but the launch and the cgroup
 	// watch, so a gate can drive a task's sockets with no task running behind them. A restart watches no such task.
 	NoLaunch bool
+	// NoImage is AGENTBOX_TEST_NO_IMAGE_BUILD=1, a test box's own: rootd builds no task image, so nothing runs in one
+	// (imageGate). A start with NoLaunch needs none.
+	NoImage bool
 }
 
 type tasks struct {
@@ -197,7 +193,7 @@ type tasks struct {
 	rebooting func() bool
 	// podmanReset clears an agent's podman state as a reboot would (server.agentReset)
 	podmanReset func(Account) error
-	// images is the task image this box built (#757); nil: cfg.Image, on a test box and in tests
+	// images is the task image this box built (#757); nil: none, with cfg.NoImage and in tests
 	images *taskImages
 	// over runs a step of rootd's own past the quota limits (server.overQuota, #910); nil: as it is (tests)
 	over func(step func() error) error
@@ -419,12 +415,16 @@ func startRefusal(op string, err error) reply {
 }
 
 // imageGate refuses op, a start or an attach of agent a, while a's podman has no image to run, before anything of it is
-// registered: task_image_pending until this box has built and loaded one (#757).
+// registered: task_image_pending until this box has built and loaded one (#757), and always with cfg.NoImage, unless op
+// is a start that launches nothing.
 func (t *tasks) imageGate(op string, a Account) reply {
-	if t.images == nil {
-		return nil
+	var err error
+	if t.images != nil {
+		err = t.images.ready(a)
+	} else if t.cfg.NoImage && (op != "task.start" || !t.cfg.NoLaunch) {
+		err = errImagesOff
 	}
-	if err := t.images.ready(a); err != nil {
+	if err != nil {
 		return startRefusal(op, err)
 	}
 	return nil
@@ -655,7 +655,7 @@ func (t *tasks) launch(id string, acct Account, si startInfo) (bool, error) {
 	}
 	dl := time.UnixMilli(si.deadline)
 	argv := task.Argv(task.Spec{Task: id, Agent: acct.Name, UID: acct.UID, GID: acct.GID, Runtime: dl.Sub(t.cfg.Now()), Deadline: dl, Workspace: acct.Workspace,
-		Seccomp: t.cfg.Seccomp, Image: img, HostUsr: t.cfg.HostUsr, Env: env, Witness: filepath.Join(t.cfg.WitnessRoot, id)})
+		Seccomp: t.cfg.Seccomp, Image: img, Env: env, Witness: filepath.Join(t.cfg.WitnessRoot, id)})
 	if t.cfg.NoLaunch {
 		log.Printf("task %s (agent %s): AGENTBOX_TEST_NO_LAUNCH: no launch and no cgroup watch", id, acct.Name)
 		return tainted, nil
@@ -1289,12 +1289,6 @@ func (t *tasks) watchTask(id string, uid uint32, deadline int64) {
 // TestRunAsBounded checks the argv RunAs passes, so its stub need not finish within the bound on a loaded host (#423).
 var runAsTimeout = 5 * time.Second
 
-// StubImage has c's tasks and attach sessions run the release's stub image with the host's /usr, and the box build no
-// image: AGENTBOX_TEST_NO_IMAGE_BUILD=1, on a test box only.
-func (c *TaskConfig) StubImage() {
-	c.Image, c.HostUsr, c.EnsureImage = task.Image(), task.HostUsr(), ensureImage
-}
-
 // DefaultTaskConfig is the box's: systemd-run, the svc-<svc>.sock sockets, cgroup2 at /sys/fs/cgroup.
 func DefaultTaskConfig() TaskConfig {
 	return TaskConfig{
@@ -1456,17 +1450,13 @@ func (t *tasks) ensurePodman(a Account) error {
 }
 
 // image is the image a task or session of a runs, which its podman has: the one this box built, by its config digest
-// (taskImages.of), or cfg.Image. With the agent's starts lock held, after ensurePodman.
+// (taskImages.of). "" is none: imageGate let only a start pass that launches nothing. With the agent's starts lock held,
+// after ensurePodman.
 func (t *tasks) image(a Account) (string, error) {
-	if t.images != nil {
-		return t.images.of(a)
+	if t.images == nil {
+		return "", nil
 	}
-	if t.cfg.EnsureImage != nil {
-		if err := t.cfg.EnsureImage(a); err != nil {
-			return "", fmt.Errorf("task image: %w", err)
-		}
-	}
-	return t.cfg.Image, nil
+	return t.images.of(a)
 }
 
 // ensureAttach is ensurePodman, then image, before an attach session of agent. The starts lock covers the check alone:
@@ -1513,48 +1503,4 @@ func userPodman(d time.Duration, a Account, args ...string) error {
 		return fmt.Errorf("podman %s as ag-%s: %w", args[0], a.Name, err)
 	}
 	return nil
-}
-
-var imported sync.Map // uid: the agent's podman has the checked stub image, named task.Image()
-
-// ensureImage loads the release's stub image into the agent's podman once per uid (userPodman). The archive must be
-// the bytes the signed release's SHA256SUMS names, and pass image.ArchiveCheck, before podman reads it (#102, #109,
-// #173); then the name points at the checked config digest, so podman runs nothing else under it.
-func ensureImage(a Account) error {
-	if _, ok := imported.Load(a.UID); ok {
-		return nil
-	}
-	p, sums, err := releaseFiles(task.Release) // check and load the same file, even if current switches between
-	if err != nil {
-		return err
-	}
-	if err := image.CheckRelease(sums, task.ArchiveName(runtime.GOARCH), p); err != nil {
-		return err
-	}
-	cfg, err := image.ArchiveCheck(p)
-	if err != nil {
-		return err
-	}
-	id := strings.TrimPrefix(cfg, "sha256:")
-	if userPodman(30*time.Second, a, "image", "exists", id) != nil {
-		if err := userPodman(60*time.Second, a, "load", "-q", "-i", p); err != nil {
-			return err
-		}
-	}
-	// podman's image ID is the config digest: by ID, not by the name podman load gave it
-	if err := userPodman(30*time.Second, a, "tag", id, task.Image()); err != nil {
-		return fmt.Errorf("podman load gave no image %s: %v", id, err)
-	}
-	imported.Store(a.UID, true)
-	return nil
-}
-
-// releaseFiles is the task image and the SHA256SUMS of the release current names, resolved once: install.sh moves
-// current with mv -T, so two reads through it could check one release's image against another's sums (#217).
-func releaseFiles(current string) (img, sums string, err error) {
-	rel, err := filepath.EvalSymlinks(current)
-	if err != nil {
-		return "", "", err
-	}
-	return rel + strings.TrimPrefix(task.ImageFile, task.Release), rel + strings.TrimPrefix(task.ReleaseSums, task.Release), nil
 }

@@ -1170,8 +1170,9 @@ func TestAttachKeepsNextSession(t *testing.T) {
 	}
 }
 
-// An attach before the box has a task image for the agent is refused with task_image_pending (#757), and one on a kernel
-// that no agent may start on with kernel_stale (#116), before the session blocks the agent's tasks or registers a writer.
+// An attach before the box has a task image for the agent is refused with task_image_pending (#757), one on a test box that
+// builds none too, even if its tasks start with no launch (#970), and one on a kernel that no agent may start on with
+// kernel_stale (#116), before the session blocks the agent's tasks or registers a writer.
 func TestAttachImagePending(t *testing.T) {
 	r := newImageRig(t, "claude")
 	quickStop(t, os.Getuid(), os.Getgid())
@@ -1179,11 +1180,19 @@ func TestAttachImagePending(t *testing.T) {
 	s := &server{db: r.db, tasks: r.t, audit: r.t.audit, cfg: Config{AttachRoot: t.TempDir(), Attach: fr}}
 	fb := &copyBtrfs{}
 	r.t.cfg.Btrfs = fb
-	for _, tc := range []struct{ kernel, reason, has string }{
-		{"", "task_image_pending", "agentbox status"},
-		{"no agent starts until agentbox os update", "kernel_stale", "agentbox os update"},
+	for _, tc := range []struct {
+		kernel, reason, has string
+		none                bool
+	}{
+		{"", "task_image_pending", "agentbox status", false},
+		{"", "task_image_pending", "AGENTBOX_TEST_NO_IMAGE_BUILD", true},
+		{"no agent starts until agentbox os update", "kernel_stale", "agentbox os update", false},
 	} {
 		r.t.kernel = func() string { return tc.kernel }
+		r.t.images, r.t.cfg.NoImage, r.t.cfg.NoLaunch = r.m, tc.none, tc.none
+		if tc.none {
+			r.t.images = nil
+		}
 		cli, srv := pair(t)
 		go func() {
 			s.attach(srv, request{Op: "agent.attach", Name: "claude", CLI: "bash"}, nil)

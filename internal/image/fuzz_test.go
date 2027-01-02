@@ -16,8 +16,8 @@ import (
 	"testing"
 )
 
-// Fuzz targets for the checks rootd runs on the release's task image before podman load (#270): the archive's tar,
-// its index, manifest, config and layers, and the release's SHA256SUMS.
+// Fuzz targets for the checks rootd runs on an image archive before podman load (#270): its tar, index, manifest, config
+// and layers.
 
 // refused reports whether err is a refusal, and fails t on an untyped error: rootd's reply names the code.
 func refused(t *testing.T, err error) bool {
@@ -154,22 +154,6 @@ func FuzzCheckParts(f *testing.F) {
 			if known[q] == tar.TypeSymlink || known[q] == tar.TypeLink {
 				t.Fatalf("WORKDIR %q passed with a link at %q", img.Config.Config.WorkingDir, q)
 			}
-		}
-	})
-}
-
-// FuzzCheckRelease: a file passes only if SHA256SUMS has the line "<its sha256>  <name>".
-func FuzzCheckRelease(f *testing.F) {
-	a := []byte("task image")
-	f.Add(Sums(map[string][]byte{"image/linux-arm64/task.oci.tar": a, "install.sh": []byte("x")}), "image/linux-arm64/task.oci.tar", a)
-	f.Add(Sums(map[string][]byte{"image/linux-arm64/task.oci.tar": a}), "image/linux-amd64/task.oci.tar", a)
-	tmp := f.TempDir()
-	f.Fuzz(func(t *testing.T, sums []byte, name string, b []byte) {
-		if refused(t, CheckRelease(put(t, tmp, "SHA256SUMS", sums), name, put(t, tmp, "a", b))) {
-			return
-		}
-		if line := "\n" + strings.TrimPrefix(digest(b), "sha256:") + "  " + name + "\n"; !strings.Contains("\n"+string(sums)+"\n", line) {
-			t.Fatalf("passed: SHA256SUMS %q has no line %q", sums, line)
 		}
 	})
 }
