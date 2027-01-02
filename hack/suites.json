@@ -45,6 +45,7 @@
   {"name": "os-apply-signed-none", "run": "hack/apply-gate.sh none install setup signed"},
   {"name": "m7-os-rollback-none", "run": "hack/unit-rollback-gate.sh none install setup units rollback packages"},
   {"name": "gates-tpm2-tang", "run": "hack/gate.sh tpm2+tang"},
+  {"name": "gates-none-bios", "run": "hack/gate.sh none bios"},
   {"name": "gates-ask", "run": "hack/gate.sh ask"},
   {"name": "m7-os-units", "run": "hack/unit-rollback-gate.sh none install setup refusals units"},
   {"name": "m7-kernel", "run": "hack/kernel-gate.sh install fallback lag"},
