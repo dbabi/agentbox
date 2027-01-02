@@ -75,7 +75,8 @@ case $(ps -o tty= -p $$ | tr -d " ") in "" | "?" | "??") ;; "$tty") refuse "runs
 d=$(mktemp -d /tmp/agentbox-build.XXXXXX)
 trap "chmod -R u+w \"$d\"; rm -rf \"$d\"" EXIT
 mkdir "$d/src" && tar -C "$d/src" -xf - && cd "$d/src"
-HOME=$d go run ./hack/release -unsigned -version "$ver" -repo "$repo" -out "$d/out" >&2
+# caches of its own, whatever go.env in the root of the toolchain says: the toolchain may be yours
+HOME=$d GOCACHE=$d/cache GOMODCACHE=$d/mod go run ./hack/release -unsigned -version "$ver" -repo "$repo" -out "$d/out" >&2
 tar -C "$d/out" -cf - "$@"'
 tty=$(ps -o tty= -p $$ | tr -d ' ')
 # no macOS ._ files or extended attributes in the stream: git in the rebuild would count them as changes
