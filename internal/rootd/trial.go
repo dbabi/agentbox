@@ -12,7 +12,7 @@ import (
 )
 
 // An update of agentbox in place (#1167; ARCHITECTURE.md §3.2) starts the new release on trial, in a generation of its own,
-// and the databases that it finds are the older release's. If the trial fails, the older release runs again with its data from before, and
+// with the older release's databases. If the trial fails, the older release runs again with its data from before, and
 // whatever was done in between is gone without a word. So until the commit rootd takes nothing new, and its own work
 // that the older release could not take back waits.
 
