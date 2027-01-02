@@ -1,0 +1,10 @@
+    - |
+      # an early command of stage seed (hack/archive-gate.sh): Ubuntu's installer is a snap, so its netplan only asks a service
+      # to run the real one, which has no $SNAP. That one takes 30 s longer, and a D-Bus call gets 25 s by default (#1162)
+      mv /usr/sbin/netplan /usr/sbin/netplan.real
+      cat > /usr/sbin/netplan <<'EOF'
+      #!/bin/sh
+      [ -n "$SNAP" ] || { sleep 30; echo "slow network: 30 s more" > /dev/console; }
+      exec /usr/sbin/netplan.real "$@"
+      EOF
+      chmod 755 /usr/sbin/netplan

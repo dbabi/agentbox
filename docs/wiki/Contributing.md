@@ -113,6 +113,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 - The gates that run an agent CLI also need `npm`.
 - The phone gate and the app exposure gate run Chrome. Its sandbox needs `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
 - The UEFI VM is amd64 there, not arm64. `hack/powercut.sh` runs its replays with `sudo podman` there, and you get its files back after each one.
+- On an arm64 Linux machine you can run the install gate, `hack/gate.sh none`. Install `qemu-system-arm` and `ipxe-qemu` in place of `qemu-system-x86`, and take the arm64 ISO. QEMU emulates the PC there, so the gate takes about 3 hours.
 
 ## Repo layout
 

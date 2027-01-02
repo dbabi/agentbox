@@ -53,6 +53,48 @@ func TestGateBootMode(t *testing.T) {
 	}
 }
 
+// TestGateSlow: gate.sh's factor on its waits, and the watchdog it expects, for the VM that vm.sh starts on each kind of host.
+// An arm64 Linux machine emulates its VM (#1161), which is the slowest.
+func TestGateSlow(t *testing.T) {
+	dash, err := exec.LookPath("dash")
+	if err != nil {
+		t.Skip("dash not installed")
+	}
+	src, err := os.ReadFile("gate.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm, err := filepath.Abs("vm.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^case \$BOOT in uefi\) SLOW=1 (?:.*\n)+?case \$BOOT/\$\(uname .*\n`).Find(src)
+	if m == nil {
+		t.Fatal("no lines that set SLOW in gate.sh")
+	}
+	for _, c := range []struct{ host, boot, want string }{
+		{"Darwin arm64", "uefi", "1 softdog"},
+		{"Darwin arm64", "bios", "5 i6300esb"},
+		{"Linux x86_64", "uefi", "5 i6300esb"},
+		{"Linux aarch64", "uefi", "20 softdog"},
+	} {
+		root := t.TempDir()
+		b, err := os.ReadFile(vm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.MkdirAll(filepath.Join(root, "hack"), 0o755)
+		os.WriteFile(filepath.Join(root, "hack", "vm.sh"), b, 0o755)
+		os.WriteFile(filepath.Join(root, "uname"), []byte("#!/bin/sh\necho "+c.host+"\n"), 0o755)
+		cmd := exec.Command(dash, "-euc", "MODE=none BOOT="+c.boot+"\n"+string(m)+`echo "$SLOW $WD"`)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "PATH="+root+":"+os.Getenv("PATH"))
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != c.want+"\n" {
+			t.Errorf("%s, %s: %q (%v), want %q", c.host, c.boot, out, err, c.want)
+		}
+	}
+}
+
 // TestGateSecondInstallNote: when vm.sh had to install a second time (#891), gate.sh's results start with a line that says
 // so, and otherwise they start empty, whatever an earlier gate left there.
 func TestGateSecondInstallNote(t *testing.T) {
