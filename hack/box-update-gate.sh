@@ -96,7 +96,7 @@ only() { [ "$(gens)" = "$1" ]; }
 # clone is the new release's, and pending.json says so. Its name is in $N/m
 update() {
   $B os apply --reinstall --install hostname --no-reboot && m=$(sed -n 's/.*"gen":"\(gen-[0-9]*\)".*/\1/p' $A/os/pending.json) && [ -n "$m" ] || return
-  t=/run/box-update; mkdir -p $t && mount -o subvolid=5 "$(findmnt -n -v -o SOURCE /)" $t && echo $NEW > $t/@$m/etc/agentbox-release && { [ $# = 0 ] || ln -s /dev/null "$t/@$m/etc/systemd/system/$1"; } && umount $t &&
+  t=/run/box-update; mkdir -p $t && mount -o subvolid=5 "$(findmnt -n -v -o SOURCE /)" $t && echo $NEW > $t/@$m/etc/agentbox-release && { [ $# = 0 ] || ln -sf /dev/null "$t/@$m/etc/systemd/system/$1"; } && umount $t &&
     sed -i "s/}\$/,\"release\":\"$NEW\"}/" $A/os/pending.json && cat $A/os/pending.json && echo $m > $N/m && sync
 }
 # files DIR: each file of the data below DIR, with its kind, mode, owner, time and content. The tasks' seccomp profile is the
@@ -220,7 +220,7 @@ EOF
   vcheck "its first boot runs the new release on the older one's data, which it has copied" <<'EOF'
 m=$(cat $N/m); cat $A/os/data-release; readlink $A/current; [ "$(gen)" = "$m" ] && [ "$(cat $A/os/data-release)" = "release=$NEW
 from=$OLD
-gen=$m" ] && [ "$(readlink $A/current)" = releases/$NEW ] && [ "$($B version)" = $NEW ] && systemctl is-active agentbox-rootd agentboxd && [ "$(sql leave "select x from box_update")" = "('old',)" ] &&
+gen=$m" ] && [ "$(readlink $A/current)" = releases/$NEW ] && [ "$($B version)" = $NEW ] && [ "$(systemctl is-active agentbox-rootd agentboxd | sort -u)" = active ] && [ "$(sql leave "select x from box_update")" = "('old',)" ] &&
 for s in state memory git; do [ "$(btrfs property get -ts $A/os/before/$s ro)" = ro=true ] || exit 1; done
 EOF
   vcheck "  ... rootd takes nothing new, and says why and for how long" <<'EOF'
@@ -244,12 +244,19 @@ EOF
   vcheck "  ... the PC's screen says so, the failed system goes, and rootd takes new things" <<'EOF'
 cat $ISSUE; grep -qxF "The update to agentbox $NEW failed." $ISSUE && grep -qxF "agentbox $OLD runs again, with its data." $ISSUE && within 300 unarmed && within 300 only gen-1 && within 300 $B agent add --name later
 EOF
-  vcheck "a second update is built and armed" <<'EOF'
-update && gens
+  vcheck "a second update is built and armed. Somebody has made a subvolume in the older system" <<'EOF'
+btrfs subvolume create /root/mine && echo mine > /root/mine/file && update && gens
 EOF
   again :
   vcheck "health finds the new release well, and it is kept" <<'EOF'
 m=$(cat $N/m); within 300 unarmed; journalctl -b -u "osbuild-apply@$m.service" -o cat | tail -n 30; unarmed && [ "$(gen)" = "$m" ] && [ "$(cat /bootpart/agentbox/committed)" = "agentbox-$m-$K" ]
+EOF
+  vcheck "  ... the older system can't start any more: GRUB doesn't list it. btrfs can't delete it with that subvolume in it, and the box says so" <<'EOF'
+m=$(cat $N/m); [ "$(grep -o 'agentbox-gen-[0-9]*' /boot/grub/grub.cfg | sort -u)" = "agentbox-$m" ] && [ "$(ls /bootpart/agentbox/gens)" = "$m" ] && btrfs subvolume list / | grep -q 'path @gen-1$' &&
+journalctl -b -u "osbuild-apply@$m.service" -o cat | grep "ALERT: gen-1 can't start any more, but it could not be deleted" && [ -e /run/agentbox-alerts/left-gen-1 ]
+EOF
+  vcheck "  ... its owner deletes both by hand" <<'EOF'
+t=/run/box-update; mkdir -p $t && mount -o subvolid=5 "$(findmnt -n -v -o SOURCE /)" $t && [ "$(cat $t/@gen-1/root/mine/file)" = mine ] && btrfs subvolume delete $t/@gen-1/root/mine && btrfs subvolume delete $t/@gen-1 && umount $t
 EOF
   vcheck "  ... nothing of the older release is left but the data: no system, no program, no copy" <<'EOF'
 gens; ls $A/releases; cat $A/os/data-release; only "$(cat $N/m)" && [ "$(ls $A/releases)" = $NEW ] && [ ! -e $A/os/before ] && [ "$(cat $A/os/data-release)" = release=$NEW ] && [ "$(sql leave "select x from box_update")" = "('old',)" ]

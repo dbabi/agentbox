@@ -2,7 +2,11 @@ package rootd
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -27,26 +31,38 @@ var inTrial = map[string][]string{
 		"apps.base.list", "approver.list", "passkey.list", "policy.check", "attach.status", "egress.list"},
 }
 
-// trialRelease is the release that an update has on trial in this boot, "" for none: pending.json names it, and the committed
-// file names another generation. pending.json is read first, as a commit removes it last.
+// trialRelease is the release that an update has on trial in this boot, "" for none: os/data-release says that the data is on
+// trial in this generation (agentbox-release.sh), and the committed file names another. Not pending.json: every OS change
+// has one, and it names one kernel, while GRUB's menu also starts a trial with its other one.
 func (b *osBox) trialRelease() (string, error) {
-	p, err := b.pending()
-	if err != nil || p == nil || p.Release == "" {
+	rec, err := os.ReadFile(filepath.Join(b.dir, "data-release"))
+	if errors.Is(err, fs.ErrNotExist) { // a box from before the record
+		return "", nil
+	}
+	if err != nil {
 		return "", err
 	}
-	gen, k, err := booted()
-	if err != nil || gens.Entry(gen, k) != p.Entry {
+	says := map[string]string{}
+	for l := range strings.Lines(string(rec)) {
+		k, v, _ := strings.Cut(strings.TrimSpace(l), "=")
+		says[k] = v
+	}
+	if says["from"] == "" {
+		return "", nil
+	}
+	gen, _, err := booted()
+	if err != nil || gen != says["gen"] {
 		return "", err
 	}
 	c, err := committedEntry()
-	if c == p.Entry {
-		return "", err
+	if kept, _, _ := gens.ParseEntry(c); err != nil || kept != gen {
+		return says["release"], err
 	}
-	return p.Release, err
+	return "", nil
 }
 
 // trial says whether this release is on trial. A trial begins before rootd starts, so once there is none, nothing is read any
-// more. What can't be read counts as one: there is a trial then, and it may be an update's.
+// more. What can't be read counts as one.
 func (s *server) trial() bool {
 	if s.kept.Load() {
 		return false

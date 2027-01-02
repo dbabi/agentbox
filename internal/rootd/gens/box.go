@@ -624,20 +624,30 @@ func dropGens(top string, all, drop []int) error {
 	return errors.Join(err, afterDelete(ids...))
 }
 
-// deleteGens is dropGens without the qgroup check, which the caller has afterDelete run with ids.
+// deleteGens is dropGens without the qgroup check, which the caller has afterDelete run with ids. Each generation goes that
+// can. One that has no boot dir any more can't start: GRUB doesn't list it, and a rollback refuses it. So a subvolume that
+// btrfs doesn't delete, as one in which somebody made another, is no error. It only takes space: it alerts once in a boot,
+// and each later prune tries it again.
 func deleteGens(top string, all, drop []int) (ids []string, err error) {
 	if err := stillBound(top, all, drop); err != nil {
 		return nil, err
 	}
 	for _, d := range drop {
-		logf("prune %s", Gen(d))
-		id, err := discard(top, Gen(d))
-		if err != nil {
-			return ids, err
+		g := Gen(d)
+		logf("prune %s", g)
+		id, derr := discard(top, g)
+		if derr == nil {
+			ids = append(ids, id)
+			continue
 		}
-		ids = append(ids, id)
+		if _, serr := os.Lstat(filepath.Join(GensDir, g)); !errors.Is(serr, fs.ErrNotExist) {
+			err = errors.Join(err, derr)
+			continue
+		}
+		fmt.Fprintf(os.Stderr, "agentbox: ALERT: %s can't start any more, but it could not be deleted: %v\n", g, derr)
+		alert("left-"+g, "agentbox: os apply", g+", an older system, could not be deleted. It can't start any more, and only takes space. Each later OS change tries again")
 	}
-	return ids, UpdateGrub()
+	return ids, errors.Join(err, UpdateGrub())
 }
 
 // stillBound is the retention guard: an error if the fstab of a generation in all but not in drop binds the boot dir
@@ -656,7 +666,7 @@ func stillBound(top string, all, drop []int) error {
 		}
 		for _, d := range drop {
 			if References(fstab, filepath.Join(GensDir, Gen(d))) {
-				alert("", "agentbox: os apply", "retention deleted nothing: a kept generation's fstab still binds the boot dir of one it would delete")
+				alert("retention", "agentbox: os apply", "retention deleted nothing: a kept generation's fstab still binds the boot dir of one it would delete")
 				return fmt.Errorf("ALERT: retention refused: kept %s's fstab still binds %s", Gen(k), filepath.Join(GensDir, Gen(d)))
 			}
 		}

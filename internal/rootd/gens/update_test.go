@@ -164,10 +164,12 @@ func TestCommitUpdateFails(t *testing.T) {
 		record string
 		copies bool
 	}{
-		{"an older generation can't be deleted", func(b *box) func() {
-			b.write(filepath.Join(b.dir, "fails-@gen-2"), "")
-			return func() { os.Remove(filepath.Join(b.dir, "fails-@gen-2")) }
-		}, "btrfs", 1, nil, allRels, onTrial, true},
+		{"an older generation's boot dir can't be deleted", func(b *box) func() {
+			d := filepath.Join(GensDir, "gen-1")
+			os.Chmod(d, 0o500)
+			b.t.Cleanup(func() { os.Chmod(d, 0o700) })
+			return func() { os.Chmod(d, 0o700) }
+		}, "permission denied", 1, []string{"gen-1", "gen-3"}, allRels, onTrial, true},
 		{"a kept system mounts an older one's boot dir", func(b *box) func() {
 			b.write(filepath.Join(b.top, "@gen-3/etc/fstab"), filepath.Join(GensDir, "gen-1")+" /boot none bind 0 0\n")
 			return func() { b.write(filepath.Join(b.top, "@gen-3/etc/fstab"), "") }
@@ -196,8 +198,9 @@ func TestCommitUpdateFails(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := newUpdate(t)
-			alerts := 0
+			alerts, told := 0, 0
 			Alert = func(string, string, string) { alerts++ }
+			AfterDelete = func(ids []string) error { told = len(ids); return nil }
 			mend := tc.break_(b)
 			err := Commit("gen-3", b.top)
 			if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) || alerts != tc.alerts {
@@ -208,14 +211,12 @@ func TestCommitUpdateFails(t *testing.T) {
 				t.Errorf("pending %+v, %v", p, perr)
 			}
 			if tc.err == "" { // the copy takes space, and the next boot tries again
-				if d := b.ls(filepath.Join(StateDir, "before")); !slices.Equal(d, []string{"memory"}) {
-					t.Errorf("the copies %q", d)
+				if d := b.ls(filepath.Join(StateDir, "before")); !slices.Equal(d, []string{"memory"}) || told != 4 {
+					t.Errorf("the copies %q, and rootd waits for %d deletes, want 4", d, told)
 				}
 				return
 			}
-			if tc.gens != nil { // else half of one is there
-				b.is("after the failure", tc.gens, tc.rels, tc.record, tc.copies)
-			}
+			b.is("after the failure", tc.gens, tc.rels, tc.record, tc.copies)
 			mend()
 			if err := Commit("gen-3", b.top); err != nil {
 				t.Fatal(err)
@@ -225,6 +226,61 @@ func TestCommitUpdateFails(t *testing.T) {
 				t.Errorf("pending %+v, %v", p, err)
 			}
 		})
+	}
+}
+
+// TestLeftGeneration: an older generation in which somebody made a subvolume can't be deleted. Without its boot dir it can't
+// start, and only takes space. So it holds up neither an update's commit, nor the deletes of the others, nor any later
+// build. Each of them tries it again, and it alerts (#1171).
+func TestLeftGeneration(t *testing.T) {
+	half := func(b *box, g string) bool { // no boot dir, no entry in GRUB's menu, and its files
+		_, e1 := os.Lstat(filepath.Join(GensDir, g))
+		_, e2 := os.Lstat(filepath.Join(b.top, "@"+g))
+		cfg, e3 := os.ReadFile(filepath.Join(GrubDir, "grub.cfg"))
+		return os.IsNotExist(e1) && e2 == nil && e3 == nil && !strings.Contains(string(cfg), g+"-")
+	}
+	gone := func(b *box, g string) bool {
+		_, err := os.Lstat(filepath.Join(b.top, "@"+g))
+		return os.IsNotExist(err)
+	}
+
+	b := newUpdate(t)
+	b.write(filepath.Join(b.top, "@gen-1/root/mine/.uuid"), "a subvolume that somebody made")
+	var keys []string
+	Alert = func(key, _, msg string) {
+		if keys = append(keys, key); !strings.HasPrefix(msg, "gen-1, an older system, could not be deleted") {
+			t.Errorf("an alert: %s", msg)
+		}
+	}
+	if err := Commit("gen-3", b.top); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := ReadPending(); p != nil || err != nil || !half(b, "gen-1") || !gone(b, "gen-2") || !slices.Equal(keys, []string{"left-gen-1"}) {
+		t.Errorf("pending %+v (%v), gen-1 half there: %v, gen-2 gone: %v, alerts %q", p, err, half(b, "gen-1"), gone(b, "gen-2"), keys)
+	}
+	if r, err := os.ReadFile(filepath.Join(StateDir, "data-release")); string(r) != "release=B\n" || len(b.ls(filepath.Join(StateDir, "before"))) != 0 {
+		t.Errorf("the record says %q (%v), copies %q", r, err, b.ls(filepath.Join(StateDir, "before")))
+	}
+	if _, why, err := Target("gen-1", []int{1, 3}); err != nil || why == "" {
+		t.Errorf("a rollback to it: %q, %v", why, err)
+	}
+
+	b = newBox(t)
+	bound := UnitBound{Unit: "a.service", BaseGen: 2, BaseDpkg: b.buildable("none")}
+	b.units(filepath.Join(b.top, "@gen-2"), "", "l multi-user.target.wants/a.service a.service")
+	b.write(filepath.Join(b.top, "@gen-3/root/mine/.uuid"), "a subvolume that somebody made")
+	Alert, keys = func(key, _, _ string) { keys = append(keys, key) }, nil
+	for _, m := range []string{"gen-4", "gen-5"} { // gen-4 is never armed, and goes
+		if _, err := Build(bound.Job(m, "enable"), b.top); err != nil || !b.has(m) || !half(b, "gen-3") {
+			t.Fatalf("a build of %s beside what is left of gen-3: %v", m, err)
+		}
+	}
+	if !gone(b, "gen-4") || !slices.Equal(keys, []string{"left-gen-3", "left-gen-3"}) {
+		t.Errorf("gen-4 gone: %v, alerts %q", gone(b, "gen-4"), keys)
+	}
+	os.RemoveAll(filepath.Join(b.top, "@gen-3/root/mine"))
+	if err := PruneGens(b.top); err != nil || !gone(b, "gen-3") {
+		t.Errorf("once that subvolume is gone: %v, gen-3 gone: %v", err, gone(b, "gen-3"))
 	}
 }
 
