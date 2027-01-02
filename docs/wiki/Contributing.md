@@ -160,6 +160,7 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `apt/` | The release's apt config for the OS planner and the build: `apt.conf`, `preferences`, a `sources.list` for each architecture, and the keyrings of the Ubuntu archive and Tailscale's repository. |
 | `sysusers.d/`, `tmpfiles.d/` | The service users, the runtime directories and the limit on data that waits for the disk. The release installs them under `/usr/lib`. |
 | `install/install.sh` | The release installer. Firstboot runs it with `--from-firstboot`. |
+| `install/agentbox-release.sh` | The first agentbox script of each boot. It checks that the system and the data on the disk are for the same release. |
 | `systemd/` | The units in the release: health and reconcile, accounts, the firewall, and auditd, rootd and agentboxd with their sockets. The proxy, the keys broker and the git service, with their sockets. The phone's approval page, and the relay for the phone's ntfy requests. The local LLM's two instances with their proxies, and the model fetch. The nightly maintenance timer. The agent stand-in the gates use. |
 | `git-hooks/` | The pre-receive hook of the box's local git repos. It runs `agentbox git-hook pre-receive`. |
 | `kernel/` | The script that the kernel runs in place of `modprobe`. It moves into the cgroup of `agentbox-modprobe.service` first. |

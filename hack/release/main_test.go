@@ -120,8 +120,8 @@ func TestBuild(t *testing.T) {
 	machine := map[string]elf.Machine{"bin/linux-amd64/agentbox": elf.EM_X86_64, "bin/linux-arm64/agentbox": elf.EM_AARCH64}
 	level := map[string]string{"bin/linux-amd64/agentbox": "GOAMD64=v1", "bin/linux-arm64/agentbox": "GOARM64=v8.0"}
 	mode := map[string]int64{"bin/linux-amd64/agentbox": 0o755, "bin/linux-arm64/agentbox": 0o755, "install.sh": 0o755, "git-hooks/pre-receive": 0o755,
-		"kernel/modprobe": 0o755}
-	want := "bin/linux-amd64/agentbox bin/linux-arm64/agentbox git-hooks/pre-receive install.sh kernel/modprobe"
+		"kernel/modprobe": 0o755, "agentbox-release.sh": 0o755}
+	want := "agentbox-release.sh bin/linux-amd64/agentbox bin/linux-arm64/agentbox git-hooks/pre-receive install.sh kernel/modprobe"
 	in, err := inputs() // every file git tracks in systemd/, sysusers.d/ and tmpfiles.d/ ships
 	if err != nil {
 		t.Fatal(err)
@@ -390,7 +390,7 @@ func cliPaths(out, version string) []string {
 	return p
 }
 
-// TestInputs: the release takes install.sh, the pre-receive hook and the files in apt/, image/task/, systemd/,
+// TestInputs: the release takes install.sh, agentbox-release.sh, the pre-receive hook and the files in apt/, image/task/, systemd/,
 // sysusers.d/ and tmpfiles.d/ from git (#212, #739, #757). It refuses an untracked file there, even where git config
 // hides those, and an ignored file, a change or a staged file that is not committed, a symlink, and an input that git
 // does not track. A change elsewhere in the tree is not its business.
@@ -410,7 +410,8 @@ func TestInputs(t *testing.T) {
 		}
 	}
 	want := []file{{"LICENSE", "LICENSE", 0o644}, {"apt/apt.conf", "apt/apt.conf", 0o644}, {"git-hooks/pre-receive", "git-hooks/pre-receive", 0o755},
-		{"image/task/Containerfile", "image/task/Containerfile", 0o644}, {"install.sh", "install/install.sh", 0o755}, {"kernel/modprobe", "kernel/modprobe", 0o755},
+		{"image/task/Containerfile", "image/task/Containerfile", 0o644}, {"agentbox-release.sh", "install/agentbox-release.sh", 0o755},
+		{"install.sh", "install/install.sh", 0o755}, {"kernel/modprobe", "kernel/modprobe", 0o755},
 		{"systemd/a.service", "systemd/a.service", 0o644}, {"sysusers.d/agentbox.conf", "sysusers.d/agentbox.conf", 0o644},
 		{"tmpfiles.d/agentbox.conf", "tmpfiles.d/agentbox.conf", 0o644}}
 	for _, c := range []struct{ name, change, refused string }{
@@ -431,7 +432,7 @@ func TestInputs(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
 			sh(t, dir, "git init -q && mkdir -p apt cmd image/task install git-hooks kernel systemd sysusers.d tmpfiles.d && echo 'FROM x' > image/task/Containerfile && echo '*.iso' > .gitignore && echo a > apt/apt.conf && "+
-				"echo 'package main' > cmd/main.go && echo '#!/bin/sh' > install/install.sh && echo '#!/bin/sh' > git-hooks/pre-receive && echo '#!/bin/sh' > kernel/modprobe && "+
+				"echo 'package main' > cmd/main.go && echo '#!/bin/sh' > install/install.sh && echo '#!/bin/sh' > install/agentbox-release.sh && echo '#!/bin/sh' > git-hooks/pre-receive && echo '#!/bin/sh' > kernel/modprobe && "+
 				"echo '[Unit]' > systemd/a.service && echo 'u x' > sysusers.d/agentbox.conf && echo 'd /x' > tmpfiles.d/agentbox.conf && echo L > LICENSE && "+
 				"git add . && git commit -qm base")
 			sh(t, dir, c.change)

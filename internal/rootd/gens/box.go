@@ -341,7 +341,8 @@ func GrubHasEntry(id string) error {
 // (#29). NoReboot is root's os apply --no-reboot, which leaves the reboot to root (#740). Base is what the network gave
 // that generation, and what health holds the trial to; with none recorded the trial never commits (#741). ServiceState
 // says that the plan has one of Services, whose state a fallback restores (#573), and BootMarks what it changes of the
-// boot loader (#742).
+// boot loader (#742). Release is the agentbox release that the trial brings, "" if it brings none. A root's own script reads
+// it and Entry before any program of a release runs (install/agentbox-release.sh, #1167).
 type Pending struct {
 	Gen          string `json:"gen"`
 	Kernel       string `json:"kernel"`
@@ -353,6 +354,7 @@ type Pending struct {
 	NoReboot     bool   `json:"noReboot,omitempty"`
 	Base         *Net   `json:"base,omitempty"`
 	ServiceState bool   `json:"serviceState,omitempty"`
+	Release      string `json:"release,omitempty"`
 	BootMarks
 }
 
