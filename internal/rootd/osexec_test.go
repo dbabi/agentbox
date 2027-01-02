@@ -1032,6 +1032,27 @@ func TestOSStatus(t *testing.T) {
 	if s := status(); s["warning"] != "edits in /etc and manual apt runs made now are lost if gen-4 falls back" {
 		t.Errorf("the trial's boot: %v", s)
 	}
+
+	// the last trial that failed was an update of agentbox (#1167), until a later change is kept
+	m.gen = "gen-3"
+	for _, tc := range []struct {
+		committed, plan, want string
+	}{
+		{"gen-3", "agentbox 0.0.2", "the update to agentbox 0.0.2 failed at 2027-01-02T03:04:05Z, and the release from before runs again, with its data"},
+		{"gen-3", "pnd_1", ""},
+		{"gen-6", "agentbox 0.0.2", ""},
+	} {
+		for _, g := range []string{"gen-4", "gen-5"} { // 4 is an older one
+			os.MkdirAll(filepath.Join(m.dir, "os/failed"), 0o700)
+			os.WriteFile(filepath.Join(m.dir, "os/failed", g+".json"), nil, 0o600)
+		}
+		m.committed = gens.Entry(tc.committed, genKernel)
+		m.failed["gen-4"], m.failed["gen-5"] = &gens.Failed{Plan: "agentbox 0.0.1"}, &gens.Failed{Plan: tc.plan, At: "2027-01-02T03:04:05Z"}
+		if s := status(); tc.want != "" && s["update"] != tc.want || tc.want == "" && s["update"] != nil {
+			t.Errorf("%+v: %v", tc, s)
+		}
+	}
+
 	none := filepath.Join(m.dir, "none.db")
 	if b := OSBanner(none); b != "" {
 		t.Errorf("no rootd.db: %q", b)

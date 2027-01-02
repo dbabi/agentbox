@@ -62,11 +62,12 @@ func nspawnArgs(root, boot string, j Job, env []string, script string, args []st
 	return append(append(a, "/bin/sh", "-c", script, "sh"), args...)
 }
 
-// Job is one build of gen-M, whose number is above every one on disk (§3.3 step 3): its base, and either a unit to enable
-// or disable (#743), or a closure and where its .debs, package lists and apt config lie. osplan.Bound's Job makes it of the
-// closure a row binds (#29), UnitBound's of the unit.
+// Job is one build of gen-M, whose number is above every one on disk (§3.3 step 3): its base, and either a release of
+// agentbox (#1167), or a unit to enable or disable (#743), or a closure and where its .debs, package lists and apt config
+// lie. osplan.Bound's Job makes it of the closure a row binds (#29), UnitBound's of the unit, and ArmUpdate of a release.
 type Job struct {
 	Gen, BaseGen, BaseDpkg string
+	Release, ReleaseDir    string // the release, and the folder its archive is unpacked in; "": none
 	Action, Unit           string // enable or disable, and the unit; "": a closure
 
 	Actions                   []Action
@@ -80,10 +81,11 @@ type Job struct {
 type DebSum struct{ File, Algo, Hash string }
 
 // Built is a generation that Build made, or with Rollback a kept one: Arm sets it up for its trial, and records Base with
-// it, the running generation's Net, which Build leaves nil. ServiceState and BootMarks are what Pending's say; Build
-// leaves Signed false.
+// it, the running generation's Net, which Build leaves nil. Release, ServiceState and BootMarks are what Pending's say;
+// Build leaves Signed false.
 type Built struct {
 	Gen, Kernel, Entry     string
+	Release                string
 	Base                   *Net
 	ServiceState, Rollback bool
 	BootMarks
@@ -142,10 +144,11 @@ func Build(j Job, top string) (Built, error) {
 	}
 	k, err := build(j, root, boot, sums)
 	if err != nil {
-		return Built{}, discardBuild(top, m, err)
+		return Built{}, discardBuild(top, m, j.Release, err)
 	}
 	syscall.Sync() // gen-M is complete on disk before anything says it is built, or can boot it
-	return Built{Gen: m, Kernel: k, Entry: Entry(m, k), ServiceState: movesServices(j.Actions), BootMarks: bootMarks(j.Actions)}, nil
+	return Built{Gen: m, Kernel: k, Entry: Entry(m, k), Release: j.Release, ServiceState: j.Release != "" || movesServices(j.Actions),
+		BootMarks: bootMarks(j.Actions)}, nil
 }
 
 // movesServices says whether a plan has the package of one of Services.
@@ -170,11 +173,11 @@ func onCommitted() (gen, entry string, err error) {
 	return cur, c, nil
 }
 
-// discardBuild is the end of a build, or of an arm that armed nothing, that failed for err: one ALERT, and gen-M is
-// gone from the pool, /bootpart and grub.cfg.
-func discardBuild(top, m string, err error) error {
+// discardBuild is the end of a build, for an update to release or not (""), or of an arm that armed nothing, that failed for
+// err: one ALERT, and gen-M is gone from the pool, /bootpart and grub.cfg.
+func discardBuild(top, m, release string, err error) error {
 	fmt.Fprintf(os.Stderr, "agentbox: ALERT: build %s discarded: %v\n", m, err)
-	alert("", "agentbox: os apply", "os apply discarded the generation it was building: the box keeps running the committed one")
+	alertEnd(release, "stopped before the restart: the release from before runs on", "os apply discarded the generation it was building: the box keeps running the committed one")
 	return errors.Join(err, drop(top, m))
 }
 
@@ -240,9 +243,15 @@ func build(j Job, root, boot string, sums []string) (string, error) {
 		return "", fmt.Errorf("unit check: %v", err)
 	}
 
-	if j.Unit != "" {
+	same := units.Same
+	switch {
+	case j.Release != "":
+		logf("install agentbox %s", j.Release)
+		same = units.SameButRelease
+		_, err = run("sh", filepath.Join(j.ReleaseDir, "install.sh"), "--into", root)
+	case j.Unit != "":
 		err = changeUnit(root, j.Action, j.Unit)
-	} else {
+	default:
 		err = install(j, root, boot, sums)
 	}
 	if err != nil {
@@ -253,7 +262,7 @@ func build(j Job, root, boot string, sums []string) (string, error) {
 	logf("unit check")
 	if us, err := units.Read(root); err != nil {
 		return "", fmt.Errorf("unit check: %v", err)
-	} else if diffs := units.Same(guards, us); len(diffs) > 0 {
+	} else if diffs := same(guards, us); len(diffs) > 0 {
 		return "", fmt.Errorf("unit check: %s", strings.Join(diffs, "; "))
 	}
 

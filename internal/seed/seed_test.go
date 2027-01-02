@@ -118,23 +118,31 @@ func TestMaskedUnits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var system, user []string
-	for _, m := range regexp.MustCompile(`(?m)^ *chroot /mnt/new systemctl mask ([^#\n]+)`).FindAllStringSubmatch(strings.ReplaceAll(string(out), "\\\n", " "), -1) {
-		system = append(system, strings.Fields(m[1])...)
+	words := func(text []byte, re string) (w []string) {
+		for _, m := range regexp.MustCompile(re).FindAllStringSubmatch(strings.ReplaceAll(string(text), "\\\n", " "), -1) {
+			w = append(w, strings.Fields(m[1])...)
+		}
+		return w
 	}
-	for _, m := range regexp.MustCompile(`(?m)^ln -sfn /dev/null "\$ETC/systemd/(system|user)/([^"]+)"$`).FindAllStringSubmatch(string(sh), -1) {
-		if m[1] == "user" {
-			user = append(user, m[2])
-		} else {
-			system = append(system, m[2])
+	for _, c := range []struct {
+		who       string
+		got, want []string
+	}{
+		// llama-server.service is not there before install.sh installs its package
+		{"the seed", append(words(out, `(?m)^ *chroot /mnt/new systemctl mask ([^#\n]+)`), "llama-server.service"), ops.MaskedUnits},
+		// an update runs install.sh alone (#1167)
+		{"install.sh", words(sh, `for u in ([^;]+); do\s+ln -sfn /dev/null "\$ETC/systemd/system/\$u"`), ops.MaskedUnits},
+		{"install.sh, for users", words(sh, `for u in ([^;]+); do\s+ln -sfn /dev/null "\$ETC/systemd/user/\$u"`), ops.MaskedUserUnits},
+	} {
+		if got, want := slices.Sorted(slices.Values(c.got)), slices.Sorted(slices.Values(c.want)); !slices.Equal(got, want) {
+			t.Errorf("%s masks %q\nthe floor's list: %q", c.who, got, want)
 		}
 	}
-	for _, c := range []struct{ got, want []string }{{system, ops.MaskedUnits}, {user, ops.MaskedUserUnits}} {
-		got, want := slices.Clone(c.got), slices.Clone(c.want)
-		slices.Sort(got)
-		slices.Sort(want)
-		if got = slices.Compact(got); !slices.Equal(got, want) { // both mask debug-shell.service
-			t.Errorf("masked at install: %q\nthe floor's list: %q", got, want)
+	// and so are the packages that the installer puts there: a box that lacks a new one of them can't take the update
+	pkgs := words(sh, `\npkgs="([^"]+)"`)
+	for _, p := range words(out, `(?m)^  packages: \[([^\]]+)\]`) {
+		if p = strings.TrimSuffix(p, ","); !slices.Contains(pkgs, p) {
+			t.Errorf("the seed installs %s, which install.sh doesn't look for: %q", p, pkgs)
 		}
 	}
 }

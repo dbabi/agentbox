@@ -220,6 +220,18 @@ var alertDir = "/run/agentbox-alerts"
 // topic, and alertDB the rootd.db whose outbox takes an alert ntfy doesn't; tests point them at a stand-in.
 var alertSock, alertToken, alertTopic, alertDB = ntfy.Socket, ntfy.TokenPath, ntfy.TopicPath, fw.RootdDB
 
+// notInstalled is whether this program's release only comes, with an update: rootd.db is then still the older release's,
+// and opening it would bring it to this one's form.
+var notInstalled bool
+
+// openAlertDB opens alertDB for its outboxes.
+func openAlertDB() (*sql.DB, error) {
+	if notInstalled {
+		return nil, errors.New("rootd.db is the older release's until the restart")
+	}
+	return rootd.OpenDB(alertDB)
+}
+
 // alert sends an ALERT on to the human through ntfy, as rootd does, with fixed text: the caller printed the details
 // for the journal. A keyed alert names a condition the 50 s health timer sees at each run: it goes out once, and again
 // only after alertClear(key). An alert ntfy doesn't take goes in rootd.db's outbox, which rootd sends until ntfy takes
@@ -262,7 +274,7 @@ func alertClear(key string) { os.Remove(filepath.Join(alertDir, key)) }
 
 // auditRecord has rootd append rec to the audit log, from its outbox (ARCHITECTURE.md §9).
 func auditRecord(rec map[string]any) {
-	db, err := rootd.OpenDB(alertDB)
+	db, err := openAlertDB()
 	if err == nil {
 		defer db.Close()
 		err = rootd.QueueAudit(db, rec)
@@ -275,7 +287,7 @@ func auditRecord(rec map[string]any) {
 // reportOnce has rootd append rec, an ALERT, to the audit log and send its alert, once for key whatever restarts meanwhile.
 // first is whether this call did.
 func reportOnce(key, title, msg string, rec map[string]any) (first bool, err error) {
-	db, err := rootd.OpenDB(alertDB)
+	db, err := openAlertDB()
 	if err != nil {
 		return false, err
 	}
@@ -285,7 +297,7 @@ func reportOnce(key, title, msg string, rec map[string]any) (first bool, err err
 
 // queueAlert puts one alert in rootd.db's outbox (ARCHITECTURE.md §11), with queue.
 func queueAlert(queue func(db *sql.DB, title, msg string) error, title, msg string) error {
-	db, err := rootd.OpenDB(alertDB)
+	db, err := openAlertDB()
 	if err != nil {
 		return err
 	}

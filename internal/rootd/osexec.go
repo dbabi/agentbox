@@ -882,6 +882,9 @@ func (s *server) osStatus() map[string]any {
 	if n.warning != "" {
 		m["warning"] = n.warning
 	}
+	if f := s.box().failedUpdate(); f != "" {
+		m["update"] = f
+	}
 	return m
 }
 
