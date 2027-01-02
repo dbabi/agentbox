@@ -33,17 +33,17 @@ func stage(t *testing.T, stubs map[string]string) (c *exec.Cmd, box, trace strin
 	}
 	box, bin, rel := t.TempDir(), t.TempDir(), t.TempDir()
 	s := string(src)
-	for _, p := range []string{"A=/var/lib/agentbox\n", "ETC=/etc\n", "L=/usr/lib\n", "RCD=/usr/sbin/policy-rc.d\n"} {
+	for _, p := range []string{"A=/var/lib/agentbox\n", "ETC=/etc\n", "L=/usr/lib\n", "SB=/usr/local/sbin\n", "RCD=/usr/sbin/policy-rc.d\n"} {
 		if strings.Count(s, p) != 1 {
 			t.Fatalf("install.sh: want %q once, or the run below writes to the real path", p)
 		}
 	}
-	if strings.Count(s, "/etc/") != 0 || strings.Count(s, "/usr/lib/") != 0 || strings.Count(s, "/usr/sbin/") != 1 {
-		t.Fatal("install.sh: every /etc, /usr/lib and /usr/sbin path must go through $ETC, $L and $RCD, or the run below writes to the real one")
+	if strings.Count(s, "/etc/") != 0 || strings.Count(s, "/usr/lib/") != 0 || strings.Count(s, "/usr/local/") != 1 || strings.Count(s, "/usr/sbin/") != 1 {
+		t.Fatal("install.sh: every /etc, /usr/lib, /usr/local and /usr/sbin path must go through $ETC, $L, $SB and $RCD, or the run below writes to the real one")
 	}
 	s = strings.NewReplacer("A=/var/lib/agentbox\n", "A="+box+"/var/lib/agentbox\n", "ETC=/etc\n", "ETC="+box+"/etc\n",
-		"L=/usr/lib\n", "L="+box+"/usr/lib\n", "RCD=/usr/sbin/policy-rc.d\n", "RCD="+box+"/policy-rc.d\n").Replace(s)
-	for name, body := range map[string]string{"install.sh": s, "bin/linux-arm64/agentbox": "#!/bin/sh\n[ \"$1\" = version ] && echo 1.0.0 || echo \"agentbox $*\" >> \"$TRACE\"\n",
+		"L=/usr/lib\n", "L="+box+"/usr/lib\n", "SB=/usr/local/sbin\n", "SB="+box+"/usr/local/sbin\n", "RCD=/usr/sbin/policy-rc.d\n", "RCD="+box+"/policy-rc.d\n").Replace(s)
+	for name, body := range map[string]string{"install.sh": s, "agentbox-release.sh": "#!/bin/sh\n# x\n", "bin/linux-arm64/agentbox": "#!/bin/sh\n[ \"$1\" = version ] && echo 1.0.0 || echo \"agentbox $*\" >> \"$TRACE\"\n",
 		"systemd/agentbox-x.service": "[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n",
 		"sysusers.d/agentbox.conf":   "u agentbox-x -\n", "tmpfiles.d/agentbox.conf": "d /run/agentbox-x 0711 root root -\n", "tmpfiles.d/agentbox-disk.conf": "w /x - - - - 1\n",
 		"gen/cedar.schema": "namespace Agentbox {}\n", "seccomp/seccomp-task.json": "{}\n", "git-hooks/pre-receive": "#!/bin/sh\n", "kernel/modprobe": "#!/bin/sh\n",
@@ -52,10 +52,11 @@ func stage(t *testing.T, stubs map[string]string) (c *exec.Cmd, box, trace strin
 		os.MkdirAll(filepath.Dir(filepath.Join(rel, name)), 0o755)
 		os.WriteFile(filepath.Join(rel, name), []byte(body), 0o755)
 	}
-	for _, d := range []string{"etc/systemd/system", "usr/lib/sysusers.d", "usr/lib/tmpfiles.d"} {
+	for _, d := range []string{"etc/systemd/system", "usr/lib/sysusers.d", "usr/lib/tmpfiles.d", "usr/local/sbin"} {
 		os.MkdirAll(filepath.Join(box, d), 0o755)
 	}
-	fakes := map[string]string{"id": "echo 0", "dpkg": `[ "$1" = -s ] && echo "Status: install ok installed" || echo arm64`, "systemctl": `echo "systemctl $*" >> "$TRACE"`, "sync": `echo sync >> "$TRACE"`,
+	fakes := map[string]string{"id": "echo 0", "dpkg": `[ "$1" = -s ] && echo "Status: install ok installed" || echo arm64`, "systemctl": `echo "systemctl $*" >> "$TRACE"
+[ "$1" != enable ] || ls "$BOX/etc/agentbox-release" "$BOX/var/lib/agentbox/os/data-release" "$BOX/usr/local/sbin/agentbox-release" > /dev/null || echo "enabled too early" >> "$TRACE"`, "sync": `echo sync >> "$TRACE"`,
 		"systemd-sysusers": `echo "sysusers $*" >> "$TRACE"`, "systemd-tmpfiles": `echo "tmpfiles $*" >> "$TRACE"`,
 		"systemd-creds": `echo "creds $*" >> "$TRACE"`,
 		"getent":        ":", "apt-get": "exit 1", "dpkg-query": "echo 8681+dfsg-1",
@@ -113,6 +114,20 @@ func TestSyncBeforeRename(t *testing.T) {
 	}
 	if c, err := os.ReadFile(filepath.Join(box, "usr/lib/sysusers.d/agentbox.conf")); err != nil || string(c) != "u agentbox-x -\n" {
 		t.Errorf("sysusers copy: %q %v", c, err)
+	}
+	// what the check at each boot compares, and its script, all before its unit is enabled (#1167)
+	for name, want := range map[string]string{"etc/agentbox-release": "1.0.0\n", "var/lib/agentbox/os/data-release": "release=1.0.0\n", "usr/local/sbin/agentbox-release": "#!/bin/sh\n# x\n"} {
+		if b, err := os.ReadFile(filepath.Join(box, name)); err != nil || string(b) != want {
+			t.Errorf("%s: %q %v, want %q", name, b, err, want)
+		}
+	}
+	if slices.Contains(got, "enabled too early") {
+		t.Error("the units are enabled before the files that agentbox-release.service reads are there")
+	}
+	for name, want := range map[string]fs.FileMode{"var/lib/agentbox/os": 0o700, "usr/local/sbin/agentbox-release": 0o755} {
+		if fi, err := os.Stat(filepath.Join(box, name)); err != nil || fi.Mode().Perm() != want {
+			t.Errorf("%s: %v %v, want %v", name, fi, err, want)
+		}
 	}
 	// the release's folder holds these files and no other. The task image's build context is one of them, with the SHA256SUMS that rootd
 	// checks it against (#102, #757), and no image is (#970)

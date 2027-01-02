@@ -141,7 +141,7 @@ mv "$REL/i" "$REL/x/install.sh" && chmod 0755 "$REL/x/install.sh"
 tar -czf "$REL/tampered.tgz" -C "$REL/x" .
 minisign -G -W -p "$REL/other.pub" -s "$REL/other.key" >/dev/null
 minisign -S -s "$REL/other.key" -m "$REL/agentbox-$V.tgz" -x "$REL/other.minisig" -t "agentbox $V" >/dev/null
-cp "$REL/agentbox-$V0.tgz" "$REL/agentbox-$V.tgz" "$REL/www/r/" # fetched by the current/previous check
+cp "$REL/agentbox-$V0.tgz" "$REL/agentbox-$V.tgz" "$REL/www/r/" # fetched by the check that installs one after the other
 # serve <tgz> <minisig>: what the VM gets at the seed's release URL
 serve() { cp "$1" "$REL/www/.t" && cp "$2" "$REL/www/.m" && mv "$REL/www/.t" "$REL/www/agentbox-$V.tgz" && mv "$REL/www/.m" "$REL/www/agentbox-$V.tgz.minisig"; }
 serve "$REL/tampered.tgz" "$REL/agentbox-$V.tgz.minisig" # firstboot's first attempt at boot gets the tampered tarball
@@ -418,7 +418,7 @@ reboot_vm
 fails=0
 check() { if (eval "\$2") >/dev/null 2>&1; then echo "PASS \$1"; else echo "FAIL \$1"; fails=\$((fails+1)); fi; }
 check "boot finishes: firstboot's nested reconcile start returned" '[ "\$(timeout $((600 * SLOW)) systemctl is-system-running --wait)" = running ] && [ "\$(systemctl show -P SubState agentbox-firstboot.service)" != start ]'
-check "firstboot installed release $V"   '[ "\$(readlink /var/lib/agentbox/current)" = releases/$V ] && [ ! -e /var/lib/agentbox/previous ]'
+check "firstboot installed release $V"   '[ "\$(readlink /var/lib/agentbox/current)" = releases/$V ]'
 check "a non-root uid runs current/bin/agentbox" '[ "\$(runuser -u nobody -- /var/lib/agentbox/current/bin/agentbox version)" = $V ]'
 check "#949 a login of that uid finds agentbox on its PATH, the same version" '[ "\$(runuser -l -s /bin/sh -c "agentbox version" nobody)" = $V ]'
 check "reconcile ran, enabled for multi-user.target" '[ "\$(systemctl is-active agentbox-reconcile.service)" = active ] && [ "\$(systemctl is-enabled agentbox-reconcile.service)" = enabled ]'
@@ -507,15 +507,15 @@ EOF
 }
 limits "firstboot's boot"
 if [ -z "$RTAG" ]; then
-vm_check "install.sh switches current/previous by rename, reruns cleanly, refuses changed content" <<EOF
+vm_check "install.sh switches current by rename, and writes whose data the box has and which release its root is for; reruns cleanly, refuses changed content" <<EOF
 systemctl stop agentbox-firstboot.service # its retries would run install.sh at the same time
 A=/var/lib/agentbox x=\$(mktemp -d)
 for v in $V0 $V; do mkdir "\$x/\$v" && curl -fsS "http://10.0.2.2:$RPORT/r/agentbox-\$v.tgz" | tar -xz -C "\$x/\$v" || exit 1; done
-l() { [ "\$(readlink \$A/current)" = "releases/\$1" ] && [ "\$(readlink \$A/previous)" = "releases/\$2" ]; }
-"\$x/$V0/install.sh" --from-firstboot && l $V0 $V && "\$x/$V/install.sh" --from-firstboot && l $V $V0 &&
-  "\$x/$V/install.sh" --from-firstboot && l $V $V0 || exit 1
+l() { [ "\$(readlink \$A/current)" = "releases/\$1" ] && [ "\$(cat \$A/os/data-release)" = "release=\$1" ] && [ "\$(cat /etc/agentbox-release)" = "\$1" ]; }
+l $V && "\$x/$V0/install.sh" --from-firstboot && l $V0 && "\$x/$V/install.sh" --from-firstboot && l $V &&
+  "\$x/$V/install.sh" --from-firstboot && l $V || exit 1
 echo '# changed' >> "\$x/$V/systemd/agentbox-reconcile.service"
-! "\$x/$V/install.sh" --from-firstboot && l $V $V0 && [ "\$(ls -A \$A/releases | tr '\n' ' ')" = "$V0 $V " ] && [ -z "\$(ls -A \$A | grep '^\.' | grep -v '^\.firstboot-done\$')" ]
+! "\$x/$V/install.sh" --from-firstboot && l $V && [ "\$(ls -A \$A/releases | tr '\n' ' ')" = "$V0 $V " ] && [ -z "\$(ls -A \$A | grep '^\.' | grep -v '^\.firstboot-done\$')" ]
 EOF
 # The guest tries the probe port, TCP and UDP, on the gateway, on 10.0.2.2 and on the other addresses QEMU's slirp maps
 # to the host's loopback (255.255.255.255, fec0::2). Then, as a task that got root could, it writes raw frames to the
@@ -600,6 +600,12 @@ EOF
 vm_check "next boot: no ordering cycle, and the firewall was up before network-pre.target (#218)" <<'EOF'
 f=$(systemctl show -P ActiveEnterTimestampMonotonic agentbox-firewall.service) n=$(systemctl show -P ActiveEnterTimestampMonotonic network-pre.target)
 ! journalctl -b -o cat | grep -qi "ordering cycle" && [ "$f" -gt 0 ] && [ "$f" -le "$n" ]
+EOF
+# a published release can be older than this check
+[ -n "$RTAG" ] || vm_check "next boot: the check that the system and the data are for the same release ended before systemd-tmpfiles-setup and the firewall began (#1167)" <<'EOF'
+at() { systemctl show -P "$1" "$2"; }
+r=$(at ExecMainExitTimestampMonotonic agentbox-release.service) t=$(at ExecMainStartTimestampMonotonic systemd-tmpfiles-setup.service) f=$(at ExecMainStartTimestampMonotonic agentbox-firewall.service)
+echo "$r $t $f"; [ "$(systemctl is-active agentbox-release.service)" = active ] && [ "$r" -gt 0 ] && [ "$r" -le "$t" ] && [ "$r" -le "$f" ] && [ ! -e /run/issue.d/agentbox-release.issue ]
 EOF
 vm_check "firstboot does not run again" <<'EOF'
 [ "$(systemctl show -P ConditionResult agentbox-firstboot.service)" = no ]

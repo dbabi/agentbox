@@ -196,9 +196,11 @@ func unitHooks(units []string, show func([]string) ([]byte, error)) (map[string]
 	return hooks, nil
 }
 
-// bannerScript is the login banner (§3.2): pam_motd runs it at each login, and it prints the OS lock while an OS change
-// is under way and the test hooks that are on.
-const bannerScript = "#!/bin/sh\n# Written by agentbox reconcile (#736): the login banner shows an OS change under way and the test hooks agentbox's units run with.\n" +
+// bannerScript is the login banner (§3.2): pam_motd runs it at each login. It prints what the release check of this boot wrote
+// for the PC's screen, which nobody sees who comes over SSH (#1167), then the OS lock while an OS change is under way and the
+// test hooks that are on.
+const bannerScript = "#!/bin/sh\n# Written by agentbox reconcile (#736): the login banner shows why agentbox did not start, an OS change under way and the test hooks agentbox's units run with.\n" +
+	"cat /run/issue.d/agentbox-release.issue 2>/dev/null\n" +
 	"exec /var/lib/agentbox/current/bin/agentbox status --banner\n"
 
 // ensureBanner writes the banner script into dir, the generation's update-motd.d, when it is not there as written;
