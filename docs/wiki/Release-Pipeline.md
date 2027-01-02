@@ -23,7 +23,7 @@ For a release that the project publishes, only step 5 is left: its [laptop CLI](
 | `install.sh` link switch and re-run | Built. Proven in QEMU VM gates. |
 | Release download over HTTPS | Built. The release gate downloads releases from GitHub at first boot, but has not yet installed one that way. See [Testing and Gates](Testing-and-Gates.md). |
 | [The release check of each boot](#the-release-check-of-each-boot) | Built. Proven in QEMU VM gates. |
-| [Release update on an installed box](#8-update-the-release-on-a-box) | Built. Proven in a QEMU VM gate, which doesn't cut the power during one yet. No published release has the command. |
+| [Release update on an installed box](#8-update-the-release-on-a-box) | Built. Proven in QEMU VM gates, also with power cuts. No published release has the command. |
 | Real hardware | Not run. |
 
 ## What you need
