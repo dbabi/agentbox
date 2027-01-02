@@ -22,6 +22,7 @@ For a release that the project publishes, only step 5 is left: its [laptop CLI](
 | Firstboot checks and install | Built. Proven in QEMU VM gates. |
 | `install.sh` link switch and re-run | Built. Proven in QEMU VM gates. |
 | Release download over HTTPS | Built. The release gate downloads releases from GitHub at first boot, but has not yet installed one that way. See [Testing and Gates](Testing-and-Gates.md). |
+| [The release check of each boot](#the-release-check-of-each-boot) | Built. Proven in QEMU VM gates. For its part in an update, the gate plays both releases, because no command starts an update yet. |
 | Release update on an installed box | Not built. A new release means a reinstall. [An export](Encryption-and-Recovery.md#export-the-agents-work) carries the agents' work over. |
 | Real hardware | Not run. |
 
@@ -84,7 +85,7 @@ What `make release` does:
 
 1. It builds `agentbox` for linux/amd64, linux/arm64, darwin/amd64 and darwin/arm64, with the version built in. The binaries are static (`CGO_ENABLED=0`) and target baseline CPUs (`GOAMD64=v1`, `GOARM64=v8.0`).
 2. It keeps your own Go settings out of the build, such as `GOFLAGS` and values set with `go env -w`. It still uses the Go version you run.
-3. It takes `install/install.sh`, `git-hooks/pre-receive`, `kernel/modprobe`, `LICENSE` and the files in `apt/`, `image/task/`, `systemd/`, `sysusers.d/` and `tmpfiles.d/` from git, so only committed files ship. It stops if `git status` shows anything in those paths, even an ignored file. It also stops at a symlink there, or at anything else that is not a regular file.
+3. It takes `install/install.sh`, `install/agentbox-release.sh`, `git-hooks/pre-receive`, `kernel/modprobe`, `LICENSE` and the files in `apt/`, `image/task/`, `systemd/`, `sysusers.d/` and `tmpfiles.d/` from git, so only committed files ship. It stops if `git status` shows anything in those paths, even an ignored file. It also stops at a symlink there, or at anything else that is not a regular file.
 4. It packs one tarball. Every entry is a regular file owned by root. The entries are sorted and share one fixed timestamp.
 5. It refuses a tarball over 64 MiB, because firstboot downloads no more than that. At the time of writing, the tarball is about 14 MB.
 6. It packs the laptop CLI: `agentbox-cli-<ver>-<os>-<arch>.tar.gz` for darwin and linux, arm64 and amd64. Each archive holds `agentbox`, `LICENSE`, a `THIRD-PARTY-NOTICES` for that binary's modules, and two pages for a new install: `PLAYBOOK.md` (`setup/PLAYBOOK.md`) and `PROBLEMS.md` (`docs/wiki/Install-Problems.md`). The linux ones hold the same binary as the tarball. Each `THIRD-PARTY-NOTICES` comes from the module cache that the build used, and the build stops if a linked module ships no license file.
@@ -99,6 +100,7 @@ The tarball holds these entries:
 |---|---|
 | `bin/linux-amd64/agentbox`, `bin/linux-arm64/agentbox` | The `agentbox` binary for each architecture |
 | `install.sh` | The installer that firstboot runs |
+| `agentbox-release.sh` | The script that checks at each boot that the system and the data on the disk are for the same release. See `agentbox-release.service` [below](#units-on-the-box) |
 | `git-hooks/pre-receive` | The hook that the box's local git repos run on every push |
 | `kernel/modprobe` | The script that the kernel runs in place of `modprobe`. See `agentbox-modprobe.service` [below](#units-on-the-box) |
 | `apt/` | The OS planner's apt config: `apt.conf`, `preferences`, a `sources.list.<arch>` for each architecture and, in `trusted.gpg.d/`, the keyrings of the Ubuntu archive and Tailscale's repository. install.sh installs the box's own `sources.list`. |
@@ -269,11 +271,12 @@ It works in this order:
 1. It picks `bin/linux-<arch>/agentbox` for the box's architecture, as `dpkg --print-architecture` reports it.
 2. It runs that binary as `agentbox version`. The output names the release. This also proves that the binary runs on the box.
 3. It stages the release in `/var/lib/agentbox/releases/.<ver>.new` and syncs it to disk. Then it renames the directory to `/var/lib/agentbox/releases/<ver>`. So a release directory only ever appears complete.
-4. It points the `current` link at the new release. If `current` pointed at another release, the `previous` link now points there. Both links switch by rename.
+4. It points the `current` link at the new release. The link switches by rename.
 5. It gives the system log at most 2 GiB, and restarts journald.
-6. It copies the units to `/etc/systemd/system/`. systemd reads units before `/var/lib/agentbox` is mounted, so the copies must be on the root file system.
-7. It runs `systemctl daemon-reload`. Then it enables every shipped unit that has an `[Install]` section: the services, their sockets and the health timer. Firstboot starts them.
-8. It syncs again. A power cut then cannot leave firstboot marked done with empty unit files.
+6. It writes the release's version to two files, and installs the script that [compares them at each boot](#the-release-check-of-each-boot).
+7. It copies the units to `/etc/systemd/system/`. systemd reads units before `/var/lib/agentbox` is mounted, so the copies must be on the root file system.
+8. It runs `systemctl daemon-reload`. Then it enables every shipped unit that has an `[Install]` section: the services, their sockets and the health timer. Firstboot starts them.
+9. It syncs again. A power cut then cannot leave firstboot marked done with empty unit files.
 
 `install.sh` is safe to re-run. The same version with the same content changes nothing. Its package step holds service starts back with its own `/usr/sbin/policy-rc.d`, which it syncs to disk before the step starts. A run that a power cut or a kill stops there leaves that whole file, so the next run removes it and lets `dpkg --configure -a` finish the cut-off package step first. Any other `policy-rc.d` stops the package step. `install.sh` refuses the same version with different content:
 
@@ -286,7 +289,10 @@ The release directory takes its name from the binary's own version, not from the
 After firstboot, the box has these release files:
 
 ```
+/etc/agentbox-release
+/usr/local/sbin/agentbox-release
 /var/lib/agentbox/current -> releases/0.0.1
+/var/lib/agentbox/os/data-release
 /var/lib/agentbox/releases/0.0.1/bin/agentbox
 /var/lib/agentbox/releases/0.0.1/systemd/agentbox-health.service
 /var/lib/agentbox/releases/0.0.1/systemd/agentbox-health.timer
@@ -298,9 +304,28 @@ The link targets are relative. They still resolve when rescue media mounts the s
 
 `/var/lib/agentbox` is its own btrfs subvolume, outside the OS generations. Every generation runs the same release, so an OS fallback does not change it. See [Generations and Updates](Generations-and-Updates.md).
 
-### current and previous
+### The release check of each boot
 
-A normal install has no `previous` link. Firstboot installs one release, and nothing on the box installs a second one. The install gate creates `previous` when it runs `install.sh` by hand with two test releases. That run tests the link switch. It is not an update path.
+In each boot, `agentbox-release.service` runs before every other unit of the release. It compares two files:
+
+| File | The release that it names |
+|---|---|
+| `/etc/agentbox-release` | The one that this system is for. Each OS generation has its own file. |
+| `/var/lib/agentbox/os/data-release` | The one whose data is on the disk. All generations share this file. |
+
+- A release can give its databases a new form, which an older release can't read. So its services start only if both files name the same release.
+- If the names differ, or one is missing, no service that opens agentbox's data starts. The firewall still loads, and SSH still works.
+- The PC's screen and each login over SSH then say `agentbox did not start.`, the reason, and what to do. The whole log is in `sudo journalctl -b -u agentbox-release`.
+- The box checks again about every 50 seconds. Once both files name the same release, everything starts, with no restart of the box.
+- The check is a shell script, and each generation has its own copy. So it needs nothing of a release that doesn't start.
+
+On every box of today both files name the same release, because firstboot installs the only one.
+
+The script also holds the part of a release update that runs at boot. No command starts an update yet. This is what the script does for one:
+
+1. The update puts the new release into a new OS generation, which starts once, on trial. In that start the script first copies the data to `/var/lib/agentbox/os/before`.
+2. If the trial fails, the older generation starts again. The script puts the copies back before any service starts.
+3. If the trial goes well, the box keeps the new release and deletes the copies. If a power cut leaves some of them, the script deletes those at the next start.
 
 ### Check the installed release
 
@@ -327,7 +352,7 @@ For release `0.0.1`, they print `releases/0.0.1` and `0.0.1`. `agentbox version`
 - Never order it `After=multi-user.target` or `After=agentbox-firstboot.service`. Firstboot starts it from inside the boot. With either ordering, firstboot waits for that start, and the start waits for firstboot. The boot hangs until systemd stops the firstboot attempt at its 45-minute `TimeoutStartSec`.
 - `systemd-analyze verify` does not catch that mistake. The install gate checks the unit's `After=` list and then boots the box for real.
 
-It runs at every boot, so whichever generation boots gets the same setup. Every agentbox unit except the firewall and `agentbox-modprobe.service` already requires it and starts after it.
+It runs at every boot, so whichever generation boots gets the same setup. Every daemon that opens agentbox's data requires it, directly or through another unit, and starts after it. It needs [the release check](#the-release-check-of-each-boot) itself.
 
 ## Units on the box
 
@@ -335,8 +360,9 @@ It runs at every boot, so whichever generation boots gets the same setup. Every 
 |---|---|---|
 | `agentbox-firstboot.service` | the seed | Installs the release once. |
 | `agentbox-boot-deadline.service` | the seed | Reboots the box if the booted generation is still not committed after 900 seconds. See [Generations and Updates](Generations-and-Updates.md). |
+| `agentbox-release.service` | the release | [Checks](#the-release-check-of-each-boot) at the start of each boot that the system and the data are for the same release. |
 | `agentbox-reconcile.service` | the release | Runs reconcile once per boot: the state of ntfy and Tailscale after a failed change of either, quotas, the owners of `git/`, `state/` and `memory/`, agent and app accounts, the PAM `login` line, networkd's PREF64 drop-ins and ntfy's setup. |
-| `agentbox-firewall.service` | the release | Loads the `inet agentbox` nftables table, before the network comes up. Every other agentbox unit but `agentbox-modprobe.service` requires it. |
+| `agentbox-firewall.service` | the release | Loads the `inet agentbox` nftables table, before the network comes up. Every service that agents and apps use requires it. |
 | `agentbox-modprobe.service` | the release | Has the kernel run each `modprobe` in this unit, with a small share of the CPU and a memory limit. See [Architecture](Architecture.md). |
 | `agentbox-health.timer` | the release | Starts `agentbox-health.service` 1 minute after the timer starts (at boot, or at firstboot's step 8), then every 50 seconds. |
 | `agentbox-health.service` | the release | Runs `agentbox fwcheck --repair`, then `agentbox os health`. See [Generations and Updates](Generations-and-Updates.md). |
@@ -368,7 +394,7 @@ Then the gate checks firstboot against four releases:
 | The right tarball, signed with another key | Refuse it. The signature does not verify. |
 | The right tarball and its signature | Install it, start reconcile, finish, and let the boot complete. |
 
-After each refusal, the gate checks that nothing was installed: no `releases/` directory, no `current` link and no reconcile unit. It also checks that `install.sh` switches `current` and `previous`, re-runs cleanly and refuses changed content.
+After each refusal, the gate checks that nothing was installed: no `releases/` directory, no `current` link and no reconcile unit. It also checks that `install.sh` switches `current` and the two files that name the release, re-runs cleanly and refuses changed content.
 
 Run the gate on an Apple Silicon Mac that is set up as in [Testing and Gates](Testing-and-Gates.md):
 
@@ -383,7 +409,7 @@ At the time of writing, this takes about 9-17 minutes. The results go to `.vm/ga
 ## Not built yet
 
 - There is no way to update the agentbox release on an installed box. `install.sh` supports only `--from-firstboot`. A new release means a reinstall with a new seed. [An export](Encryption-and-Recovery.md#export-the-agents-work) carries the agents' work over.
-- The design notes leave a release-update operation out of scope for v1. If one is built later, it must work like `os apply`: a health window, and on failure it switches `current` back to `previous` and restores the pre-migration database copy.
+- The design notes leave a release-update operation out of scope for v1. If one is built later, it must work like `os apply`: a trial boot and a health window, and on failure the older generation starts again with the data from before. Only [its part at boot](#the-release-check-of-each-boot) is built.
 - No published release is ready to install yet. The first one is planned for milestone 9, the last one. See [Roadmap](Roadmap.md).
 
 Changes to the OS's packages use a different path, `agentbox os plan` and your signature. See [Generations and Updates](Generations-and-Updates.md).
