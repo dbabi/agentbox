@@ -100,14 +100,14 @@ Every milestone 4 gate ran on a fresh `none`-mode install, arm64 UEFI, Secure Bo
   - System policy files keep Claude Code, Codex and opencode from running workspace hooks, MCP servers and plugins.
   - rootd pauses the agents while btrfs repairs its quota counts.
   - rootd scans the workspace for credentials before an agent's first task and at each egress grant to the proxy. A hit blocks the task, or refuses a grant for a host it works against, until an admin acknowledges it.
-  - rootd checks the task image against the release's checksums before it loads it, and refuses an image with unsafe settings. Fuzz tests cover this check.
+  - rootd checks the files that it builds the task image from against the release's checksums. It loads no image with unsafe settings, and fuzz tests cover that check.
 
 ## Milestone 4: what has not run
 
 | Item | State |
 |---|---|
 | Brokers | The milestone 4 gates use stand-ins that bind the same per-task sockets. They stop each release broker that a stand-in replaces while the stand-ins run. |
-| The full task image, with Go and the agent CLIs | Built in milestone 7: each box builds it ([Architecture](Architecture.md#the-task-image)). The milestone 4 gates run a small root file system with the host's `/usr`, read-only, and the agent CLIs from the host. |
+| The full task image, with Go and the agent CLIs | Built in milestone 7: each box builds it ([Architecture](Architecture.md#the-task-image)). The milestone 4 gates run their tasks and attach sessions in it. |
 | A skill's frontmatter hook in a task | Not provable yet: it needs a model reply. The gate checks only the setting that turns hooks off. |
 | The milestone 4 gates in `tpm2`, `tpm2+tang` and on amd64 BIOS | Not run. The milestone 4 code doesn't touch unlock or boot. |
 

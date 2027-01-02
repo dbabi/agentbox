@@ -24,7 +24,6 @@ import (
 
 	"agentbox/internal/image"
 	"agentbox/internal/ops"
-	"agentbox/internal/task"
 )
 
 // TestBuild builds one release twice: the same bytes both times, root-owned entries with fixed modes, one ELF per
@@ -136,8 +135,7 @@ func TestBuild(t *testing.T) {
 	for _, g := range ops.Shipped { // exactly these, whatever else sits in gen/
 		units = append(units, "gen/"+g)
 	}
-	units = append(units, "seccomp/seccomp-task.json", "SHA256SUMS", "image/linux-amd64/task.oci.tar", "image/linux-arm64/task.oci.tar",
-		"THIRD-PARTY-NOTICES")
+	units = append(units, "seccomp/seccomp-task.json", "SHA256SUMS", "THIRD-PARTY-NOTICES")
 	all := strings.Fields(want)
 	for _, u := range units {
 		mode[u] = 0o644
@@ -165,7 +163,7 @@ func TestBuild(t *testing.T) {
 		if h.Typeflag != tar.TypeReg || h.Mode != mode[h.Name] || h.Uid != 0 || h.Gid != 0 || h.Uname != "root" {
 			t.Errorf("%s: type %c mode %o owner %d:%d %s", h.Name, h.Typeflag, h.Mode, h.Uid, h.Gid, h.Uname)
 		}
-		if strings.HasSuffix(h.Name, ".tar") && h.Name != task.ArchiveName("amd64") && h.Name != task.ArchiveName("arm64") {
+		if strings.HasSuffix(h.Name, ".tar") {
 			t.Errorf("%s: an image in the release, though each box builds its own (#757)", h.Name)
 		}
 		if m, ok := machine[h.Name]; ok {
@@ -289,21 +287,11 @@ func TestBuild(t *testing.T) {
 			t.Errorf("docs/wiki/Release-Pipeline.md lists %s, which the tarball does not hold", p)
 		}
 	}
-	// SHA256SUMS lists every other entry, and the task image is task.Archive and passes rootd's check (#102)
+	// SHA256SUMS lists every other entry (#102)
 	sums := content["SHA256SUMS"]
 	delete(content, "SHA256SUMS")
 	if !bytes.Equal(sums, image.Sums(content)) {
 		t.Errorf("SHA256SUMS:\n%s", sums)
-	}
-	for _, arch := range []string{"arm64", "amd64"} {
-		p := filepath.Join(dir, arch+".tar")
-		if err := os.WriteFile(p, content[task.ArchiveName(arch)], 0o644); err != nil {
-			t.Fatal(err)
-		}
-		// task.Archive(arch) names arch in its config, so the bytes say the architecture
-		if _, err := image.ArchiveCheck(p); err != nil || !bytes.Equal(content[task.ArchiveName(arch)], task.Archive(arch)) {
-			t.Errorf("%s task image: %v", arch, err)
-		}
 	}
 	for _, v := range []string{"", "../x", ".hidden", "1 2", "a/b", "1.0+git", strings.Repeat("1", 65)} {
 		if _, _, err := build(v, key, "", out, true); err == nil {

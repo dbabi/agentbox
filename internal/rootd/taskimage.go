@@ -63,6 +63,9 @@ func (p *imagePending) Error() string { return p.why }
 // errNoImage is a box that has recorded no task image.
 var errNoImage = &imagePending{"this box has not built its first task image yet: agentbox status shows the state of the build"}
 
+// errImagesOff is a test box that builds none (TaskConfig.NoImage).
+var errImagesOff = &imagePending{"this box builds no task image: AGENTBOX_TEST_NO_IMAGE_BUILD=1 is set for its rootd"}
+
 // builtImage is a row of task_images. Its archive is <ID>.tar.
 type builtImage struct {
 	ID, SHA256, Config, Release string
@@ -70,7 +73,7 @@ type builtImage struct {
 }
 
 // taskImages keeps the release's task image built, recorded and in the agents' podmans, and there each agent's workbench
-// image beside it (workbench.go). nil in tasks: they run TaskConfig's image, the stub's or a test's.
+// image beside it (workbench.go). nil in tasks: this box builds none (TaskConfig.NoImage).
 type taskImages struct {
 	t       *tasks
 	dir     string                 // TaskImageDir
@@ -108,7 +111,7 @@ type imageLoad struct {
 // newTaskImages is the box's: the release current names, built by systemd units.
 func (s *server) newTaskImages() *taskImages {
 	return &taskImages{t: s.tasks, dir: TaskImageDir, benches: accounts.WorkbenchDir, version: s.cfg.Version,
-		release: func() (string, error) { return filepath.EvalSymlinks(task.Release) },
+		release: func() (string, error) { return releaseNow(task.Release) },
 		build:   s.buildTaskImage, podman: userPodman, sync: func() { syscall.Sync() },
 		agents: func() ([]string, error) {
 			all, err := accounts.List(s.db)
@@ -123,6 +126,10 @@ func (s *server) newTaskImages() *taskImages {
 		recheck: make(chan struct{}, 1), loaded: map[uint32]string{}, bench: map[uint32]string{}, failed: map[uint32]error{},
 		loads: map[uint32]*imageLoad{}, state: "checking"}
 }
+
+// releaseNow is the folder that link, the box's current, names now. A build reads all its files there, so an upgrade that
+// moves the link meanwhile gives it no file of another release (#217).
+func releaseNow(link string) (string, error) { return filepath.EvalSymlinks(link) }
 
 // buildTaskImage builds the image of context c, the release's at rel, in TaskImageDir: root's, and traverse-only, as
 // each agent's podman opens the archive by its path.
@@ -622,10 +629,10 @@ func (m *taskImages) status() map[string]any {
 	return st
 }
 
-// imageStatus is the image section on any box: a test box with the stub or a gate's own image says which.
+// imageStatus is the image section on any box: off on a test box that builds none.
 func (s *server) imageStatus() map[string]any {
 	if s.tasks == nil || s.tasks.images == nil {
-		return map[string]any{"state": "test image", "image": s.cfg.Tasks.Image}
+		return map[string]any{"state": "off"}
 	}
 	return s.tasks.images.status()
 }

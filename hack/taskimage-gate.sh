@@ -6,19 +6,21 @@
 # uefi (default) and bios are hack/gate.sh's boot modes; only install uses them.
 # install  hack/gate.sh none: the unattended install and the release pipeline. Its rootd runs with
 #          AGENTBOX_TEST_NO_IMAGE_BUILD=1, so the box has built nothing yet.
-# build    rootd without that hook. First, one byte of the release's image/task/Containerfile is changed: agentbox
-#          status says failed, with IMAGE_RELEASE_SHA256 and the next try, no unit ran, and data/images/task and
-#          task_images are empty. A second start of rootd makes no second ALERT task_image_failed{release} and no second
-#          ntfy alert. agentbox task new is refused task_image_pending, and attach says why. Then, with the release's own
-#          bytes, the box fetches the inputs. A restart of rootd cuts that off, and the next attempt keeps the .debs that
-#          came, builds the image and records it. A RUN step of that build runs as a host uid from 0x7E000000 up, with a
-#          seccomp filter, no_new_privs and no network device but lo. A unit with the build's properties has /usr, less
+# build    agentbox status says off. Then rootd without that hook. First, one byte of the release's
+#          image/task/Containerfile is changed: agentbox status says failed, with IMAGE_RELEASE_SHA256 and the next try,
+#          no unit ran, and data/images/task and task_images are empty. A second start of rootd makes no second ALERT
+#          task_image_failed{release} and no second ntfy alert. agentbox task new is refused task_image_pending, and
+#          attach says why. Then, with the release's own bytes, the box fetches the inputs. A restart of rootd cuts that
+#          off, and the next attempt keeps the .debs that came, builds the image and records it. A RUN step of that build
+#          runs as a host uid from 0x7E000000 up, with a seccomp filter, no_new_privs and no network device but lo. A unit
+#          with the build's properties has /usr, less
 #          /usr/local, and podman's policy of the host and nothing else: no file more in /etc, no state, no socket, no
 #          terminal and no other process, and io_uring answers ENOSYS there. podman ran under one seccomp filter more
 #          than those give, which takes btrfs's ioctls away. The record has the archive's SHA-256 and config digest, and
 #          no input is left.
 # checks   A task's container runs the recorded digest, with --pull=never and no mount of the host's /usr or /etc, and so
-#          does an attach session's. While it runs, podman refuses to remove the image without -f, which rootd counts on.
+#          does an attach session's. Its create command has --user=<uid>:<gid> (#217), and podman auto-update is masked in
+#          the agent's user manager (#109). While it runs, podman refuses to remove the image without -f, which rootd counts on.
 #          #1097: in such a session git shows a log in its pager, and opens the editor for a commit's message.
 #          hack/taskimage-tools.sh runs each tool in a task. #522: the CA bundle is root's, and
 #          the task can't write it. One byte appended to the archive refuses a new agent's load, IMAGE_RECORD_SHA256,
@@ -113,7 +115,7 @@ install)
 build)
   up
   { prelude; cat <<'EOF'
-check "the test box runs the stub: agentbox status says so, and it built no image" '[ "$(img state)" = "test image" ] && [ ! -e $IMG ] && [ -z "$(row 2>/dev/null)" ]'
+check "with the test setting of its install the box builds no image, and agentbox status says so" '[ "$(img state)" = off ] && [ ! -e $IMG ] && [ -z "$(row 2>/dev/null)" ]'
 mkdir -p /etc/systemd/system/agentboxd.service.d && printf '[Service]\nEnvironment=AGENTBOX_TEST_CLI=sh\n' > /etc/systemd/system/agentboxd.service.d/50-ti.conf
 rm -f /etc/systemd/system/agentbox-rootd.service.d/50-gate.conf
 systemctl daemon-reload && systemctl restart agentboxd.service
@@ -219,10 +221,13 @@ SH
 # saw: that look is an image of the box's own: no mount of the host's /usr or /etc, and its own CLIs
 saw() { cat $W/look && grep -qx "usr /usr/local/bin/agentbox" $W/look && grep -qx "clis /usr/local/bin/claude /usr/local/bin/codex /usr/local/bin/opencode" $W/look; }
 wait_for() { i=0; until [ -e "$1" ]; do i=$((i+1)); [ $i -lt 240 ] || return 1; sleep 0.5; done; }
+check "podman auto-update is masked in the agent's user manager (#109)" '[ "$(systemctl --user -M ag-ti@ is-enabled podman-auto-update.timer)" = masked ] &&
+  [ "$(systemctl --user -M ag-ti@ is-enabled podman-auto-update.service)" = masked ]'
 check "a task's container is the recorded image by its config digest, with --pull=never" 'rm -f $W/look $W/looked; new ti "sh /workspace/look.sh; sleep 600" && T=$(cat $G/id) && wait_for $W/looked &&
   upod ti container inspect --format "{{.Image}} {{.Config.CreateCommand}}" "task-$T" > $G/ctr; r=$?
   { upod ti rmi -i "${CFG#sha256:}"; echo "exit $?"; upod ti ps --format "{{.Names}}"; } > $G/rmi 2>&1; $B task stop --task "$T" && wait_end "$T"; cat $G/ctr
   [ $r = 0 ] && grep -q "^${CFG#sha256:} " $G/ctr && grep -q -- " --pull=never " $G/ctr && grep -qF " $CFG /usr/local/bin/agentbox taskrun]" $G/ctr'
+check "  ... and with --user=<the agent's uid>:<gid>, so a USER in an image would not count under keep-id (#217)" 'grep -q -- " --user=$U:$(id -g ag-ti) " $G/ctr'
 check "  ... podman removes no image that a live task runs, but with -f, which rootd leaves out then" '
   cat $G/rmi; grep -q "^exit [1-9]" $G/rmi && grep -qx "task-$(cat $G/id)" $G/rmi'
 check "  ... it mounts nothing of the host's /usr or /etc: its claude, codex and opencode are the image's" 'saw'
