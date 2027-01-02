@@ -41,14 +41,17 @@ func noteLine(f memory.Fact) string {
 	return fmt.Sprintf("%s %s body %s %d bytes title %s %d bytes\n", f.ID, f.State, sha(f.Body), len(f.Body), sha(f.Title), len(f.Title))
 }
 
-// journal is what f logs.
+// lateLine is what a loop of a test that has ended still logs: its database is closed.
+var lateLine = regexp.MustCompile(`(?m)^.*: sql: database is closed\n`)
+
+// journal is what f logs, without the lines of earlier tests.
 func journal(f func()) string {
 	var b logBuf
 	was := log.Writer()
 	log.SetOutput(&b)
 	defer log.SetOutput(was)
 	f()
-	return b.String()
+	return lateLine.ReplaceAllString(b.String(), "")
 }
 
 // questions is what rootd has asked agentboxd about facts, and forgets it.
