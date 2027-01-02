@@ -27,7 +27,8 @@ func fakeVMNet(root string) {
 
 // TestVMArgv runs vm.sh boot under dash from a checkout whose path has a space, a comma and glob characters, with fake
 // QEMU and swtpm that record their argv: commas are doubled only inside QEMU key=value options, swtpm gets relative
-// paths, and each arch gets its machine, firmware, disk bus and TPM device. QEMU runs under vmnet, with its network on fd 3.
+// paths, and each arch gets its machine, firmware, disk bus and TPM device. On arm64 Linux the arm64 machine is an emulated
+// one. QEMU runs under vmnet, with its network on fd 3.
 // The checkout also has a second disk (DISK2), with its own serial number, and AGENTBOX_BLKLOG logs the first one through
 // blklogwrites.
 func TestVMArgv(t *testing.T) {
@@ -53,9 +54,11 @@ func TestVMArgv(t *testing.T) {
 	for _, b := range []string{"qemu-system-aarch64", "qemu-system-x86_64", "swtpm"} {
 		os.WriteFile(filepath.Join(bin, b), []byte("#!/bin/sh\n{ pwd; printf '%s\\n' \"$@\"; } > \"$0.argv\"\n"), 0o755)
 	}
+	os.WriteFile(filepath.Join(bin, "uname"), []byte("#!/bin/sh\necho \"$HOST\"\n"), 0o755)
+	host := "Darwin arm64"
 	boot := func(id, blklog string) ([]byte, error) {
 		c := exec.Command(dash, filepath.Join(root, "hack", "vm.sh"), "boot")
-		c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "AGENTBOX_VM_ID="+id, "AGENTBOX_BLKLOG="+blklog)
+		c.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "HOST="+host, "AGENTBOX_VM_ID="+id, "AGENTBOX_BLKLOG="+blklog)
 		return c.CombinedOutput()
 	}
 	argv := func(b string) []string {
@@ -76,20 +79,23 @@ func TestVMArgv(t *testing.T) {
 		"socket,id=chrtpm,path=" + q + "/tpm/sock",
 		vm + "/qemu.pid",
 	}
+	arm64 := []string{"if=pflash,format=raw,readonly=on,file=" + q + "/fw/AAVMF_CODE.ms.fd", "if=pflash,format=raw,file=" + q + "/vars.fd",
+		"nvme,drive=d0,serial=QM00001", "tpm-tis-device,tpmdev=tpm0,ppi=off", "nvme,id=dupctl,serial=QM00002,subsys=dupsys",
+		"if=none,id=d1,format=qcow2,file=" + q + "/disk2.qcow2"}
 	for _, m := range []struct {
-		arch, bus, qemu string
-		uefi            bool // a uefi install leaves its firmware's variables in vars.fd
-		want            []string
+		host, arch, bus, qemu string
+		uefi                  bool // a uefi install leaves its firmware's variables in vars.fd
+		want                  []string
 	}{
-		{"arm64", "nvme", "qemu-system-aarch64", true, []string{"virt-11.0", "hvf", "if=pflash,format=raw,readonly=on,file=" + q + "/fw/AAVMF_CODE.ms.fd",
-			"if=pflash,format=raw,file=" + q + "/vars.fd", "nvme,drive=d0,serial=QM00001", "tpm-tis-device,tpmdev=tpm0,ppi=off",
-			"nvme,id=dupctl,serial=QM00002,subsys=dupsys", "if=none,id=d1,format=qcow2,file=" + q + "/disk2.qcow2"}},
-		{"amd64", "nvme", "qemu-system-x86_64", true, []string{"q35", "kvm", "tcg", "smm=on", "driver=cfi.pflash01,property=secure,value=on",
+		{"Darwin arm64", "arm64", "nvme", "qemu-system-aarch64", true, slices.Concat([]string{"virt-11.0", "hvf", "host"}, arm64)},
+		{"Linux aarch64", "arm64", "nvme", "qemu-system-aarch64", true, slices.Concat([]string{"virt", "tcg,thread=multi", "neoverse-n1"}, arm64)},
+		{"Linux x86_64", "amd64", "nvme", "qemu-system-x86_64", true, []string{"q35", "kvm", "tcg", "smm=on", "driver=cfi.pflash01,property=secure,value=on",
 			"if=pflash,format=raw,readonly=on,file=" + q + "/fw/OVMF_CODE_4M.ms.fd", "if=pflash,format=raw,file=" + q + "/vars.fd",
 			"nvme,drive=d0,serial=QM00001", "tpm-tis,tpmdev=tpm0"}},
-		{"amd64", "sata", "qemu-system-x86_64", false, []string{"q35", "tcg", "ide-hd,bus=ide.0,drive=d0,serial=QM00001",
+		{"Darwin arm64", "amd64", "sata", "qemu-system-x86_64", false, []string{"q35", "tcg", "ide-hd,bus=ide.0,drive=d0,serial=QM00001",
 			"ide-hd,bus=ide.1,drive=d1,serial=QM00002", "tpm-tis,tpmdev=tpm0"}},
 	} {
+		host = m.host
 		os.WriteFile(filepath.Join(vm, "arch"), []byte(m.arch+"\n"), 0o644)
 		os.WriteFile(filepath.Join(vm, "diskbus"), []byte(m.bus+"\n"), 0o644)
 		os.Remove(filepath.Join(vm, "vars.fd"))
@@ -190,7 +196,7 @@ func TestVMInstallPin(t *testing.T) {
 	}
 }
 
-// TestVMFirmwareFallback runs vm.sh install for a UEFI seed, on an arm64 and on an amd64 host, with a fake curl for which
+// TestVMFirmwareFallback runs vm.sh install for a UEFI seed, on arm64 hosts and on an amd64 one, with a fake curl for which
 // launchpad.net does not answer: fw fetches the host's firmware .deb from the Ubuntu archive pool instead, after
 // launchpad.net, and the install goes on to its stick's image with the three firmware files in .vm/fw. A .deb that fails its
 // pin is refused, and nothing reaches .vm/fw (#307).
@@ -207,6 +213,7 @@ func TestVMFirmwareFallback(t *testing.T) {
 	for _, h := range []struct{ machine, arch, deb, dir, code, sb, none string }{
 		{"Darwin arm64", "arm64", "qemu-efi-aarch64_2025.11-3ubuntu7.3_all.deb", "AAVMF", "AAVMF_CODE.ms.fd", "AAVMF_VARS.ms.fd", "AAVMF_VARS.fd"},
 		{"Darwin x86_64", "arm64", "qemu-efi-aarch64_2025.11-3ubuntu7.3_all.deb", "AAVMF", "AAVMF_CODE.ms.fd", "AAVMF_VARS.ms.fd", "AAVMF_VARS.fd"}, // under Rosetta
+		{"Linux aarch64", "arm64", "qemu-efi-aarch64_2025.11-3ubuntu7.3_all.deb", "AAVMF", "AAVMF_CODE.ms.fd", "AAVMF_VARS.ms.fd", "AAVMF_VARS.fd"},
 		{"Linux x86_64", "amd64", "ovmf-generic_2025.11-3ubuntu7.4_all.deb", "OVMF", "OVMF_CODE_4M.ms.fd", "OVMF_VARS_4M.ms.fd", "OVMF_VARS_4M.fd"},
 	} {
 		fw := map[string]string{h.code: "code\n", h.sb: "vars-ms\n", h.none: "vars\n"}

@@ -3,7 +3,8 @@
 # and hack/vm.sh's one second install.
 #   hack/archive-gate.sh [seed|cut ...]   default: both, in that order
 # seed   hack/gate.sh none with a package in the seed that Ubuntu doesn't have: the gate fails on the first install, and its
-#        output names the package.
+#        output names the package. To get there, the install has to get through a network step that takes 30 s longer than usual,
+#        as on a slow PC (hack/archive-gate/slow-network.yaml, #1162).
 # cut    hack/gate.sh tpm2 with an apt proxy in the seed, hack/archive-gate/proxy on 127.0.0.1:8100+ID, which breaks the first
 #        package download off half way and then answers nothing until that install has failed. Its console names the step and
 #        apt's errors, and holds neither the LUKS key, which is 48 digits, nor the password hash. The gate says that it
@@ -32,9 +33,11 @@ gate() { R=0; SEED_EDIT=$2 hack/gate.sh "$1" >"$VM/gate.out" 2>&1 || R=$?; cat "
 
 for s; do case $s in
 seed)
-  gate none 's/^  packages: \[/&agentbox-no-such-package, /'
+  gate none "s/^  packages: \[/&agentbox-no-such-package, /
+    /^  early-commands:\$/r hack/archive-gate/slow-network.yaml"
   check "seed: with a package that Ubuntu doesn't have, the gate fails and names it" \
     '[ $R != 0 ] && said "^agentbox: the install failed at subiquity/Install/" && said "^agentbox: apt: E: Unable to locate package agentbox-no-such-package\$"'
+  check "seed: on the way there its network step took longer than a D-Bus call gets by default (#1162)" 'grep -aq "slow network: 30 s more" "$VM/install.log"'
   check "seed: it installed once" '! said "installing once more" && [ ! -e "$FIRST" ]' ;;
 cut)
   go build -o bin/archive-proxy ./hack/archive-gate/proxy
