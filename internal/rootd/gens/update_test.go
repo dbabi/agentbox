@@ -2,11 +2,14 @@ package gens
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"agentbox/internal/ops"
 )
 
 const onTrial = "release=B\nfrom=A\ngen=gen-3\n" // what agentbox-release.sh writes in the first boot of gen-3
@@ -247,4 +250,191 @@ func TestCommitNoUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.is("an OS change is kept", allGens, allRels, "release=B\n", true)
+}
+
+// newRelease is a box on release A that can take release B (#1167): gen-2 runs and is committed, gen-1 is kept, and gen-3 is
+// left of a trial that failed. B's folder has an install.sh that does to a clone what the real one does, and then does does.
+func newRelease(t *testing.T, does string) (*box, Update) {
+	t.Helper()
+	b := newBox(t)
+	b.buildable("none")
+	b.gen("gen-1")
+	b.write(filepath.Join(StateDir, "previous"), "gen-1\n")
+	b.units(filepath.Join(b.top, "@gen-2"), "for u in "+strings.Join(ops.MaskedUnits, " ")+"; do ln -s /dev/null $u; done; mkdir -p ../user; for u in "+
+		strings.Join(ops.MaskedUserUnits, " ")+"; do ln -s /dev/null ../user/$u; done; echo A > agentbox-rootd.service",
+		`[ ! -e "$BOX/systemctl-fails-${1##*/}" ] || { echo "systemctl fails" >&2; exit 1; }; mkdir -p agentbox-health.service.requires; ln -sf ../agentbox-release.service agentbox-health.service.requires/`)
+	b.write(filepath.Join(b.top, "@gen-2/etc/agentbox-release"), "A\n")
+	for _, g := range []string{"@gen-1", "@gen-2"} {
+		b.write(filepath.Join(b.top, g, "usr/local/sbin/agentbox-boot-deadline"), "")
+		b.write(filepath.Join(b.top, g, "etc/systemd/system/agentbox-screen.service"), "")
+	}
+	b.write(filepath.Join(b.dir, "new/install.sh"), `set -eu
+echo "install.sh $1 ${2##*/}" >> "$BOX/calls"
+echo "B's check" > "$2/usr/local/sbin/agentbox-release"
+echo B > "$2/etc/agentbox-release"
+cd "$2/etc/systemd/system"
+echo "B's unit" > agentbox-release.service
+rm agentbox-rootd.service
+echo B > agentbox-new.service
+`+does)
+	b.calls()
+	return b, Update{From: "A", To: "B", Dir: filepath.Join(b.dir, "new"), LastGen: 3, Base: &Net{Route: true}, Busy: func() error { return nil }}
+}
+
+// checked fails the test unless the generations gens have B's release check, and say that they are for A.
+func (b *box) checked(gens ...string) {
+	b.t.Helper()
+	for _, g := range gens {
+		for f, want := range map[string]string{"etc/agentbox-release": "A\n", "usr/local/sbin/agentbox-release": "B's check\n", "etc/systemd/system/agentbox-release.service": "B's unit\n"} {
+			p := filepath.Join(b.top, "@"+g, f)
+			if c, err := os.ReadFile(p); string(c) != want {
+				b.t.Errorf("%s in %s says %q (%v), want %q", f, g, c, err, want)
+			} else if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o644 && !strings.HasPrefix(f, "usr/") || fi.Mode().Perm() != 0o755 && strings.HasPrefix(f, "usr/") {
+				b.t.Errorf("%s in %s has the mode %v", f, g, fi.Mode())
+			}
+		}
+		if _, err := os.Readlink(filepath.Join(b.top, "@"+g, "etc/systemd/system/agentbox-health.service.requires/agentbox-release.service")); err != nil {
+			b.t.Errorf("%s doesn't start the check: %v", g, err)
+		}
+	}
+}
+
+// TestArmUpdate: an update puts the new release into a clone of the running generation, gives every kept generation the
+// check of whose the data is, the running one last, and arms the clone for one boot that root makes (#1167). The record
+// says whose the data is before anything can boot the clone.
+func TestArmUpdate(t *testing.T) {
+	for _, last := range []int{0, 2, 4} { // what rootd counted: a build that it discarded has used a number too
+		b, u := newRelease(t, "")
+		u.LastGen = last
+		Alert = func(_, _, msg string) { t.Errorf("an alert: %s", msg) }
+		asked := 0
+		u.Busy = func() error { asked++; return nil }
+		p, err := ArmUpdate(u, b.top)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := Gen(max(3, last) + 1)
+		want := Pending{Gen: m, Kernel: "7.0-1", Entry: "agentbox-" + m + "-7.0-1", Plan: "agentbox B", BootID: "boot-1", Replaces: "gen-2", NoReboot: true,
+			Base: u.Base, ServiceState: true, Release: "B"}
+		if *p != want {
+			t.Errorf("armed %+v, want %+v", *p, want)
+		}
+		if q, err := ReadPending(); err != nil || q == nil || q.Release != "B" || q.Base == nil || *q.Base != *u.Base {
+			t.Errorf("pending.json %+v, %v", q, err)
+		}
+		if env := b.grub(); env["next_entry"] != want.Entry || env["saved_entry"] != "agentbox-gen-2-7.0-1" {
+			t.Errorf("grubenv %v", env)
+		}
+		if r, err := os.ReadFile(filepath.Join(StateDir, "data-release")); string(r) != "release=A\n" {
+			t.Errorf("the record says %q, %v", r, err)
+		}
+		if d := b.disk(); !slices.Equal(d, []string{"gen-1", "gen-2", m}) {
+			t.Errorf("the generations %q", d)
+		}
+		b.checked("gen-1", "gen-2")
+		if r, err := os.ReadFile(filepath.Join(b.top, "@"+m, "etc/agentbox-release")); string(r) != "B\n" {
+			t.Errorf("the clone is for %q, %v", r, err)
+		}
+		c := b.calls()
+		enable := func(g string) string {
+			return "systemctl_--root=" + filepath.Join(b.top, "@"+g) + "_enable_agentbox-release.service"
+		}
+		if i := slices.Index(c, "snapshot_@"+m); i < 0 || len(c) < i+6 || !slices.Equal(c[i:i+5], []string{"snapshot_@" + m, "install.sh_--into_@" + m, enable("gen-1"), enable("gen-2"), "grub-mkconfig"}) {
+			t.Errorf("calls %q", c)
+		}
+		if asked != 2 {
+			t.Errorf("asked %d times whether the box is busy, want 2: before anything and right before the arm", asked)
+		}
+	}
+}
+
+// TestArmUpdateFails: whatever stops an update before its restart arms nothing and leaves the box on the older release, whose
+// data it has not touched, and the next try goes through (#1167).
+func TestArmUpdateFails(t *testing.T) {
+	busy := func(at int) func(*box, *Update) func(*Update) {
+		return func(_ *box, u *Update) func(*Update) {
+			n := 0
+			u.Busy = func() error {
+				if n++; n == at {
+					return errors.New("an import is unfinished")
+				}
+				return nil
+			}
+			return func(*Update) {}
+		}
+	}
+	file := func(name, text string) func(*box, *Update) func(*Update) {
+		return func(b *box, _ *Update) func(*Update) {
+			p := filepath.Join(b.dir, name)
+			old, err := os.ReadFile(p)
+			b.write(p, text)
+			return func(*Update) {
+				if err != nil {
+					os.Remove(p)
+				} else {
+					b.write(p, string(old))
+				}
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		does    string // the new release's install.sh, besides
+		break_  func(*box, *Update) (mend func(*Update))
+		want    string
+		started bool // the clone was made, so its end is an alert, and the record is there
+	}{
+		{name: "busy before it starts", break_: busy(1), want: "an import is unfinished"},
+		{name: "busy right before the arm", break_: busy(2), want: "an import is unfinished", started: true},
+		{name: "the data is another release's", break_: file("os/data-release", "release=older\n"), want: `os/data-release says "release=older\n"`},
+		{name: "the data is on trial", break_: file("os/data-release", "release=A\nfrom=older\ngen=gen-2\n"), want: "the data is not agentbox A's"},
+		{name: "the committed generation is another", break_: file("bootpart/agentbox/committed", "agentbox-gen-1-7.0-1\n"), want: "is not the committed generation"},
+		{name: "a trial is pending", break_: func(b *box, _ *Update) func(*Update) {
+			b.arm()
+			return func(*Update) {
+				if err := Disarm("gen-3", "pnd_1", b.top); err != nil {
+					b.t.Error(err)
+				}
+			}
+		}, want: ErrBusy.Error()},
+		{name: "the release can't be installed", does: "[ ! -e \"$BOX/broken\" ] || { echo 'install.sh: broken' >&2; exit 1; }", break_: file("broken", ""), want: "install.sh: broken", started: true},
+		{name: "a unit that guards the box changes", does: "[ ! -e \"$BOX/broken\" ] || rm multi-user.target.wants/ssh.service", break_: file("broken", ""),
+			want: "unit check: ssh.service was enabled by multi-user.target.wants/ssh.service and sshd.service and is now enabled by sshd.service", started: true},
+		{name: "a unit that the release masks isn't masked", does: "[ ! -e \"$BOX/broken\" ] || rm snapd.service ../user/podman-auto-update.timer", break_: file("broken", ""),
+			want: "unit check: snapd.service is not masked; podman-auto-update.timer (every user's) is not masked", started: true},
+		{name: "an older generation doesn't take the check", break_: file("systemctl-fails-@gen-1", ""), want: "systemctl fails", started: true},
+		{name: "the running one doesn't", break_: file("systemctl-fails-@gen-2", ""), want: "systemctl fails", started: true},
+		{name: "GRUB's menu can't be written for the arm", break_: func(b *box, u *Update) func(*Update) {
+			if err := dropGens(b.top, []int{1, 2, 3}, []int{3}); err != nil { // the build would, and fail there
+				b.t.Fatal(err)
+			}
+			return file("mkconfig-fails", "")(b, u)
+		}, want: "grub-mkconfig", started: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, u := newRelease(t, tc.does)
+			alerts := 0
+			Alert = func(string, string, string) { alerts++ }
+			mend := tc.break_(b, &u)
+			before, _ := os.ReadFile(filepath.Join(StateDir, "data-release"))
+			p, err := ArmUpdate(u, b.top)
+			if p != nil || err == nil || !strings.Contains(err.Error(), tc.want) || b.has("gen-4") || (alerts == 1) != tc.started {
+				t.Errorf("%+v, %v, %d alerts, gen-4 there: %v; want %q", p, err, alerts, b.has("gen-4"), tc.want)
+			}
+			if e := b.grub()["next_entry"]; strings.Contains(e, "gen-4") {
+				t.Errorf("the next boot tries %s", e)
+			}
+			if r, _ := os.ReadFile(filepath.Join(StateDir, "data-release")); tc.started && string(r) != "release=A\n" || !tc.started && !slices.Equal(r, before) {
+				t.Errorf("the record says %q", r)
+			}
+			if r, err := os.ReadFile(filepath.Join(b.top, "@gen-2/etc/systemd/system/agentbox-rootd.service")); string(r) != "A\n" {
+				t.Errorf("the running system's units changed: %q, %v", r, err)
+			}
+			mend(&u)
+			if p, err := ArmUpdate(u, b.top); err != nil || p.Gen != "gen-4" {
+				t.Fatalf("the next try: %+v, %v", p, err)
+			}
+			b.checked("gen-1", "gen-2")
+		})
+	}
 }

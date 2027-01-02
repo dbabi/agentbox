@@ -3,6 +3,7 @@ package gens
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,119 @@ var (
 	releasesDir = "/var/lib/agentbox/releases"
 	currentLink = "/var/lib/agentbox/current"
 )
+
+// Update is one update of agentbox to another release, which ArmUpdate prepares.
+type Update struct {
+	From, To string       // the release that runs, and the one that comes
+	Dir      string       // where the new one's archive is unpacked
+	LastGen  int          // the highest number that rootd has given a generation
+	Base     *Net         // what the network gives the running system
+	Busy     func() error // why the box can't take an update now; asked again right before the arm
+}
+
+// UpdateReady says why the generations or the data can't take an update from release from now. It changes nothing.
+func UpdateReady(from string) error {
+	if p, err := ReadPending(); err != nil {
+		return err
+	} else if p != nil {
+		return fmt.Errorf("%w (%s)", ErrBusy, p.Entry)
+	}
+	if _, _, err := onCommitted(); err != nil {
+		return err
+	}
+	rec, err := os.ReadFile(filepath.Join(StateDir, "data-release"))
+	if errors.Is(err, fs.ErrNotExist) { // a release from before the record
+		return nil
+	}
+	if want := "release=" + from + "\n"; err == nil && string(rec) != want {
+		err = fmt.Errorf("the data is not agentbox %s's: os/data-release says %q", from, rec)
+	}
+	return err
+}
+
+// ArmUpdate does all of update u that comes before the restart, and returns the trial that the next boot tries once. It
+// puts the new release on the disk and into a clone of the running generation. Every kept generation gets the check of
+// whose the data is (agentbox-release.sh), the running one last. Up to the arm each boot is one of the older release, and
+// nothing of its data has changed. Any failure before that discards the clone. Root makes the reboot, so a trial's first
+// boot takes the services' snapshots. top is the mounted btrfs top level.
+func ArmUpdate(u Update, top string) (*Pending, error) {
+	if err := errors.Join(UpdateReady(u.From), u.Busy()); err != nil {
+		return nil, err
+	}
+	cur, _, err := Booted()
+	if err != nil {
+		return nil, err
+	}
+	status, err := os.ReadFile(dpkgStatus)
+	if err != nil {
+		return nil, err
+	}
+	all, err := Generations(top)
+	if err != nil {
+		return nil, err
+	}
+	// the trial's first boot reads it: without it that boot can't tell whose the data is, and fails
+	if err := WriteAtomic(filepath.Join(StateDir, "data-release"), []byte("release="+u.From+"\n"), 0o644); err != nil {
+		return nil, err
+	}
+	failed, _ := filepath.Glob(filepath.Join(StateDir, "failed", "gen-*.json"))
+	m := Gen(max(LastGen(all, failed), u.LastGen) + 1)
+	b, err := Build(Job{Gen: m, BaseGen: cur, BaseDpkg: Hash(status), Release: u.To, ReleaseDir: u.Dir}, top)
+	if err != nil {
+		return nil, err
+	}
+	b.Base = u.Base
+	if err = giveCheck(top, m, cur, u.From); err == nil {
+		err = u.Busy()
+	}
+	if err != nil {
+		return nil, discardBuild(top, m, err)
+	}
+	return Arm(b, "", "agentbox "+u.To, true, top)
+}
+
+// giveCheck puts the release check of generation m, which has the new release's, into every other generation on the disk,
+// into cur, which runs, last. One with no /etc/agentbox-release is from before that file: it is for release from.
+func giveCheck(top, m, cur, from string) error {
+	all, err := Generations(top)
+	if err != nil {
+		return err
+	}
+	var others []string
+	for _, n := range all {
+		if g := Gen(n); g != m && g != cur {
+			others = append(others, g)
+		}
+	}
+	for _, g := range append(others, cur) {
+		logf("release check -> %s", g)
+		root := filepath.Join(top, "@"+g)
+		if _, err := os.Lstat(filepath.Join(root, "etc/agentbox-release")); errors.Is(err, fs.ErrNotExist) {
+			if err := WriteAtomic(filepath.Join(root, "etc/agentbox-release"), []byte(from+"\n"), 0o644); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+		for _, f := range []struct {
+			name string
+			mode os.FileMode
+		}{{"usr/local/sbin/agentbox-release", 0o755}, {"etc/systemd/system/agentbox-release.service", 0o644}} {
+			b, err := os.ReadFile(filepath.Join(top, "@"+m, f.name))
+			if err == nil {
+				err = WriteAtomic(filepath.Join(root, f.name), b, f.mode)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		// the links last: a boot that has one has the files too
+		if _, err := run("systemctl", "--root="+root, "enable", "agentbox-release.service"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // keepRelease is what the commit of an update does besides: there is no way back to the older release from here on. First
 // every other generation goes, as each is for an older release and could only refuse to start. Then os/data-release says

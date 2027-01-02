@@ -209,6 +209,38 @@ func TestSame(t *testing.T) {
 	}
 }
 
+// TestSameButRelease: a build that installs another release may change the agentbox units, and mask what an older release did
+// not mask. Everything that the release masks has to be masked afterwards, and every other unit has to be as it was (#1167).
+func TestSameButRelease(t *testing.T) {
+	var unmasked, masks []string
+	for _, n := range ops.MaskedUnits {
+		unmasked, masks = append(unmasked, "- "+etcSys+n), append(masks, etcSys+n+" -> /dev/null")
+	}
+	for _, n := range ops.MaskedUserUnits {
+		unmasked, masks = append(unmasked, "- etc/systemd/user/"+n), append(masks, "etc/systemd/user/"+n+" -> /dev/null")
+	}
+	all := slices.Concat(box, masks)
+	for name, c := range map[string]struct{ base, gen, want []string }{
+		"nothing": {all, nil, nil},
+		"the release's own units": {all, []string{"- " + etcSys + "agentbox-rootd.service", "- " + etcSys + "timers.target.wants/agentbox-health.timer",
+			"- " + etcSys + "multi-user.target.wants/agentbox-llm@decide.service", usrSys + "agentbox-new.path"}, nil},
+		"the release is the first to mask them": {slices.Concat(box, unmasked), masks, nil},
+		"a mask gone":                           {all, []string{"- " + etcSys + "debug-shell.service"}, []string{"debug-shell.service is not masked"}},
+		"masks that no generation had": {slices.Concat(all, []string{"- " + etcSys + "snapd.socket", "- etc/systemd/user/podman-auto-update.timer"}),
+			[]string{"- " + etcSys + "snapd.socket", "- etc/systemd/user/podman-auto-update.timer"},
+			[]string{"snapd.socket is not masked", "podman-auto-update.timer (every user's) is not masked"}},
+		"another unit": {all, []string{etcSys + "ssh.socket -> /dev/null"},
+			[]string{"ssh.socket was enabled by sockets.target.wants/ssh.socket and ssh.service.requires/ssh.socket and is now masked"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := SameButRelease(read(t, gen(t, c.base...)), read(t, gen(t, slices.Concat(c.base, c.gen)...)))
+			if !slices.Equal(got, c.want) {
+				t.Errorf("SameButRelease:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(c.want, "\n"))
+			}
+		})
+	}
+}
+
 // systemctlState is what systemctl --root says of n: masked, not-found, enabled, or disabled for a unit nothing enables.
 func systemctlState(t *testing.T, root, n string) string {
 	out, _ := exec.Command("systemctl", "--root="+root, "is-enabled", n).Output() // it fails for a disabled unit

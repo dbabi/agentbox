@@ -2,6 +2,7 @@ package units
 
 import (
 	"cmp"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 const (
 	byPackage = "its package" // an enabling link in a unit dir outside /etc
 	notThere  = "not there"
+	masked    = "masked"
+	everyUser = " (every user's)" // after the name of a unit of each user's own systemd
 )
 
 // State is what enables the unit name n, as one line: masked, not there, disabled, or enabled by which links, after the
@@ -34,7 +37,7 @@ func (t *Tree) State(n string) (string, error) {
 	}
 	switch l := t.links[name]; {
 	case k == Mask:
-		return own + "masked", nil
+		return own + masked, nil
 	case k == None:
 		return own + notThere, nil
 	case len(l) == 0:
@@ -146,7 +149,7 @@ func Read(root string) (map[string]string, error) {
 	for _, s := range []struct {
 		dirs, list []string
 		of         string
-	}{{SystemDirs, slices.Concat(ops.ProtectedUnits, ops.MaskedUnits), ""}, {UserDirs, ops.MaskedUserUnits, " (every user's)"}} {
+	}{{SystemDirs, slices.Concat(ops.ProtectedUnits, ops.MaskedUnits), ""}, {UserDirs, ops.MaskedUserUnits, everyUser}} {
 		t, err := Open(root, s.dirs)
 		if err == nil {
 			err = t.scan()
@@ -182,4 +185,25 @@ func Same(base, gen map[string]string) []string {
 	}
 	slices.Sort(diffs)
 	return diffs
+}
+
+// SameButRelease is Same for a build that installs another release of agentbox (#1167): the agentbox units are that
+// release's own, and what it masks it may be the first to mask. Every other unit must be as it was.
+func SameButRelease(base, gen map[string]string) []string {
+	masks := slices.Clone(ops.MaskedUnits)
+	for _, n := range ops.MaskedUserUnits {
+		masks = append(masks, n+everyUser)
+	}
+	var diffs []string
+	for _, n := range masks {
+		if gen[n] != masked {
+			diffs = append(diffs, n+" is not masked")
+		}
+	}
+	rest := func(states map[string]string) map[string]string {
+		states = maps.Clone(states)
+		maps.DeleteFunc(states, func(n, _ string) bool { return strings.HasPrefix(n, "agentbox") || slices.Contains(masks, n) })
+		return states
+	}
+	return append(diffs, Same(rest(base), rest(gen))...)
 }
