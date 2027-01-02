@@ -32,8 +32,9 @@ var inTrial = map[string][]string{
 }
 
 // trialRelease is the release that an update has on trial in this boot, "" for none: os/data-release says that the data is on
-// trial in this generation (agentbox-release.sh), and the committed file names another. Not pending.json: every OS change
-// has one, and it names one kernel, while GRUB's menu also starts a trial with its other one.
+// trial, and the committed file names another generation than this one. With such a record agentbox-release.sh lets no service
+// start in any system but the trial's. Not pending.json: every OS change has one, and it names one kernel, while GRUB's menu
+// also starts a trial with its other one.
 func (b *osBox) trialRelease() (string, error) {
 	rec, err := os.ReadFile(filepath.Join(b.dir, "data-release"))
 	if errors.Is(err, fs.ErrNotExist) { // a box from before the record
@@ -51,7 +52,7 @@ func (b *osBox) trialRelease() (string, error) {
 		return "", nil
 	}
 	gen, _, err := booted()
-	if err != nil || gen != says["gen"] {
+	if err != nil {
 		return "", err
 	}
 	c, err := committedEntry()
