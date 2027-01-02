@@ -449,7 +449,7 @@ Then run the gate that covers what you changed:
 | `internal/canary/` | `hack/git-gate.sh` and `hack/keys-gate.sh` |
 | `internal/wsfs/write*.go`, `internal/linediff/`, `file.write` in `internal/rootd/`, `cmd/agentbox/file.go` | `hack/filewrite-gate.sh` |
 | `hack/release/`, `install/install.sh` | `hack/gate.sh none`. Every install gate builds test releases, and firstboot installs one. |
-| `install/agentbox-release.sh`, `--into` and `--check` in `install/install.sh`, `systemd/agentbox-release.service`, `internal/rootd/trial.go`, `internal/rootd/update.go`, `internal/rootd/gens/update.go`, `cmd/agentbox/update.go` | `hack/box-update-gate.sh`, then `hack/box-update-gate.sh install fails kept`. For the first file also `hack/box-update-gate.sh install cuts`. |
+| `install/agentbox-release.sh`, `--into` and `--check` in `install/install.sh`, `systemd/agentbox-release.service`, `internal/rootd/trial.go`, `internal/rootd/update.go`, `internal/rootd/gens/update.go`, `cmd/agentbox/update.go` | `hack/box-update-gate.sh`, then `hack/box-update-gate.sh install fails kept`, `hack/box-update-gate.sh from` and `AGENTBOX_EXPORT_MODE=tpm2 hack/export-gate.sh install update`. For the first file also `hack/box-update-gate.sh install cuts`. |
 | `systemd/` | `hack/apply-gate.sh tpm2 install setup cycles`. Each trial commits only once the health timer's check passes. |
 | `cmd/agentbox/health.go`, `internal/rootd/osnet.go` | `hack/apply-gate.sh none install setup health` |
 | `hack/vm.sh`, `hack/vmnet/`, `hack/usb/`, `internal/seed/usb.go`, `hack/SHA256SUMS` | `hack/gate.sh none`. Add `hack/gate.sh none bios` if the change touches the amd64 VM. |

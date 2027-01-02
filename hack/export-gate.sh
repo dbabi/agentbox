@@ -2,8 +2,8 @@
 # The export of a box, and its import on a new one (ARCHITECTURE.md §3.2; issue #117), on the local QEMU VM, none mode
 # (AGENTBOX_EXPORT_MODE=tpm2: tpm2), through the real rootd, auditd, agentboxd, agentbox-git and btrfs. The laptop is the host: it holds
 # the recovery key, runs agentbox export over ssh, signs with its own agentbox approve, checks the file, and decrypts it for the import.
-#   hack/export-gate.sh [install|release|export|import ...]   default: all but release
-# install    hack/gate.sh none, or tpm2: the unattended install and the release pipeline. For the stage import the box then builds its own
+#   hack/export-gate.sh [install|release|export|import|update ...]   default: install export import
+# install    hack/gate.sh none, or tpm2: the unattended install and the release pipeline. For import and update the box then builds its own
 #            task image (OWN_IMAGE=1).
 # release    installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box that
 #            install made.
@@ -28,10 +28,15 @@
 #            higher one, a review shows the one commit that nobody had reviewed on the old box, and the note of a tainted task, of which the
 #            phone got one message. The laptop's clears work, and a new task goes on from that branch and stays clean. It must be the last
 #            stage: the new box lacks what the others set up.
+# update     Three agents work as in import, on a box with a policy and disk limits of its own. Then agentbox update brings it to a newer
+#            release (#1167), with a unit and a user more and a unit less, which adds a column to each database before anything else
+#            reads it. The box keeps that one, and all is there as it was: what an export takes, and the settings, the approvals, the
+#            snapshots and every subvolume beside it. The policy holds, rootd goes on with the clean-up after the removed agent,
+#            and a new task goes on from an older one's branch. At the end an ordinary change of Ubuntu's packages is kept too.
 # Not covered: the import of a box with more than one earlier box in its past.
-# The export stage's tasks have no container (AGENTBOX_TEST_NO_LAUNCH). Both stages share the clear gate's set-up, so the git gate's
-# GitHub stand-in (hack/git-gate/stub) runs on the host's loopback, port 7900+ID. The import's tasks run in containers of the task image that
-# each of the two boxes builds itself (#970).
+# The export stage's tasks have no container (AGENTBOX_TEST_NO_LAUNCH). All three share the clear gate's set-up, so the git gate's GitHub
+# stand-in (hack/git-gate/stub) runs on the host's loopback, port 7900+ID. The tasks of import and update run in containers of the task
+# image that each box builds itself (#970).
 # PASS/FAIL lines go to .vm/export-gate.txt, command output to .vm/export-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -41,8 +46,8 @@ VM="$ROOT/.vm"
 [ $# -gt 0 ] || set -- install export import
 STAGES=" $* " MODE=${AGENTBOX_EXPORT_MODE:-none}
 case $MODE in none|tpm2) ;; *) echo "AGENTBOX_EXPORT_MODE is none or tpm2" >&2; exit 2 ;; esac
-case $STAGES in *" import "*) export OWN_IMAGE=1 ;; esac # for both installs
-OUT="$VM/export-gate.txt" LOG="$VM/export-gate.log"
+case $STAGES in *" import "*|*" update "*) export OWN_IMAGE=1 ;; esac # for each install
+OUT="$VM/export-gate.txt" LOG="$VM/export-gate.log" NEWER=0.0.2-gate
 mkdir -p "$VM"
 : > "$OUT"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
@@ -63,6 +68,7 @@ up() { { AGENTBOX_VM_FWD="$*" hack/vm.sh boot >>"$LOG" 2>&1 & }; wait_boot none 
 # shellcheck disable=SC2034 # the host half reads LIB
 LIB=/run/eg/lib.sh D="$VM/export-gate"
 . hack/clear-gate/host.sh
+. hack/box-update-gate/host.sh
 # begin AGENT...: the stage's new agents, on a box that is ready. libs: the box halves
 begin() {
   ready
@@ -82,7 +88,7 @@ ready() {
   up "$GH_PORT"
   CHECKED=1
   libs
-  case $STAGES in *" import "*) image ;; esac
+  case $STAGES in *" import "*|*" update "*) image ;; esac
   github
   ! failed || die "the box setup failed; see $OUT and $LOG"
 }
@@ -145,6 +151,58 @@ reinstall() {
   case $STAGES in *" release "*) checkout ;; esac
   libs
 }
+
+# works AGENT...: the stages import and update begin with it, for ia, ib and more: a removed agent of which agentboxd still has to delete something,
+# and work of each kind. CHILD is a task of ib that has answered. dirties: then tainted work of ia
+works() {
+  begin "$@"
+  vcheck "$S: one more agent, ix, writes a fact. It is removed while agentboxd can't delete that, and agentbox status says so (#1076)" <<'EOF'
+renew ix && t=$(tnew ix) && [ -n "$t" ] && rpc ix "$t" memory.write '{"scope":"agent/ix","title":"gone","body":"what a removed agent knew"}' && tdone ix "$t" && keeps ix &&
+  ! $B agent remove --name ix && [ "$(facts)" = "gone active " ] && owes ix
+EOF
+  vcheck "$S: rootd launches tasks in the box's own task image. ia has the repos app and lib, and ib has one" <<'EOF'
+launches && loads ia ib && tools ia && tools ib && seed ia app lib && seed ib app
+EOF
+  vcheck "$S: a clean task of ia pushes a branch, writes a fact of its own and one for the project, and sends ib a task, which answers, and a message" <<'EOF'
+run ia clean <<'S' && [ "$(taint "task:$(cat $G/clean.task)") $(taint "$(wsub ia)")" = "0 0" ] && [ "$(facts)" = "gone active own active shared quarantined " ]
+work app && made one && ours clean && cd /workspace && . ./bus.sh || exit 1
+call memory.write '{"scope":"agent/ia","title":"own","body":"what a clean task of ia knows"}'
+call memory.write '{"scope":"project/app","title":"shared","body":"what the project has to know"}'
+b=$(sends ib 'sleep 5; echo the answer is 42') && call bus.message.send '{"to":"ib","parts":[{"text":"a note for ib"}]}' && waits "$b" && grep "the answer is 42" got && echo "child $b"
+S
+EOF
+  CHILD=$(box "sed -n 's/^child //p' \$G/clean.out") || :
+  P=$(box "runuser -u boxadmin -- \$B memory review --release --id \$(dbrows agentbox \$MDB \"select id from facts where title = 'shared'\" | tr -d '[]\"') | grep -o 'pnd_[0-9A-Z]*' | head -n 1") || :
+  hcheck "$S: the laptop signs the release of the project's fact" laptop "$P" yes
+  vcheck "  ... and it is in force" <<EOF
+waits $P executed
+EOF
+}
+dirties() {
+  vcheck "$S: a further one is tainted, and so are the branch that it pushes on top of the clean one, the fact that it writes, and ia's workspace, which gets files of all sorts" <<'EOF'
+run ia dirty <<'S' && [ "$(taint ref:ia/app:refs/heads/agent/ia/dirty) $(taint ref:ia/app:refs/heads/agent/ia/clean) $(taint "$(wsub ia)") $(taint "$(wsub ib)")" = "1 0 1 0" ] && [ "$(facts)" = "gone active later active own active shared active " ] && odd ia
+own && work app && git checkout -q origin/agent/ia/clean && made two && ours dirty && call memory.write '{"scope":"agent/ia","title":"later","body":"what a tainted task of ia knows"}'
+S
+EOF
+}
+# boots CMD: CMD on the box, which restarts it. Then the box halves are there again
+boots() {
+  b=$(bootid); box "$1" >>"$LOG" || :
+  wait_boot "$b" 900 || die "no SSH after a restart (see $VM/boot-*.log)"
+  settle; libs
+}
+# migrates: in the tree of the newer release, a unit that adds a column to a table of each database. It runs after the release check, which copies
+# them in an update, and before anything else opens them. From the second boot on each line fails, as the column is there. same: the
+# inventories from before and after the update
+migrates() {
+  { printf '%s\n' '[Unit]' 'Description=one more column in each database' Requires=agentbox-release.service After=agentbox-release.service Before=agentbox-reconcile.service '[Service]' \
+      Type=oneshot RemainAfterExit=yes WorkingDirectory=/var/lib/agentbox
+    for table in 'rootd.db ids' 'state/state.db tasks' 'memory/memory.db facts' 'keys/spend.db spend' 'git/.state.db tainted_commits'; do
+      echo "ExecStart=-/usr/bin/python3 -I -c 'import sqlite3, sys; sqlite3.connect(sys.argv[1]).execute(\"alter table \" + sys.argv[2] + \" add column of_the_new_release integer\")' $table"
+    done
+    printf '%s\n' '[Install]' WantedBy=multi-user.target; } > systemd/agentbox-gate-columns.service
+}
+same() { grep -q 'what a clean task of ia knows' "$L/before" && diff "$L/before" "$L/after"; }
 
 for S; do case $S in
 install)
@@ -224,35 +282,13 @@ EOF
   stop ea eb ;;
 import)
   # --- the old box, with work of each kind ---
-  begin ia ib
-  vcheck "import: a third agent, ix, writes a fact. It is removed while agentboxd can't delete that, and agentbox status says so (#1076)" <<'EOF'
-renew ix && t=$(tnew ix) && [ -n "$t" ] && rpc ix "$t" memory.write '{"scope":"agent/ix","title":"gone","body":"what a removed agent knew"}' && tdone ix "$t" && keeps ix &&
-  ! $B agent remove --name ix && [ "$(facts)" = "gone active " ] && owes ix
-EOF
-  vcheck "import: rootd launches tasks in the box's own task image. ia has the repos app and lib, and ib has one" <<'EOF'
-launches && loads ia ib && tools ia && tools ib && seed ia app lib && seed ib app
-EOF
-  vcheck "import: a clean task of ia pushes a branch, writes a fact of its own and one for the project, and sends ib a task, which answers, and a message" <<'EOF'
-run ia clean <<'S' && [ "$(taint "task:$(cat $G/clean.task)") $(taint "$(wsub ia)")" = "0 0" ] && [ "$(facts)" = "gone active own active shared quarantined " ]
-work app && made one && ours clean && cd /workspace && . ./bus.sh || exit 1
-call memory.write '{"scope":"agent/ia","title":"own","body":"what a clean task of ia knows"}'
-call memory.write '{"scope":"project/app","title":"shared","body":"what the project has to know"}'
-b=$(sends ib 'sleep 5; echo the answer is 42') && call bus.message.send '{"to":"ib","parts":[{"text":"a note for ib"}]}' && waits "$b" && grep "the answer is 42" got && echo "child $b"
-S
-EOF
-  CHILD=$(box "sed -n 's/^child //p' \$G/clean.out") || :
-  P=$(box "runuser -u boxadmin -- \$B memory review --release --id \$(dbrows agentbox \$MDB \"select id from facts where title = 'shared'\" | tr -d '[]\"') | grep -o 'pnd_[0-9A-Z]*' | head -n 1") || :
-  hcheck "import: the laptop signs the release of the project's fact" laptop "$P" yes
+  works ia ib
   vcheck "import: a second task of ia asks for a merge, and waits for the signature" <<EOF
-waits $P executed && o=\$(script ia '. ./bus.sh; git clone -q http://127.0.0.1:8082/app /tmp/app && cd /tmp/app && call repo.merge "{\"p\":\"app\",\"srcOid\":\"\$(git rev-parse origin/agent/ia/clean)\",\"dstOid\":\"\$(git rev-parse origin/main)\"}"; sleep 900') &&
+o=\$(script ia '. ./bus.sh; git clone -q http://127.0.0.1:8082/app /tmp/app && cd /tmp/app && call repo.merge "{\"p\":\"app\",\"srcOid\":\"\$(git rev-parse origin/agent/ia/clean)\",\"dstOid\":\"\$(git rev-parse origin/main)\"}"; sleep 900') &&
   [ -n "\$o" ] && echo "\$o" > \$G/open && within 60 waiting "\$o"
 EOF
   OLD=$(box 'sq "select id from pending where task = ?" "$(cat $G/open)"') || :
-  vcheck "import: a third one is tainted, and so are the branch that it pushes on top of the clean one, the fact that it writes, and ia's workspace, which gets files of all sorts" <<'EOF'
-run ia dirty <<'S' && [ "$(taint ref:ia/app:refs/heads/agent/ia/dirty) $(taint ref:ia/app:refs/heads/agent/ia/clean) $(taint "$(wsub ia)") $(taint "$(wsub ib)")" = "1 0 1 0" ] && [ "$(facts)" = "gone active later active own active shared active " ] && odd ia
-own && work app && git checkout -q origin/agent/ia/clean && made two && ours dirty && call memory.write '{"scope":"agent/ia","title":"later","body":"what a tainted task of ia knows"}'
-S
-EOF
+  dirties
   vcheck "import: ia gets a disk limit that is below what it holds, as it would have on a smaller disk, and ib one of its own" <<'EOF'
 btrfs filesystem sync $M && $B agent add --name ia --disk-bytes 150000000 >/dev/null && $B agent add --name ib --disk-bytes 9000000000 >/dev/null &&
   echo "$(quotaof ia max_exclusive) $(quotaof ib max_exclusive), ia holds $(quotaof ia exclusive)" && [ "$(quotaof ia max_exclusive) $(quotaof ib max_exclusive)" = "150000000 9000000000" ] && [ "$(quotaof ia exclusive)" -gt 200000000 ]
@@ -378,7 +414,61 @@ EOF
 most=$(sq "select max(n) from ids where kind = 'agent'") && renew ic && [ "$(wsub ic)" = "workspace:ic#$((most + 1))" ] && setup && calm
 EOF
   stop ia ib ic ;;
-*) die "unknown stage $S (install, release, export, import)" ;;
+update)
+  # --- a box with work of each kind ---
+  works ia ib ic
+  dirties
+  vcheck "update: the box has a policy of its own, by which a task of ib can't make a repo, and disk limits of its own. ic has a repo and a file" <<'EOF'
+echo '@id("gate-ib-makes-no-repo") forbid(principal == Agentbox::Agent::"ib", action == Agentbox::Action::"repo.create", resource);' > $G/ib.cedar && $B policy set --file $G/ib.cedar && norepo &&
+  $B agent add --name ia --disk-bytes 9000000000 >/dev/null && $B agent add --name ic --disk-bytes 8000000000 >/dev/null && loads ic && seed ic app && put ic kept "what ic has"
+EOF
+  newer $NEWER migrates
+  for f in tgz tgz.minisig; do put "$VM/release/agentbox-$NEWER.$f" "/run/eg/new.$f" 0644; done
+  vcheck "update: its release has a unit that the newer one lacks, and no database has the column that the newer one adds" <<'EOF'
+u=agentbox-gate-old.service; printf '%s\n' '[Service]' Type=oneshot RemainAfterExit=yes ExecStart=/usr/bin/true '[Install]' WantedBy=multi-user.target | tee $M/current/systemd/$u > /etc/systemd/system/$u &&
+  systemctl daemon-reload && systemctl enable --now $u && columns && [ "$(columns)" = "0 0 0 0 0" ]
+EOF
+  box 'inventory ia ib ic; stays ia ib ic' > "$L/before" || log "FAIL update: the inventory before the update (see $LOG)"
+
+  # --- the update ---
+  boots '$B update /run/eg/new.tgz --yes > $M/gate-update.out 2>&1'
+  vcheck "update: after agentbox update the box runs the newer release, and keeps it. Nothing of the older one is left but the data" <<EOF
+cat \$M/gate-update.out; journalctl -b -1 -u update-agentbox.service -o cat --no-pager | tail -n 40
+sole $NEWER; r=\$?; journalctl -b -u agentbox-release -u agentbox-health -u 'osbuild-apply@*' -o short-precise --no-pager | tail -n 60; exit \$r
+EOF
+  vcheck "  ... it has the new unit and the new user, and not the unit that only the older release had" <<'EOF'
+systemctl is-active agentbox-gate-new && getent passwd agentbox-gate-new && ! systemctl cat agentbox-gate-old
+EOF
+  vcheck "  ... each database has the new column" <<'EOF'
+columns; [ "$(columns)" = "1 1 1 1 1" ]
+EOF
+  box 'inventory ia ib ic; stays ia ib ic' > "$L/after" || log "FAIL update: the inventory after the update (see $LOG)"
+  hcheck "  ... and all the rest is as it was: files, branches, tasks, messages, facts, users, limits, settings, approvals, snapshots and subvolumes" same
+
+  # --- the agents go on ---
+  vcheck "update: rootd launches tasks again in each agent's own copy of the task image, and agentboxd deletes what ix knew once it can" <<'EOF'
+owes ix && frees && setup && launches && loads ia ib ic && within 120 forgot ix && within 20 tidied
+EOF
+  vcheck "  ... agentbox task result has the answer that a task gave before the update, and the box's own policy still holds" <<EOF
+\$B task result --task "$CHILD" | grep 'the answer is 42' && norepo
+EOF
+  vcheck "  ... a new task of ia goes on from an older one's branch in a container, pushes, and reads what that agent knew" <<'EOF'
+run ia after <<'S' && grep -F 'what a clean task of ia knows' $G/after.out
+work app && git checkout -q origin/agent/ia/dirty && [ -e one ] && [ -e two ] && made three && ours more && call memory.read '{"scope":"agent/ia"}'
+S
+EOF
+
+  # --- the next change of Ubuntu's packages ---
+  vcheck "update: an ordinary change of Ubuntu's packages builds one more system of the new release" <<'EOF'
+$B maint | tee /dev/stderr | grep -q '"lists":"refreshed"' && $B os apply --reinstall --install hostname --no-reboot | tee /dev/stderr | grep -q '^built '
+EOF
+  boots 'findmnt -no FSROOT / > $M/gate-root; systemctl reboot'
+  vcheck "  ... which is kept too, and all of agentbox runs there" <<EOF
+g=\$(findmnt -no FSROOT / | tr -d /@); echo "\$g after \$(cat \$M/gate-root)"; [ "/@\$g" != "\$(cat \$M/gate-root)" ] && within 420 sh -c "! test -e \$M/os/pending.json" && grep "^agentbox-\$g-" /bootpart/agentbox/committed &&
+  [ "\$(cat /etc/agentbox-release) \$(ls \$M/releases)" = "$NEWER $NEWER" ] && [ "\$(systemctl is-system-running)" = running ] && columns && [ "\$(columns)" = "1 1 1 1 1" ]
+EOF
+  stop ia ib ic ;;
+*) die "unknown stage $S (install, release, export, import, update)" ;;
 esac; done
 [ -n "${CHECKED:-}" ] || exit 0
 echo 'journalctl -b -u agentbox-rootd -u agentbox-auditd -u agentbox-git -u agentboxd -u agentbox-accounts -u agentbox-receive -o short-precise --no-pager | tail -n 3000' | root > "$VM/export-gate-journal.txt" 2>&1 || :

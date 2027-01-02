@@ -131,3 +131,35 @@ tidied() { $B status > $G/status && ! grep -x cleanup $G/status; }
 # digests: ntfy's messages about new notes, a line each. digested: there is one
 digests() { dbrows root /var/lib/ntfy/cache.db "select title, message from messages where title like 'agentbox: new facts of %'"; }
 digested() { [ -n "$(digests)" ]; }
+
+# --- the update ---
+# norepo: a task of ib can't make a repo, as the box's own policy says
+norepo() {
+  run ib norepo <<'S' && grep -F '"code":"DENIED_POLICY"' $G/norepo.out | grep -F '"rule":"cedar.custom"'
+call repo.create '{"name":"late"}'
+S
+}
+# columns: whether each database that an update copies has the column that the newer release adds, 0 or 1 for each
+columns() {
+  for one in "root $DB ids" "agentbox $SDB tasks" "agentbox $MDB facts" "agentbox-keys $M/keys/spend.db spend" "agentbox-git $GIT/.state.db tainted_commits"; do
+    # shellcheck disable=SC2086 # three words
+    set -- $one; dbrows "$1" "$2" "select count(*) from pragma_table_info('$3') where name = 'of_the_new_release'"
+  done | tr -d '[]' | xargs
+}
+# stays AGENT...: what an update leaves as it was and the inventory lacks, a line each: every subvolume but the systems', the settings, the
+# approvers, the approvals, the push policies, the workspaces' snapshots, and what of these agents isn't tainted
+stays() {
+  btrfs subvolume list / | sed 's/.* path //' | grep -v '^@gen-' | sort
+  (cd $M/control && find . -type f ! -path './exports/*' ! -path './xdg/*' ! -name 'seccomp-task.json*' -print0 | sort -z | xargs -0 sha256sum)
+  dbrows root $DB "select 'approver', name, fingerprint from approvers union all select 'approval', id, state from pending
+    union all select 'push policy', remote, signer from push_policies union all select 'snapshot', id, kind from workspace_snapshots order by 1, 2"
+  clean "$@"
+}
+# sole RELEASE: the box has kept that release. Its system is the only one, on the disk and for GRUB, and so are its programs. No copy of the
+# data is left
+sole() {
+  within 300 sh -c "! test -e $M/os/pending.json" || { echo "the update is still on trial"; return 1; }
+  g=$(findmnt -no FSROOT / | tr -d /@); echo "$g"; cat $M/os/data-release; ls $M/releases /bootpart/agentbox/gens
+  [ "$(cat $M/os/data-release)" = "release=$1" ] && [ "$(readlink $M/current) $(ls $M/releases)" = "releases/$1 $1" ] && [ "$(ls /bootpart/agentbox/gens)" = "$g" ] &&
+    grep -q "^agentbox-$g-" /bootpart/agentbox/committed && ! btrfs subvolume list / | grep 'path @gen-' | grep -vE "@$g(/|\$)" && [ ! -e $M/os/before ]
+}
