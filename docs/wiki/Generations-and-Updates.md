@@ -1038,9 +1038,9 @@ So no later boot runs the failed trial.
 
 At the time of writing, in QEMU VMs:
 
-- QMP resets cut the power at five points during `os apply`, plus one right after it returns. The five points are clone, package install, initrd gate, `update-grub`, and boot once. Each time, the box booted the committed entry or the complete trial, with `grub.cfg` and `grubenv` intact. After the cut right after `os apply` returned, the trial booted and committed. That last cut has run only on development branches so far.
+- QMP resets cut the power at five points during `os apply`, plus one right after it returns. The five points are clone, package install, initrd gate, `update-grub`, and boot once. Each time, the box booted the committed entry or the complete trial, with `grub.cfg` and `grubenv` intact. After the cut right after `os apply` returned, the trial booted and committed.
 - One `os apply`, trial and commit was logged and replayed one write at a time. After each of more than 1,000 writes to `/bootpart`, a reader that skips the journal, as GRUB does, found a bootable entry with its kernel and initrd.
-- The newest harness also boots the disk at each point where GRUB and Linux read different `grubenv` values. Each one settled on the committed entry. Those runs passed on development branches before they merged.
+- The test also boots the disk at each point where GRUB and Linux read different `grubenv` values. Each one settled on the committed entry.
 - The `breaks` scenario breaks trials on purpose: in GRUB, in the initrd, in fstab, and with a unit that blocks boot forever. Each one fell back with no console input.
 - The initrd gate refused a build that made its own initrd without clevis, or without btrfs in `none` mode. It sent one alert and left nothing of the new generation.
 - The `cycles` scenario removes a kernel, then upgrades it back together with systemd, and a third cycle prunes the oldest generation. The initrd built inside the container unlocked LUKS.
@@ -1072,7 +1072,7 @@ Upkeep:
 - Nothing updates the firmware, or Secure Boot's list of revoked keys (dbx).
 - An OS change updates Ubuntu packages, not agentbox itself. A new agentbox release means a reinstall. [An export](Encryption-and-Recovery.md#export-the-agents-work) carries the agents' work over. See [Release Pipeline](Release-Pipeline.md).
 
-[Roadmap](Roadmap.md) lists when these are planned.
+An update of agentbox itself is out of scope for the first release. The [Roadmap](Roadmap.md) has no date for the other limits.
 
 ## Command reference
 

@@ -96,7 +96,7 @@ Once you have reviewed the agent's workspace and cleared it, the policy works ag
 ## What the others do better
 
 - **Most of them work today.** agentbox has only passed its own tests.
-- **t3os is easier to set up, and it already runs on real PCs.** You paste one prompt into the agent on your own computer, and that agent leads you through the install. Its docs say 30 to 60 minutes. An agent also gets a screen of its own when it needs one, and you can watch it. agentbox has neither yet.
+- **t3os is easier to set up, and it already runs on real PCs.** You paste one prompt into the agent on your own computer, and that agent leads you through the install. Its docs say 30 to 60 minutes. agentbox has [a guide for such an install](Installing-on-Real-Hardware.md#with-a-coding-agent) too. But no published release has it yet, and nobody has used it on a real PC. An agent on t3os also gets a screen of its own when it needs one, and you can watch it. An agent on agentbox has no screen.
 - **Most of them fit the computer you have.** Agent Vault and Claw Patrol are safer on a second machine. t3os and agentbox need a machine of their own, and the install wipes its disk.
 - **OpenShell, bot-bottle and stereOS can give each agent its own kernel.** They can run it in its own virtual machine. All agentbox tasks share one kernel, so a kernel bug could let a task out of its container.
 - **Most of them work with a Claude login.** nono, bot-bottle, OneCLI, Agent Vault, Claw Patrol and t3os do. nono, bot-bottle, Claw Patrol, t3os and OneCLI's cloud also take a ChatGPT login. OpenShell takes one for Codex. agentbox takes [your Claude login](Architecture.md#your-own-claude-login) only in the sessions you open yourself, and no ChatGPT login. Its tasks need an API key.

@@ -77,7 +77,7 @@ agentbox is the operating system of a dedicated machine. Its goal is to let agen
 | Covers | One project's tools | The whole OS: install, disk encryption, OS changes, automatic fallback |
 | Network in the container | Usually full access | None (built) |
 | Credentials in the container | Whatever you mount or forward | None. Brokers outside the container hold them (built) |
-| Effects outside the container | Whatever its network and mounts allow | Only typed operations. The request checks, the audit log, Cedar policy and the git service's GitHub writes are built. You sign each write on your laptop, unless a push policy covers it. The other operations are planned. |
+| Effects outside the container | Whatever its network and mounts allow | Only typed operations: for GitHub, apps, OS changes, messages between agents and shared memory. Each one is checked against policy and goes into the audit log. You sign each write to GitHub on your laptop, unless a push policy covers it. |
 | OS package changes | Rebuild the image | Built offline into a new OS generation, kept only if it boots healthy (built) |
 
 Inside its task container, an agent runs without permission prompts. It can write to its workspace and to a temporary home directory. The container is thrown away when the task ends. This part is built. A task reaches a model only through the keys broker, which has not run with a real API key yet.
@@ -88,7 +88,7 @@ OpenShell and nono are sandboxes. You install them on a computer you already hav
 
 agentbox is the whole machine. It installs Ubuntu, encrypts the disk, changes packages with a way back, and runs the agents. That fits a spare machine that only agents use. It does not fit your daily computer, because the install wipes the disk.
 
-OpenShell and nono work today. agentbox can't do real work yet. [Comparison](Comparison.md) puts agentbox next to eight other projects and says what they do better.
+OpenShell and nono work today. agentbox has done no real work yet. [Comparison](Comparison.md) puts agentbox next to eight other projects and says what they do better.
 
 ### How is it different from t3os?
 
@@ -224,12 +224,13 @@ So far, agentbox has run only in QEMU VMs: on an Apple Silicon Mac, and under KV
 
 ### Does it need the internet?
 
-Yes, for the install and for package changes. The first boot also needs your release URL. After first boot, agentbox needs the internet for package changes, ntfy's link to `ntfy.sh`, and the hosts its brokers reach for tasks. No test has run a box offline yet.
+Yes, for the install, the first boot and package changes. After the first boot, the box downloads the parts of its task image, about 1.2 GB, and a small local model, 676 MB. No task starts before that image is built. Later, agentbox needs the internet for package changes, ntfy's link to `ntfy.sh`, and the hosts its brokers reach for tasks. One test takes a box offline: it still boots, and it keeps a new OS generation.
 
 | When | What it must reach |
 |---|---|
 | Install | Wired Ethernet with DHCP, and HTTP access to the Ubuntu archive. At the time of writing (Ubuntu 26.04.1), the installer downloads from `archive.ubuntu.com` (or a country mirror it picks, such as `<country>.archive.ubuntu.com`) and `security.ubuntu.com`, on both amd64 and arm64. On arm64, agentbox's pre-install check also contacts `ports.ubuntu.com`. Several required packages are not on the ISO. If the archive does not answer when the install starts, the install stops before it writes to any disk (not yet tested in a VM). If the connection drops later, the install fails on a disk it has already wiped. |
 | First boot | The release URL from the seed, over HTTPS, and the Ubuntu archive: the release's `install.sh` installs the `ntfy` package. Firstboot retries 60 seconds after each failure, with no limit. |
+| The task image and the local model, after the first boot | Ubuntu's package snapshots, Docker Hub for the base image, and public hosts such as GitHub, npm, PyPI and Hugging Face. |
 | After first boot | ntfy reaches `ntfy.sh` on port 443, for phone push. The firewall lets `_ntfy` reach only the addresses rootd resolved for that name. |
 | A task's work | The hosts you allow for the brokers: the LLM vendors for the keys broker, GitHub for the git service, and each agent's allowlisted hosts for the egress proxy. The firewall lets each broker reach only the addresses rootd resolved for its names. |
 | A package change, and rootd's nightly maintenance at 03:00 | The Ubuntu archive and Tailscale's package repository, from short-lived `osbuild-fetch@` units that can't reach private addresses: their signed package lists, and the packages of an approved change or a nightly update. The build then installs them with no network. |

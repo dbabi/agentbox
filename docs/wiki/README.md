@@ -48,12 +48,12 @@ Built:
 - An unattended install of Ubuntu Server 26.04. Disk encryption is `tpm2+tang` (the default), `tpm2`, or `none` for no encryption.
 - An offline recovery key for the encrypted modes.
 - btrfs A/B OS generations. A package change is built offline into a new generation. That generation boots once as a trial, and the box commits it only once it is healthy. Anything else falls back to the committed generation, with no console input.
-- Power-cut tests. In `tpm2` mode, QMP power cuts at five points during `os apply`, plus one right after it returns, each left a generation that boots. The cut right after it returns has run only on a fix branch so far. A write-by-write replay of one logged apply also passed. After every write to the boot partition, GRUB still found the entry it boots, with its kernel and initrd. [Testing and Gates](Testing-and-Gates.md) lists what these tests do not model.
+- Power-cut tests. In `tpm2` mode, QMP power cuts at five points during `os apply`, plus one right after it returns, each left a generation that boots. A write-by-write replay of one logged apply also passed. After every write to the boot partition, GRUB still found the entry it boots, with its kernel and initrd. [Testing and Gates](Testing-and-Gates.md) lists what these tests do not model.
 - Releases you build and sign yourself with `make release`. At first boot, the box checks a pinned SHA-256 and then your minisign signature. It installs nothing unless both checks pass. Do not install v0.1.0, the only release that the project has published: [The release key](Release-Pipeline.md#the-release-key) says why.
 - An install from one USB stick: Ubuntu's own installer with your settings in it.
 - A host firewall (milestone 2). An nftables table holds each agentbox service user to its own destinations. `fwcheck` checks it about every 50 seconds, restores an altered table, and keeps agent units from starting while it fails.
 - An audit daemon (milestone 2). It records each operation durably before the operation runs, in a hash-chained log, and keeps a taint ledger. `agentbox audit verify` checks the chain.
-- A root daemon skeleton (milestone 2). It resolves names for the brokers, fills their firewall sets, and seals finished audit segments.
+- A root daemon (milestone 2). It resolves names for the brokers, fills their firewall sets, and seals finished audit segments.
 - Disk quotas with a reserve for the system, and packaged ntfy on a Unix socket only (milestone 2).
 - An operation registry (milestone 3). One list declares every operation an agent may request. The policy schema, the JSON schemas and the MCP tool list are generated from it, and the root daemon refuses to start if they differ.
 - Request checks in `agentboxd` (milestone 3). Each task gets its own socket. A request with bad arguments, a forged caller or an operation no agent may call is refused with a stable denial code. The audit log refuses a record that holds a secret or an unhashed body, and then nothing runs.
@@ -70,18 +70,21 @@ Built:
 - Local models (milestone 7). A small model on the box answers tasks through the keys broker. A second instance of it, decide, can turn a risky request into one that needs your signature.
 - The agent bus (milestone 8). A task sends work to another agent, waits for the answer and reads it. The other agent does the work in a task of its own, in its own workspace. While it runs, the two can send each other messages. [Architecture](Architecture.md#the-agent-bus) explains it.
 - Shared memory (milestone 8). An agent keeps notes for its later tasks. A note for a project or for another agent waits in quarantine until you release it. [Architecture](Architecture.md#shared-memory) explains it, and [Approvals](Approvals.md#review-the-facts-in-shared-memory) shows how you decide.
+- Files in and out (milestone 9). You can give an agent files from your laptop, look at its workspace and get files back. [Files in and out](Files.md) has the commands.
+- An export of the agents' work (milestone 9). It is one encrypted file, and a new box takes it in. [Encryption and Recovery](Encryption-and-Recovery.md#export-the-agents-work) explains it.
 - Policy and signed approvals (milestone 6). Cedar policies decide each request. A request that needs you, an ask, waits for your SSH signature, which `agentbox approve` makes on your laptop, and the box runs exactly what you signed. A phone passkey can approve reversible requests. You also review what untrusted content has tainted, and [clear it with a signature](Clearing-Taint.md) (milestone 8). [Approvals](Approvals.md) explains it.
 
 Not built yet:
 
 - A board for work that any agent with a certain skill may take (issue #971), and leases, with which tasks agree on who works on a repo's `main` branch (issue #972).
+- A list of an agent's own last operations that its tasks can read (issue #973).
 - A run with a real API key, a real GitHub token, the real Go module proxy, a real tailnet with a phone, or a hardware security key. The tests use stand-ins for them.
 - Updating agentbox itself on an installed box. This is out of scope for the first release. A new release means a reinstall. [An export](Encryption-and-Recovery.md#export-the-agents-work) carries the agents' work over.
 
 Where it has run: QEMU VMs on an Apple Silicon Mac, and under KVM on GitHub's amd64 Linux runners.
 Every gate ran on an amd64 UEFI VM with Secure Boot on.
 Most gates also ran on an arm64 UEFI VM with Secure Boot on, and some on an amd64 legacy BIOS VM.
-The milestone 2 to 8 gates ran in `none` mode only, except the keys broker's and the rollback's, which also ran in `tpm2` mode.
+The gates of milestones 2 to 9 ran in `none` mode, with three exceptions. Those of the keys broker and of rollbacks also ran in `tpm2` mode, and that of the import ran in `tpm2` mode.
 No real machine has run agentbox yet.
 
 ## Pages
@@ -162,7 +165,7 @@ Run the unit tests from the repo root:
 go vet ./... && go test ./...
 ```
 
-Most VM gates need an Apple Silicon Mac.
+The VM gates need an Apple Silicon Mac, or an amd64 Linux machine with KVM.
 
 ### If you review security
 
