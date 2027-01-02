@@ -121,7 +121,8 @@ box_breaks() {
 }
 box_url() { echo "http://127.0.0.1:$((45000 + $(box "appno $WHO $DIR")))/"; }
 
-# mixed: the stand-ins, a new boot that reaches them, both task images, the tasks and the plain Ubuntu
+# mixed: the stand-ins, a new boot that reaches them, the box's own task image, the tasks, and the plain Ubuntu, which has the programs of
+# that image too. From then on rootd gives each agent a copy, and starts its tasks in containers of it
 mixed() {
   [ -z "${CHECKED:-}" ] || die "mix runs without the other stages"
   stands
@@ -134,13 +135,9 @@ mixed() {
   cat "$D/stub/ca.pem" "$D/reg-ca.pem" "$D/go/ca.pem" > "$D/ca.pem"
   put "$D/ca.pem" /run/gc/ca.pem 0644
   put "$D/go/vkey" /run/gc/vkey 0644
-  # the images come from the internet, so before gate-dns answers for github.com
-  must 'the box starts to build its own task image' <<'EOF'
-own_image on
-EOF
   image
-  must 'the box has built its own task image, and has an Ubuntu for apps' <<'EOF'
-within 1200 built; own state; built && within 300 founded && own_image off
+  must 'the box has an Ubuntu for apps' <<'EOF'
+within 300 founded
 EOF
   github
   must 'the box and the plain Ubuntu reach GitHub, the web, the registry and the Go hosts' <<'EOF'
@@ -154,7 +151,10 @@ EOF
   { echo "export GOSUMDB='$(cat "$D/go/vkey")'"; cat hack/bench-gate/work.sh; } > "$D/work.sh"
   put "$D/work.sh" /run/bench/work.sh 0644
   must 'the plain Ubuntu runs, with the network of the box' <<EOF
-podman run -d --name plain --network host -v /run/bench/work.sh:/workspace/work.sh:ro -e GHT=$GHT -e PORT=18080 \$IMG sleep infinity
+launches && podman load -q -i "\$M/data/images/task/\$(own id).tar" &&
+  cat /etc/ssl/certs/ca-certificates.crt /run/gc/ca.pem > /run/bench/ca.crt &&
+  podman run -d --name plain --network host -v /run/bench/work.sh:/workspace/work.sh:ro -v /run/bench/ca.crt:/etc/ssl/certs/ca-certificates.crt:ro \\
+    -e GHT=$GHT -e PORT=18080 "\$(own image)" sleep infinity
 EOF
 }
 # must NAME: as vcheck, and without it there is no use to go on

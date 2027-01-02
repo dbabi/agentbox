@@ -140,7 +140,7 @@ print(status, d.get("code", "-"), d.get("what", "")) if status != "200" else pri
 PY
 }
 
-# --- tasks in a container of the gate's image ---
+# --- tasks in a container of the box's own task image ---
 # tools AGENT: bus.sh in AGENT's workspace, which a script there takes in first:
 #   me              the task's own id, from the mount of its gate socket; word: a random word; up: the box's uptime in ms
 #   call METHOD PARAMS, sends TO TEXT: one call on the gate, and a bus task to agent TO: its id

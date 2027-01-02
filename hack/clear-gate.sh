@@ -5,14 +5,16 @@
 # approve, and the next task is clean.
 #   hack/clear-gate.sh [install|release|review|ack|stale|holders|crash|restore|disk-full|deps|npm|npm-push|branches|history|big|ids|cuts ...]
 # With no stage: all but release and cuts.
-# install    hack/gate.sh none: the unattended install and the release pipeline.
+# install    hack/gate.sh none: the unattended install and the release pipeline. For a stage with containers the box then builds its own
+#            task image (OWN_IMAGE=1).
 # release    installs this checkout as a new release on the running VM with its own install.sh, for iterating on a box that
 #            install made.
 # The other stages share one boot that forwards two stand-ins on the host's loopback: the git gate's GitHub (hack/git-gate/stub,
 # port 7900+ID) and the proxy gate's npm registry (hack/proxy-gate/registry, 7950+ID), and with deps among them the Go cache gate's
 # fake proxy.golang.org and sum.golang.org (hack/gocache-gate/upstream, 7800+ID and 7850+ID). One gate-dns answers for the names of
 # all. Each stage has agents of its own. Its tasks start with no launch (AGENTBOX_TEST_NO_LAUNCH), as the workspace gate's,
-# but for those of deps, npm, npm-push, branches and history, which run in containers.
+# but for those of deps, npm, npm-push, branches and history, which run in containers. These, and the attach sessions of ack and
+# holders, run the task image that the box builds itself (#970); the session of cuts runs the release's stub image.
 # review     A task taints a workspace and a review with no clear before it lists all of it, against the empty tree. Signed, the
 #            next task is clean, and its own taint.clear is UNKNOWN_OP. It taints itself, plants a file and takes a snapshot of
 #            its own. The next review names the first one's snapshot as its base, lists the planted file and not one that
@@ -126,6 +128,8 @@ EOF
   done
   W=$(box "wsub $1") && [ -n "$W" ] || die "no workspace of $1; see $LOG"
 }
+# imaged: one of these stages needs the box's own task image
+imaged() { case $STAGES in *" ack "*|*" holders "*|*" deps "*|*" npm "*|*" npm-push "*|*" branches "*|*" history "*) ;; *) return 1 ;; esac; }
 # ready: once per run, the stand-ins and the laptop on the host, and a new boot that reaches them
 ready() {
   [ -z "${CHECKED:-}" ] || return 0
@@ -142,7 +146,7 @@ ready() {
   CHECKED=1
   halves "RP=$RP RT=$RT GOP=${GOP:-} GOS=${GOS:-} GOT=${GOT:-}" pending:pg workspace:wg clear:cg gocache:gc
   [ -z "${GOP:-}" ] || for f in ca.pem vkey gosum; do put "$D/go/$f" "/run/gc/$f" 0644; done
-  case $STAGES in *" deps "*|*" npm "*|*" npm-push "*|*" branches "*|*" history "*) image ;; esac # before gate-dns answers for github.com, which the image's build downloads from
+  ! imaged || image
   github
   put "$D/reg-ca.pem" /run/cg/reg-ca.pem 0644
   ! failed || die "the box setup failed; see $OUT and $LOG"
@@ -150,6 +154,7 @@ ready() {
 
 for S; do case $S in
 install)
+  ! imaged || export OWN_IMAGE=1
   hack/gate.sh none >>"$LOG" 2>&1 || die "hack/gate.sh none failed; see $VM/gate-none.txt"
   log "PASS install: hack/gate.sh none (install, release pipeline, firstboot, no failed units)" ;;
 release)
@@ -190,6 +195,9 @@ EOF
   stop cr ;;
 ack)
   begin ck
+  vcheck "ack: ck has the box's task image, for its attach sessions, and rootd still starts tasks with no launch" <<'EOF'
+sessions ck
+EOF
   vcheck "ack: a task taints itself, writes .vscode/tasks.json and ends" <<'EOF'
 runuser -u ag-ck -- mkdir $WS/ck/.vscode && dirty ck .vscode/tasks.json '{"version":"2.0.0"}'
 EOF
@@ -224,6 +232,9 @@ EOF
 EOF
   review ck "--ack-control-changes=$D3"
   hcheck "ack: with the new digest $W is cleared" cleans "$W"
+  vcheck "ack: rootd gives no agent the box's task image again" <<'EOF'
+setup
+EOF
   stop ck ;;
 stale)
   begin cs
@@ -262,6 +273,9 @@ EOF
   stop cs ;;
 holders)
   begin ch
+  vcheck "holders: ch has the box's task image, for its attach session, and rootd still starts tasks with no launch" <<'EOF'
+sessions ch
+EOF
   vcheck "holders: a task taints itself, writes a file and ends" <<'EOF'
 dirty ch a one
 EOF
@@ -302,6 +316,9 @@ grep -qF '"reason":"attach_blocked"' \$G/tb && sleep 3 && [ "\$(rowst $P) \$(int
 EOF
   vcheck "  ... let go, the snapshot's RESULT comes before the clear's INTENT, and the clear runs" <<EOF
 rm -f \$HOLD && waits $P executed && r=\$(at RESULT $O) i=\$(at INTENT $P) && echo "RESULT of the snapshot: \$r, INTENT of the clear: \$i" && [ "\$r" -gt 0 ] && [ "\$i" -gt "\$r" ] && [ "\$(taint $W)" = 0 ] && within 30 tidy ch && bgdone h1 60
+EOF
+  vcheck "holders: rootd gives no agent the box's task image again" <<'EOF'
+setup
 EOF
   stop ch ;;
 crash)
@@ -391,8 +408,8 @@ EOF
 deps)
   LIB=/run/gc/lib.sh # the Go cache gate's box half on top, for its two hosts
   begin dp dq
-  vcheck "deps: rootd launches tasks in the gate's image; the stand-ins are the package registry and Go's module proxy and checksum database, which an agent dp may reach, with the registry's CA and the modules' checksums in its workspace; an agent dq has a workspace too" <<'EOF'
-loads dp && launches && golang "$REG=$REG4=$RP" && common && gohosts dp && [ -d $WS/dq ] &&
+  vcheck "deps: rootd launches tasks in the box's own task image; the stand-ins are the package registry and Go's module proxy and checksum database, which an agent dp may reach, with the registry's CA and the modules' checksums in its workspace; an agent dq has a workspace too" <<'EOF'
+launches && loads dp dq && golang "$REG=$REG4=$RP" && common && gohosts dp && [ -d $WS/dq ] &&
   for f in /run/cg/reg-ca.pem:ca.pem /run/gc/gosum:gosum; do runuser -u ag-dp -- sh -c 'cat > "$1"' sh $WS/dp/${f#*:} < ${f%:*} || exit 1; done
 EOF
 
@@ -569,8 +586,8 @@ EOF
 npm)
   begin cn
   policy cn
-  vcheck "npm: rootd launches tasks in the gate's image, reg.gate.test is the registry stand-in, which any agent may reach, and cn's repo has a commit on main" <<'EOF'
-loads cn && launches && registry && seed cn app && runuser -u ag-cn -- sh -c 'cat > "$1"' sh $WS/cn/ca.pem < /run/cg/reg-ca.pem
+  vcheck "npm: rootd launches tasks in the box's own task image, reg.gate.test is the registry stand-in, which any agent may reach, and cn's repo has a commit on main" <<'EOF'
+launches && loads cn && registry && seed cn app && runuser -u ag-cn -- sh -c 'cat > "$1"' sh $WS/cn/ca.pem < /run/cg/reg-ca.pem
 EOF
   vcheck "npm 1: a task's push runs with no signature" <<'EOF'
 run cn one <<'S' && grep -qF '"result":{"oid":"' $G/one.out && stub state | grep -qF '"acme/pp refs/heads/agent/cn/one"'
@@ -631,8 +648,8 @@ npm-push)
   begin cp
   policy cp
   PP=$P X=ref:cp/app:refs/heads/agent/cp/x
-  vcheck "npm-push: rootd launches tasks in the gate's image, reg.gate.test is the registry stand-in, which any agent may reach, and cp's repo has a commit on main" <<'EOF'
-loads cp && launches && registry && seed cp app && runuser -u ag-cp -- sh -c 'cat > "$1"' sh $WS/cp/ca.pem < /run/cg/reg-ca.pem
+  vcheck "npm-push: rootd launches tasks in the box's own task image, reg.gate.test is the registry stand-in, which any agent may reach, and cp's repo has a commit on main" <<'EOF'
+launches && loads cp && registry && seed cp app && runuser -u ag-cp -- sh -c 'cat > "$1"' sh $WS/cp/ca.pem < /run/cg/reg-ca.pem
 EOF
   vcheck "npm-push: a task clones the repo into its workspace, runs npm install of gate-app there, which taints it, and pushes its work as branch x; its push to GitHub asks" <<EOF
 run cp work <<'S' && chain TAINT subject=task:\$(cat \$G/work.task) | grep -F reg.gate.test && last work && [ "\$(code \$G/work.last)" = NEEDS_SIGNATURE ] && [ "\$(asked \$G/work.last)" = tainted ] && [ "\$(taint $X) \$(taint $W)" = "1 1" ]
@@ -674,8 +691,8 @@ EOF
   stop cp ;;
 branches)
   begin cb
-  vcheck "branches: rootd launches tasks in the gate's image, and cb has a repo for each check, with a commit on main" <<'EOF'
-loads cb && launches && seed cb moved held crash
+  vcheck "branches: rootd launches tasks in the box's own task image, and cb has a repo for each check, with a commit on main" <<'EOF'
+launches && loads cb && seed cb moved held crash
 EOF
 
   # --- a branch that moved after its review ---
@@ -816,8 +833,8 @@ EOF
   stop cm ;;
 history)
   begin hi
-  vcheck "history: rootd launches tasks in the gate's image, and reg.gate.test is the registry stand-in, which any agent may reach" <<'EOF'
-loads hi && launches && registry && runuser -u ag-hi -- sh -c 'cat > "$1"' sh $WS/hi/ca.pem < /run/cg/reg-ca.pem
+  vcheck "history: rootd launches tasks in the box's own task image, and reg.gate.test is the registry stand-in, which any agent may reach" <<'EOF'
+launches && loads hi && registry && runuser -u ag-hi -- sh -c 'cat > "$1"' sh $WS/hi/ca.pem < /run/cg/reg-ca.pem
 EOF
   vcheck "history 1: a task makes a repo with three commits in the workspace and downloads a package into /tmp, which taints the workspace" <<EOF
 run hi base <<'S' && [ "\$(taint $W)" = 1 ]
