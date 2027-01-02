@@ -169,7 +169,7 @@ func TestRenderModes(t *testing.T) {
 		"bios": {"wipe: superblock-recursive, preserve: false, grub_device: true}", "{type: partition, id: bg, device: d0, number: 1, size: 1M, flag: bios_grub}"},
 	}
 	bootAvoid := map[string][]string{"uefi": {"bios_grub", "control/boot-disk"}, "bios": {"id: esp", "fat32", "/boot/efi"}}
-	common := []string{"apt: {fallback: abort}", "kernel-crash-dumps: {enabled: false}", `S='Samsung_SSD_870_EVO_500GB_S4EVNX0N123456'`,
+	common := []string{"\n  - [systemctl, set-environment, SYSTEMD_BUS_TIMEOUT=300]\n", "apt: {fallback: abort}", "kernel-crash-dumps: {enabled: false}", `S='Samsung_SSD_870_EVO_500GB_S4EVNX0N123456'`,
 		"dists/resolute/InRelease", "btrfs subvolume list -o /target", "mount --make-private /mnt/new/bootpart",
 		`mount --make-rslave "/mnt/new/$d"`, "set fallback=%s", "sort -V", "insmod gzio", "rm -f /var/log/installer/autoinstall-user-data /var/log/installer/curtin-install*.yaml",
 		`mount -o subvol=@var_log "$DEV" /target/var/log`, "D=/run/agentbox-firstboot", "RuntimeDirectory=agentbox-firstboot", "RuntimeDirectoryMode=0700", "PrivateMounts=yes",

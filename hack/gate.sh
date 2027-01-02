@@ -56,6 +56,7 @@ command -v minisign >/dev/null || die "minisign not installed (brew install mini
 case $BOOT in uefi) SLOW=1 TAG=$MODE B=${DISKBUS:-nvme} WD=softdog WDID="Software Watchdog" ;;
   bios) TAG=$MODE-bios B=${DISKBUS:-sata} ;; esac
 [ "$BOOT/$(hack/vm.sh arch)" = uefi/arm64 ] || SLOW=5 WD=i6300esb WDID="i6300ESB timer" # TCG, or a CI runner's nested KVM
+case $BOOT/$(uname -sm) in "uefi/Linux aarch64") SLOW=20 ;; esac # vm.sh emulates the arm64 VM there
 # the disk's udev ID_SERIAL, and the loadable modules of its driver chain that the seed records (virtio_blk is built in;
 # on amd64 sd_mod and libata are too, ahci is not)
 case $B in
