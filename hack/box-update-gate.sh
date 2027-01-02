@@ -1,7 +1,7 @@
 #!/bin/sh
 # Box update gate (#1167; ARCHITECTURE.md §3.2, Whose data it is) on the local QEMU VM, none mode: agentbox update, and what each
 # boot does for it, which finds out whose data is on the disk.
-#   hack/box-update-gate.sh [uefi|bios] [install|refuse|data|update ...]   default: all four, in order
+#   hack/box-update-gate.sh [uefi|bios] [install|refuse|data|update|fails|cuts ...]   default: install refuse data update
 # install  hack/gate.sh none: the unattended install and the release pipeline. It leaves two releases on the disk, 0.0.0-gate and
 #          0.0.1-gate, and the system is for 0.0.1-gate.
 # refuse   the record says that the data is 0.0.0-gate's. The boot ends, SSH answers and the firewall is up. No service that opens
@@ -18,7 +18,16 @@
 #          boot deadline then brings back the older release with its data. The gate cuts the 15 minutes of that wait short. In
 #          the second one the command loses its connection, and the update goes on. It is kept, although somebody made a
 #          subvolume in the older system, which btrfs doesn't delete then. Once that is gone by hand, nothing of the older
-#          release is left, and rootd takes new things again. So this stage goes last.
+#          release is left, and rootd takes new things again. So nothing of the older release can go on after this stage.
+# fails    three updates to 0.0.2-gate that fail, each in its own way: the new release's program doesn't start, no name can be
+#          looked up in the new system, and rootd is killed 15 seconds after each start. Each time the older release is back by
+#          itself, and the PC's screen says so. Before any service of it starts, each file of the data is as it was, and then
+#          all runs again with the same limits. The second and the third show first that the new release had changed the data.
+# cuts     the power goes, each time in a boot where nothing uses the data: after every single command of the check in a trial's
+#          first start, and after every one on the way back. After each of these cuts either system starts once. The older one
+#          has its data then, and the new one goes on with the trial. After that comes an update to 0.0.2-gate. The power goes
+#          before each step of what keeps the new release, and it is kept all the same. The older system, started by hand in
+#          between, lets nothing of its release run. Last, an update from there to 0.0.3-gate. So this stage goes last too.
 # PASS/FAIL lines go to .vm/box-update-gate.txt, command output to .vm/box-update-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -27,10 +36,12 @@ cd "$ROOT"
 VM="$ROOT/.vm"
 BOOT=uefi; case ${1:-} in uefi|bios) BOOT=$1; shift ;; esac
 G=none; [ "$BOOT" = uefi ] || G=none-bios # gate.sh writes .vm/gate-$G.txt
-[ $# -gt 0 ] || set -- install refuse data update
+[ $# -gt 0 ] || set -- install refuse data update # one box can't go back from the last of them
 OUT="$VM/box-update-gate.txt" LOG="$VM/box-update-gate.log"
 N=/var/lib/agentbox/box-update # the box half's dir, which a reboot keeps
 NEWER=0.0.2-gate
+NL='
+'
 mkdir -p "$VM"
 : > "$OUT"
 ! command -v caffeinate >/dev/null || { caffeinate -i -w $$ & }
@@ -57,17 +68,21 @@ boots() { old=$(bootid); { echo ". $N/lib.sh"; printf '%s\n' "$1"; } | root >>"$
 again() { boots "$1
 systemctl reboot"; }
 
-# newer: release $NEWER, signed with the test key of the box's installation, on the box as new.tgz. It is this commit with one unit
-# and one user more
+# newer [RELEASE]: that one, or $NEWER, signed with the test key of the box's installation, on the box as new.tgz. It is this commit
+# with one unit and one user more
 newer() {
+  v=${1:-$NEWER}; [ ! -s "$VM/release/agentbox-$v.tgz.minisig" ] || { give "$v"; return; }
   d=$(mktemp -d "$VM/newer.XXXXXX")
   { git archive HEAD | tar -x -C "$d" && printf '%s\n' '[Unit]' 'Description=what only the newer release has' '[Service]' Type=oneshot RemainAfterExit=yes \
     User=agentbox-gate-new ExecStart=/usr/bin/id '[Install]' WantedBy=multi-user.target > "$d/systemd/agentbox-gate-new.service" && echo 'u agentbox-gate-new - "box update gate"' >> "$d/sysusers.d/agentbox.conf" &&
-    (cd "$d" && git init -q && git add -A -f && git -c user.name=gate -c user.email=gate@example.com commit -q -m gate && make -s release VERSION=$NEWER MINISIGN_KEY="$VM/keys/minisign.key" DIST="$VM/release"); } >>"$LOG" 2>&1 ||
-    die "release $NEWER was not built (see $LOG)"
+    (cd "$d" && git init -q && git add -A -f && git -c user.name=gate -c user.email=gate@example.com commit -q -m gate && make -s release VERSION="$v" MINISIGN_KEY="$VM/keys/minisign.key" DIST="$VM/release"); } >>"$LOG" 2>&1 ||
+    die "release $v was not built (see $LOG)"
   rm -rf "$d"
+  give "$v"
+}
+give() {
   for f in tgz tgz.minisig; do
-    { echo x; cat "$VM/release/agentbox-$NEWER.$f"; } | hack/vm.sh ssh "sudo -S -p '' sh -c 'cat > $N/new.$f'" || die "copy new.$f"
+    { echo x; cat "$VM/release/agentbox-$1.$f"; } | hack/vm.sh ssh "sudo -S -p '' sh -c 'cat > $N/new.$f'" || die "copy new.$f"
   done
 }
 
@@ -109,11 +124,20 @@ gens() { { ls /bootpart/agentbox/gens; btrfs subvolume list / | sed -n 's/.* pat
 within() { e=$(( $(date +%s) + $1 )); shift; until "$@"; do [ "$(date +%s)" -lt $e ] || return 1; sleep 3; done; }
 unarmed() { [ ! -e $A/os/pending.json ]; }
 only() { [ "$(gens)" = "$1" ]; }
-# breaks UNIT: in the new system of an update that waits before its arm UNIT can't start. Then the update goes on
+# holding: the next update waits before its arm. breaks CMD: CMD runs in the root of its new system, and then it goes on
+holding() { d=/run/systemd/system/update-agentbox.service.d; mkdir -p $d $N/hold && : > $N/hold/arm && printf "[Service]\nEnvironment=AGENTBOX_TEST_OS_HOLD=$N/hold\n" > $d/50-gate.conf && systemctl daemon-reload; }
 breaks() {
   within 900 sh -c 'journalctl -b -u update-agentbox.service -o cat | grep "holds before arm"' && m=$(ls /bootpart/agentbox/gens | sort -V | tail -n 1) && t=/run/box-update && mkdir -p $t &&
-    mount -o subvolid=5 "$(findmnt -n -v -o SOURCE /)" $t && ln -sf /dev/null "$t/@$m/etc/systemd/system/$1" && ls -l "$t/@$m/etc/systemd/system/$1" && umount $t && rm $N/hold/arm
+    mount -o subvolid=5 "$(findmnt -n -v -o SOURCE /)" $t && (set -x; cd "$t/@$m" && eval "$1") && umount $t && rm $N/hold/arm
 }
+# dropin UNIT LINE...: that unit of the system whose root is the working directory has these lines of its own. idler: no service
+# that uses the data starts there any more, as reconcile fails. Nothing that needs it starts, and health and the screen's text
+# don't begin. busy: in this system they do again
+dropin() { d=etc/systemd/system/$1.d; shift; mkdir -p $d && printf '%s\n' "$@" > $d/50-gate.conf; }
+idler() { dropin agentbox-reconcile.service '[Service]' ExecStartPre=/usr/bin/false && rm -f etc/systemd/system/timers.target.wants/agentbox-health.timer etc/systemd/system/multi-user.target.wants/agentbox-screen.service; }
+busy() { rm -rf /etc/systemd/system/agentbox-reconcile.service.d && systemctl daemon-reload && systemctl enable agentbox-health.timer agentbox-screen.service; }
+# limits: each subvolume of the data, and what its quota group may hold
+limits() { btrfs --format=json qgroup show -r -e $A | python3 -I -c 'import json, sys; print(*sorted("%s %s %s" % (q.get("path"), q["max_referenced"], q["max_exclusive"]) for q in json.load(sys.stdin)["qgroup-show"] if q.get("path") and "@gen-" not in q["path"] and "/os/before/" not in q["path"]), sep="\n")'; }
 # newest [old]: this system has the newer release's unit and its user, and not the older one's unit. With old: the other way round
 newest() {
   has=new no=old; [ $# = 0 ] || has=old no=new
@@ -145,6 +169,49 @@ sql() { python3 -I -c 'import os, sqlite3, sys
 c = sqlite3.connect("/var/lib/agentbox/rootd.db", isolation_level=None)
 for s in sys.argv[2:]: print(*c.execute(s).fetchall(), flush=True)
 c.close() if sys.argv[1] == "close" else os._exit(0)' "$@"; }
+# The cuts. What they need to know lies on /bootpart, which is another file system: a sync of it leaves what the data's one
+# hasn't written yet unwritten. play RELEASE: from now on the check runs in a system of that release. cut N RELEASE: the power goes
+# after the next check's Nth command, and then that release's system starts
+P=/bootpart/agentbox
+play() { echo "$1" > $P/gate-root; }
+cut() { echo "$1" > $P/gate-cut; echo "$2" > $P/gate-next; sync -f $P; }
+# cuttable: each start of the check counts its commands. The committed system is another than this one, as in a trial
+cuttable() {
+  mkdir -p $N/cut && cat > $N/start <<'CUT' && cat > $N/cut/btrfs <<'CUT' && chmod 0755 $N/start $N/cut/btrfs || return
+#!/bin/sh
+echo 0 > /run/gate-commands && cat /bootpart/agentbox/gate-root > /etc/agentbox-release
+CUT
+#!/bin/sh
+# one of the programs that the check runs, under its name. After the one that gate-cut counts to there is no power any more
+PATH=/usr/sbin:/usr/bin P=/bootpart/agentbox
+"${0##*/}" "$@"; r=$?
+n=$(($(cat /run/gate-commands) + 1)); echo $n > /run/gate-commands
+if [ -e $P/gate-cut ] && [ "$n" = "$(cat $P/gate-cut)" ]; then mv $P/gate-next $P/gate-root; rm $P/gate-cut; sync -f $P; echo b > /proc/sysrq-trigger; sleep 60; fi
+exit $r
+CUT
+  for c in cp mv rm mkdir sync install ln; do ln -sf btrfs $N/cut/$c; done
+  (cd / && dropin agentbox-release.service '[Service]' "Environment=PATH=$N/cut:/usr/sbin:/usr/bin" "ExecStartPre=$N/start" && idler) && play $OLD && echo "agentbox-gen-9-$K" > $P/committed
+}
+# ontrial: what the record says of the trial that this system plays
+ontrial() { [ "$(cat $A/os/data-release)" = "release=$NEW${NL}from=$OLD${NL}gen=gen-1" ]; }
+NL='
+'
+# before: the data is the older release's, and its update is armed. trial: the new release has copied it, and changed it
+before() { { [ "$(cat $A/os/data-release)" = release=$OLD ] || { play $OLD && check; }; } && arm && play $NEW; }
+trial() {
+  ontrial || { before && check; } || return
+  files $A | cmp - $N/before || return 0 # it has done that before
+  past 1; sql close "create table of_the_new_release(x)" "update box_update set x = 'new'" && rm $A/git/box-update.git/pack && echo new > $A/git/box-update.git/new && echo new > $A/keys/new && chmod 0600 $A/control/box-update
+  r=$?; past 0; files $A > $N/after && return $r
+}
+# stands RELEASE: after a cut and a start of that release's system the data is whole. The older release has its own, as it was. The new
+# one goes on with the trial: its own data or the older one's, and the copies as they were
+stands() {
+  [ ! -e $P/gate-cut ] || { echo 'the power did not go'; return 1; }
+  [ "$(cat /etc/agentbox-release)" = "$1" ] && [ "$(systemctl show -P Result agentbox-release)" = success ] && idle && counted && [ "$(parents $A/git)" = 2/0 ] && files $A > $N/now || return
+  if [ "$1" = $OLD ]; then [ "$(cat $A/os/data-release)" = release=$OLD ] && [ ! -e $A/os/before ] && diff $N/before $N/now
+  else ontrial && files $A/os/before | diff $N/before - && { cmp -s $N/now $N/before || diff $N/after $N/now; }; fi
+}
 LIB
 . $N/lib.sh
 $B agent list | grep -q box-update || $B agent add --name box-update
@@ -245,8 +312,7 @@ echo "$o" | grep 'no good signature' || exit 1
 echo "$o"; echo "$o" | grep -q "from $OLD to $NEW" && echo "$o" | grep -q 'that was not yes, so nothing has changed' && ! ls -d /run/agentbox-update-* && only gen-1 && unarmed
 EOF
   # the new release's system can't start agentbox-keys. The update waits before its arm until the gate has seen to that
-  boots 'd=/run/systemd/system/update-agentbox.service.d; mkdir -p $d $N/hold && : > $N/hold/arm && printf "[Service]\nEnvironment=AGENTBOX_TEST_OS_HOLD=$N/hold\n" > $d/50-gate.conf && systemctl daemon-reload
-breaks agentbox-keys.service > $N/breaks.out 2>&1 &
+  boots 'holding; breaks "ln -sf /dev/null etc/systemd/system/agentbox-keys.service" > $N/breaks.out 2>&1 &
 $B update $N/new.tgz --yes > $N/update.out 2>&1'
   vcheck "an update: the command builds the new system and shows how, then the box restarts by itself" <<'EOF'
 cat $N/breaks.out $N/update.out; gen > $N/m; gens; journalctl -b -1 -u update-agentbox.service -o cat | tail -n 40
