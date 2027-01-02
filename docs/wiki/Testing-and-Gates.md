@@ -21,6 +21,7 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 | Disk question gate | `hack/gate.sh ask [uefi\|bios]` | Apple Silicon Mac | like the install gate |
 | Disk guard gate | `hack/gate.sh dup-serial` | Apple Silicon Mac | about 1.5 min |
 | Failed install gate | `hack/archive-gate.sh [seed\|cut ...]` | Apple Silicon Mac | about 30 min: `seed` about 8 min, `cut` about 23 min |
+| Box update gate | `hack/box-update-gate.sh [uefi\|bios] [install\|refuse\|data ...]` | Apple Silicon Mac | @@MIN@@ |
 | `os.apply` gates | `hack/apply-gate.sh none\|tpm2\|tpm2+tang [uefi\|bios] [scenario ...]` | Apple Silicon Mac | about 90 min for all five scenarios on arm64 |
 | Service state gate (milestone 7) | `hack/service-state-gate.sh none [uefi\|bios] [install\|fallback\|cuts\|commit\|phone\|update ...]` | Apple Silicon Mac, with internet for the Ubuntu archive, Tailscale's package repository and ntfy's release on GitHub | about 1 h on a GitHub runner, with the `none` install |
 | Update gate (milestone 7) | `hack/update-gate.sh [install\|policy\|agent\|busy\|nightly\|floor\|held\|window ...]` | Apple Silicon Mac, with internet for the Ubuntu archive and Tailscale's package repository | about 50 min on a GitHub runner, with the `none` install |
@@ -480,6 +481,20 @@ The proxy is in the test seed only. The gate changes no network or firewall sett
 
 The `PASS` and `FAIL` lines go to `.vm/archive-gate.txt`.
 
+### Box update gate: `hack/box-update-gate.sh`
+
+```sh
+hack/box-update-gate.sh                  # all stages
+hack/box-update-gate.sh install refuse   # only a box whose data is another release's
+```
+
+No command updates agentbox on an installed box yet. So this gate tests what [each boot does for that](Release-Pipeline.md#the-release-check-of-each-boot):
+
+- **`refuse`** makes the disk say that its data is an older release's. The box must still start, take SSH and load its firewall. No service that opens agentbox's data may run, also not two minutes later. The PC's screen and an SSH login must say why. Once the disk names the right release again, the next start must bring everything up.
+- **`data`** plays the failed trial of an update on the real disk, with the unit that the release ships. The data is copied, the new release changes it, and the older release gets it back. Each file must come back with its mode, owner, time and content. This runs twice, the second time with the disk quota of the git repos used up.
+
+The `PASS` and `FAIL` lines go to `.vm/box-update-gate.txt`.
+
 ### What the install gates prove
 
 In the VM you ran, they prove:
@@ -490,6 +505,7 @@ In the VM you ran, they prove:
 - When a package download fails in the middle of an install, the console says so, and the same seed installs the next time.
 - The encrypted modes unlock with no input, and the recovery key opens LUKS.
 - The test password hash is not in the logs, and the LUKS key is in no file the gate searches.
+- A box whose data is another release's starts nothing that could change it, and says why.
 
 ### What they do not prove
 
@@ -1760,6 +1776,7 @@ Every gate writes into the checkout's `.vm/` directory. Git ignores `.vm/`. Powe
 | `.vm/install.log` | `hack/vm.sh install` | The installer's serial console |
 | `.vm/gate-first-install.log` | `hack/vm.sh install` | The console of a first install that a failed package download stopped. The next run removes it. |
 | `.vm/archive-gate.txt`, `.vm/archive-gate.log`, `.vm/archive-gate-proxy.log` | `hack/archive-gate.sh` | `PASS` and `FAIL` lines, the output of its two `hack/gate.sh` runs, and each request its proxy got |
+| `.vm/box-update-gate.txt`, `.vm/box-update-gate.log` | `hack/box-update-gate.sh` | `PASS` and `FAIL` lines with the time that each check took, and command output |
 | `.vm/boot-<time>.log` | `hack/vm.sh boot` | The serial console of one `boot` run, every reboot included |
 | `.vm/release/serve.log` | `hack/gate.sh` | The test release server's log |
 

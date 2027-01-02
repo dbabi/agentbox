@@ -206,6 +206,14 @@ func TestEnsureBanner(t *testing.T) {
 	if !strings.Contains(bannerScript, "exec /var/lib/agentbox/current/bin/agentbox status --banner\n") || strings.Contains(bannerScript, hookPrefix) {
 		t.Errorf("banner script: %q", bannerScript)
 	}
+	issue := filepath.Join(dir, "issue") // what the release check wrote for the PC's screen, if it did (#1167)
+	s := strings.NewReplacer("/run/issue.d/agentbox-release.issue", issue, "/var/lib/agentbox/current/bin/agentbox status --banner", "echo rest").Replace(bannerScript)
+	for _, want := range []string{"rest\n", "agentbox did not start.\nrest\n"} {
+		if out, err := exec.Command("sh", "-c", s).CombinedOutput(); err != nil || string(out) != want {
+			t.Errorf("a login shows %q (%v), want %q", out, err, want)
+		}
+		os.WriteFile(issue, []byte("agentbox did not start.\n"), 0o644)
+	}
 	none := filepath.Join(dir, "none")
 	if err := ensureBanner(none); err != nil {
 		t.Fatal(err)
