@@ -106,7 +106,7 @@ esac
 echo "btrfs $*" >> "$T/wrong"; exit 1
 `, 0o755)
 	d.write("bin/sync", "#!/bin/sh\necho sync >> \"$T/trace\"\n", 0o755)
-	d.write("bin/systemctl", "#!/bin/sh\necho \"systemctl $*\" >> \"$T/trace\"\n", 0o755)
+	d.write("bin/systemctl", "#!/bin/sh\necho \"systemctl $*\" >> \"$T/trace\"; exit 1\n", 0o755) // fails, and the check has passed all the same
 	d.write("bin/uname", "#!/bin/sh\necho "+bootKernel+"\n", 0o755)
 	d.write("bin/findmnt", "#!/bin/sh\n[ \"$*\" = '-no FSROOT /' ] && echo \"/@$GEN\"\n", 0o755)
 	for g, r := range releaseOf {

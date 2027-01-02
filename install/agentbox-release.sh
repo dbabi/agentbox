@@ -120,4 +120,4 @@ else
 fi
 # systemd gave up what needs this check when it failed in the boot. Health, which asked for it again, starts only rootd
 [ -z "$again" ] || systemctl --no-block start multi-user.target
-exit 0 # agentbox also starts if that text could not be written
+exit 0 # the data is right, whatever came of the text and of that start
