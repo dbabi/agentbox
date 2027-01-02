@@ -159,9 +159,12 @@ EOF
 }
 # must NAME: as vcheck, and without it there is no use to go on
 must() { vcheck "mix: $1"; tail -n 1 "$OUT" | grep -q '^[0-9:]* PASS ' || die "no use to go on; see $OUT and $LOG"; }
-# leaves AGENT...: how long each of their calls took, for the report, before stop takes them
+# leaves AGENT...: how long each of their calls took and what came of their notes, for the report, before stop takes them
 leaves() {
-  for a; do box "cat \$WS/$a/.calls" >> "$D/calls" || :; done
+  for a; do
+    box "cat \$WS/$a/.calls" >> "$D/calls" || :
+    box "echo $a \$(jotted $a)" >> "$D/jotted" || :
+  done
   stop "$@"
 }
 # through PASS AGENT HABIT NTH...: AGENT does these tasks one after another, each a check of its own. PASS names them in the report
@@ -175,7 +178,7 @@ through() {
 }
 # report: what the passes come to, and whether that is what issue #36 asks for
 report() {
-  python3 -I - "$D/rows" "$D/calls" > "$D/report" <<'PY'
+  python3 -I - "$D/rows" "$D/calls" "$D/jotted" > "$D/report" <<'PY'
 import statistics, sys
 rows = [l.rstrip("\n").split("|") for l in open(sys.argv[1])]
 of = lambda name: {r[1]: r for r in rows if r[0] == name}
@@ -199,6 +202,13 @@ def again(name, what, good):
 again("cache", "without the box's Go cache, every task has the same taint", lambda rs, was: all((rs[n][5], rs[n][7]) == (was[n][5], was[n][7]) for n in rs))
 print("the modules of a Go task take %d ms with the box's cache, %d ms without it, and %d ms on the plain Ubuntu (median)" % (ms(main), ms(of("cache")), ms(plain)))
 again("notes", "without the notes that need no review", lambda rs, was: asks(rs) == asks(was))
+# notes ROWS: jotted, for all agents of these rows together
+def notes(rs):
+    who = {r[3] for r in rs.values()}
+    return [sum(int(l[i]) for l in map(str.split, open(sys.argv[3])) if len(l) == 5 and l[0] in who) for i in (1, 2, 3, 4)]
+free, held = notes(main), notes(of("notes"))
+check(free[0] == held[0] == held[1] > 0 == free[1], "for 100 tasks a person has %.1f notes to review, and %.1f by the rule that each note of a tainted task waits" % (free[1] / 0.3, held[1] / 0.3))
+print("for 100 tasks the agents write %.1f notes that only tasks of the same workspace find, and %.1f of them are forgotten" % (free[2] / 0.3, free[3] / 0.3))
 again("batch", "without one signature for two operations", lambda rs, was: asks(rs) > asks(was) and ops(rs) == ops(was))
 again("codes", "without the codes of refusals", lambda rs, was: asks(rs) >= asks(was))
 again("wait", "with a person who comes 5 minutes after the end of the task, no signature is lost", lambda rs, was: asks(rs) == asks(was))

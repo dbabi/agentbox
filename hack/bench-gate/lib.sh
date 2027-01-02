@@ -203,6 +203,12 @@ for _ in range(40):
     time.sleep(0.5)
 PY
 }
+# jotted AGENT: how many notes its tasks wrote, how many of these wait for a person, how many only tasks of its workspace find, and how many
+# are forgotten
+jotted() {
+  mem "select count(*)||' '||count(*) filter (where state='quarantined')||' '||count(ws_epoch)||' '||count(*) filter (where state='forgotten')
+    from facts where scope like 'agent/'||?||'#%'" "$1"
+}
 # appno AGENT APP: the number of that app. breaks AGENT APP FILE < TEXT: a person's own TEXT in a file of its data
 appno() { sq "select m from apps where owner=? and name=? and state!='retired'" "$1" "$2"; }
 breaks() {

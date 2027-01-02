@@ -1648,10 +1648,12 @@ Then some of the tasks run once more, with one thing that is different:
 | What is different | Tasks | What has to hold |
 |---|---|---|
 | Go doesn't use the box's module cache | 5 | Each task has the same taint and the same signatures. |
-| A person's rule makes every note of a tainted task wait for a review | 5 | The number of signatures is the same. |
+| A person's rule makes every note of a tainted task wait for a review | 5 | The number of signatures is the same. Each note waits. Without the rule none does. |
 | A task asks for a push and its pull request one after the other | 2 | A person signs more often, for the same operations. |
 | A task sees that it was refused, but not why, and asks again | 1 | A person doesn't sign less. |
 | The person comes 5 minutes after the task has ended | 1 | Its request still waits, and runs once it is signed. |
+
+The first two rows have every task that uses the module cache or a note. A unit test checks that.
 
 ### The playbook, tried with a coding agent
 
