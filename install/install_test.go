@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"agentbox/internal/ops"
 )
 
 // stage writes install.sh into a temp release with the box's paths moved into box, and puts fake id, dpkg, systemctl,
@@ -33,7 +36,7 @@ func stage(t *testing.T, stubs map[string]string) (c *exec.Cmd, box, trace strin
 	}
 	box, bin, rel := t.TempDir(), t.TempDir(), t.TempDir()
 	s := string(src)
-	for _, p := range []string{"A=/var/lib/agentbox\n", "ETC=/etc\n", "L=/usr/lib\n", "SB=/usr/local/sbin\n", "RCD=/usr/sbin/policy-rc.d\n"} {
+	for _, p := range []string{"A=/var/lib/agentbox\n", "ETC=$ROOT/etc\n", "L=$ROOT/usr/lib\n", "SB=$ROOT/usr/local/sbin\n", "RCD=/usr/sbin/policy-rc.d\n"} {
 		if strings.Count(s, p) != 1 {
 			t.Fatalf("install.sh: want %q once, or the run below writes to the real path", p)
 		}
@@ -41,8 +44,8 @@ func stage(t *testing.T, stubs map[string]string) (c *exec.Cmd, box, trace strin
 	if strings.Count(s, "/etc/") != 0 || strings.Count(s, "/usr/lib/") != 0 || strings.Count(s, "/usr/local/") != 1 || strings.Count(s, "/usr/sbin/") != 1 {
 		t.Fatal("install.sh: every /etc, /usr/lib, /usr/local and /usr/sbin path must go through $ETC, $L, $SB and $RCD, or the run below writes to the real one")
 	}
-	s = strings.NewReplacer("A=/var/lib/agentbox\n", "A="+box+"/var/lib/agentbox\n", "ETC=/etc\n", "ETC="+box+"/etc\n",
-		"L=/usr/lib\n", "L="+box+"/usr/lib\n", "SB=/usr/local/sbin\n", "SB="+box+"/usr/local/sbin\n", "RCD=/usr/sbin/policy-rc.d\n", "RCD="+box+"/policy-rc.d\n").Replace(s)
+	s = strings.NewReplacer("A=/var/lib/agentbox\n", "A="+box+"/var/lib/agentbox\n", "ETC=$ROOT/", "ETC=${ROOT:-"+box+"}/",
+		"L=$ROOT/", "L=${ROOT:-"+box+"}/", "SB=$ROOT/", "SB=${ROOT:-"+box+"}/", "RCD=/usr/sbin/policy-rc.d\n", "RCD="+box+"/policy-rc.d\n").Replace(s)
 	for name, body := range map[string]string{"install.sh": s, "agentbox-release.sh": "#!/bin/sh\n# x\n", "bin/linux-arm64/agentbox": "#!/bin/sh\n[ \"$1\" = version ] && echo 1.0.0 || echo \"agentbox $*\" >> \"$TRACE\"\n",
 		"systemd/agentbox-x.service": "[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n",
 		"sysusers.d/agentbox.conf":   "u agentbox-x -\n", "tmpfiles.d/agentbox.conf": "d /run/agentbox-x 0711 root root -\n", "tmpfiles.d/agentbox-disk.conf": "w /x - - - - 1\n",
@@ -59,7 +62,7 @@ func stage(t *testing.T, stubs map[string]string) (c *exec.Cmd, box, trace strin
 [ "$1" != enable ] || ls "$BOX/etc/agentbox-release" "$BOX/var/lib/agentbox/os/data-release" "$BOX/usr/local/sbin/agentbox-release" > /dev/null || echo "enabled too early" >> "$TRACE"`, "sync": `echo sync >> "$TRACE"`,
 		"systemd-sysusers": `echo "sysusers $*" >> "$TRACE"`, "systemd-tmpfiles": `echo "tmpfiles $*" >> "$TRACE"`,
 		"systemd-creds": `echo "creds $*" >> "$TRACE"`,
-		"getent":        ":", "apt-get": "exit 1", "dpkg-query": "echo 8681+dfsg-1",
+		"getent":        `[ ! -e "$BOX/no-ntfy" ]`, "apt-get": "exit 1", "dpkg-query": "echo 8681+dfsg-1",
 		// GNU mv -T renames onto the link itself; dropping the link first does the same with BSD mv
 		"mv": `echo "mv $*" >> "$TRACE"; [ "$1" != -T ] || { shift; rm -f "$2"; }; exec "` + mv + `" "$@"`}
 	for name, body := range stubs {
@@ -91,7 +94,7 @@ func TestSyncBeforeRename(t *testing.T) {
 	// the users and dirs the units name exist, and the ruleset that names them passes nft -c, before the units are
 	// loaded and enabled; sysusers and tmpfiles run on the installed copies
 	var at []int
-	for _, w := range []string{"sysusers " + box + "/usr/lib/sysusers.d/agentbox.conf", "tmpfiles --create " + box + "/usr/lib/tmpfiles.d/agentbox-disk.conf " + box + "/usr/lib/tmpfiles.d/agentbox.conf",
+	for _, w := range []string{"sysusers agentbox.conf", "tmpfiles --create " + box + "/usr/lib/tmpfiles.d/agentbox-disk.conf " + box + "/usr/lib/tmpfiles.d/agentbox.conf",
 		"agentbox fw load -c", "systemctl daemon-reload", "systemctl enable agentbox-x.service"} {
 		if i := slices.Index(got, w); i < 0 {
 			t.Errorf("want %q; got:\n%s", w, b)
@@ -152,9 +155,175 @@ func TestSyncBeforeRename(t *testing.T) {
 			t.Errorf("%s: mode %v, want 0755", f, fi.Mode())
 		}
 	}
-	for _, u := range []string{"user/podman-auto-update.timer", "user/podman-auto-update.service", "system/debug-shell.service"} { // #109 and #126
-		if l, err := os.Readlink(filepath.Join(box, "etc/systemd", u)); err != nil || l != "/dev/null" {
-			t.Errorf("%s: %q %v, want masked", u, l, err)
+	masked(t, filepath.Join(box, "etc/systemd"))
+}
+
+// masked: each unit that no release starts is masked below dir, an etc/systemd (#109, #126).
+func masked(t *testing.T, dir string) {
+	t.Helper()
+	for sub, list := range map[string][]string{"system": ops.MaskedUnits, "user": ops.MaskedUserUnits} {
+		for _, u := range list {
+			if l, err := os.Readlink(filepath.Join(dir, sub, u)); err != nil || l != "/dev/null" {
+				t.Errorf("%s: %q %v, want masked", u, l, err)
+			}
+		}
+	}
+}
+
+// tree lists what is below dir: each file with what it holds, and each link with its target.
+func tree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	m := map[string]string{}
+	if err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		var b []byte
+		if d.Type()&fs.ModeSymlink != 0 {
+			l, lerr := os.Readlink(p)
+			b, err = []byte("-> "+l), lerr
+		} else {
+			b, err = os.ReadFile(p)
+		}
+		m[strings.TrimPrefix(p, dir+"/")] = string(b)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// older makes a box that runs release 0.9.0, which has two units, a user and a tmpfiles file that 1.0.0 lacks, and a clone of
+// its system. It returns the clone.
+func older(t *testing.T, box string) string {
+	t.Helper()
+	clone := t.TempDir()
+	files := map[string]string{}
+	for name, s := range map[string]string{"systemd/agentbox-x.service": "[Install]\nWantedBy=x\n", "systemd/agentbox-gone.service": "[Install]\nWantedBy=x\n",
+		"systemd/agentbox-plain.service": "[Service]\n", "tmpfiles.d/agentbox.conf": "old\n", "tmpfiles.d/agentbox-gone.conf": "old\n", "sysusers.d/agentbox.conf": "old\n"} {
+		files[box+"/var/lib/agentbox/releases/0.9.0/"+name] = s
+		in := clone + "/usr/lib/" + name
+		if strings.HasPrefix(name, "systemd/") {
+			in = clone + "/etc/systemd/system/" + strings.TrimPrefix(name, "systemd/")
+		}
+		files[in] = s
+	}
+	files[box+"/var/lib/agentbox/os/data-release"] = "release=0.9.0\n"
+	files[clone+"/etc/agentbox-release"] = "0.9.0\n"
+	files[clone+"/etc/systemd/system/ntfy.service"] = "a package's\n"
+	files[clone+"/usr/lib/tmpfiles.d/ntfy.conf"] = "a package's\n"
+	files[clone+"/usr/local/sbin/agentbox-release"] = "old\n"
+	for p, s := range files {
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("releases/0.9.0", box+"/var/lib/agentbox/current"); err != nil {
+		t.Fatal(err)
+	}
+	return clone
+}
+
+// TestInto: an update's install puts the release beside the older one and into the clone, and changes nothing else. Of the
+// older release's units, their links and its tmpfiles nothing is left in the clone (#1167).
+func TestInto(t *testing.T) {
+	c, box, trace := stage(t, map[string]string{"systemctl": `echo "systemctl $*" >> "$TRACE"; ls "${1#--root=}/etc/systemd/system" | tr '\n' ' ' >> "$TRACE"; echo >> "$TRACE"`})
+	clone := older(t, box)
+	c.Args = append(c.Args[:2], "--into", clone)
+	was := tree(t, box)
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("install.sh: %v\n%s", err, out)
+	}
+	b, _ := os.ReadFile(trace)
+	r := box + "/var/lib/agentbox/releases/"
+	masks := slices.Sorted(slices.Values(ops.MaskedUnits))
+	want := []string{"sync", "mv " + r + ".1.0.0.new " + r + "1.0.0",
+		"systemctl --root=" + clone + " disable agentbox-gone.service agentbox-x.service", "agentbox-gone.service agentbox-plain.service agentbox-x.service ntfy.service ",
+		"sysusers --root=" + clone + " agentbox.conf", "mv -f " + clone + "/etc/.agentbox-release.new " + clone + "/etc/agentbox-release",
+		"systemctl --root=" + clone + " reenable agentbox-x.service", strings.Join(slices.Sorted(slices.Values(append(masks, "agentbox-x.service", "ntfy.service"))), " ") + " ", "sync", ""}
+	if got := strings.Split(string(b), "\n"); !slices.Equal(got, want) {
+		t.Errorf("it ran\n%s\nwant\n%s", b, strings.Join(want, "\n"))
+	}
+	now := tree(t, box)
+	delete(now, "trace")
+	for p := range now {
+		if strings.HasPrefix(p, "var/lib/agentbox/releases/1.0.0/") {
+			delete(now, p)
+		}
+	}
+	if !maps.Equal(now, was) {
+		t.Errorf("the box outside the clone: %v\nwant it as before: %v", now, was)
+	}
+	if fi, err := os.Stat(r + "1.0.0/bin/agentbox"); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("the release's program: %v %v", fi, err)
+	}
+	masked(t, filepath.Join(clone, "etc/systemd"))
+	got := tree(t, clone)
+	maps.DeleteFunc(got, func(_, s string) bool { return s == "-> /dev/null" })
+	if w := map[string]string{"etc/agentbox-release": "1.0.0\n", "etc/systemd/system/agentbox-x.service": "[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n",
+		"etc/systemd/system/ntfy.service": "a package's\n", "usr/lib/tmpfiles.d/ntfy.conf": "a package's\n", "usr/lib/sysusers.d/agentbox.conf": "u agentbox-x -\n",
+		"usr/lib/tmpfiles.d/agentbox.conf": "d /run/agentbox-x 0711 root root -\n", "usr/lib/tmpfiles.d/agentbox-disk.conf": "w /x - - - - 1\n",
+		"usr/lib/systemd/journald.conf.d/agentbox.conf": "# written by agentbox install.sh\n[Journal]\nSystemMaxUse=2G\n", "usr/local/sbin/agentbox-release": "#!/bin/sh\n# x\n"}; !maps.Equal(got, w) {
+		t.Errorf("the clone has\n%q\nwant\n%q", got, w)
+	}
+}
+
+// TestCheck: before an update install.sh says what Ubuntu packages are missing, or that the local LLM's is another version, and
+// changes nothing, whatever the answer. --into asks the same, and then the clone stays as it is (#1167).
+func TestCheck(t *testing.T) {
+	lacks := `case $1 in -s) case $2 in crun|git) ;; *) echo "Status: install ok installed" ;; esac ;; *) echo arm64 ;; esac`
+	for name, tc := range map[string]struct {
+		stubs  map[string]string
+		noNtfy bool
+		want   string
+	}{
+		"all there":              {nil, false, ""},
+		"two packages missing":   {map[string]string{"dpkg": lacks}, false, "install.sh: this box lacks Ubuntu packages that agentbox 1.0.0 needs: crun git. The release's notes say how to get them\n"},
+		"no ntfy user":           {nil, true, "install.sh: the ntfy package made no _ntfy user\n"},
+		"another llama.cpp":      {map[string]string{"dpkg-query": "echo 9000+dfsg-1"}, false, "install.sh: llama.cpp-tools is not 8681, the version whose llama-server flags the local LLM units fix\n"},
+		"no program for its CPU": {map[string]string{"dpkg": `[ "$1" = -s ] && echo "Status: install ok installed" || echo riscv64`}, false, "install.sh: the release has no linux-riscv64 binary\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, mode := range []string{"--check", "--into"} {
+				c, box, _ := stage(t, tc.stubs)
+				clone := older(t, box)
+				if c.Args = append(c.Args[:2], mode); mode == "--into" {
+					if tc.want == "" {
+						continue
+					}
+					c.Args = append(c.Args, clone)
+				}
+				if tc.noNtfy {
+					os.WriteFile(filepath.Join(box, "no-ntfy"), nil, 0o644)
+				}
+				was, wasClone := tree(t, box), tree(t, clone)
+				out, err := c.CombinedOutput()
+				if string(out) != tc.want || (err == nil) != (tc.want == "") {
+					t.Errorf("%s: %v, and it says %q, want %q", mode, err, out, tc.want)
+				}
+				if now, nowClone := tree(t, box), tree(t, clone); !maps.Equal(now, was) || !maps.Equal(nowClone, wasClone) {
+					t.Errorf("%s changed something: %v %v", mode, now, nowClone)
+				}
+			}
+		})
+	}
+}
+
+// TestUsage: a call with other words changes nothing. An empty ROOT would be the system that runs (#1167).
+func TestUsage(t *testing.T) {
+	for _, args := range [][]string{{}, {""}, {"--into"}, {"--into", ""}, {"--into", "/a", "/b"}, {"--check", "/a"}, {"--from-firstboot", "/a"}, {"--other"}, {"--into", "/nowhere"}} {
+		c, box, trace := stage(t, nil)
+		c.Args = append(c.Args[:2], args...)
+		was := tree(t, box)
+		if out, err := c.CombinedOutput(); err == nil || !strings.HasPrefix(string(out), "install.sh: ") {
+			t.Errorf("%q: %v %s", args, err, out)
+		}
+		if now := tree(t, box); !maps.Equal(now, was) {
+			t.Errorf("%q changed the box: %v", args, now)
+		}
+		if b, err := os.ReadFile(trace); err == nil {
+			t.Errorf("%q ran %s", args, b)
 		}
 	}
 }
