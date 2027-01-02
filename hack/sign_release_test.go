@@ -158,6 +158,11 @@ func TestSignReleaseFailsClosed(t *testing.T) {
 				t.Errorf("the rebuild's environment has %q:\n%s", s, env)
 			}
 		}
+		// nor the caches that go.env in the toolchain's root may name: the environment wins over that file
+		if m := regexp.MustCompile(`(?m)^HOME=(/tmp/agentbox-build\.\w+)$`).FindStringSubmatch(env); m == nil ||
+			!strings.Contains("\n"+env, "\nGOCACHE="+m[1]+"/cache\n") || !strings.Contains("\n"+env, "\nGOMODCACHE="+m[1]+"/mod\n") {
+			t.Errorf("the rebuild has no home and no Go caches of its own:\n%s", env)
+		}
 		for name, comment := range releaseFiles {
 			b, err := exec.Command(ms, "-V", "-p", pub, "-m", filepath.Join(rel, name), "-x", filepath.Join(filepath.Dir(sig), name+".minisig")).CombinedOutput()
 			if err != nil || !strings.Contains(string(b), "\nTrusted comment: "+comment+"\n") {
