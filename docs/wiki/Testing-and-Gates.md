@@ -494,7 +494,8 @@ No command updates agentbox on an installed box yet. So this gate tests what [ea
 - **`data`** plays the failed trial of an update on the real disk, with the unit that the release ships. The data is copied, the new release changes it, and the older release gets it back. Each file must come back with its mode, owner, time and content. This runs twice, the second time with the disk quota of the git repos used up.
 - **`update`** updates a box twice from one test release to the next, with real systems and restarts.
   - In the first update a service of the new release can't start. While that release is on trial, the box must take nothing new and say so. Then the older release must come back by itself, with its data.
-  - The second update must be kept. Nothing of the older release may be left, and the box must take new things again.
+  - The second update must be kept, although somebody made a subvolume in the older system, which btrfs then can't delete. The box must say so, and that system must not be in GRUB's menu any more.
+  - Once that one is deleted by hand, nothing of the older release may be left. The box must take new things again.
 
 The `PASS` and `FAIL` lines go to `.vm/box-update-gate.txt`.
 

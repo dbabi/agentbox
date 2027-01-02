@@ -16,8 +16,9 @@
 # update   two updates of a box that runs 0.0.0-gate to 0.0.1-gate, with real systems and restarts. The new system is a clone that
 #          rootd builds and arms, and the gate makes it the new release's. In the first one agentbox-keys doesn't start. While
 #          that is on trial, rootd takes nothing new, and the nightly run does nothing. The boot deadline then brings back the
-#          older release with its data. The gate cuts the 15 minutes of that wait short. The second update is kept: nothing of the
-#          older release is left, and rootd takes new things again. So this stage goes last.
+#          older release with its data. The gate cuts the 15 minutes of that wait short. The second update is kept, although
+#          somebody made a subvolume in the older system, which btrfs doesn't delete then. Once that is gone by hand, nothing
+#          of the older release is left, and rootd takes new things again. So this stage goes last.
 # PASS/FAIL lines go to .vm/box-update-gate.txt, command output to .vm/box-update-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
