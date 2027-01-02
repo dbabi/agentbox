@@ -191,9 +191,10 @@ empty() { sql close "drop table box_update"; rm -rf $A/git/box-update.git $A/con
 # arm: what an update leaves for the trial, with this very system as the trial's
 arm() { printf '{"gen":"gen-1","kernel":"%s","entry":"agentbox-gen-1-%s","plan":"gate","replaces":"gen-1","noReboot":true,"release":"%s"}\n' "$K" "$K" $NEW > $A/os/pending.json; }
 # check: the shipped unit once more, and how long it took. Without that text it is as in a boot: after a failed check a good one
-# starts the whole box
+# starts the whole box. systemd starts a unit at most five times in 10 seconds, and on a fast machine this gate asks for more: so
+# its count begins anew
 check() {
-  rm -f $ISSUE; systemctl restart agentbox-release.service; r=$?
+  rm -f $ISSUE; systemctl reset-failed agentbox-release.service; systemctl restart agentbox-release.service; r=$?
   echo "ENV the check took $(( ($(systemctl show -P ExecMainExitTimestampMonotonic agentbox-release) - $(systemctl show -P ExecMainStartTimestampMonotonic agentbox-release)) / 1000 )) ms"
   journalctl -b -u agentbox-release.service -o cat | tail -n 20
   return $r
