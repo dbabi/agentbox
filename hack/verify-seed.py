@@ -86,6 +86,7 @@ def main(path):
     if not text.startswith("#cloud-config\n"):
         sys.exit("FAIL first line must be #cloud-config")
     doc = yaml.safe_load(text)
+    assert doc["bootcmd"] == [["systemctl", "set-environment", "SYSTEMD_BUS_TIMEOUT=300"]], "a slow PC needs more than 25 s for its network"
     script = doc["write_files"][0]
     sh_n("install-error.sh", script["content"])
     errors = [f"timeout 120 sh {script['path']} $PPID"]
