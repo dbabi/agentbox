@@ -13,15 +13,15 @@ import (
 	"agentbox/internal/ops"
 )
 
-// #736: each milestone 7 ALERT reason comes from rootd only, with exactly its keys: another producer is NOT_ALLOWED,
+// #736: each of these ALERT reasons comes from rootd only, with exactly its keys: another producer is NOT_ALLOWED,
 // with a journal line, and a key missing, added or in another case is BAD_RECORD. An earlier reason keeps its
 // producers.
 func TestAlertReasons(t *testing.T) {
 	b := newBox(t)
 	var logged []string
 	b.s.Logf = func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }
-	if len(alertKeys) != 21 {
-		t.Fatalf("%d milestone 7 ALERT reasons, want 21", len(alertKeys))
+	if len(alertKeys) != 23 {
+		t.Fatalf("%d ALERT reasons, want 23", len(alertKeys))
 	}
 	rec := func(reason string, keys []string) string {
 		m := map[string]any{"type": "ALERT", "reason": reason}

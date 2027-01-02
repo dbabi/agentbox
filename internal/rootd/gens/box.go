@@ -430,6 +430,7 @@ func Settle() (*Pending, error) {
 	fmt.Fprintf(os.Stderr, "agentbox: ALERT: trial %s failed: the box booted %s instead; it stays uncommitted\n", p.Entry, Entry(gen, k))
 	if p.Release != "" {
 		alert("", "agentbox: update", "the update to agentbox "+p.Release+" failed: the release from before runs again, with its data")
+		record("update_failed", map[string]any{"release": p.Release})
 	} else {
 		alert("", "agentbox: os apply", "an os apply trial failed: the box booted another entry, and the trial stays uncommitted")
 	}
@@ -581,6 +582,10 @@ var Record func(rec map[string]any)
 func alertRecord(reason string, keys map[string]any, msg string) {
 	fmt.Fprintf(os.Stderr, "agentbox: ALERT: %s: %s\n", reason, msg)
 	alert("", "agentbox: os apply", msg)
+	record(reason, keys)
+}
+
+func record(reason string, keys map[string]any) {
 	if Record != nil {
 		rec := map[string]any{"type": "ALERT", "reason": reason}
 		maps.Copy(rec, keys)

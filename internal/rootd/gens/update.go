@@ -82,6 +82,7 @@ func ArmUpdate(u Update, top string) (*Pending, error) {
 	}
 	b.Base = u.Base
 	if err = giveCheck(top, m, cur, u.From); err == nil {
+		hold("arm")
 		err = u.Busy()
 	}
 	if err != nil {
@@ -185,5 +186,6 @@ func keepRelease(p *Pending, top string) (ids []string, err error) {
 		fmt.Fprintf(os.Stderr, "agentbox: %s is kept, but something of the older release is left: %v\n", p.Release, lerr)
 	}
 	alert("update-kept", "agentbox: update", "agentbox "+p.Release+" runs well, and the box keeps it")
+	record("update_kept", map[string]any{"release": p.Release})
 	return ids, nil
 }

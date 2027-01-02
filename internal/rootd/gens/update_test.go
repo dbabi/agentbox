@@ -3,6 +3,7 @@ package gens
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -122,6 +123,7 @@ func TestCommitUpdate(t *testing.T) {
 			}
 			var alerts []string
 			Alert = func(key, _, msg string) { alerts = append(alerts, key+": "+msg) }
+			Record = func(rec map[string]any) { alerts = append(alerts, fmt.Sprint(rec)) }
 			if tc.cut != "" {
 				b.cutAt(tc.cut, func() error { return Commit("gen-3", b.top) })
 				b.is("after the cut", tc.gens, allRels, tc.record, true)
@@ -141,7 +143,7 @@ func TestCommitUpdate(t *testing.T) {
 			if len(told) != 1 || len(told[0]) != tc.ids {
 				t.Errorf("rootd was told of %q, want %d deletes at once", told, tc.ids)
 			}
-			if want := []string{"update-kept: agentbox B runs well, and the box keeps it"}; !slices.Equal(alerts, want) {
+			if want := []string{"update-kept: agentbox B runs well, and the box keeps it", "map[reason:update_kept release:B type:ALERT]"}; !slices.Equal(alerts, want) {
 				t.Errorf("the alerts %q, want %q", alerts, want)
 			}
 			// GRUB's menu loses the older ones before the copies go
@@ -410,7 +412,8 @@ func TestArmUpdate(t *testing.T) {
 		b.boot("gen-2", "boot-2")
 		var told []string
 		Alert = func(_, _, msg string) { told = append(told, msg) }
-		if _, err := Settle(); err != nil || !slices.Equal(told, []string{"the update to agentbox B failed: the release from before runs again, with its data"}) {
+		Record = func(rec map[string]any) { told = append(told, fmt.Sprint(rec)) }
+		if _, err := Settle(); err != nil || !slices.Equal(told, []string{"the update to agentbox B failed: the release from before runs again, with its data", "map[reason:update_failed release:B type:ALERT]"}) {
 			t.Errorf("after the fallback: %v, alerts %q", err, told)
 		}
 		if f, err := ReadFailed(m); err != nil || f == nil || f.Plan != UpdatePlan+"B" {
