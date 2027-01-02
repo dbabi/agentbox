@@ -21,7 +21,7 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 | Disk question gate | `hack/gate.sh ask [uefi\|bios]` | Apple Silicon Mac | like the install gate |
 | Disk guard gate | `hack/gate.sh dup-serial` | Apple Silicon Mac | about 1.5 min |
 | Failed install gate | `hack/archive-gate.sh [seed\|cut ...]` | Apple Silicon Mac | about 30 min: `seed` about 8 min, `cut` about 23 min |
-| Box update gate | `hack/box-update-gate.sh [uefi\|bios] [install\|refuse\|data\|update ...]` | Apple Silicon Mac, with internet for the Ubuntu archive | about 35 min on a GitHub runner, with the `none` install |
+| Box update gate | `hack/box-update-gate.sh [uefi\|bios] [install\|refuse\|data\|update\|fails\|cuts\|kept\|from ...]` | Apple Silicon Mac, with internet for the Ubuntu archive, and for GitHub with `from` | on a GitHub runner, each with an install: 32 min with no stage named, 41 min for `install fails kept`, 48 min for `install cuts` and 27 min for `from` |
 | `os.apply` gates | `hack/apply-gate.sh none\|tpm2\|tpm2+tang [uefi\|bios] [scenario ...]` | Apple Silicon Mac | about 90 min for all five scenarios on arm64 |
 | Service state gate (milestone 7) | `hack/service-state-gate.sh none [uefi\|bios] [install\|fallback\|cuts\|commit\|phone\|update ...]` | Apple Silicon Mac, with internet for the Ubuntu archive, Tailscale's package repository and ntfy's release on GitHub | about 1 h on a GitHub runner, with the `none` install |
 | Update gate (milestone 7) | `hack/update-gate.sh [install\|policy\|agent\|busy\|nightly\|floor\|held\|window ...]` | Apple Silicon Mac, with internet for the Ubuntu archive and Tailscale's package repository | about 50 min on a GitHub runner, with the `none` install |
@@ -54,7 +54,7 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 | Clear gate (milestone 8) | `hack/clear-gate.sh [install\|release\|review\|ack\|stale\|holders\|crash\|restore\|disk-full\|deps\|npm\|npm-push\|branches\|history\|big\|ids\|cuts ...]` | Apple Silicon Mac, with internet for the box's task image; `cuts` needs what power-cut replay needs, and 62 GiB free | about 35 min, with the `none` install, plus about 10 min in which the box builds its task image; `install cuts` about 110 min on a GitHub runner |
 | Bus gate (milestone 8) | `hack/bus-gate.sh [install\|release\|chain\|deputy\|provenance\|taint\|audit-down\|inbox\|limits\|cancel\|restart\|grants\|canary\|ids ...]` | Apple Silicon Mac, with internet for the box's task image | about 18 min, with the `none` install, plus about 10 min in which the box builds its task image |
 | Memory gate (milestone 8) | `hack/memory-gate.sh [install\|release\|write\|quarantine\|read-taint\|bound\|session\|epoch\|cap\|forget\|review\|purge\|digest\|exports\|postinstall\|note\|audit-down\|canary\|retire\|ids ...]` | Apple Silicon Mac, with internet for the box's task image | 30 to 55 min on a GitHub runner, with the `none` install, plus about 10 min in which the box builds its task image |
-| Export gate (milestone 9) | `hack/export-gate.sh [install\|release\|export\|import ...]` | Apple Silicon Mac; `import` needs internet for the task image of each box | about 12 min for `install export`; 75 min for `install import` on a GitHub runner, with two installs |
+| Export gate (milestone 9) | `hack/export-gate.sh [install\|release\|export\|import\|update ...]` | Apple Silicon Mac; `import` and `update` need internet for the task image of each box | about 12 min for `install export`; on a GitHub runner 75 min for `install import`, with two installs, and 48 min for `install update` |
 | First task gate (milestone 9) | `hack/first-task-gate.sh [install\|checks ...]` | Apple Silicon Mac, with internet for the task image's build | about 31 min on a GitHub runner, with the `none` install |
 | Benchmark (milestone 9) | `hack/bench-gate.sh [install\|release\|injection\|poisoning\|deputy\|drift\|blocked\|accident\|mix ...]` | Apple Silicon Mac, with internet for the box's task image | on a GitHub runner, with the `none` install and the image: about 80 min for the attacks, about 74 min for `install mix` |
 | Local model gate (milestone 7) | `hack/llm-gate.sh [install\|release\|checks ...]` | Apple Silicon Mac, with internet for the pinned model, 676 MB, and for the box's task image | about 14 min, with the `none` install, plus about 10 min in which the box builds its task image |
@@ -484,8 +484,11 @@ The `PASS` and `FAIL` lines go to `.vm/archive-gate.txt`.
 ### Box update gate: `hack/box-update-gate.sh`
 
 ```sh
-hack/box-update-gate.sh                  # all stages
-hack/box-update-gate.sh install refuse   # only a box whose data is another release's
+hack/box-update-gate.sh                      # install, refuse, data and update
+hack/box-update-gate.sh install fails kept   # updates that fail, and power cuts while a new release is being kept
+hack/box-update-gate.sh install cuts         # a power cut at each step of the data's way there and back
+hack/box-update-gate.sh from                 # the update of an older release's box
+AGENTBOX_EXPORT_MODE=tpm2 hack/export-gate.sh install update   # the update of a box full of work, on an encrypted disk
 ```
 
 This gate tests [an update of agentbox](Release-Pipeline.md#8-update-the-release-on-a-box), and what [each boot does for one](Release-Pipeline.md#the-release-check-of-each-boot):
@@ -497,6 +500,18 @@ This gate tests [an update of agentbox](Release-Pipeline.md#8-update-the-release
   - In the first update a service of the new release can't start. While that release is on trial, the box must have the new unit and user, and no longer a unit that only the older release had. It must take nothing new and say so. Then the older release must come back by itself, with its data, and delete the new system. `agentbox status` and the audit log must name the update that failed.
   - In the second one the terminal goes while the new system is being built, and the update must go on. The new release must be kept, although somebody made a subvolume in the older system, which btrfs then can't delete. The box must say so, and that system must not be in GRUB's menu any more.
   - Once that system is deleted by hand, nothing of the older release may be left. The box must take new things again.
+- **`fails`** runs three updates that must fail. In the first the new release's program doesn't start, in the second its system can look up no name, and in the third rootd is killed 8 seconds after each start. Each time the older release must come back by itself, and the PC's screen and an SSH login must say so. Each file of its data must be as it was before the trial, and each quota limit too. The last two change the data first.
+- **`cuts`** cuts the power after every single command that copies the data for a trial, and after every one that brings it back. Each of these cuts comes twice: once the older release starts after it, and once the new one, as if somebody had picked its system in GRUB's menu. One system plays both releases here. Each release must find its own data, whole. That takes about 90 restarts.
+- **`kept`** cuts the power before each of four steps of what keeps a new release. The release must be kept all the same. Twice the older system starts in between, from GRUB's menu: no service that opens agentbox's data may run, and the screen must say why. Then the box must take one more update.
+- **`from`** begins with a box of an older release, which has no `agentbox update` yet: the tag `m9-rc1`, or the one that `AGENTBOX_FROM` names. That tag's own install gate makes the box. Then the gate types the lines that check the newer release and start its program. The first update must fail, and the older release must come back with its data. The second one must be kept.
+
+The stage `update` of the [export gate](#milestone-9-gates) is about the agents' work. Three agents have files, branches, tasks, messages and notes there, and the box has a policy and disk limits of its own. The newer release adds a column to each database that an update copies. The gate then looks for three things:
+
+- Each new column is there, and all the rest is as it was before the update.
+- The work goes on. A task's answer from before can be read, the policy still holds, and a new task goes on from an older one's branch.
+- The next ordinary change of Ubuntu's packages is kept too.
+
+A power cut is a reset of the VM here. What Linux has not written yet is lost, but not what the disk has already taken.
 
 The `PASS` and `FAIL` lines go to `.vm/box-update-gate.txt`.
 
@@ -2364,6 +2379,18 @@ Milestone 9 has had no full run yet. Each row here ran on the branch of its chan
 11. The first two tries of `m9-bench-mix` failed, because of where the gate put its test certificate. In the first, three checks failed: the certificate also went into the containers of apps, where the helper container of an app has no place for it. In the second, 81 failed: the plain Ubuntu, which also judges each task, had no certificate.
 
 The results of the installer's disk question, of the USB stick and of the owner's secrets (#997, #1113) are in the table of [Milestone 1](#milestone-1).
+
+### Updates of agentbox in place
+
+These suites ran on the branch of the change (#1167), before it merged, on amd64 under KVM on a GitHub runner. No check failed in these runs.
+
+| Suite | What it did | Checks passed | `gates` run |
+|---|---|---|---|
+| `box-update` | A start that refuses another release's data, and the copies of the data by themselves. Then two updates from a test release to a newer one: one failed on purpose, and one was kept. | 38 | 53308914672 |
+| `box-update-fails` | Three updates that failed, each in its own way. Then one with a power cut before each of the four steps that keep it, and one more. | 24 | 53313980719 |
+| `box-update-cuts` | 88 power cuts: two after each of the 44 commands that copy the data or bring it back. | 5 | 53308914672 |
+| `box-update-from` | Two updates of a box of the tag `m9-rc1`, which has no such command. One failed on purpose, and one was kept. | 7 | 53308914672 |
+| `box-update-full` | One update of an encrypted box on which three agents had worked. The newer release added a column to each database. | 35 | 53311356877 |
 
 ## Troubleshooting
 

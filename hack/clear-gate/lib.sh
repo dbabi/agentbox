@@ -278,9 +278,11 @@ PY
 same() { [ "$(stat -Lc %d:%i "$1")" = "$(stat -Lc %d:%i "$2")" ]; }
 
 # --- the box's own task image, for attach sessions, and for the tasks of deps, npm, npm-push, branches and history ---
-# built: the box has it. loads AGENT...: waits until each has its copy, which takes one to two minutes after launches or sessions
+# built: the box has it. loads AGENT...: waits until each has its copy, which takes one to two minutes after launches or sessions. If one
+# gets none, it shows what rootd says about the copies
 built() { $B status | sed -n '/^image$/,/^[^ ]/p' | grep -qx '  state: ready'; }
-loads() ( for a; do i=0; until $B status | grep -q "^  agents: .*\"$a\""; do i=$((i+1)); [ $i -lt 900 ] || exit 1; sleep 1; done; done )
+loads() ( for a; do i=0; until $B status | grep -q "^  agents: .*\"$a\""; do i=$((i+1)); [ $i -lt 900 ] || { nocopy; exit 1; }; sleep 1; done; done )
+nocopy() { $B status | sed -n '/^image$/,/^[^ ]/p'; journalctl -b -u agentbox-rootd.service -o short-precise --no-pager | grep -e 'task image' -e quota | tail -n 20; }
 # launches: until the next setup rootd gives each agent a copy, and starts each task in a container of it
 launches() {
   rm -f $RS/agentbox-rootd.service.d/50-workspace.conf && systemctl daemon-reload && systemctl restart agentbox-rootd.service && systemctl is-active -q agentbox-rootd.service
