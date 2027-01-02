@@ -90,13 +90,13 @@ func boxZone() (*time.Location, error) {
 // lists snapshot; an unreachable mirror fails no unit, it is logged, and the kernel step after it (watchKernel, #116)
 // alerts once the lists are too old. That step changes nothing in the OS, so it runs whatever else does. Then comes the
 // night's os.update (nightly). While another OS change runs (osBusy, #29) it changes nothing, and says busy: the next
-// night's run tries again.
+// night's run tries again. In an update's trial the lists stay too: a fallback gives the older release no others (#1167).
 func (s *server) maintRun(p peer) reply {
 	if p.uid != 0 {
 		return fail("bad_request")
 	}
 	n := &night{Lists: "none"}
-	if s.osp != nil {
+	if s.osp != nil && !s.trial() {
 		n.Lists = "refreshed"
 		if err := s.refreshLists(); err != nil {
 			log.Printf("maint.run: lists refresh: %v", err)

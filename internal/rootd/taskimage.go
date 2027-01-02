@@ -590,6 +590,9 @@ func (m *taskImages) of(a Account) (string, error) {
 // imageLoops stops what an earlier rootd left running for the images, its pulls and its build, then keeps the listed
 // bases' archives and the task image.
 func (s *server) imageLoops(ctx context.Context) {
+	if !s.untilKept(ctx) { // a build would delete the older release's archive
+		return
+	}
 	s.sweepPulls() // the task image's archives come through one of them
 	if s.tasks.images != nil {
 		if _, err := s.systemctl("stop", "osbuild-image@task-*.service", "osbuild-fetch@task-*.service"); err != nil { // a workbench's is its row's (Reconcile)

@@ -453,7 +453,9 @@ func osHealth() error {
 		}
 	}
 	if trial != nil {
-		if len(bad) > 0 {
+		// a cut in its commit: nothing falls back from it any more, so the commit has to end, whatever else is wrong
+		c, _ := b.committed()
+		if len(bad) > 0 && c != trial.Entry {
 			fmt.Fprintf(os.Stderr, "agentbox: health: trial %s not committed yet; the boot deadline falls back unless it gets healthy\n", trial.Entry)
 			return nil
 		}

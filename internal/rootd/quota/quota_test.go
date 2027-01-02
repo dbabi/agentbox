@@ -255,6 +255,37 @@ func TestCheckOwned(t *testing.T) {
 	}
 }
 
+// #1167: a store may hold all but its limit, counted with what a snapshot shares. One that reaches it, or whose id can't be
+// read, is named.
+func TestFits(t *testing.T) {
+	qs, ids := map[string]Qgroup{}, map[string]string{}
+	for i, o := range owned {
+		ids[o.dir] = fmt.Sprintf("0/%d", 300+i)
+		qs[ids[o.dir]] = Qgroup{Rfer: o.max - 1, Excl: 1, MaxExcl: o.max}
+	}
+	rootID := func(p string) (string, error) {
+		if ids[p] == "" {
+			return "", errors.New("no such subvolume: " + p)
+		}
+		return ids[p], nil
+	}
+	if err := fits(qs, rootID); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range owned {
+		id, q := ids[o.dir], qs[ids[o.dir]]
+		qs[id] = Qgroup{Rfer: o.max, Excl: 1, MaxExcl: o.max}
+		if err := fits(qs, rootID); err == nil || !strings.Contains(err.Error(), o.dir) {
+			t.Errorf("%s, full: %v", o.dir, err)
+		}
+		qs[id], ids[o.dir] = q, ""
+		if err := fits(qs, rootID); err == nil || !strings.Contains(err.Error(), o.dir) {
+			t.Errorf("%s, not there: %v", o.dir, err)
+		}
+		ids[o.dir] = id
+	}
+}
+
 func TestParseShow(t *testing.T) {
 	qs, err := parseShow([]byte(show))
 	if err != nil {

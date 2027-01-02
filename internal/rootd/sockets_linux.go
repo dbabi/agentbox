@@ -193,9 +193,12 @@ func (s *server) serve(name string, c *net.UnixConn) {
 				return
 			}
 			if r, ok := streamRequest(buf[:i]); ok && name == sockAdmin {
+				rep := s.closed(name, r)
 				switch {
 				case s.stopping.Load():
 					c.Write(encode(stopped(name, r)))
+				case rep != nil:
+					c.Write(encode(rep))
 				case r.Op == "audit.export":
 					s.export(c)
 				case r.Op == "taint.review":

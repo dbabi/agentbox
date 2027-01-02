@@ -620,19 +620,34 @@ func PruneGens(top string) error {
 
 // dropGens deletes the generations drop of all, as PruneGens says.
 func dropGens(top string, all, drop []int) error {
+	ids, err := deleteGens(top, all, drop)
+	return errors.Join(err, afterDelete(ids...))
+}
+
+// deleteGens is dropGens without the qgroup check, which the caller has afterDelete run with ids. Each generation goes that
+// can. One that has no boot dir any more can't start: GRUB doesn't list it, and a rollback refuses it. So a subvolume that
+// btrfs doesn't delete, as one in which somebody made another, is no error. It only takes space: it alerts once in a boot,
+// and each later prune tries it again.
+func deleteGens(top string, all, drop []int) (ids []string, err error) {
 	if err := stillBound(top, all, drop); err != nil {
-		return err
+		return nil, err
 	}
-	var ids []string
 	for _, d := range drop {
-		logf("prune %s", Gen(d))
-		id, err := discard(top, Gen(d))
-		if err != nil {
-			return errors.Join(err, afterDelete(ids...))
+		g := Gen(d)
+		logf("prune %s", g)
+		id, derr := discard(top, g)
+		if derr == nil {
+			ids = append(ids, id)
+			continue
 		}
-		ids = append(ids, id)
+		if _, serr := os.Lstat(filepath.Join(GensDir, g)); !errors.Is(serr, fs.ErrNotExist) {
+			err = errors.Join(err, derr)
+			continue
+		}
+		fmt.Fprintf(os.Stderr, "agentbox: ALERT: %s can't start any more, but it could not be deleted: %v\n", g, derr)
+		alert("left-"+g, "agentbox: os apply", g+", an older system, could not be deleted. It can't start any more, and only takes space. Each later OS change tries again")
 	}
-	return errors.Join(UpdateGrub(), afterDelete(ids...))
+	return ids, errors.Join(err, UpdateGrub())
 }
 
 // stillBound is the retention guard: an error if the fstab of a generation in all but not in drop binds the boot dir
@@ -651,7 +666,7 @@ func stillBound(top string, all, drop []int) error {
 		}
 		for _, d := range drop {
 			if References(fstab, filepath.Join(GensDir, Gen(d))) {
-				alert("", "agentbox: os apply", "retention deleted nothing: a kept generation's fstab still binds the boot dir of one it would delete")
+				alert("retention", "agentbox: os apply", "retention deleted nothing: a kept generation's fstab still binds the boot dir of one it would delete")
 				return fmt.Errorf("ALERT: retention refused: kept %s's fstab still binds %s", Gen(k), filepath.Join(GensDir, Gen(d)))
 			}
 		}
@@ -804,9 +819,10 @@ func dryRun(entry string) error {
 
 // Commit makes gen, the booted trial, the default (§3.3 step 6), after checking that it is the pending one and really
 // booted, and dryRun. In order: grubenv's saved_entry; the committed file and grub.cfg; the boot loader, if the trial's
-// plan or an earlier one's changed it (bootChain, #742); and the snapshots that a fallback would have restored, of which
-// one that stays only takes space, as no pending trial names it any more and the next build deletes it. pending.json goes
-// last, so a cut anywhere before runs the commit again.
+// plan or an earlier one's changed it (bootChain, #742); the snapshots that a fallback would have restored, of which
+// one that stays only takes space, as no pending trial names it any more and the next build deletes it; and, if the trial
+// is an update's, what is left of the older release (keepRelease, #1167). pending.json goes last, so a cut anywhere before
+// runs the commit again.
 func Commit(gen, top string) error {
 	p, err := ReadPending()
 	if err != nil {
@@ -859,6 +875,11 @@ func Commit(gen, top string) error {
 	if derr != nil {
 		fmt.Fprintf(os.Stderr, "agentbox: ALERT: %s is committed, but not all of its service snapshots went: %v\n", p.Entry, derr)
 		alert("", "agentbox: os apply", "the new generation is committed, but not all of the service snapshots from before it could be deleted: they take space until the next build deletes them")
+	}
+	old, err := keepRelease(p, top)
+	ids = append(ids, old...)
+	if err != nil {
+		return errors.Join(err, afterDelete(ids...))
 	}
 	if err := os.Remove(filepath.Join(StateDir, "pending.json")); err != nil {
 		return err

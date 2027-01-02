@@ -358,6 +358,7 @@ Lines you may see in the unit's journal:
 | Message | What to do |
 |---|---|
 | `ALERT: retention refused: kept gen-K's fstab still binds /bootpart/agentbox/gens/gen-D` | A kept generation's fstab still mounts a boot directory that retention would delete. Nothing was deleted. Remove the extra line that mounts that boot directory. If gen-K is the running generation, its fstab is `/etc/fstab`. For any other generation, its fstab is `etc/fstab` inside the `@gen-K` subvolume, which is not mounted on the box. Do not delete a `/boot` line: it must point at gen-K's own boot directory, `/bootpart/agentbox/gens/gen-K`. Then ask for the change again. |
+| `ALERT: gen-N can't start any more, but it could not be deleted: ...` | Somebody made a subvolume in that generation, so btrfs keeps it. It only takes space. To free that, [delete both by hand](#a-generation-that-cant-be-deleted). |
 | `ALERT: build gen-M discarded: unit check: <unit> was <state> and is now <state>` | A package's install script disabled, enabled, masked or unmasked a unit that guards the box, or added or removed one. Ask for a change without that package. |
 | `ALERT: build gen-M discarded: GRUB writer check: <unit> runs <tool> (<file>:<line>); ...` | A unit in the new generation would rewrite `grubenv` or `grub.cfg` in place at boot. The message ends with the units to mask. Masking stops a unit from ever starting, so check what each one does first. On the running box, run `sudo systemctl mask <unit>` for each, then ask for the change again. The build copies the running generation, masks included, and a mask also covers a unit file that the change installs. `systemctl mask` refuses a unit whose own file is in `/etc/systemd/system`: move that file away first. A drop-in that reaches more than one unit, such as one in `service.d`, has no mask: remove it, or ask for a change without the package that ships it. |
 
@@ -406,10 +407,11 @@ The commit does this, in order:
 4. It regenerates `grub.cfg`, so the empty-`grubenv` fallback names the new generation.
 5. If there is a new shim or GRUB to install, it writes [the boot loader](#the-boot-loader).
 6. It deletes the saved state of ntfy and Tailscale, if there is any.
-7. It clears the pending record. A power cut before this step runs the commit again.
-8. It applies [retention](#retention).
+7. If the change is an update of agentbox itself, which no command starts yet, it deletes the older generations and [what else is left of the older release](Release-Pipeline.md#the-release-check-of-each-boot).
+8. It clears the pending record. A power cut before this step runs the commit again.
+9. It applies [retention](#retention).
 
-The unit's journal shows `os: committed agentbox-gen-M-<kernel>`, then one `os: prune gen-N` line per deleted generation.
+The unit's journal shows `os: committed agentbox-gen-M-<kernel>`, and one `os: prune gen-N` line for each generation that it deletes. Those lines come after it, but for an update of agentbox itself: step 7 deletes the older generations first.
 
 Step 1 is there because the trial booted with the running generation's GRUB settings, and step 4 uses the trial's own, for every entry.
 A package can change those settings, for example with a file in `/etc/default/grub.d` that adds a kernel argument, or with a script in `/etc/grub.d`.
@@ -774,7 +776,7 @@ One case deletes a generation sooner: a new boot loader that would refuse its ke
 
 Everything else is deleted, including failed trials and builds that a power cut interrupted.
 The start of a build also deletes the saved states of ntfy and Tailscale that no trial needs any more, and what failed trials left of them, but the newest of each. A rollback deletes those saved states too. The journal shows `os: delete <name>` for each one.
-A generation's boot directory and subvolume are deleted together. Then `grub.cfg` is regenerated.
+A generation's boot directory goes first, then its subvolume. Then `grub.cfg` is regenerated. If the subvolume can't be deleted, see [below](#a-generation-that-cant-be-deleted).
 Linux frees a deleted subvolume in the background, and the last step can leave the disk quota counts inconsistent, so that no quota limits anything.
 So retention then waits until Linux has freed the deleted subvolumes, and asks rootd to check the quota counts at once (`agentbox quota check`).
 The journal shows `os: qgroups checked after deleting subvolumes <ids>: <rootd's reply>`.
@@ -790,6 +792,35 @@ If an error or a power cut leaves `grub.cfg` listing a deleted generation, rootd
 
 A new generation's number is above every generation on disk and every failed trial on record.
 rootd also keeps the last number that any build took, a discarded one's too. So no number is used twice, and gaps in the numbers are normal.
+
+### A generation that can't be deleted
+
+btrfs doesn't delete a subvolume that has another one inside. So if somebody made a subvolume in the running system, for example with `btrfs subvolume create /root/scratch`, that generation stays on the disk when its turn comes.
+It can't start any more and a rollback can't pick it, because its boot directory is gone. It only takes space.
+The unit prints `agentbox: ALERT: gen-N can't start any more, but it could not be deleted: ...` and sends one ntfy alert. Everything else goes on. Each later OS change tries again.
+
+agentbox doesn't delete what you put there. To free the space, do this on the box, with the number from the alert in place of `N`:
+
+1. Mount the whole file system below `/mnt`:
+
+   ```sh
+   sudo mount -o subvolid=5 "$(findmnt -nvo SOURCE /)" /mnt
+   ```
+
+2. List the subvolumes inside that generation. The path of each one comes last in its line:
+
+   ```sh
+   sudo btrfs subvolume list -o /mnt/@gen-N
+   ```
+
+3. Copy what you still need out of them.
+4. **The next commands delete for good.** Delete each listed subvolume, then the generation:
+
+   ```sh
+   sudo btrfs subvolume delete /mnt/<path from the list>
+   sudo btrfs subvolume delete /mnt/@gen-N
+   sudo umount /mnt
+   ```
 
 ## An old kernel
 
