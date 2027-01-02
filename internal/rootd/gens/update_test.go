@@ -158,7 +158,7 @@ func TestCommitUpdateFails(t *testing.T) {
 		name   string
 		break_ func(b *box) (mend func())
 		err    string // "" for a commit that stands
-		alerts int
+		alerts string // their keys, each with a blank after it
 		gens   []string
 		rels   []string
 		record string
@@ -169,42 +169,51 @@ func TestCommitUpdateFails(t *testing.T) {
 			os.Chmod(d, 0o500)
 			b.t.Cleanup(func() { os.Chmod(d, 0o700) })
 			return func() { os.Chmod(d, 0o700) }
-		}, "permission denied", 1, []string{"gen-1", "gen-3"}, allRels, onTrial, true},
+		}, "permission denied", "older-generations ", []string{"gen-1", "gen-3"}, allRels, onTrial, true},
 		{"a kept system mounts an older one's boot dir", func(b *box) func() {
 			b.write(filepath.Join(b.top, "@gen-3/etc/fstab"), filepath.Join(GensDir, "gen-1")+" /boot none bind 0 0\n")
 			return func() { b.write(filepath.Join(b.top, "@gen-3/etc/fstab"), "") }
-		}, "fstab still binds", 2, allGens, allRels, onTrial, true},
+		}, "fstab still binds", "retention older-generations ", allGens, allRels, onTrial, true},
+		{"GRUB's menu can't be written once they are gone", func(b *box) func() {
+			tool := filepath.Join(b.dir, "bin/grub-mkconfig")
+			Hold = func(point string) {
+				if point == "older-generations" {
+					b.write(tool, "#!/bin/sh\nexit 1\n")
+				}
+			}
+			return func() { Hold = nil; b.write(tool, menuAll) }
+		}, "grub-mkconfig", "older-generations ", []string{"gen-3"}, allRels, onTrial, true},
 		{"current is another release's", func(b *box) func() {
 			os.Remove(currentLink)
 			os.Symlink("releases/A", currentLink)
 			return func() { os.Remove(currentLink); os.Symlink("releases/B", currentLink) }
-		}, `is "releases/A", not the trial's release B`, 0, allGens, allRels, onTrial, true},
+		}, `is "releases/A", not the trial's release B`, "", allGens, allRels, onTrial, true},
 		{"there is no current", func(b *box) func() {
 			os.Remove(currentLink)
 			return func() { os.Symlink("releases/B", currentLink) }
-		}, "not the trial's release B", 0, allGens, allRels, onTrial, true},
+		}, "not the trial's release B", "", allGens, allRels, onTrial, true},
 		{"the record can't be written", func(b *box) func() {
 			os.Remove(filepath.Join(StateDir, "data-release"))
 			b.write(filepath.Join(StateDir, "data-release/x"), "")
 			return func() { os.RemoveAll(filepath.Join(StateDir, "data-release")) }
-		}, "data-release", 0, []string{"gen-3"}, allRels, "", true},
+		}, "data-release", "", []string{"gen-3"}, allRels, "", true},
 		{"a copy can't be deleted", func(b *box) func() {
 			b.write(filepath.Join(b.dir, "fails-memory"), "")
 			m := filepath.Join(StateDir, "before/memory")
 			os.Chmod(m, 0o500)
 			b.t.Cleanup(func() { os.Chmod(m, 0o700) })
 			return func() {}
-		}, "", 0, []string{"gen-3"}, []string{"B"}, "release=B\n", false},
+		}, "", "", []string{"gen-3"}, []string{"B"}, "release=B\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := newUpdate(t)
-			alerts, told := 0, 0
-			Alert = func(string, string, string) { alerts++ }
+			alerts, told := "", 0
+			Alert = func(key, _, _ string) { alerts += key + " " }
 			AfterDelete = func(ids []string) error { told = len(ids); return nil }
 			mend := tc.break_(b)
 			err := Commit("gen-3", b.top)
 			if (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) || alerts != tc.alerts {
-				t.Errorf("Commit: %v, %d alerts", err, alerts)
+				t.Errorf("Commit: %v, alerts %q", err, alerts)
 			}
 			p, perr := ReadPending()
 			if perr != nil || (p == nil) != (tc.err == "") {
@@ -217,6 +226,9 @@ func TestCommitUpdateFails(t *testing.T) {
 				return
 			}
 			b.is("after the failure", tc.gens, tc.rels, tc.record, tc.copies)
+			if cfg, err := os.ReadFile(filepath.Join(GrubDir, "grub.cfg")); err != nil || strings.Contains(string(cfg), "gen-2-") != (len(tc.gens) == 3 || tc.err == "grub-mkconfig") {
+				t.Errorf("after the failure GRUB's menu has %q, %v", cfg, err) // a system that is gone must not stand there, whatever happened to another
+			}
 			mend()
 			if err := Commit("gen-3", b.top); err != nil {
 				t.Fatal(err)
@@ -252,8 +264,10 @@ func TestLeftGeneration(t *testing.T) {
 			t.Errorf("an alert: %s", msg)
 		}
 	}
-	if err := Commit("gen-3", b.top); err != nil {
-		t.Fatal(err)
+	waits := 0 // for so many subvolumes: one that stays never goes
+	AfterDelete = func(ids []string) error { waits = len(ids); return nil }
+	if err := Commit("gen-3", b.top); err != nil || waits != 4 {
+		t.Fatalf("%v, and it waits until %d subvolumes are gone, want 4: gen-2 and the copies of state, memory and git", err, waits)
 	}
 	if p, err := ReadPending(); p != nil || err != nil || !half(b, "gen-1") || !gone(b, "gen-2") || !slices.Equal(keys, []string{"left-gen-1"}) {
 		t.Errorf("pending %+v (%v), gen-1 half there: %v, gen-2 gone: %v, alerts %q", p, err, half(b, "gen-1"), gone(b, "gen-2"), keys)
