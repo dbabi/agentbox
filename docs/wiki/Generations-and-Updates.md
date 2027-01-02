@@ -406,8 +406,9 @@ The commit does this, in order:
 4. It regenerates `grub.cfg`, so the empty-`grubenv` fallback names the new generation.
 5. If there is a new shim or GRUB to install, it writes [the boot loader](#the-boot-loader).
 6. It deletes the saved state of ntfy and Tailscale, if there is any.
-7. It clears the pending record. A power cut before this step runs the commit again.
-8. It applies [retention](#retention).
+7. If the change is an update of agentbox itself, which no command starts yet, it deletes the older generations and [what else is left of the older release](Release-Pipeline.md#the-release-check-of-each-boot).
+8. It clears the pending record. A power cut before this step runs the commit again.
+9. It applies [retention](#retention).
 
 The unit's journal shows `os: committed agentbox-gen-M-<kernel>`, then one `os: prune gen-N` line per deleted generation.
 
