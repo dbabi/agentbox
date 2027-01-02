@@ -2380,6 +2380,18 @@ Milestone 9 has had no full run yet. Each row here ran on the branch of its chan
 
 The results of the installer's disk question, of the USB stick and of the owner's secrets (#997, #1113) are in the table of [Milestone 1](#milestone-1).
 
+### Updates of agentbox in place
+
+These suites ran on the branch of the change (#1167), before it merged, on amd64 under KVM on a GitHub runner. No check failed in these runs.
+
+| Suite | What it did | Checks passed | `gates` run |
+|---|---|---|---|
+| `box-update` | A start that refuses another release's data, and the copies of the data by themselves. Then two updates from a test release to a newer one: one failed on purpose, and one was kept. | @@N1@@ | @@R1@@ |
+| `box-update-fails` | Three updates that failed, each in its own way. Then one with a power cut before each of the four steps that keep it, and one more. | @@N2@@ | @@R1@@ |
+| `box-update-cuts` | 88 power cuts: two after each of the 44 commands that copy the data or bring it back. | @@N3@@ | @@R1@@ |
+| `box-update-from` | Two updates of a box of the tag `m9-rc1`, which has no such command. One failed on purpose, and one was kept. | @@N4@@ | @@R1@@ |
+| `box-update-full` | One update of an encrypted box on which three agents had worked. The newer release added a column to each database. | @@N5@@ | @@R2@@ |
+
 ## Troubleshooting
 
 - **`vm.sh: install failed or timed out; see .../.vm/install.log`.** Search `install.log` for `An error occurred`. Failures seen so far: package downloads from the Ubuntu archive failed, or the Mac went to sleep during the install. The `os.apply` gates need the archive too, because a package change downloads packages.
