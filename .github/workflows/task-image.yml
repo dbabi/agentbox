@@ -1,8 +1,8 @@
 # Each box builds its task image itself, offline, from the inputs that image/task pins (#757). When those files or the
-# code that builds the image change, this job makes the amd64 image as rootd does on a box, with the same units and
-# checks (hack/taskimage). Then a user with no root loads the archive, as each agent's podman does: a layer with ids that
-# no agent's podman can map fails only there. Last, every tool runs in a container with a task's limits.
-# hack/taskimage-gate.sh is the arm64 run, on a box.
+# code that builds the image change, this job makes the image as rootd does on a box, with the same units and checks
+# (hack/taskimage), once for amd64 and once for arm64. Many inputs are other files there, and no VM suite runs on arm64 in
+# CI. Then a user with no root loads the archive, as each agent's podman does: a layer with ids that no agent's podman can
+# map fails only there. Last, every tool runs in a container with a task's limits. hack/taskimage-gate.sh is the run on a box.
 name: task-image
 on:
   pull_request:
@@ -24,8 +24,11 @@ concurrency: # a new push ends the run of the one before it
   group: task-image-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
-  amd64:
-    runs-on: ubuntu-26.04
+  image:
+    strategy:
+      fail-fast: false
+      matrix: {os: [ubuntu-26.04, ubuntu-26.04-arm]}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90 # about 10, and 40 more on a slow day of snapshot.ubuntu.com
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
