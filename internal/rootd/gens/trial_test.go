@@ -348,8 +348,9 @@ func TestArm(t *testing.T) {
 // armed, or failed already, it is only deleted. The booted, the committed and another row's generation stay.
 func TestDisarm(t *testing.T) {
 	b := newBox(t)
-	var deleted []string
+	var deleted, told []string
 	AfterDelete = func(ids []string) error { deleted = append(deleted, ids...); return nil }
+	Alert = func(_, title, msg string) { told = append(told, title+": "+msg) }
 	b.boot("gen-3", "boot-0") // root picked it in GRUB's menu: gen-2 is still the committed one
 	for _, g := range []string{"gen-2", "gen-3"} {
 		if err := Disarm(g, "pnd_1", b.top); err == nil || !b.has(g) {
@@ -391,6 +392,9 @@ func TestDisarm(t *testing.T) {
 	}
 	if p, _ := ReadPending(); p != nil || b.has("gen-3") || !slices.Equal(deleted, []string{"777"}) {
 		t.Errorf("pending %+v, gen-3 there %v, deleted %q", p, b.has("gen-3"), deleted)
+	}
+	if want := []string{"agentbox: os apply: os apply took back a one-time boot that no reboot came for: the box keeps running the committed generation"}; !slices.Equal(told, want) {
+		t.Errorf("alerts %q, want %q", told, want)
 	}
 	if cfg, _ := os.ReadFile(filepath.Join(GrubDir, "grub.cfg")); strings.Contains(string(cfg), "gen-3") || !strings.Contains(string(cfg), "gen-2") {
 		t.Errorf("grub.cfg %s", cfg)
@@ -616,7 +620,7 @@ func TestSettleBoot(t *testing.T) {
 			Record = func(rec map[string]any) { recs = append(recs, rec["reason"].(string)) }
 			before, _ := ReadPending()
 			b.calls()
-			if err := SettleBoot(); (err != nil) != tc.err {
+			if err := SettleBoot(b.top); (err != nil) != tc.err {
 				t.Errorf("SettleBoot: %v", err)
 			}
 			if got := b.calls(); b.grub()["saved_entry"] != tc.saved || !slices.Equal(got, tc.calls) {

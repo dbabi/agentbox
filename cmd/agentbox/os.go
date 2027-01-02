@@ -188,20 +188,10 @@ func osApply(args []string) error {
 // osPoll is how often osFollow looks, and how long it waits for a rootd that doesn't answer, as one that restarts.
 var osPoll, osPatience = 500 * time.Millisecond, 2 * time.Minute
 
-// osFollow prints what gen's osbuild-apply@ units say after cursor, its os: and agentbox: lines alone, until op's trial is
-// armed. The rest of the journal there is apt's and the packages'. An error says how the row ended before that.
+// osFollow prints what gen's osbuild-apply@ units say after cursor, until op's trial is armed. An error says how the row
+// ended before that.
 func osFollow(op, gen, cursor string) error {
-	show := func() {
-		out, err := unitJournal(gens.UnitName(gen), cursor)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "agentbox: the journal of %s: %v\n", gens.UnitName(gen), err)
-		}
-		for l := range strings.Lines(string(out)) {
-			if strings.HasPrefix(l, "os: ") || strings.HasPrefix(l, "agentbox: ") {
-				fmt.Fprintln(os.Stderr, printable(strings.TrimSuffix(l, "\n")))
-			}
-		}
-	}
+	show := func() { showUnit(gens.UnitName(gen), cursor) }
 	var down time.Time
 	for ; ; time.Sleep(osPoll) {
 		var st struct {
@@ -239,6 +229,20 @@ func osFollow(op, gen, cursor string) error {
 			return fmt.Errorf("%s ended, and agentbox pending get --id %s says how: %v", op, op, err)
 		}
 		return fmt.Errorf("%s ended %s: journalctl -u agentbox-rootd.service | grep %s says why", op, strings.TrimSpace(row.State+" "+row.Reason), op)
+	}
+}
+
+// showUnit prints what unit wrote to the journal since the last call with the same cursor file, its os: and agentbox: lines
+// alone: the rest there is apt's and the packages'.
+func showUnit(unit, cursor string) {
+	out, err := unitJournal(unit, cursor)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agentbox: the journal of %s: %v\n", unit, err)
+	}
+	for l := range strings.Lines(string(out)) {
+		if strings.HasPrefix(l, "os: ") || strings.HasPrefix(l, "agentbox: ") {
+			fmt.Fprintln(os.Stderr, printable(strings.TrimSuffix(l, "\n")))
+		}
 	}
 }
 

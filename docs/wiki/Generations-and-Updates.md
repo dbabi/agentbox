@@ -407,7 +407,7 @@ The commit does this, in order:
 4. It regenerates `grub.cfg`, so the empty-`grubenv` fallback names the new generation.
 5. If there is a new shim or GRUB to install, it writes [the boot loader](#the-boot-loader).
 6. It deletes the saved state of ntfy and Tailscale, if there is any.
-7. If the change is an update of agentbox itself, which no command starts yet, it deletes the older generations and [what else is left of the older release](Release-Pipeline.md#the-release-check-of-each-boot).
+7. If the change is [an update of agentbox itself](Release-Pipeline.md#8-update-the-release-on-a-box), it deletes the older generations and [what else is left of the older release](Release-Pipeline.md#the-release-check-of-each-boot).
 8. It clears the pending record. A power cut before this step runs the commit again.
 9. It applies [retention](#retention).
 
@@ -1101,7 +1101,7 @@ Upkeep:
 
 - You can't choose other hours for the nightly reboot.
 - Nothing updates the firmware, or Secure Boot's list of revoked keys (dbx).
-- An OS change updates Ubuntu packages, not agentbox itself. A new agentbox release means a reinstall. [An export](Encryption-and-Recovery.md#export-the-agents-work) carries the agents' work over. See [Release Pipeline](Release-Pipeline.md).
+- An OS change updates Ubuntu packages, not agentbox itself. For a new agentbox release there is [a command of its own](Release-Pipeline.md#8-update-the-release-on-a-box), which no published release has yet.
 
 An update of agentbox itself is out of scope for the first release. The [Roadmap](Roadmap.md) has no date for the other limits.
 

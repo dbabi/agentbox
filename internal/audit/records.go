@@ -11,7 +11,7 @@ import (
 	"agentbox/internal/ops"
 )
 
-// alertKeys are milestone 7's ALERT reasons (#736), each rootd's only and with exactly these keys beside type and
+// alertKeys are the ALERT reasons since milestone 7 (#736), each rootd's only and with exactly these keys beside type and
 // reason; each issue that raises one fills them. An earlier reason keeps the producers bestEffort gives ALERT.
 // os_update_held's own reason is why: the record's reason key names the alert.
 var alertKeys = map[string][]string{
@@ -36,6 +36,8 @@ var alertKeys = map[string][]string{
 	"task_image_failed":  {"release"},                                    // #757
 	"cli_below_floor":    {"task", "cli", "version", "floor", "release"}, // #122
 	"disk_readonly":      nil,                                            // #936
+	"update_kept":        {"release"},                                    // #1167
+	"update_failed":      {"release"},                                    // #1167
 }
 
 // connectKeys are a CONNECT record's: an app's tunnel the proxy opened (#750), which taints nothing, since an app is

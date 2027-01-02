@@ -426,14 +426,14 @@ func TestNewLoaderBoots(t *testing.T) {
 		if w, err := LoaderWaits(); w || err != nil {
 			t.Errorf("it waits in the boot that wrote it: %v", err)
 		}
-		if err := SettleBoot(); err != nil || b.esp() != updated {
+		if err := SettleBoot(b.top); err != nil || b.esp() != updated {
 			t.Errorf("the same boot settled it: %v; the ESP has %s", err, b.esp())
 		}
 		b.boots("boot-3", viaLive)
 		if w, err := LoaderWaits(); !w || err != nil {
 			t.Errorf("it does not wait in the next boot: %v", err)
 		}
-		if err := SettleBoot(); err != nil || b.esp() != settled2 || b.chain() != "" || len(*alerts) != 0 {
+		if err := SettleBoot(b.top); err != nil || b.esp() != settled2 || b.chain() != "" || len(*alerts) != 0 {
 			t.Errorf("%v: the ESP has %s; %s; alerts %q", err, b.esp(), b.chain(), *alerts)
 		}
 		if _, err := os.Stat(chainFile()); err == nil {
@@ -449,7 +449,7 @@ func TestNewLoaderBoots(t *testing.T) {
 			b.write(filepath.Join(espDir, live[loaderGrub]), "tor")
 			b.boots("boot-3", viaDisk)
 			lose(b)
-			if err := SettleBoot(); err != nil || b.esp() != back1 || b.chain() != "didNotBoot" || !slices.Equal(*alerts, []string{"bootchain_failed"}) {
+			if err := SettleBoot(b.top); err != nil || b.esp() != back1 || b.chain() != "didNotBoot" || !slices.Equal(*alerts, []string{"bootchain_failed"}) {
 				t.Fatalf("%v: the ESP has %s; %s; alerts %q", err, b.esp(), b.chain(), *alerts)
 			}
 			// the next signed plan does not write it again, but the next version's
@@ -475,7 +475,7 @@ func TestNewLoaderBoots(t *testing.T) {
 			t.Fatal(err)
 		}
 		b.boots("boot-3", viaLive)
-		if err := SettleBoot(); err != nil || b.esp() != "2 2 2 2p | 2 2 2p 2" || b.chain() != "" || len(*alerts) != 0 {
+		if err := SettleBoot(b.top); err != nil || b.esp() != "2 2 2 2p | 2 2 2p 2" || b.chain() != "" || len(*alerts) != 0 {
 			t.Errorf("%v: the ESP has %s; %s; alerts %q", err, b.esp(), b.chain(), *alerts)
 		}
 	})
@@ -485,13 +485,13 @@ func TestNewLoaderBoots(t *testing.T) {
 			b, alerts := commit(t)
 			b.packages(v, 0)
 			b.boots("boot-3", viaLive)
-			if err := SettleBoot(); err != nil || b.esp() != settled2 || b.chain() != "" || len(*alerts) != 0 {
+			if err := SettleBoot(b.top); err != nil || b.esp() != settled2 || b.chain() != "" || len(*alerts) != 0 {
 				t.Errorf("it booted the box, %v: the ESP has %s; %s; alerts %q", err, b.esp(), b.chain(), *alerts)
 			}
 			b, alerts = commit(t)
 			b.packages(v, 0)
 			b.boots("boot-3", viaDisk)
-			if err := SettleBoot(); err != nil || b.esp() != back1 || b.chain() != "didNotBoot" || !slices.Equal(*alerts, []string{"bootchain_failed"}) {
+			if err := SettleBoot(b.top); err != nil || b.esp() != back1 || b.chain() != "didNotBoot" || !slices.Equal(*alerts, []string{"bootchain_failed"}) {
 				t.Errorf("it did not, %v: the ESP has %s; %s; alerts %q", err, b.esp(), b.chain(), *alerts)
 			}
 		})
@@ -503,7 +503,7 @@ func TestNewLoaderBoots(t *testing.T) {
 			t.Fatal(err)
 		}
 		b.boots("boot-3", viaDisk)
-		if err := SettleBoot(); err != nil || b.esp() != "1 1 2 1 | 1 1 1 -" {
+		if err := SettleBoot(b.top); err != nil || b.esp() != "1 1 2 1 | 1 1 1 -" {
 			t.Errorf("%v: the ESP has %s", err, b.esp())
 		}
 	})
@@ -519,7 +519,7 @@ func TestNewLoaderBoots(t *testing.T) {
 			b, alerts := commit(t)
 			b.boots("boot-3", viaLive)
 			lose(b)
-			if err := SettleBoot(); err == nil || b.esp() != updated || b.chain() != "written gen-3 boot-2" || len(*alerts) != 0 {
+			if err := SettleBoot(b.top); err == nil || b.esp() != updated || b.chain() != "written gen-3 boot-2" || len(*alerts) != 0 {
 				t.Errorf("%v: the ESP has %s; %s; alerts %q", err, b.esp(), b.chain(), *alerts)
 			}
 		})
@@ -541,7 +541,7 @@ func TestNewLoaderBoots(t *testing.T) {
 		if err := step(&Pending{Gen: "gen-4", BootMarks: BootMarks{BootChain: true}}, b.top); err != nil || b.chain() != "deferred gen-4 written gen-3 boot-2" {
 			t.Errorf("%v: %s", err, b.chain())
 		}
-		if err := SettleBoot(); err != nil || b.esp() != settled2 || b.chain() != "deferred gen-4" || !slices.Equal(*alerts, []string{"bootchain_deferred"}) {
+		if err := SettleBoot(b.top); err != nil || b.esp() != settled2 || b.chain() != "deferred gen-4" || !slices.Equal(*alerts, []string{"bootchain_deferred"}) {
 			t.Errorf("%v: the ESP has %s; %s; alerts %q", err, b.esp(), b.chain(), *alerts)
 		}
 	})
@@ -552,7 +552,7 @@ func TestNewLoaderBoots(t *testing.T) {
 		if err := step(&Pending{Gen: "gen-4", BootMarks: BootMarks{BootChain: true}}, b.top); err != nil {
 			t.Fatal(err)
 		}
-		if err := SettleBoot(); err != nil || b.esp() != back1 || b.chain() != "deferred gen-4 didNotBoot" || !slices.Equal(*alerts, []string{"bootchain_deferred", "bootchain_failed"}) {
+		if err := SettleBoot(b.top); err != nil || b.esp() != back1 || b.chain() != "deferred gen-4 didNotBoot" || !slices.Equal(*alerts, []string{"bootchain_deferred", "bootchain_failed"}) {
 			t.Errorf("%v: the ESP has %s; %s; alerts %q", err, b.esp(), b.chain(), *alerts)
 		}
 		if r, _ := readChain(); r.Packages != "grub-efi-amd64-signed 3, shim-signed 3" {
@@ -669,7 +669,7 @@ func TestLoaderCuts(t *testing.T) {
 					t.Fatalf("the rerun: %v; the ESP has %s; %s", err, b.esp(), b.chain())
 				}
 				b.boots("boot-4", viaLive)
-				if err := SettleBoot(); err != nil || b.esp() != settled2 || b.chain() != "" || len(*alerts) != 0 {
+				if err := SettleBoot(b.top); err != nil || b.esp() != settled2 || b.chain() != "" || len(*alerts) != 0 {
 					t.Errorf("%v: the ESP has %s; %s; alerts %q", err, b.esp(), b.chain(), *alerts)
 				}
 			})
@@ -698,7 +698,7 @@ func TestLoaderCuts(t *testing.T) {
 				t.Fatal(err)
 			}
 			b.boots("boot-3", tc.via)
-			b.power("esp "+tc.point, func() { SettleBoot() })
+			b.power("esp "+tc.point, func() { SettleBoot(b.top) })
 			if got, whole := b.esp(), map[string]string{viaLive: "2 2 2 2 |", viaDisk: "| 1 1 1 -"}[tc.via]; !strings.Contains(got, whole) || !strings.HasSuffix(got, " - (1 2)") {
 				t.Fatalf("after the cut the ESP has %s", got)
 			}
@@ -707,7 +707,7 @@ func TestLoaderCuts(t *testing.T) {
 			if tc.via == viaDisk {
 				want, chain, alert = back1, "didNotBoot", []string{"bootchain_failed"}
 			}
-			if err := SettleBoot(); err != nil || b.esp() != want || b.chain() != chain || !slices.Equal(*alerts, alert) {
+			if err := SettleBoot(b.top); err != nil || b.esp() != want || b.chain() != chain || !slices.Equal(*alerts, alert) {
 				t.Errorf("%v: the ESP has %s; %s; alerts %q", err, b.esp(), b.chain(), *alerts)
 			}
 		})
@@ -722,14 +722,14 @@ func TestLoaderCuts(t *testing.T) {
 			}
 			r, _ := readChain()
 			b.boots("boot-3", via)
-			if err := errors.Join(SettleBoot(), r.save()); err != nil {
+			if err := errors.Join(SettleBoot(b.top), r.save()); err != nil {
 				t.Fatal(err)
 			}
 			*alerts = nil
 			settled := b.esp()
 			b.write(filepath.Join(espDir, waits), left)
 			b.boots("boot-4", next)
-			if err := SettleBoot(); err != nil || b.esp() != settled || (b.chain() == "") != (via == viaLive) || len(*alerts) != map[string]int{viaLive: 0, viaDisk: 1}[via] {
+			if err := SettleBoot(b.top); err != nil || b.esp() != settled || (b.chain() == "") != (via == viaLive) || len(*alerts) != map[string]int{viaLive: 0, viaDisk: 1}[via] {
 				t.Errorf("a cut after settling a boot by %q, then one by %q: %v; the ESP has %s; %s; alerts %q", via, next, err, b.esp(), b.chain(), *alerts)
 			}
 		}
@@ -769,7 +769,7 @@ func TestLoaderVerify(t *testing.T) {
 			}
 			// EFI/BOOT boots the box then. That says nothing of a loader that was never whole: its write stays owed
 			b.boots("boot-3", viaDisk)
-			if err := SettleBoot(); err != nil || b.esp() != back1 || b.chain() != "failed gen-3" || len(*alerts) != 1 {
+			if err := SettleBoot(b.top); err != nil || b.esp() != back1 || b.chain() != "failed gen-3" || len(*alerts) != 1 {
 				t.Errorf("the next boot: %v; the ESP has %s; %s; alerts %q", err, b.esp(), b.chain(), *alerts)
 			}
 			// a cut before the record has it: the next run writes nothing to EFI/ubuntu before EFI/BOOT boots the box by itself

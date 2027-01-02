@@ -58,6 +58,8 @@ const usage = `usage:
                 (as root: at once, with an alert and no signature)
   agentbox os status   (admin: the generations, how far behind the kernel is, what holds the OS, and the update policy)
   agentbox os health | mark-last-good   (agentbox-health.service: the check that reports to rootd; firstboot's own step)
+  agentbox update FILE [--yes]   (as root, on the box: updates agentbox to the release in FILE, its agentbox-VERSION.tgz with the .minisig beside it. The box restarts to try it, and goes back by itself if that doesn't run well)
+  agentbox update apply DIR [--yes]   (what that runs of the new release's own program)
   agentbox os service-state check ntfy|tailscale   (each one's unit before it starts: no while an update's trial owes its state a snapshot or a restore)
   agentbox osbuild fetch lists|upgrade|full|plan|debs --arch A [--reinstall] [-- WORDS...]   (an osbuild-fetch@ unit's command; --props: its properties)
   agentbox osbuild apply --gen gen-N | --rollback gen-N [--op ID] [--enable UNIT | --disable UNIT | --arm | --disarm | --commit | --settle | --fixgrub | --service-snapshots] ...   (an osbuild-apply@ unit's command: builds rootd's generation, and makes every write to /bootpart)
@@ -235,6 +237,8 @@ func run(args []string) error {
 		return cmdImport(args[1:])
 	case "os":
 		return cmdOS(args[1:])
+	case "update":
+		return cmdUpdate(args[1:])
 	case "version":
 		fmt.Println(version)
 		return nil
