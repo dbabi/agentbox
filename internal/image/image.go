@@ -27,9 +27,9 @@ import (
 	"time"
 )
 
-// Refusal codes, in the reply rootd's task.start gives and in its log.
+// Refusal codes, in rootd's answers, its status and its log.
 const (
-	ReleaseSha256  = "IMAGE_RELEASE_SHA256"   // the archive is not the bytes the signed release's SHA256SUMS names
+	ReleaseSha256  = "IMAGE_RELEASE_SHA256"   // a file that a task image is built from is not the bytes the signed release's SHA256SUMS names
 	BadArchive     = "IMAGE_BAD_ARCHIVE"      // not a single-manifest OCI archive in the layout below
 	BlobMismatch   = "IMAGE_BLOB_MISMATCH"    // a blob, size or diff_id differs from what the manifest or config says
 	BadEnv         = "IMAGE_ENV"              // an Env entry with no '=' or a '*' in its name (CVE-2026-57231)

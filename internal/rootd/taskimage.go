@@ -111,7 +111,7 @@ type imageLoad struct {
 // newTaskImages is the box's: the release current names, built by systemd units.
 func (s *server) newTaskImages() *taskImages {
 	return &taskImages{t: s.tasks, dir: TaskImageDir, benches: accounts.WorkbenchDir, version: s.cfg.Version,
-		release: func() (string, error) { return filepath.EvalSymlinks(task.Release) },
+		release: func() (string, error) { return releaseNow(task.Release) },
 		build:   s.buildTaskImage, podman: userPodman, sync: func() { syscall.Sync() },
 		agents: func() ([]string, error) {
 			all, err := accounts.List(s.db)
@@ -126,6 +126,10 @@ func (s *server) newTaskImages() *taskImages {
 		recheck: make(chan struct{}, 1), loaded: map[uint32]string{}, bench: map[uint32]string{}, failed: map[uint32]error{},
 		loads: map[uint32]*imageLoad{}, state: "checking"}
 }
+
+// releaseNow is the folder that link, the box's current, names now. A build reads all its files there, so an upgrade that
+// moves the link meanwhile gives it no file of another release (#217).
+func releaseNow(link string) (string, error) { return filepath.EvalSymlinks(link) }
 
 // buildTaskImage builds the image of context c, the release's at rel, in TaskImageDir: root's, and traverse-only, as
 // each agent's podman opens the archive by its path.

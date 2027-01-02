@@ -3,7 +3,7 @@
 # there, from the first login to an agent's commit in a clone on the laptop, and then docs/wiki/Files.md, files to an agent and back. It
 # needs the internet and takes about an hour.
 #   hack/first-task-gate.sh [install|checks ...]   default: both, in order
-# install  hack/gate.sh none: the unattended install and the release pipeline. Its box uses a stub in place of the task image.
+# install  hack/gate.sh none: the unattended install and the release pipeline. Its box has no task image yet.
 # checks   hack/first-task-gate/walk.py takes each command out of both pages and runs it in the page's order: those for the box over ssh as
 #          its admin, those for the laptop on this host, each on a terminal. It fails at a command that it doesn't know, doesn't find or
 #          can't place, and where one prints anything else than the page says. The page sends its reader to sections of two others, so their
