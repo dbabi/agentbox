@@ -144,7 +144,7 @@ func Build(j Job, top string) (Built, error) {
 	}
 	k, err := build(j, root, boot, sums)
 	if err != nil {
-		return Built{}, discardBuild(top, m, err)
+		return Built{}, discardBuild(top, m, j.Release, err)
 	}
 	syscall.Sync() // gen-M is complete on disk before anything says it is built, or can boot it
 	return Built{Gen: m, Kernel: k, Entry: Entry(m, k), Release: j.Release, ServiceState: j.Release != "" || movesServices(j.Actions),
@@ -173,11 +173,11 @@ func onCommitted() (gen, entry string, err error) {
 	return cur, c, nil
 }
 
-// discardBuild is the end of a build, or of an arm that armed nothing, that failed for err: one ALERT, and gen-M is
-// gone from the pool, /bootpart and grub.cfg.
-func discardBuild(top, m string, err error) error {
+// discardBuild is the end of a build, for an update to release or not (""), or of an arm that armed nothing, that failed for
+// err: one ALERT, and gen-M is gone from the pool, /bootpart and grub.cfg.
+func discardBuild(top, m, release string, err error) error {
 	fmt.Fprintf(os.Stderr, "agentbox: ALERT: build %s discarded: %v\n", m, err)
-	alert("", "agentbox: os apply", "os apply discarded the generation it was building: the box keeps running the committed one")
+	alertEnd(release, "stopped before the restart: the release from before runs on", "os apply discarded the generation it was building: the box keeps running the committed one")
 	return errors.Join(err, drop(top, m))
 }
 

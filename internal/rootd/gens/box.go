@@ -413,29 +413,31 @@ func Settle() (*Pending, error) {
 	if err != nil || p == nil {
 		return p, err
 	}
-	gen, k, err := Booted()
+	over, booted, err := p.over()
 	if err != nil {
 		return nil, err
 	}
-	id, err := BootID()
-	if err != nil {
-		return nil, err
-	}
-	if id == p.BootID || (gen == p.Gen && k == p.Kernel) {
+	if !over {
 		return p, nil
 	}
-	if err := endTrial(p, Entry(gen, k)); err != nil {
+	if err := endTrial(p, booted); err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(os.Stderr, "agentbox: ALERT: trial %s failed: the box booted %s instead; it stays uncommitted\n", p.Entry, Entry(gen, k))
+	fmt.Fprintf(os.Stderr, "agentbox: ALERT: trial %s failed: the box booted %s instead; it stays uncommitted\n", p.Entry, booted)
+	alertEnd(p.Release, "failed: the release from before runs again, with its data", "an os apply trial failed: the box booted another entry, and the trial stays uncommitted")
 	if p.Release != "" {
-		alert("", "agentbox: update", "the update to agentbox "+p.Release+" failed: the release from before runs again, with its data")
 		record("update_failed", map[string]any{"release": p.Release})
-	} else {
-		alert("", "agentbox: os apply", "an os apply trial failed: the box booted another entry, and the trial stays uncommitted")
 	}
 	settled(p.Gen)
 	return nil, nil
+}
+
+// over says whether trial p has ended, and which entry runs: the box has restarted since the build, and not into p.
+func (p *Pending) over() (over bool, booted string, err error) {
+	gen, k, err := Booted()
+	id, ierr := BootID()
+	booted = Entry(gen, k)
+	return id != p.BootID && booted != p.Entry, booted, errors.Join(err, ierr)
 }
 
 // Mounts sets up the view an osbuild-apply@ unit works in. Callers run in a private mount namespace (CheckPrivate), so
@@ -573,6 +575,15 @@ func alert(key, title, msg string) {
 	if Alert != nil {
 		Alert(key, title, msg)
 	}
+}
+
+// alertEnd alerts how a change of the OS ended: an update of agentbox to release as update says, any other ("") as apply does.
+func alertEnd(release, update, apply string) {
+	if release != "" {
+		alert("", "agentbox: update", "the update to agentbox "+release+" "+update)
+		return
+	}
+	alert("", "agentbox: os apply", apply)
 }
 
 // Record, if set, has rootd append rec, an ALERT, to the audit log (§9). Nil, as in tests, records nothing.

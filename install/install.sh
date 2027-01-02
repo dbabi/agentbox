@@ -32,7 +32,7 @@ RCD=/usr/sbin/policy-rc.d
 pkgs="btrfs-progs minisign nftables podman crun systemd-container systemd-zram-generator curl openssl \
   ntfy uidmap dbus-user-session catatonit git llama.cpp-tools"
 missing() {
-  for p in $pkgs; do dpkg -s "$p" 2>/dev/null | grep -qx 'Status: install ok installed' || printf ' %s' "$p"; done
+  for p in $pkgs; do dpkg -s "$p" 2>/dev/null | grep -qxE 'Status: (install|hold) ok installed' || printf ' %s' "$p"; done
 }
 packaged() {
   getent passwd _ntfy >/dev/null || die "the ntfy package made no _ntfy user"
@@ -48,6 +48,7 @@ if [ "$mode" != --from-firstboot ]; then
   packaged
   [ "$mode" != --check ] || exit 0
   [ -d "$ETC/systemd/system" ] && [ -d "$A/current/systemd" ] || die "$ROOT is no clone of a system with agentbox"
+  export SYSTEMD_LOG_LEVEL=warning # what this writes to stderr is the update's reason if it fails, so no word of what went well
 fi
 R=$A/releases
 N=$R/.$VER.new
@@ -86,7 +87,9 @@ if [ -z "$ROOT" ]; then
   # A relative target, so the link also resolves where rescue media mounts @var_lib_agentbox.
   [ "$(readlink "$A/current")" = "releases/$VER" ] || { ln -sfn "releases/$VER" "$A/.current.new" && mv -T "$A/.current.new" "$A/current"; }
 else
-  # What the older release has and this one doesn't must not stay: first the links of its units, then its files.
+  # What the older release has and this one doesn't must not stay: first the links of its units, then its files. disable
+  # stops at a unit whose file is gone, so one that somebody has deleted comes back first.
+  install -m 0644 "$A"/current/systemd/* "$ETC/systemd/system/"
   # shellcheck disable=SC2046 # one unit name per word
   systemctl --root="$ROOT" disable $(enabled "$A/current")
   for f in "$A"/current/systemd/*; do rm -f "$ETC/systemd/system/${f##*/}"; done

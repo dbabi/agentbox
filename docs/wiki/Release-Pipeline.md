@@ -388,7 +388,7 @@ sudo agentbox update agentbox-<ver>.tgz
 2. The new release's own program checks the box. If something stands in the way, it names all of it and ends, and nothing has changed. If not, it says what will happen, and asks you to type `yes`.
 3. It builds the new system beside the one that runs, as [a package change](Generations-and-Updates.md#the-build) does. This takes a few minutes. Then the box restarts by itself.
 4. The new release is on trial for about two minutes. In that time [the box takes nothing new](#the-release-check-of-each-boot).
-5. If the health check passes, the box keeps the new release. From then on there is no way back. If not, the box restarts once more, within about 15 minutes, with the older release and its data from before.
+5. If the health check passes, the box keeps the new release. From then on there is no way back. If not, the box restarts once more, within about 15 minutes, with the older release and its data from before. Then it deletes the new system.
 
 From step 3 on, the work goes on without you, also if you press Ctrl-C or the connection breaks. `sudo journalctl -fu update-agentbox` shows it.
 

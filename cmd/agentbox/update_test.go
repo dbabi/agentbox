@@ -274,7 +274,7 @@ func TestUpdateApply(t *testing.T) {
 			os.Remove(currentLink)
 			os.Symlink("releases/0.5.0", currentLink)
 			updateBox.ready = func(string) error { return gens.ErrBusy }
-			state(rootd.UpdateState{Busy: "pnd_1 holds the OS lock"}, nil)("")
+			state(rootd.UpdateState{Busy: "pnd_1 holds the OS lock", Room: "an update takes 2 bytes of /bootpart, which has 1 free"}, nil)("")
 			os.Remove(firstbootDone)
 			os.WriteFile(updateBox.budgets, []byte("x"), 0o644)
 			os.Mkdir(filepath.Dir(updateBox.policy), 0o777)
@@ -283,6 +283,7 @@ func TestUpdateApply(t *testing.T) {
 - this box runs agentbox 0.5.0, which is not older than 0.4.0: an update can't go back
 - busy: an os.apply trial is pending
 - pnd_1 holds the OS lock
+- an update takes 2 bytes of /bootpart, which has 1 free
 - the box's first start is not over: sudo journalctl -u agentbox-firstboot.service shows how far it is
 - install.sh --check: exit status 1: install.sh: this box lacks git
 - the new release can't read DIR/budgets.toml: ...
@@ -298,6 +299,15 @@ func TestUpdateApply(t *testing.T) {
 			}
 			updateBox.ready = func(string) error { t.Error("asked more"); return nil }
 		}, "", "update: this box can't go to agentbox 0.4.0 now, and nothing has changed:\n- another update is under way: sudo journalctl -fu update-agentbox.service shows it"},
+		{"another one began at the question", "yes\n", nil, check, func(string) {
+			asked := 0
+			systemctl = func(...string) ([]byte, error) {
+				if asked++; asked == 2 {
+					return nil, nil
+				}
+				return nil, errors.New("exit status 3")
+			}
+		}, asks("0.3.0", "no task runs", ""), "update: another update is under way: sudo journalctl -fu update-agentbox.service shows it. This one has changed nothing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, said := newUpdateBox(t)
@@ -435,6 +445,18 @@ func TestUpdateUnit(t *testing.T) {
 				return rootd.UpdateState{}, errors.New("no db")
 			}
 		}, "private, mount, lock, before, unlock", "no db"},
+		{"busy by now", func(step func(string)) {
+			updateBox.before = func(string) (rootd.UpdateState, error) {
+				step("before")
+				return rootd.UpdateState{Busy: "an import"}, nil
+			}
+		}, "private, mount, lock, before, unlock", "an import"},
+		{"no room for it by now", func(step func(string)) {
+			updateBox.before = func(string) (rootd.UpdateState, error) {
+				step("before")
+				return rootd.UpdateState{Room: "no room"}, nil
+			}
+		}, "private, mount, lock, before, unlock", "no room"},
 		{"the build fails", func(step func(string)) {
 			updateBox.arm = func(gens.Update, string) (*gens.Pending, error) { step("arm"); return nil, errors.New("no build") }
 		}, "private, mount, lock, before, net, arm, unlock", "no build"},
@@ -466,27 +488,22 @@ func TestUpdateUnit(t *testing.T) {
 				}
 				return func() { step("unlock") }, nil
 			}
-			busy := "" // what rootd.db says
-			updateBox.before = func(string) (rootd.UpdateState, error) {
-				if busy == "" {
-					step("before")
-				}
-				return rootd.UpdateState{LastGen: 7, Busy: busy}, nil
-			}
+			updateBox.before = func(string) (rootd.UpdateState, error) { step("before"); return rootd.UpdateState{LastGen: 7}, nil }
 			updateBox.net = func() gens.Net { step("net"); return gens.Net{DNS: true} }
 			updateBox.arm = func(u gens.Update, top string) (*gens.Pending, error) {
 				step("arm")
 				if u.From != "0.3.0" || u.To != "0.4.0" || u.Dir != at || u.LastGen != 7 || *u.Base != (gens.Net{DNS: true}) || top != "/top" {
 					t.Errorf("arms %+v with %+v, on %s", u, *u.Base, top)
 				}
-				for _, why := range []string{"an import isn't finished", ""} {
-					if busy = why; why == "" {
-						busy = " " // no step of its own
-						continue
-					}
-					if err := u.Busy(); err == nil || err.Error() != why {
-						t.Errorf("busy: %v, want %q", err, why)
-					}
+				updateBox.before = func(string) (rootd.UpdateState, error) {
+					return rootd.UpdateState{Busy: "an import", Room: "none"}, nil
+				}
+				if err := u.Busy(); err == nil || err.Error() != "an import" {
+					t.Errorf("right before the arm: %v", err)
+				}
+				updateBox.before = func(string) (rootd.UpdateState, error) { return rootd.UpdateState{Room: "the new system took it"}, nil }
+				if err := u.Busy(); err != nil {
+					t.Errorf("the finished system needs no more room, but: %v", err)
 				}
 				// what gens tells in between: nothing of it may open rootd.db
 				gens.Alert("", "title", "the build's alert")
