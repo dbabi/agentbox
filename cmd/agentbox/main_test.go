@@ -476,6 +476,7 @@ func TestOSHealth(t *testing.T) {
 		{"the booted trial, unhealthy, its deadline gone", nil, trial, "gen-3", []string{"x"}, nil, "unlock reboot trial-deadline"},
 		{"the booted trial, its deadline gone, and no reboot", nil, trial, "gen-3", nil, syscall.EPERM, "unlock reboot trial-deadline"},
 		{"the booted trial, healthy, its deadline not read", nil, trial, "gen-3", nil, nil, "unlock"},
+		{"the booted trial, unhealthy, and the power went in its commit", nil, trial, "gen-3", []string{"x"}, nil, "unlock os.healthy gen-3"},
 	} {
 		switch tc.name {
 		case "held on a box that is no test box":
@@ -515,7 +516,12 @@ func TestOSHealth(t *testing.T) {
 		}
 		healthBox.fallBack = func() error { step("reboot"); return tc.err }
 		healthBox.booted = func() (string, string, error) { return tc.booted, k, nil }
-		healthBox.committed = func() (string, error) { return gens.Entry("gen-2", k), nil }
+		healthBox.committed = func() (string, error) {
+			if strings.HasSuffix(tc.name, "in its commit") {
+				return trial.Entry, nil
+			}
+			return gens.Entry("gen-2", k), nil
+		}
 		healthBox.tell = func(op, gen string) error {
 			step(op + " " + gen)
 			if tc.name == "rootd is down" {

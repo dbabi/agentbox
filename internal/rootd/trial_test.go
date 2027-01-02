@@ -23,8 +23,19 @@ import (
 	"agentbox/internal/rootd/osplan"
 )
 
+// onTrial is what agentbox-release.sh writes in the first boot of an update's trial in gen-4.
+const onTrial = "release=B\nfrom=A\ngen=gen-4\n"
+
+// dataRelease makes text b's record of whose the data is.
+func dataRelease(t *testing.T, b *osBox, text string) {
+	t.Helper()
+	must(t, os.MkdirAll(b.dir, 0o755))
+	must(t, os.WriteFile(filepath.Join(b.dir, "data-release"), []byte(text), 0o644))
+}
+
 // trying has m run the first boot of an update's trial (#1167): gen-4 is for release B, and the box keeps gen-3 until kept.
 func (m *osSim) trying(t *testing.T) (kept func()) {
+	dataRelease(t, m.s.osb, onTrial)
 	m.s.cfg.Version = "B"
 	m.mu.Lock()
 	m.gen, m.trial = "gen-4", &gens.Pending{Gen: "gen-4", Entry: gens.Entry("gen-4", genKernel), Release: "B", BootID: "boot-0"}
@@ -32,60 +43,69 @@ func (m *osSim) trying(t *testing.T) (kept func()) {
 	return func() { m.mu.Lock(); m.committed, m.trial = m.trial.Entry, nil; m.mu.Unlock() }
 }
 
-// TestTrial: rootd takes an update's trial for one from the first look until the commit, and no other boot (#1167). What it
-// can't read counts as one. Once there is none it reads nothing any more.
+// TestTrial: rootd takes an update's trial for one from the first look until the commit, with whichever kernel it runs, and
+// no other boot (#1167). What it can't read counts as one, but on a box with no update it reads nothing but the record: a
+// pending.json that is damaged closes no such box. Once there is no trial it reads nothing any more.
 func TestTrial(t *testing.T) {
-	update := gens.Pending{Gen: "gen-4", Entry: gens.Entry("gen-4", genKernel), Release: "B"}
-	change := update
-	change.Release = ""
 	no := errors.New("unreadable")
 	for _, tc := range []struct {
-		name    string
-		pending *gens.Pending
-		gen     string
-		kept    string
-		unread  string
-		want    bool
+		name   string
+		record string // "" for none
+		gen    string
+		kernel string
+		kept   string
+		unread string
+		want   bool
 	}{
-		{"no trial", nil, "gen-3", "gen-3", "", false},
-		{"an OS change's trial", &change, "gen-4", "gen-3", "", false},
-		{"an OS change's trial in a boot that can't be told", &change, "gen-4", "gen-3", "booted", false},
-		{"an update that waits for its reboot", &update, "gen-3", "gen-3", "", false},
-		{"an update's trial", &update, "gen-4", "gen-3", "", true},
-		{"its commit is under way", &update, "gen-4", "gen-4", "", false},
-		{"pending.json can't be read", nil, "gen-3", "gen-3", "pending", true},
-		{"no trial and a boot that can't be told", nil, "gen-3", "gen-3", "booted", false},
-		{"a boot that can't be told", &update, "gen-4", "gen-3", "booted", true},
-		{"what is kept can't be read", &update, "gen-4", "gen-3", "committed", true},
+		{"a box from before the record", "", "gen-3", genKernel, "gen-3", "booted", false},
+		{"no update", "release=B\n", "gen-3", genKernel, "gen-3", "booted", false},
+		{"an OS change's trial", "release=B\n", "gen-4", genKernel, "gen-3", "", false},
+		{"an update that waits for its restart", "release=A\n", "gen-3", genKernel, "gen-3", "", false},
+		{"an update's trial", onTrial, "gen-4", genKernel, "gen-3", "", true},
+		{"an update's trial with its other kernel", onTrial, "gen-4", "7.0.0-1-generic", "gen-3", "", true},
+		{"its commit is under way", onTrial, "gen-4", genKernel, "gen-4", "", false},
+		{"its commit was cut and its other kernel runs", onTrial, "gen-4", "7.0.0-1-generic", "gen-4", "", false},
+		{"the older release's system", onTrial, "gen-3", genKernel, "gen-3", "", false},
+		{"the record can't be read", onTrial, "gen-3", genKernel, "gen-3", "record", true},
+		{"a boot that can't be told", onTrial, "gen-4", genKernel, "gen-3", "booted", true},
+		{"what is kept can't be read", onTrial, "gen-4", genKernel, "gen-3", "committed", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := newOSSim(t)
-			m.gen, m.trial, m.committed = tc.gen, tc.pending, gens.Entry(tc.kept, genKernel)
-			pending, boot, committed := m.s.osb.pending, booted, committedEntry
-			reads := 0
-			m.s.osb.pending = func() (*gens.Pending, error) {
-				if reads++; tc.unread == "pending" {
-					return nil, no
+			m.s.osb.pending = func() (*gens.Pending, error) { return nil, no } // it is never asked
+			if tc.record != "" {
+				dataRelease(t, m.s.osb, tc.record)
+			}
+			if tc.unread == "record" {
+				must(t, os.Remove(filepath.Join(m.s.osb.dir, "data-release")))
+				must(t, os.Mkdir(filepath.Join(m.s.osb.dir, "data-release"), 0o755))
+			}
+			booted = func() (string, string, error) {
+				if tc.unread == "booted" {
+					return "", "", no
 				}
-				return pending()
+				return tc.gen, tc.kernel, nil
 			}
-			if tc.unread == "booted" {
-				booted = func() (string, string, error) { return "", "", no }
+			committedEntry = func() (string, error) {
+				if tc.unread == "committed" {
+					return "", no
+				}
+				return gens.Entry(tc.kept, genKernel), nil
 			}
-			if tc.unread == "committed" {
-				committedEntry = func() (string, error) { return "", no }
+			for range 2 {
+				if got := m.s.trial(); got != tc.want {
+					t.Errorf("trial: %v", got)
+				}
 			}
-			if got := m.s.trial(); got != tc.want {
-				t.Errorf("trial: %v", got)
+			// the next look finds the other answer, and only a trial takes another look
+			os.Remove(filepath.Join(m.s.osb.dir, "data-release"))
+			booted = func() (string, string, error) { return "gen-4", genKernel, nil }
+			committedEntry = func() (string, error) { return gens.Entry("gen-3", genKernel), nil }
+			if !tc.want {
+				dataRelease(t, m.s.osb, onTrial)
 			}
-			was := reads
-			if got := m.s.trial(); got != tc.want || (reads > was) != tc.want {
-				t.Errorf("asked again: %v, after %d more reads", got, reads-was)
-			}
-			m.s.osb.pending, booted, committedEntry = pending, boot, committed
-			m.trial = nil
 			if m.s.trial() {
-				t.Error("a trial, with none pending")
+				t.Error("a trial, once there was none")
 			}
 		})
 	}
@@ -262,8 +282,8 @@ func TestTrialWaits(t *testing.T) {
 	keptPoll, sweepEvery, gitPoll = time.Millisecond, 10*time.Millisecond, time.Millisecond
 	t.Cleanup(func() { keptPoll, sweepEvery, gitPoll = poll, every, gitEvery })
 	var looks, asked atomic.Int32
-	pending, git := m.s.osb.pending, m.gitFn
-	m.s.osb.pending = func() (*gens.Pending, error) { looks.Add(1); return pending() }
+	boot, git := booted, m.gitFn
+	booted = func() (string, string, error) { looks.Add(1); return boot() }
 	m.gitFn = func(r map[string]any) (map[string]any, error) { asked.Add(1); return git(r) }
 	gone, end := context.WithCancel(t.Context())
 	end()
@@ -318,14 +338,14 @@ func TestTrialImages(t *testing.T) {
 	none := filepath.Join(r.box.dir, "none")
 	r.s.cfg.BasesList, r.s.cfg.BasesDir, r.s.cfg.PullDir = none, none, none
 	boot, committed := booted, committedEntry
-	booted = func() (string, string, error) { return "gen-4", genKernel, nil }
-	committedEntry = func() (string, error) { return gens.Entry("gen-3", genKernel), nil }
+	var looks, kept atomic.Int32 // kept: the committed generation
+	kept.Store(3)
+	booted = func() (string, string, error) { looks.Add(1); return "gen-4", genKernel, nil }
+	committedEntry = func() (string, error) { return gens.Entry(gens.Gen(int(kept.Load())), genKernel), nil }
 	t.Cleanup(func() { booted, committedEntry = boot, committed })
 	short(t, &keptPoll, time.Millisecond)
-	var trial atomic.Pointer[gens.Pending]
-	var looks atomic.Int32
-	trial.Store(&gens.Pending{Gen: "gen-4", Entry: gens.Entry("gen-4", genKernel), Release: "B"})
-	r.s.osb = &osBox{pending: func() (*gens.Pending, error) { looks.Add(1); return trial.Load(), nil }}
+	r.s.osb = &osBox{dir: t.TempDir()}
+	dataRelease(t, r.s.osb, onTrial)
 	ctx, cancel := context.WithCancel(t.Context())
 	ended := make(chan struct{})
 	go func() { r.s.imageLoops(ctx); close(ended) }()
@@ -334,7 +354,7 @@ func TestTrialImages(t *testing.T) {
 	if !eventually(func() bool { return looks.Load() > 20 }) || stops() != 0 {
 		t.Errorf("in a trial: %d looks for the commit, systemctl %q", looks.Load(), r.ctl)
 	}
-	trial.Store(nil)
+	kept.Store(4)
 	if !eventually(func() bool { return stops() > 0 }) {
 		t.Error("once the update is kept no image is looked after")
 	}

@@ -149,8 +149,8 @@ func keepRelease(p *Pending, top string) (ids []string, err error) {
 		ids, err = deleteGens(top, all, older)
 	}
 	if err != nil {
-		alert("older-generations", "agentbox: update", "agentbox "+p.Release+" is kept, but the system generations of the older release could not be deleted. "+
-			"Every OS change is refused busy until that works: the box tries again every minute")
+		alert("older-generations", "agentbox: update", "agentbox "+p.Release+" is kept, but GRUB's menu still has a system of the older release, which can't start any more. "+
+			"Every OS change is refused busy until that is gone: the box tries again every minute")
 		return ids, err
 	}
 	hold("data-release")
@@ -172,7 +172,11 @@ func keepRelease(p *Pending, top string) (ids []string, err error) {
 			continue
 		}
 		id, err := deleteSubvol(filepath.Join(before, s))
-		ids, lerr = append(ids, id), errors.Join(lerr, err)
+		if err != nil {
+			lerr = errors.Join(lerr, err)
+			continue
+		}
+		ids = append(ids, id)
 	}
 	if lerr = errors.Join(lerr, os.RemoveAll(before)); lerr != nil {
 		fmt.Fprintf(os.Stderr, "agentbox: %s is kept, but something of the older release is left: %v\n", p.Release, lerr)
