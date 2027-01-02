@@ -357,11 +357,12 @@ func (s *Server) sendBundle(ctx context.Context, r ctlReq, c net.Conn) error {
 	if err := g.Start(); err != nil {
 		return err
 	}
-	stuck := time.AfterFunc(bundleTime, func() { cancel(fmt.Errorf("nothing of the bundle moved for %v", bundleTime)) })
+	limit := bundleTime // read once: the timer's own goroutine can outlive this call
+	stuck := time.AfterFunc(limit, func() { cancel(fmt.Errorf("nothing of the bundle moved for %v", limit)) })
 	defer stuck.Stop()
 	send := func(b []byte) error {
-		stuck.Reset(bundleTime)
-		c.SetWriteDeadline(time.Now().Add(bundleTime))
+		stuck.Reset(limit)
+		c.SetWriteDeadline(time.Now().Add(limit))
 		if _, err := c.Write(b); err != nil {
 			c.Close() // it can have a part of b, and nothing may follow that
 			return err

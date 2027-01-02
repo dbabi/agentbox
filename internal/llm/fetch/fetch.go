@@ -161,13 +161,14 @@ func File(ctx context.Context, c *http.Client, src, dst string, size int64, sum 
 // copyWatched copies src to dst and returns the bytes copied, src's error and dst's apart: one is the host's, the
 // other the box's. A src that sends nothing for stall is cut through cancel.
 func copyWatched(dst io.Writer, src io.Reader, cancel context.CancelCauseFunc) (n int64, rerr, werr error) {
-	t := time.AfterFunc(stall, func() { cancel(fmt.Errorf("no byte in %v", stall)) })
+	limit := stall // read once: the timer's own goroutine can outlive this call
+	t := time.AfterFunc(limit, func() { cancel(fmt.Errorf("no byte in %v", limit)) })
 	defer t.Stop()
 	buf := make([]byte, 256<<10)
 	for {
 		m, err := src.Read(buf)
 		if m > 0 {
-			t.Reset(stall)
+			t.Reset(limit)
 			if _, werr = dst.Write(buf[:m]); werr != nil {
 				return n, nil, werr
 			}
