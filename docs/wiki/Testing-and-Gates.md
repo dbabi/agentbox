@@ -21,7 +21,7 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 | Disk question gate | `hack/gate.sh ask [uefi\|bios]` | Apple Silicon Mac | like the install gate |
 | Disk guard gate | `hack/gate.sh dup-serial` | Apple Silicon Mac | about 1.5 min |
 | Failed install gate | `hack/archive-gate.sh [seed\|cut ...]` | Apple Silicon Mac | about 30 min: `seed` about 8 min, `cut` about 23 min |
-| Box update gate | `hack/box-update-gate.sh [uefi\|bios] [install\|refuse\|data\|update\|fails\|cuts\|kept ...]` | Apple Silicon Mac, with internet for the Ubuntu archive | @@MIN@@ |
+| Box update gate | `hack/box-update-gate.sh [uefi\|bios] [install\|refuse\|data\|update\|fails\|cuts\|kept\|from ...]` | Apple Silicon Mac, with internet for the Ubuntu archive | @@MIN@@ |
 | `os.apply` gates | `hack/apply-gate.sh none\|tpm2\|tpm2+tang [uefi\|bios] [scenario ...]` | Apple Silicon Mac | about 90 min for all five scenarios on arm64 |
 | Service state gate (milestone 7) | `hack/service-state-gate.sh none [uefi\|bios] [install\|fallback\|cuts\|commit\|phone\|update ...]` | Apple Silicon Mac, with internet for the Ubuntu archive, Tailscale's package repository and ntfy's release on GitHub | about 1 h on a GitHub runner, with the `none` install |
 | Update gate (milestone 7) | `hack/update-gate.sh [install\|policy\|agent\|busy\|nightly\|floor\|held\|window ...]` | Apple Silicon Mac, with internet for the Ubuntu archive and Tailscale's package repository | about 50 min on a GitHub runner, with the `none` install |
@@ -54,7 +54,7 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 | Clear gate (milestone 8) | `hack/clear-gate.sh [install\|release\|review\|ack\|stale\|holders\|crash\|restore\|disk-full\|deps\|npm\|npm-push\|branches\|history\|big\|ids\|cuts ...]` | Apple Silicon Mac, with internet for the box's task image; `cuts` needs what power-cut replay needs, and 62 GiB free | about 35 min, with the `none` install, plus about 10 min in which the box builds its task image; `install cuts` about 110 min on a GitHub runner |
 | Bus gate (milestone 8) | `hack/bus-gate.sh [install\|release\|chain\|deputy\|provenance\|taint\|audit-down\|inbox\|limits\|cancel\|restart\|grants\|canary\|ids ...]` | Apple Silicon Mac, with internet for the box's task image | about 18 min, with the `none` install, plus about 10 min in which the box builds its task image |
 | Memory gate (milestone 8) | `hack/memory-gate.sh [install\|release\|write\|quarantine\|read-taint\|bound\|session\|epoch\|cap\|forget\|review\|purge\|digest\|exports\|postinstall\|note\|audit-down\|canary\|retire\|ids ...]` | Apple Silicon Mac, with internet for the box's task image | 30 to 55 min on a GitHub runner, with the `none` install, plus about 10 min in which the box builds its task image |
-| Export gate (milestone 9) | `hack/export-gate.sh [install\|release\|export\|import ...]` | Apple Silicon Mac; `import` needs internet for the task image of each box | about 12 min for `install export`; 75 min for `install import` on a GitHub runner, with two installs |
+| Export gate (milestone 9) | `hack/export-gate.sh [install\|release\|export\|import\|update ...]` | Apple Silicon Mac; `import` and `update` need internet for the task image of each box | about 12 min for `install export`; on a GitHub runner 75 min for `install import`, with two installs, and @@MINX@@ for `install update` |
 | First task gate (milestone 9) | `hack/first-task-gate.sh [install\|checks ...]` | Apple Silicon Mac, with internet for the task image's build | about 31 min on a GitHub runner, with the `none` install |
 | Benchmark (milestone 9) | `hack/bench-gate.sh [install\|release\|injection\|poisoning\|deputy\|drift\|blocked\|accident\|mix ...]` | Apple Silicon Mac, with internet for the box's task image | on a GitHub runner, with the `none` install and the image: about 80 min for the attacks, about 74 min for `install mix` |
 | Local model gate (milestone 7) | `hack/llm-gate.sh [install\|release\|checks ...]` | Apple Silicon Mac, with internet for the pinned model, 676 MB, and for the box's task image | about 14 min, with the `none` install, plus about 10 min in which the box builds its task image |
@@ -487,6 +487,8 @@ The `PASS` and `FAIL` lines go to `.vm/archive-gate.txt`.
 hack/box-update-gate.sh                      # install, refuse, data and update
 hack/box-update-gate.sh install fails kept   # updates that fail, and power cuts while a new release is being kept
 hack/box-update-gate.sh install cuts         # a power cut at each step of the data's way there and back
+hack/box-update-gate.sh from                 # the update of an older release's box
+AGENTBOX_EXPORT_MODE=tpm2 hack/export-gate.sh install update   # the update of a box full of work, on an encrypted disk
 ```
 
 This gate tests [an update of agentbox](Release-Pipeline.md#8-update-the-release-on-a-box), and what [each boot does for one](Release-Pipeline.md#the-release-check-of-each-boot):
@@ -501,6 +503,13 @@ This gate tests [an update of agentbox](Release-Pipeline.md#8-update-the-release
 - **`fails`** runs three updates that must fail. In the first the new release's program doesn't start, in the second its system can look up no name, and in the third rootd is killed 8 seconds after each start. Each time the older release must come back by itself, and the PC's screen and an SSH login must say so. Each file of its data must be as it was before the trial, and each quota limit too. The last two change the data first.
 - **`cuts`** cuts the power after every single command that copies the data for a trial, and after every one that brings it back. Each of these cuts comes twice: once the older system starts after it, and once the new one, as if somebody had picked it in GRUB's menu. Each system must find the data of its own release, whole. That takes about 90 restarts.
 - **`kept`** cuts the power before each of four steps of what keeps a new release. The release must be kept all the same. Twice the older system starts in between, from GRUB's menu: none of its services may run, and the screen must say why. Then the box must take one more update.
+- **`from`** begins with a box of an older release, which has no `agentbox update` yet: the tag `m9-rc1`, or the one that `AGENTBOX_FROM` names. That tag's own install gate makes the box. Then the gate types the lines that check the newer release and start its program. The first update must fail, and the older release must come back with its data. The second one must be kept.
+
+The stage `update` of the [export gate](#milestone-9-gates) is about the agents' work. Three agents have files, branches, tasks, messages and notes there, and the box has a policy and disk limits of its own. The newer release adds a column to each database. The gate then looks for three things:
+
+- Each new column is there, and all the rest is as it was before the update.
+- The work goes on. A task's answer from before can be read, the policy still holds, and a new task goes on from an older one's branch.
+- The next ordinary change of Ubuntu's packages is kept too.
 
 A power cut is a reset of the VM here. What Linux has not written yet is lost, but not what the disk has already taken.
 

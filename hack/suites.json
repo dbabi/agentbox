@@ -82,6 +82,8 @@
   {"name": "box-update", "run": "hack/box-update-gate.sh install refuse data update"},
   {"name": "box-update-fails", "run": "hack/box-update-gate.sh install fails kept"},
   {"name": "box-update-cuts", "run": "hack/box-update-gate.sh install cuts"},
+  {"name": "box-update-from", "run": "hack/box-update-gate.sh from"},
+  {"name": "box-update-full", "run": "AGENTBOX_EXPORT_MODE=tpm2 hack/export-gate.sh install update"},
   {"name": "w4-registry", "run": "hack/registry-gate.sh install checks"},
   {"name": "w4-sockets", "run": "hack/sockets-gate.sh install check"},
   {"name": "w3-firewall", "run": "hack/fw-gate.sh install checks"},
