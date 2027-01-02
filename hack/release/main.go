@@ -294,13 +294,14 @@ type file struct {
 	mode      int64
 }
 
-// inputs lists the repo files that the release packs as they are: install.sh, the local repos' pre-receive hook
+// inputs lists the repo files that the release packs as they are: install.sh, the script that checks at each boot whose data
+// the box has (#1167), the local repos' pre-receive hook
 // (agentbox-git points core.hooksPath at its dir in the release, §6.3), the script that the kernel runs in modprobe's
 // place (#995), LICENSE, and every file in apt/ (the OS
 // planner's apt config and keyrings, #739), image/task/ (the build context of the task image each box builds, #757),
 // systemd/, sysusers.d/ and tmpfiles.d/.
 func inputs() ([]file, error) {
-	return committed("install/install.sh", "git-hooks/pre-receive", "kernel/modprobe", "LICENSE", "apt", "image/task", "systemd", "sysusers.d", "tmpfiles.d")
+	return committed("install/install.sh", "install/agentbox-release.sh", "git-hooks/pre-receive", "kernel/modprobe", "LICENSE", "apt", "image/task", "systemd", "sysusers.d", "tmpfiles.d")
 }
 
 // setupPages lists the playbook for a coding agent that sets up a PC, and the page of problems it looks things up in. The
@@ -339,8 +340,8 @@ func committed(paths ...string) ([]file, error) {
 		}
 		f := file{p, p, 0o644}
 		switch p {
-		case "install/install.sh":
-			f = file{"install.sh", p, 0o755}
+		case "install/install.sh", "install/agentbox-release.sh":
+			f = file{filepath.Base(p), p, 0o755}
 		case "git-hooks/pre-receive", "kernel/modprobe":
 			f.mode = 0o755
 		case "setup/PLAYBOOK.md":

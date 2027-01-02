@@ -17,6 +17,7 @@ case $VER in ''|[!0-9A-Za-z]*|*[!0-9A-Za-z._~-]*) die "bad release version '$VER
 A=/var/lib/agentbox
 ETC=/etc
 L=/usr/lib
+SB=/usr/local/sbin
 RCD=/usr/sbin/policy-rc.d
 R=$A/releases
 N=$R/.$VER.new
@@ -49,15 +50,11 @@ else
   sync # btrfs can commit the rename before the staged data: a cut would leave a short release that every rerun refuses
   mv "$N" "$R/$VER"
 fi
-# Relative targets, so the links also resolve where rescue media mounts @var_lib_agentbox.
-cur=$(readlink "$A/current" || :)
-if [ "$cur" != "releases/$VER" ]; then
-  [ -z "$cur" ] || { ln -sfn "$cur" "$A/.previous.new" && mv -T "$A/.previous.new" "$A/previous"; }
-  ln -sfn "releases/$VER" "$A/.current.new" && mv -T "$A/.current.new" "$A/current"
-fi
+# A relative target, so the link also resolves where rescue media mounts @var_lib_agentbox.
+[ "$(readlink "$A/current")" = "releases/$VER" ] || { ln -sfn "releases/$VER" "$A/.current.new" && mv -T "$A/.current.new" "$A/current"; }
 # Users and dirs before any unit that names them: the firewall names every service user and ntfy's packaged _ntfy
 # (ARCHITECTURE.md Appendix B), and socket units resolve SocketUser= when they start (§2.1). Copies on the root file
-# system, like the units: systemd-sysusers and systemd-tmpfiles read them at every boot.
+# system, like the units: systemd-tmpfiles reads them at every boot, and systemd-sysusers at the one after an update of /usr.
 install -m 0644 "$R/$VER/sysusers.d/agentbox.conf" "$L/sysusers.d/agentbox.conf"
 systemd-sysusers "$L/sysusers.d/agentbox.conf"
 # agentbox-disk.conf limits the data that waits for the disk (§9, #878).
@@ -119,6 +116,14 @@ esac
 mkdir -p "$ETC/systemd/user"
 ln -sfn /dev/null "$ETC/systemd/user/podman-auto-update.timer"
 ln -sfn /dev/null "$ETC/systemd/user/podman-auto-update.service"
+# Which release this root file system is for, and whose data the disk has: agentbox-release.service compares them before any
+# other agentbox unit of a boot starts (§3.2). Both before that unit is enabled.
+install -d -m 0700 "$A/os"
+printf 'release=%s\n' "$VER" > "$A/os/.data-release.new"
+mv -f "$A/os/.data-release.new" "$A/os/data-release"
+printf '%s\n' "$VER" > "$ETC/.agentbox-release.new"
+mv -f "$ETC/.agentbox-release.new" "$ETC/agentbox-release"
+install -m 0755 "$S/agentbox-release.sh" "$SB/agentbox-release"
 # PID 1 loads units before /var/lib/agentbox is mounted, so the units are copies on the root file system.
 install -m 0644 "$R/$VER"/systemd/* "$ETC/systemd/system/"
 systemctl daemon-reload
