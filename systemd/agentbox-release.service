@@ -7,12 +7,15 @@
 # boot.
 #
 # Before systemd-tmpfiles-setup: that one makes control/ and keys/ at each boot, and beside a restore it could make an empty one
-# where the copy belongs.
+# where the copy belongs. And before each unit that needs it, by name: what sysinit.target puts in order holds only while it
+# starts itself. After a failed check every later start of reconcile, for the login of an agent's user as well, would
+# otherwise run it beside the next check.
 [Unit]
 Description=agentbox release check
 DefaultDependencies=no
 After=local-fs.target
-Before=systemd-tmpfiles-setup.service agentbox-firewall.service sysinit.target
+Before=systemd-tmpfiles-setup.service sysinit.target agentbox-firewall.service
+Before=agentbox-reconcile.service agentbox-health.service agentbox-screen.service
 
 [Service]
 Type=oneshot

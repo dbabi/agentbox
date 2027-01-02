@@ -465,10 +465,10 @@ func TestReleaseScriptStopped(t *testing.T) {
 }
 
 // TestReleaseUnit: a service that opens a database, or that says whether the box is well, doesn't start in a boot whose release
-// check failed. What may start all the same is named here with its reason. And the check comes before all of them.
+// check failed. What may start all the same is named here with its reason. And the check comes before all of them, also at a
+// start after the boot has ended: then sysinit.target puts nothing in order any more, so each unit names what it waits for.
 func TestReleaseUnit(t *testing.T) {
 	anyway := map[string]string{
-		"agentbox-release":  "is the check",
 		"agentbox-firewall": "a box that runs nothing must still be closed",
 		"agentbox-modprobe": "only a sleep that keeps a cgroup",
 		// each passes a connection on, to a service that isn't there
@@ -479,7 +479,7 @@ func TestReleaseUnit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requires, text := map[string][]string{}, map[string]string{}
+	requires, after, text := map[string][]string{}, map[string][]string{}, map[string]string{}
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {
@@ -488,26 +488,31 @@ func TestReleaseUnit(t *testing.T) {
 		u := filepath.Base(f)
 		text[u] = string(b)
 		for l := range strings.Lines(string(b)) {
-			if v, ok := strings.CutPrefix(strings.TrimSpace(l), "Requires="); ok {
-				requires[u] = append(requires[u], strings.Fields(v)...)
+			key, v, _ := strings.Cut(strings.TrimSpace(l), "=")
+			switch names := strings.Fields(v); key {
+			case "Requires":
+				requires[u] = append(requires[u], names...)
+			case "RequiredBy":
+				for _, n := range names {
+					requires[n] = append(requires[n], u)
+				}
+			case "After":
+				after[u] = append(after[u], names...)
+			case "Before":
+				for _, n := range names {
+					after[n] = append(after[n], u)
+				}
 			}
 		}
 	}
 	check := text["agentbox-release.service"]
 	for _, l := range []string{"\nDefaultDependencies=no\n", "\nAfter=local-fs.target\n", "\nType=oneshot\n", "\nRemainAfterExit=yes\n", "\nExecStart=/usr/local/sbin/agentbox-release\n",
-		"\nBefore=systemd-tmpfiles-setup.service agentbox-firewall.service sysinit.target\n"} {
+		"\nBefore=systemd-tmpfiles-setup.service sysinit.target agentbox-firewall.service\n"} {
 		if !strings.Contains(check, l) {
 			t.Errorf("agentbox-release.service lacks %q", l)
 		}
 	}
-	m := regexp.MustCompile(`(?m)^RequiredBy=(.*)$`).FindStringSubmatch(check)
-	if m == nil {
-		t.Fatal("nothing requires agentbox-release.service")
-	}
-	needs := map[string]bool{}
-	for _, u := range strings.Fields(m[1]) {
-		needs[u] = true
-	}
+	needs := map[string]bool{"agentbox-release.service": true}
 	for more := true; more; {
 		more = false
 		for u, rs := range requires {
@@ -516,9 +521,16 @@ func TestReleaseUnit(t *testing.T) {
 			}
 		}
 	}
+	for u, rs := range requires {
+		for _, r := range rs {
+			if needs[r] && !slices.Contains(after[u], r) {
+				t.Errorf("%s needs %s, and doesn't wait for it", u, r)
+			}
+		}
+	}
 	for u, s := range text {
 		name, service := strings.CutSuffix(u, ".service")
-		if why := anyway[name]; service && needs[u] == (why != "") {
+		if why := anyway[name]; service && u != "agentbox-release.service" && needs[u] == (why != "") {
 			t.Errorf("%s needs the check: %v (%s)", u, needs[u], why)
 		}
 		// after sysinit.target, which the check is before, or after the firewall, which it is before too
