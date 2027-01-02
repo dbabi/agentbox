@@ -71,5 +71,7 @@ crowd() {
   btrfs subvolume snapshot -r -i "1/$n" . "$AG/$1/gate-snap" && sync && runuser -u "ag-$1" -- sh -c 'ls d | awk "NR % 7 == 0" | sed s,^,d/, | xargs rm' && sync &&
     cd / && e=$(qg "1/$n" exclusive) && echo "$1 holds $e bytes" && [ "$e" -gt $((64 << 20)) ]
 }
-# stuck AGENT: a write of AGENT in its workspace fails with "Disk quota exceeded"
-stuck() { ! e=$(LC_ALL=C runuser -u "ag-$1" -- dd if=/dev/urandom "of=$WS/$1/more" bs=64k count=16 conv=fsync 2>&1) && echo "$e" && echo "$e" | grep -q 'Disk quota exceeded'; }
+# stuck AGENT: a write of AGENT in its workspace fails with "Disk quota exceeded". It adds to a file that is there: only such a write
+# leaves a change time in memory that isn't on the disk. A new file is refused before it has one, and the time of crowd's last write can
+# reach the disk
+stuck() { ! e=$(LC_ALL=C runuser -u "ag-$1" -- dd if=/dev/urandom "of=$WS/$1/fill" bs=64k count=1 oflag=append conv=notrunc 2>&1) && echo "$e" && echo "$e" | grep -q 'Disk quota exceeded'; }
