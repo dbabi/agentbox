@@ -22,7 +22,7 @@ For a release that the project publishes, only step 5 is left: its [laptop CLI](
 | Firstboot checks and install | Built. Proven in QEMU VM gates. |
 | `install.sh` link switch and re-run | Built. Proven in QEMU VM gates. |
 | Release download over HTTPS | Built. The release gate downloads releases from GitHub at first boot, but has not yet installed one that way. See [Testing and Gates](Testing-and-Gates.md). |
-| [The release check of each boot](#the-release-check-of-each-boot) | Built. Proven in QEMU VM gates for a box with one release. Its part in an update is proven only with a fake disk, because no command starts an update yet. |
+| [The release check of each boot](#the-release-check-of-each-boot) | Built. Proven in QEMU VM gates. For its part in an update, the gate plays both releases, because no command starts an update yet. |
 | Release update on an installed box | Not built. A new release means a reinstall. [An export](Encryption-and-Recovery.md#export-the-agents-work) carries the agents' work over. |
 | Real hardware | Not run. |
 
@@ -315,7 +315,7 @@ The link targets are relative. They still resolve when rescue media mounts the s
 
 - A release can give its databases a new form, which an older release can't read. So its services start only if both files name the same release.
 - If the names differ, or one is missing, no service that opens agentbox's data starts. The firewall still loads, and SSH still works.
-- The PC's screen then says `agentbox did not start.`, the reason, and what to do. The whole log is in `sudo journalctl -b -u agentbox-release`.
+- The PC's screen and each login over SSH then say `agentbox did not start.`, the reason, and what to do. The whole log is in `sudo journalctl -b -u agentbox-release`.
 - The check is a shell script, and each generation has its own copy. So it needs nothing of a release that doesn't start.
 
 On every box of today both files name the same release, because firstboot installs the only one.
