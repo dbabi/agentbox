@@ -57,7 +57,7 @@ var applyBox = struct {
 	arm     func(b gens.Built, op, plan string, noReboot bool, top string) (*gens.Pending, error)
 	disarm  func(gen, op, top string) error
 	commit  func(gen, top string) error
-	settle  func() error
+	settle  func(top string) error
 	fixGrub func() error
 	save    func(gen string) error
 }{gens.CheckPrivate, mountTop, gens.Lock, buildRow, gens.Arm, gens.Disarm, gens.Commit, gens.SettleBoot, gens.FixGrub, gens.SnapshotServices}
@@ -75,9 +75,10 @@ func mountTop() (string, error) {
 // the one writer of /bootpart but firstboot's mark-last-good (#740): with no mode flag it builds the generation, from a
 // closure or with one unit enabled or disabled (#743), --arm sets its one-time boot up, --rollback does so for a kept
 // generation, --disarm takes that back and deletes a generation that isn't kept, --commit makes the healthy trial the
-// default, --settle ends a trial the box fell back from and restores saved_entry, --fixgrub makes a stale grub.cfg anew,
-// and --service-snapshots saves the state of the services that rootd stopped before an arm (#573). Each mode runs in the
-// unit's private mount namespace, on gens.Mounts' view, and under gens' flock.
+// default, --settle ends a trial the box fell back from, deletes its system if it was an update's (#1167), and restores
+// saved_entry, --fixgrub makes a stale grub.cfg anew, and --service-snapshots saves the state of the services that rootd
+// stopped before an arm (#573). Each mode runs in the unit's private mount namespace, on gens.Mounts' view, and under gens'
+// flock.
 func cmdOsbuildApply(args []string) error {
 	fs := flag.NewFlagSet("osbuild apply", flag.ContinueOnError)
 	u := gens.ApplyUnit{Mode: gens.ApplyBuild}
@@ -170,7 +171,7 @@ func cmdOsbuildApply(args []string) error {
 	case gens.ApplyCommit:
 		return b.commit(u.Gen, top)
 	case gens.ApplySettle:
-		return b.settle()
+		return b.settle(top)
 	case gens.ApplyFixGrub:
 		return b.fixGrub()
 	case gens.ApplyServiceSnapshots:

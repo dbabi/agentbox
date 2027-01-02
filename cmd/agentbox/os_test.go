@@ -398,13 +398,14 @@ func TestBootpartWriters(t *testing.T) {
 		}
 	}
 	slices.Sort(exported)
-	if want := []string{"Arm", "Build", "Commit", "Disarm", "FixGrub", "MarkLastGood", "PruneGens", "SetGrubEnv", "Settle", "SettleBoot", "UpdateGrub"}; !slices.Equal(exported, want) {
+	if want := []string{"Arm", "ArmUpdate", "Build", "Commit", "Disarm", "FixGrub", "MarkLastGood", "PruneGens", "SetGrubEnv", "Settle", "SettleBoot", "UpdateGrub"}; !slices.Equal(exported, want) {
 		t.Errorf("gens' writers of /bootpart are %q, want %q: a new one needs its caller pinned here", exported, want)
 	}
 	allowed := map[string]bool{ // file: function
 		"cmd/agentbox/osbuild.go: Arm": true, "cmd/agentbox/osbuild.go: Build": true, "cmd/agentbox/osbuild.go: Commit": true,
 		"cmd/agentbox/osbuild.go: Disarm": true, "cmd/agentbox/osbuild.go: FixGrub": true, "cmd/agentbox/osbuild.go: SettleBoot": true,
 		"cmd/agentbox/os.go: MarkLastGood": true, "hack/powercut/grubenv/main.go: SetGrubEnv": true,
+		"cmd/agentbox/update.go: ArmUpdate": true, "cmd/agentbox/update.go: Disarm": true, // update-agentbox.service
 		"internal/rootd/osexec.go: RunApply": true, // the one start of an osbuild-apply@ unit
 	}
 	used := map[string]bool{}

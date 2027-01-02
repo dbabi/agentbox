@@ -12,7 +12,7 @@ The project signs its own releases and publishes them on GitHub. Do not install 
 4. The seed pins three values: the URL, the tarball's SHA-256 and your public key.
 5. At first boot, the box downloads the tarball. It checks the SHA-256 first, then the signature. Only then does it install the release.
 
-One seed installs exactly one release. There is no way yet to update the release on an installed box.
+One seed installs exactly one release. [An update](#8-update-the-release-on-a-box) brings an installed box to a later one.
 
 For a release that the project publishes, only step 5 is left: its [laptop CLI](#the-laptop-cli) makes a seed with the three values already in it. No published release has such a CLI yet.
 
@@ -22,8 +22,8 @@ For a release that the project publishes, only step 5 is left: its [laptop CLI](
 | Firstboot checks and install | Built. Proven in QEMU VM gates. |
 | `install.sh` link switch and re-run | Built. Proven in QEMU VM gates. |
 | Release download over HTTPS | Built. The release gate downloads releases from GitHub at first boot, but has not yet installed one that way. See [Testing and Gates](Testing-and-Gates.md). |
-| [The release check of each boot](#the-release-check-of-each-boot) | Built. Proven in QEMU VM gates. For its part in an update, the gate plays both releases, because no command starts an update yet. |
-| Release update on an installed box | Not built. A new release means a reinstall. [An export](Encryption-and-Recovery.md#export-the-agents-work) carries the agents' work over. |
+| [The release check of each boot](#the-release-check-of-each-boot) | Built. Proven in QEMU VM gates. |
+| [Release update on an installed box](#8-update-the-release-on-a-box) | Built. Proven in a QEMU VM gate, which doesn't cut the power during one yet. No published release has the command. |
 | Real hardware | Not run. |
 
 ## What you need
@@ -260,13 +260,21 @@ If the release URL does not work, the OS install still completes. Firstboot then
 
 ## 6. What install.sh does
 
-`install.sh` must run as root. It takes exactly one argument, `--from-firstboot`. Anything else stops it with:
+`install.sh` must run as root. Nobody has to run it by hand. It has three modes:
+
+| Call | What it does | Who runs it |
+|---|---|---|
+| `install.sh --from-firstboot` | Installs the release on this box. | firstboot |
+| `install.sh --check` | Says whether the box has the Ubuntu packages that the release needs. Changes nothing. | [An update](#8-update-the-release-on-a-box), before its question |
+| `install.sh --into ROOT` | Puts the release into `ROOT`, a copy of the running system, for its next boot. | An update, while it builds the new system |
+
+Anything else stops it with:
 
 ```
-install.sh: usage: install.sh --from-firstboot (agentbox-firstboot runs it; there is no release-update op)
+install.sh: usage: install.sh --from-firstboot (agentbox-firstboot runs it), or --check, or --into ROOT (agentbox update runs these)
 ```
 
-It works in this order:
+With `--from-firstboot` it works in this order:
 
 1. It picks `bin/linux-<arch>/agentbox` for the box's architecture, as `dpkg --print-architecture` reports it.
 2. It runs that binary as `agentbox version`. The output names the release. This also proves that the binary runs on the box.
@@ -285,6 +293,8 @@ install.sh: release <ver> is already installed with different content
 ```
 
 The release directory takes its name from the binary's own version, not from the tarball's file name.
+
+With `--into ROOT` it changes only files below `ROOT`, and adds the release to `releases/`. It installs no package, starts nothing, and leaves the link `current` and the record of whose data the disk has as they are. Units and users of the new release come in. Units that only the older release has go out.
 
 After firstboot, the box has these release files:
 
@@ -319,9 +329,7 @@ In each boot, `agentbox-release.service` runs before every other unit of the rel
 - The box checks again about every 50 seconds. Once both files name the same release, everything starts, with no restart of the box.
 - The check is a shell script, and each generation has its own copy. So it needs nothing of a release that doesn't start.
 
-On every box of today both files name the same release, because firstboot installs the only one.
-
-The script also holds the part of a release update that runs at boot. No command starts an update yet. This is what happens in one:
+The two names differ only during [an update](#8-update-the-release-on-a-box), or after a fault. The script also does the part of an update that runs at boot:
 
 1. The update puts the new release into a new OS generation, which starts once, on trial. In that start the script first copies the data to `/var/lib/agentbox/os/before`.
 2. If the trial fails, the older generation starts again. The script puts the copies back before any service starts.
@@ -359,6 +367,49 @@ For release `0.0.1`, they print `releases/0.0.1` and `0.0.1`. `agentbox version`
 - `systemd-analyze verify` does not catch that mistake. The install gate checks the unit's `After=` list and then boots the box for real.
 
 It runs at every boot, so whichever generation boots gets the same setup. Every daemon that opens agentbox's data requires it, directly or through another unit, and starts after it. It needs [the release check](#the-release-check-of-each-boot) itself.
+
+## 8. Update the release on a box
+
+`agentbox update` brings an installed box to a later release, and keeps its data. No published release has this command yet.
+
+You need:
+
+- the later release's `agentbox-<ver>.tgz` and its `.minisig` file, side by side in one folder on the box;
+- a signature by the same key as the installed release's. The installer left the public key in `/etc/agentbox-firstboot.env`;
+- a time when no task has to run. The box restarts, and that ends each task and session.
+
+On the box, run this, with the release's version in place of `<ver>`:
+
+```sh
+sudo agentbox update agentbox-<ver>.tgz
+```
+
+1. The release that runs checks the signature. It takes only a later release than itself.
+2. The new release's own program checks the box. If something stands in the way, it names all of it and ends, and nothing has changed. If not, it says what will happen, and asks you to type `yes`.
+3. It builds the new system beside the one that runs, as [a package change](Generations-and-Updates.md#the-build) does. This takes a few minutes. Then the box restarts by itself.
+4. The new release is on trial for about two minutes. In that time [the box takes nothing new](#the-release-check-of-each-boot).
+5. If the health check passes, the box keeps the new release. From then on there is no way back. If not, the box restarts once more, within about 15 minutes, with the older release and its data from before. Then it deletes the new system.
+
+From step 3 on, the work goes on without you, also if you press Ctrl-C or the connection breaks. `sudo journalctl -fu update-agentbox` shows it.
+
+To see how it ended, run `agentbox status`. Its part `release` has the version that runs. After an update that failed, its part `os` has this line:
+
+```text
+  update: the update to agentbox 0.0.2 failed at 2027-01-02T10:31:07Z, and the release from before runs again, with its data
+```
+
+ntfy also gets a message when the box restarts for an update, when it keeps the new release, and when an update has failed. The audit log has `update_kept` or `update_failed`.
+
+An update does not change Ubuntu packages. `agentbox os update` does that, and no agentbox release ([Generations and Updates](Generations-and-Updates.md#update-the-os)).
+
+| The command says | What to do |
+|---|---|
+| `... has no good signature by the key in /etc/agentbox-firstboot.env: ...` | Copy both files to the box again. A box takes only releases that are signed with the key of its installation. |
+| `this box runs agentbox <a>, which is not older than <b>: an update can't go back` | Take a later release. |
+| `it can't be told which is newer, ...` | One of the two is a build of your own whose version isn't of the form `1.2.3`. Give the next build a later version of that form. |
+| `this box lacks Ubuntu packages that agentbox <ver> needs: ...` | The release's notes say how to get them. |
+| `... holds the OS lock ...`, or `busy: an os.apply trial is pending (...)` | Another change of the OS is under way. `agentbox os status` shows it. Wait until it has ended. |
+| `it stopped (...), and agentbox <ver> runs on` | The box runs on as before. `sudo journalctl -u update-agentbox.service` says why. |
 
 ## Units on the box
 
@@ -414,8 +465,8 @@ At the time of writing, this takes about 9-17 minutes. The results go to `.vm/ga
 
 ## Not built yet
 
-- There is no way to update the agentbox release on an installed box. `install.sh` supports only `--from-firstboot`. A new release means a reinstall with a new seed. [An export](Encryption-and-Recovery.md#export-the-agents-work) carries the agents' work over.
-- The design notes leave a release-update operation out of scope for v1. If one is built later, it must work like `os apply`: a trial boot and a health window, and on failure the older generation starts again with the data from before. Only [its part at boot](#the-release-check-of-each-boot) is built.
+- [An update](#8-update-the-release-on-a-box) can't bring new Ubuntu packages along, and the phone can't start one. The box doesn't look for a later release by itself.
+- v0.1.0 can't be updated. It needs a reinstall with a new seed.
 - No published release is ready to install yet. The first one is planned for milestone 9, the last one. See [Roadmap](Roadmap.md).
 
 Changes to the OS's packages use a different path, `agentbox os plan` and your signature. See [Generations and Updates](Generations-and-Updates.md).
@@ -438,7 +489,8 @@ Changes to the OS's packages use a different path, `agentbox os plan` and your s
 |---|---|
 | `Makefile` | The `release` target. |
 | `hack/release/main.go` | The tool that builds, packs and signs a release. |
-| `install/install.sh` | The installer that firstboot runs. |
+| `install/install.sh` | The installer that firstboot and an update run. |
+| `cmd/agentbox/update.go` | `agentbox update`. |
 | `systemd/` | The units that ship in the release. |
 | `internal/seed/` | The seed generator. `seed.go` checks the release flags. `user-data.tmpl` holds the firstboot script and its unit. |
 | `hack/release-serve/main.go` | The plain-HTTP server for VM tests. |
