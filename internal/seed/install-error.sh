@@ -8,6 +8,9 @@
 export LC_ALL=C
 q() { t=$1; shift; journalctl -q -b -o cat --no-pager "$@" | sed "s/^/$t /"; }
 journalctl --sync # the log's last lines are the ones that count
+echo '--- the last warnings'; journalctl -q -b -p warning -o short-monotonic --no-pager | tail -n 40 | cut -c1-230
+echo '--- networkd, netplan, udev'; journalctl -q -b -o short-monotonic --no-pager | grep -iE 'netplan|networkd|udevd|timed out|timeout' | tail -n 60 | cut -c1-230
+echo '--- load'; uptime; systemctl --no-pager --no-legend list-jobs | head -n 20
 {
   q finish -t "subiquity_event.$1" SUBIQUITY_EVENT_TYPE=finish
   q start -t "subiquity_event.$1" SUBIQUITY_EVENT_TYPE=start
