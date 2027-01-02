@@ -16,6 +16,7 @@ const updateRoom = 1 << 30
 // UpdateState is what rootd's side of the box says before an update of agentbox (#1167).
 type UpdateState struct {
 	Busy    string // why the box can't take one now, "" if it can
+	Room    string // what there is too little room for, "" if there is enough: asked before the build, which then takes it
 	LastGen int    // the highest number that rootd has given a generation
 	Tasks   int    // how many run
 }
@@ -38,20 +39,18 @@ func (s *server) beforeUpdate(path string) (u UpdateState, err error) {
 	if err != nil {
 		return u, fmt.Errorf("%s: %w", path, err)
 	}
-	if l.op != "" {
+	switch {
+	case l.op != "":
 		u.Busy = l.why()
-		return u, nil
-	}
-	if exists(s.importDir()) {
+	case exists(s.importDir()):
 		u.Busy = "an agentbox import isn't finished"
-		return u, nil
 	}
 	gen, _, err := booted()
 	if err != nil {
 		return u, err
 	}
 	n, _ := gens.GenNum(gen)
-	u.Busy, err = s.roomFor("an update", updateRoom, int64(n), 1)
+	u.Room, err = s.roomFor("an update", updateRoom, int64(n), 1)
 	return u, err
 }
 

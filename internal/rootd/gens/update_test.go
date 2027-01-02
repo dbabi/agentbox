@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -435,14 +436,91 @@ func TestArmUpdate(t *testing.T) {
 
 		// the box falls back from it
 		b.boot("gen-2", "boot-2")
-		var told []string
-		Alert = func(_, _, msg string) { told = append(told, msg) }
-		Record = func(rec map[string]any) { told = append(told, fmt.Sprint(rec)) }
-		if _, err := Settle(); err != nil || !slices.Equal(told, []string{"the update to agentbox B failed: the release from before runs again, with its data", "map[reason:update_failed release:B type:ALERT]"}) {
-			t.Errorf("after the fallback: %v, alerts %q", err, told)
+		told := tells()
+		if err := SettleBoot(b.top); err != nil || !slices.Equal(*told, updateFailed) {
+			t.Errorf("after the fallback: %v, alerts %q", err, *told)
 		}
 		if f, err := ReadFailed(m); err != nil || f == nil || f.Plan != UpdatePlan+"B" {
 			t.Errorf("the failed trial's record: %+v, %v", f, err)
+		}
+		if cfg, err := os.ReadFile(filepath.Join(GrubDir, "grub.cfg")); err != nil || strings.Contains(string(cfg), "-"+m+"-") || !slices.Equal(b.disk(), []string{"gen-1", "gen-2"}) {
+			t.Errorf("the failed system stays: %q, %v, GRUB's menu %s", b.disk(), err, cfg)
+		}
+	}
+}
+
+// tells collects what the alerts and the audit log say from here on.
+func tells() *[]string {
+	told := new([]string)
+	Alert = func(_, title, msg string) { *told = append(*told, title+": "+msg) }
+	Record = func(rec map[string]any) { *told = append(*told, fmt.Sprint(rec)) }
+	return told
+}
+
+// updateFailed is what they say once an update's trial has failed.
+var updateFailed = []string{"agentbox: update: the update to agentbox B failed: the release from before runs again, with its data", "map[reason:update_failed release:B type:ALERT]"}
+
+// TestUpdateAfterFailed: an update whose trial failed keeps the next one out only until its trial is over, also on a box whose
+// rootd, which has a trial ended, doesn't run: the next update can be what repairs it (#1167).
+func TestUpdateAfterFailed(t *testing.T) {
+	b, u := newRelease(t, "")
+	if _, err := ArmUpdate(u, b.top); err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range []struct{ when, gen, boot string }{{"before the restart", "gen-2", "boot-1"}, {"while the trial runs", "gen-4", "boot-2"}} {
+		b.boot(in.gen, in.boot)
+		if err := UpdateReady("A"); !errors.Is(err, ErrBusy) {
+			t.Errorf("%s: %v", in.when, err)
+		}
+	}
+	b.boot("gen-2", "boot-3")
+	if err := os.Remove(filepath.Join(procDir, "sys/kernel/random/boot_id")); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateReady("A"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("which boot it is can't be told: %v", err)
+	}
+	b.boot("gen-2", "boot-3")
+	told := tells()
+	p, err := ArmUpdate(u, b.top)
+	if err != nil || p.Gen != "gen-5" || !slices.Equal(b.disk(), []string{"gen-1", "gen-2", "gen-5"}) || !slices.Equal(*told, updateFailed) {
+		t.Fatalf("the next update: %+v, %v, on the disk %q, alerts %q", p, err, b.disk(), *told)
+	}
+	if f, err := ReadFailed("gen-4"); err != nil || f == nil {
+		t.Errorf("the failed trial's record: %+v, %v", f, err)
+	}
+
+	// no restart comes for this one
+	told = tells()
+	if err := Disarm("gen-5", "", b.top); err != nil || !slices.Equal(b.disk(), []string{"gen-1", "gen-2"}) ||
+		!slices.Equal(*told, []string{"agentbox: update: the update to agentbox B is taken back, as no restart came: the release from before runs on"}) {
+		t.Errorf("taken back: %v, on the disk %q, alerts %q", err, b.disk(), *told)
+	}
+}
+
+// TestSettleUpdateFails: what stops the failed system's end leaves the next boot right: GRUB's default is the committed system's.
+func TestSettleUpdateFails(t *testing.T) {
+	for breaks, want := range map[string]struct {
+		err    bool
+		alerts int
+	}{"": {false, 0}, "fails-@gen-4": {false, 1}, "mkconfig-fails": {true, 0}} {
+		b, u := newRelease(t, "")
+		if _, err := ArmUpdate(u, b.top); err != nil {
+			t.Fatal(err)
+		}
+		b.boot("gen-2", "boot-2")
+		b.write(filepath.Join(GrubDir, "grubenv"), "")
+		if breaks != "" {
+			b.write(filepath.Join(b.dir, breaks), "")
+		}
+		told := tells()
+		err := SettleBoot(b.top)
+		left := slices.DeleteFunc(*told, func(s string) bool { return !strings.Contains(s, "gen-4, an older system, could not be deleted") })
+		if p, perr := ReadPending(); (err != nil) != want.err || len(left) != want.alerts || p != nil || perr != nil || b.grub()["saved_entry"] != "agentbox-gen-2-7.0-1" {
+			t.Errorf("%q: %v, alerts %q, pending %+v (%v), grubenv %v", breaks, err, left, p, perr, b.grub())
+		}
+		if _, err := os.Stat(filepath.Join(GensDir, "gen-4")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%q: the failed system can still start: %v", breaks, err)
 		}
 	}
 }
@@ -512,13 +590,16 @@ func TestArmUpdateFails(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, u := newRelease(t, tc.does)
-			alerts := 0
-			Alert = func(string, string, string) { alerts++ }
+			told := tells()
 			mend := tc.break_(b, &u)
 			before, _ := os.ReadFile(filepath.Join(StateDir, "data-release"))
 			p, err := ArmUpdate(u, b.top)
-			if p != nil || err == nil || !strings.Contains(err.Error(), tc.want) || b.has("gen-4") || (alerts == 1) != tc.started {
-				t.Errorf("%+v, %v, %d alerts, gen-4 there: %v; want %q", p, err, alerts, b.has("gen-4"), tc.want)
+			var end []string
+			if tc.started {
+				end = []string{"agentbox: update: the update to agentbox B stopped before the restart: the release from before runs on"}
+			}
+			if p != nil || err == nil || !strings.Contains(err.Error(), tc.want) || b.has("gen-4") || !slices.Equal(*told, end) {
+				t.Errorf("%+v, %v, alerts %q, gen-4 there: %v; want %q", p, err, *told, b.has("gen-4"), tc.want)
 			}
 			if e := b.grub()["next_entry"]; strings.Contains(e, "gen-4") {
 				t.Errorf("the next boot tries %s", e)

@@ -34,9 +34,9 @@ func TestBeforeUpdate(t *testing.T) {
 	look("two", UpdateState{Tasks: 2})
 
 	m.bootFree = m.bootDir - 1
-	look("/bootpart is full", UpdateState{Busy: "an update takes 209715200 bytes of /bootpart, which has 209715199 free", Tasks: 2})
+	look("/bootpart is full", UpdateState{Room: "an update takes 209715200 bytes of /bootpart, which has 209715199 free", Tasks: 2})
 	m.free = 3<<30 - 1
-	look("the disk is full", UpdateState{Busy: "an update takes 1073741824 bytes, and the pool has 3221225471 free with 2147483648 in reserve", Tasks: 2})
+	look("the disk is full", UpdateState{Room: "an update takes 1073741824 bytes, and the pool has 3221225471 free with 2147483648 in reserve", Tasks: 2})
 	m.free, m.bootFree = 3<<30, m.bootDir
 	look("room for just one", UpdateState{Tasks: 2})
 
@@ -44,6 +44,8 @@ func TestBeforeUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	look("an import runs", UpdateState{Busy: "an agentbox import isn't finished", Tasks: 2})
+	m.bootFree = 0
+	look("an import runs, and /bootpart is full", UpdateState{Busy: "an agentbox import isn't finished", Room: "an update takes 209715200 bytes of /bootpart, which has 0 free", Tasks: 2})
 	os.Remove(m.s.importDir())
 
 	m.free, m.bootFree = 50<<30, 3<<30

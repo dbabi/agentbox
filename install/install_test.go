@@ -194,7 +194,7 @@ func tree(t *testing.T, dir string) map[string]string {
 }
 
 // older makes a box that runs release 0.9.0, which has two units, a user and a tmpfiles file that 1.0.0 lacks, and a clone of
-// its system. It returns the clone.
+// its system. It returns the clone. Somebody has deleted the file of one of those units there, but not its link.
 func older(t *testing.T, box string) string {
 	t.Helper()
 	clone := t.TempDir()
@@ -208,6 +208,7 @@ func older(t *testing.T, box string) string {
 		}
 		files[in] = s
 	}
+	delete(files, clone+"/etc/systemd/system/agentbox-gone.service")
 	files[box+"/var/lib/agentbox/os/data-release"] = "release=0.9.0\n"
 	files[clone+"/etc/agentbox-release"] = "0.9.0\n"
 	files[clone+"/etc/systemd/system/ntfy.service"] = "a package's\n"
@@ -219,7 +220,10 @@ func older(t *testing.T, box string) string {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink("releases/0.9.0", box+"/var/lib/agentbox/current"); err != nil {
+	wants := clone + "/etc/systemd/system/x.wants"
+	if err := errors.Join(os.Mkdir(wants, 0o755), os.Symlink("/etc/systemd/system/agentbox-x.service", wants+"/agentbox-x.service"),
+		os.Symlink("/etc/systemd/system/agentbox-gone.service", wants+"/agentbox-gone.service"), os.Symlink("/usr/lib/systemd/system/ntfy.service", wants+"/ntfy.service"),
+		os.Symlink("releases/0.9.0", box+"/var/lib/agentbox/current")); err != nil {
 		t.Fatal(err)
 	}
 	return clone
@@ -228,20 +232,22 @@ func older(t *testing.T, box string) string {
 // TestInto: an update's install puts the release beside the older one and into the clone, and changes nothing else. Of the
 // older release's units, their links and its tmpfiles nothing is left in the clone (#1167).
 func TestInto(t *testing.T) {
-	c, box, trace := stage(t, map[string]string{"systemctl": `echo "systemctl $*" >> "$TRACE"; ls "${1#--root=}/etc/systemd/system" | tr '\n' ' ' >> "$TRACE"; echo >> "$TRACE"`})
+	c, box, trace := stage(t, map[string]string{"systemctl": `echo "systemctl $*" >> "$TRACE"; units=${1#--root=}/etc/systemd/system; ls "$units" | tr '\n' ' ' >> "$TRACE"; echo >> "$TRACE"
+[ "$SYSTEMD_LOG_LEVEL" = warning ] || echo "Removed or Created ..." >&2
+[ "$2" = disable ] || exit 0; shift 2; for u; do [ -e "$units/$u" ] || exit 1; rm -f "$units"/*.wants/"$u"; done`})
 	clone := older(t, box)
 	c.Args = append(c.Args[:2], "--into", clone)
 	was := tree(t, box)
-	if out, err := c.CombinedOutput(); err != nil {
+	if out, err := c.CombinedOutput(); err != nil || len(out) > 0 { // an error of it is all that it has said
 		t.Fatalf("install.sh: %v\n%s", err, out)
 	}
 	b, _ := os.ReadFile(trace)
 	r := box + "/var/lib/agentbox/releases/"
 	masks := slices.Sorted(slices.Values(ops.MaskedUnits))
 	want := []string{"sync", "mv " + r + ".1.0.0.new " + r + "1.0.0",
-		"systemctl --root=" + clone + " disable agentbox-gone.service agentbox-x.service", "agentbox-gone.service agentbox-plain.service agentbox-x.service ntfy.service ",
+		"systemctl --root=" + clone + " disable agentbox-gone.service agentbox-x.service", "agentbox-gone.service agentbox-plain.service agentbox-x.service ntfy.service x.wants ",
 		"sysusers --root=" + clone + " agentbox.conf", "mv -f " + clone + "/etc/.agentbox-release.new " + clone + "/etc/agentbox-release",
-		"systemctl --root=" + clone + " reenable agentbox-x.service", strings.Join(slices.Sorted(slices.Values(append(masks, "agentbox-x.service", "ntfy.service"))), " ") + " ", "sync", ""}
+		"systemctl --root=" + clone + " reenable agentbox-x.service", strings.Join(slices.Sorted(slices.Values(append(masks, "agentbox-x.service", "ntfy.service", "x.wants"))), " ") + " ", "sync", ""}
 	if got := strings.Split(string(b), "\n"); !slices.Equal(got, want) {
 		t.Errorf("it ran\n%s\nwant\n%s", b, strings.Join(want, "\n"))
 	}
@@ -262,7 +268,7 @@ func TestInto(t *testing.T) {
 	got := tree(t, clone)
 	maps.DeleteFunc(got, func(_, s string) bool { return s == "-> /dev/null" })
 	if w := map[string]string{"etc/agentbox-release": "1.0.0\n", "etc/systemd/system/agentbox-x.service": "[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n",
-		"etc/systemd/system/ntfy.service": "a package's\n", "usr/lib/tmpfiles.d/ntfy.conf": "a package's\n", "usr/lib/sysusers.d/agentbox.conf": "u agentbox-x -\n",
+		"etc/systemd/system/x.wants/ntfy.service": "-> /usr/lib/systemd/system/ntfy.service", "etc/systemd/system/ntfy.service": "a package's\n", "usr/lib/tmpfiles.d/ntfy.conf": "a package's\n", "usr/lib/sysusers.d/agentbox.conf": "u agentbox-x -\n",
 		"usr/lib/tmpfiles.d/agentbox.conf": "d /run/agentbox-x 0711 root root -\n", "usr/lib/tmpfiles.d/agentbox-disk.conf": "w /x - - - - 1\n",
 		"usr/lib/systemd/journald.conf.d/agentbox.conf": "# written by agentbox install.sh\n[Journal]\nSystemMaxUse=2G\n", "usr/local/sbin/agentbox-release": "#!/bin/sh\n# x\n"}; !maps.Equal(got, w) {
 		t.Errorf("the clone has\n%q\nwant\n%q", got, w)
@@ -272,14 +278,16 @@ func TestInto(t *testing.T) {
 // TestCheck: before an update install.sh says what Ubuntu packages are missing, or that the local LLM's is another version, and
 // changes nothing, whatever the answer. --into asks the same, and then the clone stays as it is (#1167).
 func TestCheck(t *testing.T) {
-	lacks := `case $1 in -s) case $2 in crun) ;; git) echo "Status: deinstall ok config-files" ;; *) echo "Status: install ok installed" ;; esac ;; *) echo arm64 ;; esac`
+	lacks := `case $1 in -s) case $2 in podman) echo "Status: install ok half-configured" ;; crun) ;; curl) echo "Status: hold ok config-files" ;; git) echo "Status: deinstall ok config-files" ;;
+*) echo "Status: install ok installed" ;; esac ;; *) echo arm64 ;; esac`
 	for name, tc := range map[string]struct {
 		stubs  map[string]string
 		noNtfy bool
 		want   string
 	}{
 		"all there":                        {nil, false, ""},
-		"one never installed, one removed": {map[string]string{"dpkg": lacks}, false, "install.sh: this box lacks Ubuntu packages that agentbox 1.0.0 needs: crun git. The release's notes say how to get them\n"},
+		"all there, on hold":               {map[string]string{"dpkg": `[ "$1" = -s ] && echo "Status: hold ok installed" || echo arm64`}, false, ""},
+		"never installed, removed, broken": {map[string]string{"dpkg": lacks}, false, "install.sh: this box lacks Ubuntu packages that agentbox 1.0.0 needs: podman crun curl git. The release's notes say how to get them\n"},
 		"no ntfy user":                     {nil, true, "install.sh: the ntfy package made no _ntfy user\n"},
 		"another llama.cpp":                {map[string]string{"dpkg-query": "echo 9000+dfsg-1"}, false, "install.sh: llama.cpp-tools is not 8681, the version whose llama-server flags the local LLM units fix\n"},
 		"no program for its CPU":           {map[string]string{"dpkg": `[ "$1" = -s ] && echo "Status: install ok installed" || echo riscv64`}, false, "install.sh: the release has no linux-riscv64 binary\n"},

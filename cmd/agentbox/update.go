@@ -200,6 +200,9 @@ func updateApply(args []string) error {
 			return errors.New("update: that was not yes, so nothing has changed")
 		}
 	}
+	if err := underWay(); err != nil { // somebody else answered the question first
+		return fmt.Errorf("update: %w. This one has changed nothing", err)
+	}
 	fmt.Println("Step 3 of 3: building the new system beside the one that runs. It takes a few minutes, also if you press Ctrl-C or lose the connection")
 	keep() // from here on the folder is the unit's
 	if err := runUpdate(dir); err != nil {
@@ -211,8 +214,8 @@ func updateApply(args []string) error {
 // canUpdate says what keeps this box from this program's release, a line for each. from is the release that runs, and tasks
 // how many run. It changes nothing.
 func canUpdate(dir string) (from string, tasks int, err error) {
-	if _, err := systemctl("is-active", "--quiet", updateUnit); err == nil {
-		return "", 0, fmt.Errorf("- another update is under way: sudo journalctl -fu %s shows it", updateUnit)
+	if err := underWay(); err != nil {
+		return "", 0, fmt.Errorf("- %w", err)
 	}
 	var why []string
 	check := func(err error) {
@@ -227,10 +230,12 @@ func canUpdate(dir string) (from string, tasks int, err error) {
 	check(err)
 	check(updateBox.ready(from))
 	st, err := updateBox.before(fw.RootdDB)
-	if err == nil && st.Busy != "" {
-		err = errors.New(st.Busy)
-	}
 	check(err)
+	for _, s := range []string{st.Busy, st.Room} {
+		if s != "" {
+			check(errors.New(s))
+		}
+	}
 	if !firstbootOver() {
 		check(errors.New("the box's first start is not over: sudo journalctl -u agentbox-firstboot.service shows how far it is"))
 	}
@@ -247,6 +252,14 @@ func canUpdate(dir string) (from string, tasks int, err error) {
 		err = errors.New(strings.Join(why, "\n"))
 	}
 	return from, st.Tasks, err
+}
+
+// underWay says that another update changes the box now.
+func underWay() error {
+	if _, err := systemctl("is-active", "--quiet", updateUnit); err != nil {
+		return nil
+	}
+	return fmt.Errorf("another update is under way: sudo journalctl -fu %s shows it", updateUnit)
 }
 
 // updateSays is what a person reads before the one question of an update from release from, while tasks run.
@@ -327,6 +340,9 @@ func updateNow(dir string) error {
 	}
 	defer unlock()
 	st, err := updateBox.before(fw.RootdDB)
+	if why := cmp.Or(st.Busy, st.Room); err == nil && why != "" {
+		err = errors.New(why)
+	}
 	if err != nil {
 		return err
 	}

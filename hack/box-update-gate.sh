@@ -117,7 +117,7 @@ breaks() {
 # newest [old]: this system has the newer release's unit and its user, and not the older one's unit. With old: the other way round
 newest() {
   has=new no=old; [ $# = 0 ] || has=old no=new
-  systemctl is-active agentbox-gate-$has && ! systemctl cat agentbox-gate-$no && ! ls /etc/systemd/system/agentbox-gate-$no.service /etc/systemd/system/*/agentbox-gate-$no.service || return
+  systemctl is-active agentbox-gate-$has && ! systemctl cat agentbox-gate-$no && ! find /etc/systemd/system -name agentbox-gate-$no.service | grep . || return
   if [ $# = 0 ]; then journalctl -b -u agentbox-gate-new -o cat | grep '(agentbox-gate-new)'; else ! getent passwd agentbox-gate-new; fi
 }
 # audited REASON: the audit log has one ALERT of it

@@ -34,7 +34,13 @@ func UpdateReady(from string) error {
 	if p, err := ReadPending(); err != nil {
 		return err
 	} else if p != nil {
-		return fmt.Errorf("%w (%s)", ErrBusy, p.Entry)
+		over, _, err := p.over()
+		if err == nil && !over { // Build ends one that is over, as rootd may be down, and this update its repair
+			err = fmt.Errorf("%w (%s)", ErrBusy, p.Entry)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	if _, _, err := onCommitted(); err != nil {
 		return err
@@ -86,7 +92,7 @@ func ArmUpdate(u Update, top string) (*Pending, error) {
 		err = u.Busy()
 	}
 	if err != nil {
-		return nil, discardBuild(top, m, err)
+		return nil, discardBuild(top, m, u.To, err)
 	}
 	return Arm(b, "", UpdatePlan+u.To, true, top)
 }
