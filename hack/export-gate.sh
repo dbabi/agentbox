@@ -29,10 +29,12 @@
 #            phone got one message. The laptop's clears work, and a new task goes on from that branch and stays clean. It must be the last
 #            stage: the new box lacks what the others set up.
 # update     Three agents work as in import, on a box with a policy and disk limits of its own. Then agentbox update brings it to a newer
-#            release (#1167), with a unit and a user more and a unit less, which adds a column to each database before anything else
-#            reads it. The box keeps that one, and all is there as it was: what an export takes, and the settings, the approvals, the
-#            snapshots and every subvolume beside it. The policy holds, rootd goes on with the clean-up after the removed agent,
-#            and a new task goes on from an older one's branch. At the end an ordinary change of Ubuntu's packages is kept too.
+#            release (#1167), with a unit and a user more and a unit less, which adds a column to each database that an update copies,
+#            before anything else reads it. The box keeps that one, and all is there as it was: what an export takes, and the
+#            settings, the approvals, the snapshots and every subvolume beside it. The policy holds, rootd goes on with the
+#            clean-up after the removed agent, and a new task goes on from an older one's branch. At the end an ordinary change of
+#            Ubuntu's packages is kept too. No other stage goes after this one: its restarts end what the set-up changed in rootd
+#            and agentboxd, and the box that import installs anew has the older release.
 # Not covered: the import of a box with more than one earlier box in its past.
 # The export stage's tasks have no container (AGENTBOX_TEST_NO_LAUNCH). All three share the clear gate's set-up, so the git gate's GitHub
 # stand-in (hack/git-gate/stub) runs on the host's loopback, port 7900+ID. The tasks of import and update run in containers of the task

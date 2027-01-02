@@ -22,13 +22,15 @@
 # fails    three updates to 0.0.2-gate that fail, each in its own way: the new release's program doesn't start, no name can be
 #          looked up in the new system, and rootd is killed 8 seconds after each start. Each time the boot deadline brings the
 #          older release back, and the PC's screen says so. Before any service of it starts, each file of the data is as it was.
-#          Then all runs again with the same limits. The second and the third show first that the data had changed.
+#          Then all runs again with the same limits. The second and the third show first that the data had changed. The audit log
+#          names three failed updates then, and the stage update looks for one: so that one doesn't go after this one.
 # cuts     the power goes after every single command of the check, in an update's first start and on the way back, in boots where
-#          nothing uses the data. After each of these cuts either system starts once, as if somebody had picked it in GRUB's
-#          menu. The older one has its data then, and the new one goes on with the trial. That makes about 90 restarts.
+#          nothing uses the data. After each of these cuts the older release starts once, as if somebody had picked its system in
+#          GRUB's menu, and the new one once. One system plays both of them. The older one has its data then, and the new one goes
+#          on with the trial. That makes about 90 restarts.
 # kept     an update to 0.0.2-gate. The power goes before each of four steps of what keeps the new release, and it is kept all the
-#          same. The older system, started by hand in between, lets nothing of its release run. Then an update from there to
-#          0.0.3-gate. So nothing of the older releases can go on after this stage either.
+#          same. The older system, started by hand in between, starts no service that opens the data. Then an update from there
+#          to 0.0.3-gate. So nothing of the older releases can go on after this stage either.
 # from     the box is one of an older release that has neither the check nor agentbox update: of m9-rc1, or of the tag on GitHub that
 #          AGENTBOX_FROM names. That tag's own hack/gate.sh makes the box, so the stage install has no part in this one. The gate
 #          types what the box's owner does then: a check of the signature, and a start of the newer release's own program. The first
@@ -137,9 +139,10 @@ no_names() { mkdir -p etc/systemd/resolved.conf.d && printf '%s\n' '[Resolve]' D
 no_rootd() { dropin agentbox-rootd.service '[Service]' RuntimeMaxSec=8 KillSignal=SIGKILL; }
 # by_hand: what the owner of a box types whose release has no agentbox update
 by_hand() (
-  set -e; cd $N; . /etc/agentbox-firstboot.env
-  minisign -Vm new.tgz -P "$AGENTBOX_MINISIGN_PUBKEY"; d=$(mktemp -d /var/tmp/agentbox.XXXXXX); tar -xzf new.tgz -C "$d"
-  echo yes | "$d/bin/linux-$(dpkg --print-architecture)/agentbox" update new.tgz
+  set -e; cd $N; rm -rf agentbox-new
+  sudo sh -c '. /etc/agentbox-firstboot.env && minisign -Vm new.tgz -P "$AGENTBOX_MINISIGN_PUBKEY"'
+  mkdir agentbox-new && tar -xzf new.tgz -C agentbox-new
+  echo yes | sudo agentbox-new/bin/linux-$(dpkg --print-architecture)/agentbox update new.tgz
 )
 # changes: the new release, on trial, changes the data, and health doesn't keep it. deadline: the 15 minutes that it has are over now
 changes() { sql close "create table of_the_new_release(x)" "update box_update set x = 'new'" && echo new > $A/keys/new && within 180 sh -c 'journalctl -b -u agentbox-health.service -o cat | grep "trial .* not committed yet"' && ! unarmed; }
@@ -187,7 +190,7 @@ fill() {
   g=$A/git/box-update.git; mkdir $g && head -c $1 /dev/urandom > $g/pack && ln -s pack $g/link && chown -Rh agentbox-git: $g && chmod 2750 $g && echo old > $A/control/box-update && chmod 0664 $A/control/box-update &&
     sql leave "pragma wal_autocheckpoint = 0" "create table box_update(x)" "insert into box_update values ('old')" && [ -s $A/rootd.db-wal ]
 }
-empty() { sql close "drop table box_update"; rm -rf $A/git/box-update.git $A/control/box-update $A/os/pending.json; data_is $NEW; root_is $NEW; }
+empty() { sql close "drop table if exists box_update" "drop table if exists of_the_new_release"; rm -rf $A/git/box-update.git $A/control/box-update $A/os/pending.json; data_is $NEW; root_is $NEW; }
 # arm: what an update leaves for the trial, with this very system as the trial's
 arm() { printf '{"gen":"gen-1","kernel":"%s","entry":"agentbox-gen-1-%s","plan":"gate","replaces":"gen-1","noReboot":true,"release":"%s"}\n' "$K" "$K" $NEW > $A/os/pending.json; }
 # check: the shipped unit once more, and how long it took. Without that text it is as in a boot: after a failed check a good one
@@ -297,7 +300,7 @@ shown "The update to agentbox $NEW failed." "agentbox $OLD runs again, with its 
 EOF
   again busy
   { echo "way=$way"; cat <<'EOF'; } | vcheck "  ... all of it runs again, with the same limits. The failed system goes, and status and the audit log name the update"
-runs $OLD && limits | diff $N/limits - && within 300 unarmed && within 300 only gen-1 && $B status | grep "the update to agentbox $NEW failed at .*, and the release from before runs again, with its data" && within 60 audited update_failed $way
+runs $OLD && [ "$(sql leave "select x from box_update")" = "('old',)" ] && limits | diff $N/limits - && within 300 unarmed && within 300 only gen-1 && $B status | grep "the update to agentbox $NEW failed at .*, and the release from before runs again, with its data" && within 60 audited update_failed $way
 EOF
 }
 
@@ -318,19 +321,20 @@ powercuts() {
   log "PASS $1"
 }
 
-# keeps STEP WHEN: the power goes before that step of the commit, which WHEN says in words
+# keeps STEP WHEN: the power goes before that step of the commit, which WHEN says in words. If the step doesn't come, the check
+# fails, or, where the older system is gone already, nothing restarts the box and wait_boot ends the gate
 keeps() {
   name="the power goes $2: the new release"
   case $1 in previous|older-generations) # the older system is still there
     boots "held $1 && once agentbox-gen-1-\$K && off; systemctl reboot"
-    vcheck "the power goes $2, and somebody picks the older system in GRUB's menu: nothing of its release runs, and the screen says why" <<'EOF'
+    vcheck "the power goes $2, and somebody picks the older system in GRUB's menu: no service that opens the data runs, and the screen says why" <<'EOF'
 [ "$(gen)" = gen-1 ] && idle && never && shown 'agentbox did not start.' "The data is agentbox $NEW's, and this system is for $OLD." 'This PC restarts by itself within 15 minutes, into the system that it kept.'
 EOF
     boots deadline; name="  ... the boot deadline ends that, and the new release" ;;
-  *) boots "held $1 && off; systemctl reboot" ;;
+  *) boots "held $1 && off" ;;
   esac
   { echo "step=$1"; cat <<'EOF'; } | vcheck "$name runs, with its data, and the same step comes again"
-[ "$(gen)" = "$(cat $N/m)" ] && runs $NEW && [ "$(sql leave "select x from box_update")" = "('new',)" ] && held $step && rm $N/hold/$step
+[ "$(gen)" = "$(cat $N/m)" ] && runs $NEW && [ "$(sql leave "select x from box_update")" = "('new',)" ] && held $step && rm $N/hold/$step && sync # or the next cut brings that file back
 EOF
 }
 
@@ -468,7 +472,7 @@ well && sql close "create table box_update(x)" "insert into box_update values ('
 EOF
   way=0
   failing "the new release's program doesn't start" no_program <<'EOF'
-[ "$(systemctl show -P ExecMainStatus agentbox-firewall)" = 203 ] && ! pgrep -x agentbox
+[ "$(systemctl show -P ExecMainStatus agentbox-firewall)" = 203 ] && ! pgrep -x agentbox && files $A | diff $N/before -
 EOF
   echo ". $N/lib.sh; rm -r \$A/releases/\$NEW" | root >>"$LOG" 2>&1 || die "the broken release stays (see $LOG)" # or the next update refuses it as another one
   failing "the new system can look up no name" no_names <<'EOF'
@@ -477,7 +481,7 @@ EOF
   failing "rootd is killed 8 seconds after each start" no_rootd <<'EOF'
 changes && journalctl -b -u agentbox-health.service -o cat | grep 'agentbox-rootd.service does not stay up: systemd restarted it'
 EOF
-  ;;
+  echo ". $N/lib.sh; sql close 'drop table box_update'" | root >>"$LOG" 2>&1 || die "the table of this stage stays (see $LOG)" ;;
 cuts)
   setup 0.0.0-gate 0.0.1-gate
   again cuttable
