@@ -1,10 +1,10 @@
-# Checks that this root file system and the data on the disk are for the same release, before any other agentbox unit starts
-# (ARCHITECTURE.md §3.2, #1167). After a failed update it also puts the data back.
+# Checks in each boot, before every other unit of the release, that this root file system and the data on the disk are for the same
+# release (ARCHITECTURE.md §3.2, #1167). After a failed update it also puts the data back.
 #
 # A failed start keeps down what needs this unit: reconcile, and with it every service that opens a database, then health, which
 # would call the box healthy or not by the wrong release, and the text on the PC's screen that says how to log in. The firewall
 # only comes after it: a box whose data isn't right must still be closed. The boot deadline needs nothing, as it ends such a
-# boot.
+# boot. Each run of health starts the check again.
 #
 # Before systemd-tmpfiles-setup: that one makes control/ and keys/ at each boot, and beside a restore it could make an empty one
 # where the copy belongs. And before each unit that needs it, by name: what sysinit.target puts in order holds only while it

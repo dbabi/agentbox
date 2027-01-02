@@ -306,7 +306,7 @@ The link targets are relative. They still resolve when rescue media mounts the s
 
 ### The release check of each boot
 
-`agentbox-release.service` runs before every other agentbox unit of a boot. It compares two files:
+In each boot, `agentbox-release.service` runs before every other unit of the release. It compares two files:
 
 | File | The release that it names |
 |---|---|
@@ -316,6 +316,7 @@ The link targets are relative. They still resolve when rescue media mounts the s
 - A release can give its databases a new form, which an older release can't read. So its services start only if both files name the same release.
 - If the names differ, or one is missing, no service that opens agentbox's data starts. The firewall still loads, and SSH still works.
 - The PC's screen and each login over SSH then say `agentbox did not start.`, the reason, and what to do. The whole log is in `sudo journalctl -b -u agentbox-release`.
+- The box checks again about every 50 seconds. Once both files name the same release, everything starts, with no restart of the box.
 - The check is a shell script, and each generation has its own copy. So it needs nothing of a release that doesn't start.
 
 On every box of today both files name the same release, because firstboot installs the only one.
@@ -351,7 +352,7 @@ For release `0.0.1`, they print `releases/0.0.1` and `0.0.1`. `agentbox version`
 - Never order it `After=multi-user.target` or `After=agentbox-firstboot.service`. Firstboot starts it from inside the boot. With either ordering, firstboot waits for that start, and the start waits for firstboot. The boot hangs until systemd stops the firstboot attempt at its 45-minute `TimeoutStartSec`.
 - `systemd-analyze verify` does not catch that mistake. The install gate checks the unit's `After=` list and then boots the box for real.
 
-It runs at every boot, so whichever generation boots gets the same setup. Every agentbox unit except the firewall and `agentbox-modprobe.service` already requires it and starts after it. It needs [the release check](#the-release-check-of-each-boot) itself.
+It runs at every boot, so whichever generation boots gets the same setup. Every daemon that opens agentbox's data requires it, directly or through another unit, and starts after it. It needs [the release check](#the-release-check-of-each-boot) itself.
 
 ## Units on the box
 
@@ -361,7 +362,7 @@ It runs at every boot, so whichever generation boots gets the same setup. Every 
 | `agentbox-boot-deadline.service` | the seed | Reboots the box if the booted generation is still not committed after 900 seconds. See [Generations and Updates](Generations-and-Updates.md). |
 | `agentbox-release.service` | the release | [Checks](#the-release-check-of-each-boot) at the start of each boot that the system and the data are for the same release. |
 | `agentbox-reconcile.service` | the release | Runs reconcile once per boot: the state of ntfy and Tailscale after a failed change of either, quotas, the owners of `git/`, `state/` and `memory/`, agent and app accounts, the PAM `login` line, networkd's PREF64 drop-ins and ntfy's setup. |
-| `agentbox-firewall.service` | the release | Loads the `inet agentbox` nftables table, before the network comes up. Every other agentbox unit but `agentbox-modprobe.service` requires it. |
+| `agentbox-firewall.service` | the release | Loads the `inet agentbox` nftables table, before the network comes up. Every service that agents and apps use requires it. |
 | `agentbox-modprobe.service` | the release | Has the kernel run each `modprobe` in this unit, with a small share of the CPU and a memory limit. See [Architecture](Architecture.md). |
 | `agentbox-health.timer` | the release | Starts `agentbox-health.service` 1 minute after the timer starts (at boot, or at firstboot's step 8), then every 50 seconds. |
 | `agentbox-health.service` | the release | Runs `agentbox fwcheck --repair`, then `agentbox os health`. See [Generations and Updates](Generations-and-Updates.md). |

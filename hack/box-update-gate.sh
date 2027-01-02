@@ -6,8 +6,8 @@
 #          0.0.1-gate, and the system is for 0.0.1-gate.
 # refuse   the record says that the data is 0.0.0-gate's. The boot ends, SSH answers and the firewall is up. No service that opens
 #          agentbox's data runs, nor when one is started by hand, nor in the two minutes after, in which health is due again and
-#          again. The PC's screen and an SSH login say why. A second such boot leaves every file of the data as it was. With the
-#          right record all runs again.
+#          again. The PC's screen and an SSH login say why. A second such boot leaves every file of the data as it was. Then the
+#          record gets right, and the next run of health brings the whole box up, with no restart.
 # data     what a boot does in an update, by the shipped unit, on the real btrfs with its quotas. In a boot as above nothing uses
 #          the data, so the gate can play both releases. A trial's first start copies the data, and the way back brings each file back
 #          with its mode, owner, time and content, also a row that only SQLite's log had. git/ and its copy stay in quota group 2/0,
@@ -59,7 +59,7 @@ IDLE="agentbox-boot-deadline.service agentbox-firewall.service agentbox-modprobe
 # data_is RELEASE: the record says that the data is that release's. root_is RELEASE: this system is for that one
 data_is() { printf 'release=%s\n' "$1" > $A/os/data-release; }
 root_is() { printf '%s\n' "$1" > /etc/agentbox-release; }
-# past 1: no quota holds root, as while the check runs. past 0: they hold it again
+# past 1: no quota holds root. past 0: they hold it again
 past() { sync; echo "$1" | tee /sys/fs/btrfs/*-*/quota_override > /dev/null; }
 # the check itself may be at it again, for health
 services() { systemctl list-units --plain --no-legend --state=active,activating,reloading 'agentbox*.service' | cut -d' ' -f1 | grep -vx agentbox-release.service | sort | tr '\n' ' '; }
@@ -69,10 +69,10 @@ idle() { services; [ "$(services)" = "$IDLE" ] && ! ls -l /proc/[0-9]*/fd 2>/dev
 never() { ! journalctl -b -u agentbox-reconcile.service -u agentbox-health.service -o cat | grep '^Starting'; }
 # refused: how often the check has found another release's data in this boot
 refused() { journalctl -b -u agentbox-release.service -o cat | grep -c '^agentbox-release: The data is'; }
-# well: the whole box runs, and no text on the screen says anything else
+# well: the whole box runs, also what no call would start, and no text on the screen says anything else
 well() {
   systemctl --failed --no-pager --plain --no-legend
-  [ "$(systemctl is-system-running)" = running ] && [ "$(systemctl is-active agentbox-release agentbox-reconcile agentbox-rootd agentboxd agentbox-auditd agentbox-health.timer | sort -u)" = active ] &&
+  [ "$(systemctl is-system-running)" = running ] && [ "$(systemctl is-active agentbox-release agentbox-reconcile agentbox-rootd agentboxd agentbox-auditd agentbox-keys ntfy agentbox-health.timer | sort -u)" = active ] &&
     [ ! -e $ISSUE ] && [ ! -e $A/os/before ] && $B audit verify && $B agent list | grep -q box-update
 }
 # files DIR: each file of the data below DIR, with its kind, mode, owner, time and content. The tasks' seccomp profile is the
@@ -83,12 +83,13 @@ files() {
 }
 # parents DIR: the quota groups that hold the group of that subvolume
 parents() { btrfs --format=json qgroup show -p $A | python3 -I -c 'import json, sys; print(*[p for q in json.load(sys.stdin)["qgroup-show"] if q["qgroupid"] == sys.argv[1] for p in q["parents"]])' "0/$(btrfs inspect-internal rootid "$1")"; }
-counted() { set -- "$(cat /sys/fs/btrfs/*-*/qgroups/inconsistent)" "$(cat /sys/fs/btrfs/*-*/quota_override)"; echo "inconsistent $1, quota_override $2"; [ "$1$2" = 00 ]; }
+counted() { set -- "$(cat /sys/fs/btrfs/*-*/qgroups/inconsistent)"; echo "inconsistent $1"; [ "$1" = 0 ]; }
 # arm: what an update leaves for the trial, with this very system as the trial's
 arm() { printf '{"gen":"gen-1","kernel":"%s","entry":"agentbox-gen-1-%s","plan":"gate","replaces":"gen-1","noReboot":true,"release":"%s"}\n' "$K" "$K" $NEW > $A/os/pending.json; }
-# check: the shipped unit once more, and how long it took
+# check: the shipped unit once more, and how long it took. Without that text it is as in a boot: after a failed check a good one
+# starts the whole box
 check() {
-  systemctl restart agentbox-release.service; r=$?
+  rm -f $ISSUE; systemctl restart agentbox-release.service; r=$?
   echo "ENV the check took $(( ($(systemctl show -P ExecMainExitTimestampMonotonic agentbox-release) - $(systemctl show -P ExecMainStartTimestampMonotonic agentbox-release)) / 1000 )) ms"
   journalctl -b -u agentbox-release.service -o cat | tail -n 20
   return $r
@@ -160,9 +161,9 @@ EOF
   vcheck "  ... a second such boot changes no file of the data" <<'EOF'
 idle && never && files $A | diff $N/first -
 EOF
-  again 'data_is $NEW'
-  vcheck "with the right record all runs again" <<'EOF'
-well
+  vcheck "once the record is right, the next run of health brings the whole box up, with no restart" <<'EOF'
+data_is $NEW && systemctl start --no-block agentbox-health.service
+for i in $(seq 60); do sleep 2; ! { well && [ -s /run/issue.d/agentbox.issue ]; } > $N/well 2>&1 || exit 0; done; cat $N/well; services; exit 1
 EOF
   ;;
 data)
@@ -173,8 +174,8 @@ idle && g=$A/git/box-update.git && mkdir $g && head -c 100M /dev/urandom > $g/pa
   echo old > $A/control/box-update && chmod 0664 $A/control/box-update && sql leave "pragma wal_autocheckpoint = 0" "create table box_update(x)" "insert into box_update values ('old')" && [ -s $A/rootd.db-wal ]
 EOF
   rounds "on a box with room"
-  vcheck "git/'s quota group is over its limit: a snapshot of root's is refused" <<'EOF'
-btrfs qgroup limit 1M 2/0 $A && ! e=$(btrfs subvolume snapshot -i 2/0 $A/git $N/x 2>&1) && echo "$e" && echo "$e" | grep -q 'quota exceeded'
+  vcheck "git/'s quota group is over its limit: root can't add a file to git/" <<'EOF'
+btrfs qgroup limit 1M 2/0 $A && ! e=$(touch $A/git/box-update.git/more 2>&1); echo "$e" | grep 'quota exceeded'
 EOF
   rounds "with git/'s quota group over its limit"
   again 'btrfs qgroup limit none 2/0 $A; sql close "drop table box_update"; rm -rf $A/git/box-update.git $A/control/box-update $A/os/pending.json; systemctl enable agentbox-health.timer; data_is $NEW; root_is $NEW'

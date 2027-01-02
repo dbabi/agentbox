@@ -1,6 +1,6 @@
 #!/bin/sh
-# agentbox-release.service runs this before every other agentbox unit of a boot (ARCHITECTURE.md §3.2, #1167). Each root file
-# system is for one release, which /etc/agentbox-release names. The data on the disk is one release's too, and
+# agentbox-release.service runs this in each boot, before every other unit of the release (ARCHITECTURE.md §3.2, #1167). Each
+# root file system is for one release, which /etc/agentbox-release names. The data on the disk is one release's too, and
 # os/data-release says whose. No service may open a database unless the two are the same. An update starts the new release on
 # trial, in a clone of the system, and its services bring the databases to a new form. So before they start, this script
 # copies all that they may change. If the trial fails, the system from before starts again, and this script puts the copies
@@ -16,7 +16,6 @@ A=/var/lib/agentbox
 ETC=/etc
 BOOT=/bootpart/agentbox
 ISSUE=/run/issue.d/agentbox-release.issue
-SYS=/sys/fs/btrfs
 REC=$A/os/data-release
 OLD=$A/os/before
 SUBS="state memory git"
@@ -27,8 +26,12 @@ field() { sed -n "s/^$1=//p" "$REC"; }
 trial() { [ ! -e "$A/os/pending.json" ] || sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p" "$A/os/pending.json"; }
 # what the PC's screen says above its login prompt
 screen() { mkdir -p "${ISSUE%/*}" && printf '%s\n' "$@" '' > "$ISSUE"; }
-# a full quota stops root's snapshots and deletes too (§4.1)
-override() { for f in "$SYS"/*/quota_override; do [ ! -e "$f" ] || echo "$1" > "$f"; done; }
+# use: each unit runs the programs of the release that the link current names, so that is this system's release, whatever the
+# data is. The firewall starts also after a failed check
+use() {
+  [ "$(readlink "$A/current")" = "releases/$own" ] ||
+    { ln -sfn "releases/$own" "$A/.current.new" && mv -T "$A/.current.new" "$A/current"; }
+}
 
 # no WHY: nothing that needs agentbox-release.service starts
 no() {
@@ -79,10 +82,12 @@ here=${here#/@}
 entry=agentbox-$here-$(uname -r)
 kept=$(cat "$BOOT/committed")
 own=$(cat "$ETC/agentbox-release")
+again=
+[ ! -e "$ISSUE" ] || again=1 # an earlier check of this boot failed
+trap 'no "The check of the data was stopped before its end."' HUP INT TERM
 [ -n "$own" ] || no "$ETC/agentbox-release doesn't name this system's release."
-override 1
-trap 'override 0' EXIT
-trap 'no "The check of the data was stopped before its end."' HUP INT TERM # dash runs no EXIT trap for a signal that kills it
+[ -x "$A/releases/$own/bin/agentbox" ] || no "agentbox $own isn't on the disk."
+use # if the disk is too full for that link, it no longer is once the way back has deleted something
 while :; do
   release=$(field release) from=$(field from) gen=$(field gen) back=$(field back)
   if [ -z "$release" ]; then
@@ -100,11 +105,8 @@ while :; do
   fi
 done
 
-# what all systems on the disk share: the link current, and the seccomp profile of the tasks (§4.2)
-[ -x "$A/releases/$own/bin/agentbox" ] || no "agentbox $own isn't on the disk."
-[ "$(readlink "$A/current")" = "releases/$own" ] ||
-  { ln -sfn "releases/$own" "$A/.current.new" && mv -T "$A/.current.new" "$A/current"; } || no "$A/current could not be set."
-p=control/seccomp-task.json
+use || no "$A/current could not be set."
+p=control/seccomp-task.json # the tasks' seccomp profile (§4.2)
 cmp -s "$A/current/seccomp/seccomp-task.json" "$A/$p" ||
   { install -m 0644 "$A/current/seccomp/seccomp-task.json" "$A/$p.new" && mv -f "$A/$p.new" "$A/$p"; } || no "$A/$p could not be written."
 [ -n "$from" ] || [ ! -e "$OLD" ] || drop || echo "agentbox-release: $OLD could not be deleted. The next boot tries again" >&2
@@ -116,4 +118,6 @@ if [ -n "$new" ] && [ "$new" != "$own" ]; then
 else
   rm -f "$ISSUE"
 fi
+# systemd gave up what needs this check when it failed in the boot. Health, which asked for it again, starts only rootd
+[ -z "$again" ] || systemctl --no-block start multi-user.target
 exit 0 # agentbox also starts if that text could not be written

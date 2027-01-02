@@ -116,8 +116,8 @@ esac
 mkdir -p "$ETC/systemd/user"
 ln -sfn /dev/null "$ETC/systemd/user/podman-auto-update.timer"
 ln -sfn /dev/null "$ETC/systemd/user/podman-auto-update.service"
-# Which release this root file system is for, and whose data the disk has: agentbox-release.service compares them before any
-# other agentbox unit of a boot starts (§3.2). Both before that unit is enabled.
+# Which release this root file system is for, and whose data the disk has: agentbox-release.service compares them in each boot,
+# before the release's other units (§3.2). Both before that unit is enabled.
 install -d -m 0700 "$A/os"
 printf 'release=%s\n' "$VER" > "$A/os/.data-release.new"
 mv -f "$A/os/.data-release.new" "$A/os/data-release"

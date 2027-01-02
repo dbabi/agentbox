@@ -54,7 +54,7 @@ func newBootDisk(t *testing.T) *bootDisk {
 	d := &bootDisk{t, t.TempDir()}
 	s := string(src)
 	for _, p := range [][2]string{{"A=/var/lib/agentbox\n", "A=$T/A\n"}, {"ETC=/etc\n", "ETC=$T/$GEN\n"}, {"BOOT=/bootpart/agentbox\n", "BOOT=$T/boot\n"},
-		{"ISSUE=/run/issue.d/agentbox-release.issue\n", "ISSUE=$T/run/issue.d/agentbox-release.issue\n"}, {"SYS=/sys/fs/btrfs\n", "SYS=$T/sys\n"}} {
+		{"ISSUE=/run/issue.d/agentbox-release.issue\n", "ISSUE=$T/run/issue.d/agentbox-release.issue\n"}} {
 		if strings.Count(s, p[0]) != 1 {
 			t.Fatalf("agentbox-release.sh: want %q once, or the runs below use the real path", p[0])
 		}
@@ -92,7 +92,6 @@ exec `+real+` "$@"
 	}
 	// a snapshot of a folder that is there would go inside it
 	d.write("btrfs", `#!/bin/sh
-[ "$(cat "$T/sys/u/quota_override")" = 1 ] || echo "btrfs is held to the quota" >> "$T/wrong"
 case "$1 $2" in
 "subvolume snapshot")
   shift 2; group= read=
@@ -107,6 +106,7 @@ esac
 echo "btrfs $*" >> "$T/wrong"; exit 1
 `, 0o755)
 	d.write("bin/sync", "#!/bin/sh\necho sync >> \"$T/trace\"\n", 0o755)
+	d.write("bin/systemctl", "#!/bin/sh\necho \"systemctl $*\" >> \"$T/trace\"\n", 0o755)
 	d.write("bin/uname", "#!/bin/sh\necho "+bootKernel+"\n", 0o755)
 	d.write("bin/findmnt", "#!/bin/sh\n[ \"$*\" = '-no FSROOT /' ] && echo \"/@$GEN\"\n", 0o755)
 	for g, r := range releaseOf {
@@ -219,6 +219,17 @@ func (d *bootDisk) copies() map[string]string {
 	return got
 }
 
+// current is the release whose programs the units run.
+func (d *bootDisk) current() string {
+	l, _ := os.Readlink(filepath.Join(d.dir, "A/current"))
+	return strings.TrimPrefix(l, "releases/")
+}
+
+// wakes says whether the script started, once, all that the boot gave up.
+func (d *bootDisk) wakes() bool {
+	return strings.Count("\n"+d.read("trace"), "\nsystemctl --no-block start multi-user.target\n") == 1
+}
+
 func (d *bootDisk) clone() *bootDisk {
 	d.t.Helper()
 	c := &bootDisk{d.t, filepath.Join(d.t.TempDir(), "d")}
@@ -241,7 +252,6 @@ func (d *bootDisk) start(g string, at int, how string) (ok bool, steps int, out 
 	d.t.Helper()
 	d.gone("trace")
 	d.write("step", "0\n", 0o644)
-	d.write("sys/u/quota_override", "0\n", 0o644)
 	c := exec.Command("dash", filepath.Join(d.dir, "script"))
 	c.Env = append(os.Environ(), "PATH="+d.dir+"/bin:"+os.Getenv("PATH"), "T="+d.dir, "GEN="+g, "HOW="+how)
 	if at > 0 {
@@ -252,9 +262,6 @@ func (d *bootDisk) start(g string, at int, how string) (ok bool, steps int, out 
 		d.t.Errorf("%s: %s", g, w)
 	}
 	steps, _ = strconv.Atoi(strings.TrimSpace(d.read("step")))
-	if cut := at > 0 && at <= steps && how != "fails"; !cut && d.read("sys/u/quota_override") != "0\n" {
-		d.t.Errorf("%s: root is still past the quotas\n%s", g, b)
-	}
 	for l := range strings.Lines(d.read(issue)) {
 		l = regexp.MustCompile(`(agentbox |for )[ABC]\b`).ReplaceAllString(strings.ReplaceAll(l, d.dir+"/A", "/var/lib/agentbox"), "${1}10.20.30-rc.4")
 		if l = strings.ReplaceAll(l, d.dir+"/"+g, "/etc"); len(l) > 80 {
@@ -281,9 +288,11 @@ func (d *bootDisk) wants(g, record string, data, copies map[string]string) {
 	if got := d.copies(); !maps.Equal(got, copies) || copies == nil && len(d.list("A/os/before")) > 0 {
 		d.t.Errorf("%s: the copies are\n%v\nwant\n%v", g, got, copies)
 	}
-	r := releaseOf[g]
-	if l, _ := os.Readlink(filepath.Join(d.dir, "A/current")); l != "releases/"+r || d.read("A/control/seccomp-task.json") != r {
-		d.t.Errorf("%s: current is %s, and the tasks' profile is %s's", g, l, d.read("A/control/seccomp-task.json"))
+	if r := releaseOf[g]; d.current() != r || d.read("A/control/seccomp-task.json") != r {
+		d.t.Errorf("%s: current is %s, and the tasks' profile is %s's", g, d.current(), d.read("A/control/seccomp-task.json"))
+	}
+	if strings.Contains(d.read("trace"), "systemctl") {
+		d.t.Errorf("%s: no check failed in this boot, and yet:\n%s", g, d.read("trace")) // firstboot starts the units in an order of its own
 	}
 	// the record is replaced only once all before it is on the disk
 	var tr []string
@@ -299,7 +308,8 @@ func (d *bootDisk) wants(g, record string, data, copies map[string]string) {
 
 // TestReleaseScriptCuts lets the power go before each step of a boot and in the middle of it, and lets each step fail. Then each
 // system that can start next does. A must be back with exactly the data that it had, and B must go on, or start anew, with
-// whole copies of it.
+// whole copies of it. After a failed step the firewall runs the program of the system's own release, and once health has the
+// check run again, all that the boot gave up starts.
 func TestReleaseScriptCuts(t *testing.T) {
 	a := newBootDisk(t)
 	before := a.data()
@@ -352,6 +362,15 @@ func TestReleaseScriptCuts(t *testing.T) {
 					if how == "fails" && !ok && c.disk == kept {
 						t.Errorf("step %d fails: what is left of the copies keeps agentbox from starting:\n%s", at, out)
 					}
+					if how == "fails" && d.current() != releaseOf[c.gen] {
+						t.Errorf("step %d fails: current is %s\n%s", at, d.current(), out)
+					}
+					if how == "fails" && !ok {
+						e := d.clone()
+						if ok, _, out := e.start(c.gen, 0, ""); !ok || !e.wakes() {
+							t.Errorf("step %d fails, and then the next check: ok %v\n%s%s", at, ok, e.read("trace"), out)
+						}
+					}
 					if k := fmt.Sprint(d.list("A")); seen[k] {
 						continue
 					} else {
@@ -373,7 +392,7 @@ func TestReleaseScriptCuts(t *testing.T) {
 }
 
 // TestReleaseScriptRefuses: where the data is another release's, or nothing says whose it is, no agentbox service starts, and the
-// disk stays as it is.
+// disk stays as it is. Only the link current names the system's own release then, if that is there: the firewall starts.
 func TestReleaseScriptRefuses(t *testing.T) {
 	const login, back = "Log in here, or over SSH from your own network, and run:", "This PC restarts by itself within 15 minutes, into the system that it kept."
 	a := newBootDisk(t)
@@ -393,6 +412,7 @@ func TestReleaseScriptRefuses(t *testing.T) {
 		{"another release's data", a, func(d *bootDisk) { d.write("A/os/data-release", "release=C\n", 0o600) }, "gen-1", "The data is agentbox C's, and this system is for A.", login},
 		{"a system that names no release", a, func(d *bootDisk) { d.gone("gen-1/agentbox-release") }, "gen-1", "gen-1/agentbox-release doesn't name this system's release.", login},
 		{"the release isn't there", a, func(d *bootDisk) { d.gone("A/releases/A/bin") }, "gen-1", "agentbox A isn't on the disk.", login},
+		{"the release isn't there, after B's trial", tried, func(d *bootDisk) { d.gone("A/releases/A/bin") }, "gen-1", "agentbox A isn't on the disk.", login},
 		{"B, and no trial", a, func(*bootDisk) {}, "gen-3", "The data is agentbox A's, and this system is for B.", back},
 		{"B, with another kernel than the trial's", a, func(d *bootDisk) { d.arm(func(p *gens.Pending) { p.Entry = "agentbox-gen-3-7.0.0-45-generic" }) }, "gen-3", "The data is agentbox A's, and this system is for B.", back},
 		{"B, and the trial is no update's", a, func(d *bootDisk) { d.arm(func(p *gens.Pending) { p.Release = "" }) }, "gen-3", "The data is agentbox A's, and this system is for B.", back},
@@ -405,13 +425,16 @@ func TestReleaseScriptRefuses(t *testing.T) {
 			t.Parallel()
 			d := (&bootDisk{t, c.disk.dir}).clone()
 			c.change(d)
-			before := d.list("A", "boot")
+			want := d.list("A", "boot")
+			if r := releaseOf[c.gen]; want["A/releases/"+r+"/bin"] != "" {
+				want["A/current"] = "Lrwxrwxrwx releases/" + r
+			}
 			ok, _, out := d.boot(c.gen, 0, "")
 			if ok {
 				t.Errorf("the script ended well:\n%s", out)
 			}
-			if got := d.list("A", "boot"); !maps.Equal(got, before) {
-				t.Errorf("the disk is\n%v\nand was\n%v", got, before)
+			if got := d.list("A", "boot"); !maps.Equal(got, want) {
+				t.Errorf("the disk is\n%v\nwant\n%v", got, want)
 			}
 			screen := strings.Split(d.read(issue), "\n")
 			if len(screen) < 4 || screen[0] != "agentbox did not start." || !strings.HasSuffix(screen[1], c.says) || screen[2] != c.then {
@@ -446,8 +469,8 @@ func TestReleaseScriptScreen(t *testing.T) {
 	}
 }
 
-// TestReleaseScriptStopped: systemd ends the script after its time. Then the quotas hold root again, and the screen says why
-// agentbox didn't start. The next run of health starts it once more, and if that goes well, the text goes.
+// TestReleaseScriptStopped: systemd ends the script after its time. Then the screen says why agentbox didn't start. The next run
+// of health starts it once more, and if that goes well, the text goes, and the rest of the box starts.
 func TestReleaseScriptStopped(t *testing.T) {
 	d := newBootDisk(t)
 	d.arm(nil)
@@ -459,8 +482,8 @@ func TestReleaseScriptStopped(t *testing.T) {
 		t.Errorf("the record says %q", r)
 	}
 	d.write("bin/mkdir", "#!/bin/sh\nPATH=${PATH#\"$T/bin:\"} exec mkdir \"$@\"\n", 0o755)
-	if ok, _, out := d.start("gen-3", 0, ""); !ok || d.read(issue) != "" || d.read("A/os/data-release") != onTrial {
-		t.Errorf("the second start: ok %v, the screen says %q\n%s", ok, d.read(issue), out)
+	if ok, _, out := d.start("gen-3", 0, ""); !ok || d.read(issue) != "" || d.read("A/os/data-release") != onTrial || !d.wakes() {
+		t.Errorf("the second start: ok %v, the screen says %q\n%s%s", ok, d.read(issue), d.read("trace"), out)
 	}
 }
 

@@ -490,7 +490,7 @@ hack/box-update-gate.sh install refuse   # only a box whose data is another rele
 
 No command updates agentbox on an installed box yet. So this gate tests what [each boot does for that](Release-Pipeline.md#the-release-check-of-each-boot):
 
-- **`refuse`** makes the disk say that its data is an older release's. The box must still start, take SSH and load its firewall. No service that opens agentbox's data may run, also not two minutes later. The PC's screen and an SSH login must say why. Once the disk names the right release again, the next start must bring everything up.
+- **`refuse`** makes the disk say that its data is an older release's. The box must still start, take SSH and load its firewall. No service that opens agentbox's data may run, also not two minutes later or when one is started by hand. The PC's screen and an SSH login must say why. Once the disk names the right release again, the whole box must come up by itself, with no restart.
 - **`data`** plays the failed trial of an update on the real disk, with the unit that the release ships. The data is copied, the new release changes it, and the older release gets it back. Each file must come back with its mode, owner, time and content. This runs twice, the second time with the disk quota of the git repos used up.
 
 The `PASS` and `FAIL` lines go to `.vm/box-update-gate.txt`.
