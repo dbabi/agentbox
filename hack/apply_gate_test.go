@@ -201,9 +201,6 @@ func TestApplyGatePCTaskFence(t *testing.T) {
 	if err != nil {
 		t.Skip("dash not installed")
 	}
-	if _, err := exec.LookPath("python3"); err != nil { // pc_task reads task list with it, as on the VM
-		t.Skip("python3 not installed")
-	}
 	src, err := os.ReadFile("apply-gate.sh")
 	if err != nil {
 		t.Fatal(err)
@@ -212,16 +209,16 @@ func TestApplyGatePCTaskFence(t *testing.T) {
 	if def == nil {
 		t.Fatal("pc_task() not found in apply-gate.sh")
 	}
-	const prompt = "date +%s%N >> /workspace/pc.log\n"
-	n, q, l := "task new --agent pc --cli sh --deadline 2m", "quota check", "task list"
+	const prompt = "true\n"
+	n, q, s := "task new --agent pc --cli sh --deadline 2m", "quota check", "task stop --task task_01FENCE"
 	polls := strings.Split(strings.Repeat(q+"\n", 300), "\n")[:300]
 	top := t.TempDir()
 	for i, c := range []struct {
 		name, q, r, want string
 		calls            []string
 	}{
-		{"a fence up between the quota check and task new: task new runs again once it is down, and the task completes",
-			"false\ntrue\nfalse\n", "fence\nok\n", "0\n", []string{q, n, q, q, n, l}},
+		{"a fence up between the quota check and task new: task new runs again once it is down, and the task is stopped",
+			"false\ntrue\nfalse\n", "fence\nok\n", "0\n", []string{q, n, q, q, n, s}},
 		{"another refusal: no second try", "false\n", "other\n", "1\n", []string{q, n}},
 		{"a fence that comes back each time: 3 more tries, then the step fails", "false\nfalse\nfalse\nfalse\n",
 			"fence\nfence\nfence\nfence\nok\n", "1\n", []string{q, n, q, n, q, n, q, n}},
@@ -237,8 +234,9 @@ func TestApplyGatePCTaskFence(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// root runs its stdin as on the VM, under sh -s; there a sleep function makes the polls' sleeps return at once
-			script := "A=" + d + "/agentbox LOG=" + d + "/log\nroot() { { echo 'sleep() { :; }'; cat; } | " + dash + " -s; }\n" +
+			// root runs its stdin as on the VM, under sh -s; there a sleep function makes the polls' sleeps return at once, and no
+			// agent's user writes to a workspace
+			script := "A=" + d + "/agentbox LOG=" + d + "/log\nroot() { { echo 'sleep() { :; }; runuser() { :; }'; cat; } | " + dash + " -s; }\n" +
 				strings.ReplaceAll(string(def), "/tmp/pc-new", d+"/pc-new") + "\npc_task; echo $?\n"
 			out, err := exec.Command(dash, "-c", script).CombinedOutput()
 			if log, _ := os.ReadFile(filepath.Join(d, "log")); err != nil || string(out) != c.want {

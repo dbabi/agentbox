@@ -19,7 +19,7 @@ import (
 //   - podman: `run ... image <entry>` writes the replayed image and "$WANT saved_entry $GG" (the entry GRUB boots and
 //     GRUB's agentbox_powercut) to the dir mounted at /w; `run ... marks` prints $MARKS, and then fails with $FAIL_MARKS;
 //     $FAIL_REPLAY fails a run;
-//   - df reports $DF_AVAIL KiB free; go build -o <file> writes "ELF-$GOARCH" there;
+//   - df reports $DF_AVAIL KiB free, and du $DU_KB KiB for any file; go build -o <file> writes "ELF-$GOARCH" there;
 //   - vm.sh boot records the disk it got and runs until poweroff (with AGENTBOX_BLKLOG set it returns at once);
 //     vm.sh ssh answers true and `uname -m` ($VMARCH), and keeps the command and stdin of any other call in
 //     ssh.<n>.cmd and ssh.<n>.in, answering $CHECKS to a root script, and $MORE to one that gets the log entry.
@@ -53,6 +53,7 @@ func newPCFake(t *testing.T) *pcFake {
 		filepath.Join(f.bin, "sudo"):  `echo "sudo $*" >> "$CALLS"; exec "$@"`,
 		filepath.Join(f.bin, "df"): `echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'
 echo "/dev/fake 999999999 1 $DF_AVAIL 1% /"`,
+		filepath.Join(f.bin, "du"): `for f; do :; done; [ ! -e "$f" ] || echo "$DU_KB $f"`,
 		filepath.Join(f.bin, "go"): `echo "go $* GOOS=$GOOS GOARCH=$GOARCH CGO_ENABLED=$CGO_ENABLED" >> "$CALLS"
 while [ $# -gt 1 ]; do [ "$1" != -o ] || printf 'ELF-%s' "$GOARCH" > "$2"; shift; done`,
 		filepath.Join(f.bin, "podman"): `echo "podman $*" >> "$CALLS"
@@ -91,7 +92,7 @@ func (f *pcFake) run(env []string, args ...string) (string, error) {
 	c := exec.Command(f.dash, append([]string{filepath.Join(f.root, "hack", "powercut.sh")}, args...)...)
 	c.Env = append(os.Environ(), "PATH="+f.bin+":"+os.Getenv("PATH"), "TMPDIR="+f.tmp, "AGENTBOX_VM_ID=3", "CALLS="+f.calls,
 		"PODMAN=", "FAKE_UNAME=", "FAIL_REPLAY=", "FAIL_MARKS=", "WANT=agentbox-gen-1-7.0.0-43-generic", "GG=5", "CHECKS=PASS boots\\nfails=0",
-		"MARKS=", "DF_AVAIL="+fmt.Sprint(100<<20), "VMARCH=x86_64", "AGENTBOX_POWERCUT_CHECKS=", "MORE=")
+		"MARKS=", "DF_AVAIL="+fmt.Sprint(100<<20), "DU_KB="+fmt.Sprint(6<<20), "VMARCH=x86_64", "AGENTBOX_POWERCUT_CHECKS=", "MORE=")
 	c.Env = append(c.Env, env...)
 	out, err := c.CombinedOutput()
 	return string(out), err
@@ -275,7 +276,7 @@ func TestPowercutPodman(t *testing.T) {
 
 // TestPowercutLogSpace: log refuses to start, before it touches the log or the disk, when the work dir's file system
 // has less than 25 GiB free (#127): the run copies the disk as its base, the log grows with every write, and each
-// replay writes a whole disk.
+// replay writes a whole disk, twice. A disk with a task image on it needs more (#970).
 func TestPowercutLogSpace(t *testing.T) {
 	f := newPCFake(t)
 	os.WriteFile(filepath.Join(f.pc, "log.bin"), []byte("old log"), 0o644)
@@ -287,6 +288,21 @@ func TestPowercutLogSpace(t *testing.T) {
 	if out, err := f.run([]string{"DF_AVAIL=" + fmt.Sprint(25<<20)}, "log", "boot"); err != nil ||
 		!strings.Contains(f.read(f.calls), "vm.sh boot\n") || f.read(filepath.Join(f.pc, "log.bin")) != "" {
 		t.Errorf("log with 25 GiB free: %v:\n%s\n%s", err, out, f.read(f.calls))
+	}
+	os.WriteFile(filepath.Join(f.vm, "disk.qcow2"), []byte("disk"), 0o644)
+	for _, c := range []struct {
+		disk, free int // KiB
+		want       string
+	}{
+		{6 << 20, 25<<20 - 1, "has 24 GiB free; a logged run and its replays need 25\n"},
+		{6 << 20, 25 << 20, ""},
+		{20 << 20, 65<<20 - 1, "has 64 GiB free; a logged run and its replays need 65\n"},
+		{20 << 20, 65 << 20, ""},
+	} {
+		out, err := f.run([]string{"DU_KB=" + fmt.Sprint(c.disk), "DF_AVAIL=" + fmt.Sprint(c.free)}, "room")
+		if (err == nil) != (c.want == "") || !strings.HasSuffix(out, c.want) {
+			t.Errorf("room with a disk of %d KiB and %d KiB free: %v: %q, want %q", c.disk, c.free, err, out, c.want)
+		}
 	}
 }
 
