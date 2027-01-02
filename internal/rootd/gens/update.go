@@ -17,6 +17,9 @@ var (
 	currentLink = "/var/lib/agentbox/current"
 )
 
+// UpdatePlan begins the plan of an update's trial, before the new release's name: failed/<gen>.json keeps it.
+const UpdatePlan = "agentbox "
+
 // Update is one update of agentbox to another release, which ArmUpdate prepares.
 type Update struct {
 	From, To string       // the release that runs, and the one that comes
@@ -84,7 +87,7 @@ func ArmUpdate(u Update, top string) (*Pending, error) {
 	if err != nil {
 		return nil, discardBuild(top, m, err)
 	}
-	return Arm(b, "", "agentbox "+u.To, true, top)
+	return Arm(b, "", UpdatePlan+u.To, true, top)
 }
 
 // giveCheck puts the release check of generation m, which has the new release's, into every other generation on the disk,
@@ -181,5 +184,6 @@ func keepRelease(p *Pending, top string) (ids []string, err error) {
 	if lerr = errors.Join(lerr, os.RemoveAll(before)); lerr != nil {
 		fmt.Fprintf(os.Stderr, "agentbox: %s is kept, but something of the older release is left: %v\n", p.Release, lerr)
 	}
+	alert("update-kept", "agentbox: update", "agentbox "+p.Release+" runs well, and the box keeps it")
 	return ids, nil
 }

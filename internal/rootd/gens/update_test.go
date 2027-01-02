@@ -120,7 +120,8 @@ func TestCommitUpdate(t *testing.T) {
 				told = append(told, ids)
 				return nil
 			}
-			Alert = func(_, _, msg string) { t.Errorf("an alert: %s", msg) }
+			var alerts []string
+			Alert = func(key, _, msg string) { alerts = append(alerts, key+": "+msg) }
 			if tc.cut != "" {
 				b.cutAt(tc.cut, func() error { return Commit("gen-3", b.top) })
 				b.is("after the cut", tc.gens, allRels, tc.record, true)
@@ -139,6 +140,9 @@ func TestCommitUpdate(t *testing.T) {
 			}
 			if len(told) != 1 || len(told[0]) != tc.ids {
 				t.Errorf("rootd was told of %q, want %d deletes at once", told, tc.ids)
+			}
+			if want := []string{"update-kept: agentbox B runs well, and the box keeps it"}; !slices.Equal(alerts, want) {
+				t.Errorf("the alerts %q, want %q", alerts, want)
 			}
 			// GRUB's menu loses the older ones before the copies go
 			if c := b.calls(); tc.ids == 5 && !strings.Contains(strings.Join(c, " "), "delete_@gen-1 delete_@gen-2 grub-mkconfig delete_state delete_memory delete_git") {
@@ -197,7 +201,7 @@ func TestCommitUpdateFails(t *testing.T) {
 			os.Chmod(m, 0o500)
 			b.t.Cleanup(func() { os.Chmod(m, 0o700) })
 			return func() {}
-		}, "", 0, []string{"gen-3"}, []string{"B"}, "release=B\n", false},
+		}, "", 1, []string{"gen-3"}, []string{"B"}, "release=B\n", false}, // that it is kept
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := newUpdate(t)
@@ -251,14 +255,14 @@ func TestLeftGeneration(t *testing.T) {
 	b.write(filepath.Join(b.top, "@gen-1/root/mine/.uuid"), "a subvolume that somebody made")
 	var keys []string
 	Alert = func(key, _, msg string) {
-		if keys = append(keys, key); !strings.HasPrefix(msg, "gen-1, an older system, could not be deleted") {
+		if keys = append(keys, key); key == "left-gen-1" && !strings.HasPrefix(msg, "gen-1, an older system, could not be deleted") {
 			t.Errorf("an alert: %s", msg)
 		}
 	}
 	if err := Commit("gen-3", b.top); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := ReadPending(); p != nil || err != nil || !half(b, "gen-1") || !gone(b, "gen-2") || !slices.Equal(keys, []string{"left-gen-1"}) {
+	if p, err := ReadPending(); p != nil || err != nil || !half(b, "gen-1") || !gone(b, "gen-2") || !slices.Equal(keys, []string{"left-gen-1", "update-kept"}) {
 		t.Errorf("pending %+v (%v), gen-1 half there: %v, gen-2 gone: %v, alerts %q", p, err, half(b, "gen-1"), gone(b, "gen-2"), keys)
 	}
 	if r, err := os.ReadFile(filepath.Join(StateDir, "data-release")); string(r) != "release=B\n" || len(b.ls(filepath.Join(StateDir, "before"))) != 0 {
@@ -400,6 +404,17 @@ func TestArmUpdate(t *testing.T) {
 		}
 		if asked != 2 {
 			t.Errorf("asked %d times whether the box is busy, want 2: before anything and right before the arm", asked)
+		}
+
+		// the box falls back from it
+		b.boot("gen-2", "boot-2")
+		var told []string
+		Alert = func(_, _, msg string) { told = append(told, msg) }
+		if _, err := Settle(); err != nil || !slices.Equal(told, []string{"the update to agentbox B failed: the release from before runs again, with its data"}) {
+			t.Errorf("after the fallback: %v, alerts %q", err, told)
+		}
+		if f, err := ReadFailed(m); err != nil || f == nil || f.Plan != UpdatePlan+"B" {
+			t.Errorf("the failed trial's record: %+v, %v", f, err)
 		}
 	}
 }

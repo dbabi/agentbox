@@ -428,7 +428,11 @@ func Settle() (*Pending, error) {
 		return nil, err
 	}
 	fmt.Fprintf(os.Stderr, "agentbox: ALERT: trial %s failed: the box booted %s instead; it stays uncommitted\n", p.Entry, Entry(gen, k))
-	alert("", "agentbox: os apply", "an os apply trial failed: the box booted another entry, and the trial stays uncommitted")
+	if p.Release != "" {
+		alert("", "agentbox: update", "the update to agentbox "+p.Release+" failed: the release from before runs again, with its data")
+	} else {
+		alert("", "agentbox: os apply", "an os apply trial failed: the box booted another entry, and the trial stays uncommitted")
+	}
 	settled(p.Gen)
 	return nil, nil
 }
