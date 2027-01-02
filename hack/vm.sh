@@ -1,7 +1,8 @@
 #!/bin/sh
 # Local QEMU test VM for agentbox (PLAN.md weeks 1-2). The seed's boot mode picks the machine:
 #   uefi: the host's own architecture, resolute's UEFI firmware with Secure Boot on (SECUREBOOT=0: no keys enrolled), NVMe
-#         disk: arm64 virt + HVF on Apple Silicon, amd64 q35 + KVM on a PC or a CI runner
+#         disk: arm64 virt + HVF on Apple Silicon, amd64 q35 + KVM on a PC or a CI runner. On an arm64 Linux machine it is
+#         arm64 virt with an emulated processor (TCG), and one install takes about 2.5 hours
 #   bios: amd64 q35 + SeaBIOS under TCG (KVM where the host has it), SATA disk; slow on the Mac
 #   hack/vm.sh install <seed-dir>   unattended install; fails on installer errors or after INSTALL_TIMEOUT s
 #                                   with the host awake (host sleep does not count)
@@ -45,8 +46,10 @@ case $ID in [0-9]) ;; *) die "AGENTBOX_VM_ID must be 0-9" ;; esac
 SSH_PORT=$((2222 + ID)) TANG_PORT=$((7500 + ID)) REL_PORT=$((7600 + ID)) TANG=agentbox-tang-$ID
 DISK="$VM/disk.qcow2"
 SERIAL=QM00001
-# a uefi seed's VM: the host's own architecture. uname -m says x86_64 on Apple Silicon too, to a shell under Rosetta
-case $(uname -sm) in "Linux x86_64") UEFI=amd64 ;; *) UEFI=arm64 ;; esac
+# a uefi seed's VM: the host's own architecture. uname -m says x86_64 on Apple Silicon too, to a shell under Rosetta.
+# EMULATED: on arm64 Linux, since GitHub's machines, the only ones of that kind that this has run on, have no KVM (#1161)
+UEFI=arm64 EMULATED=
+case $(uname -sm) in "Linux x86_64") UEFI=amd64 ;; Linux*) EMULATED=1 ;; esac
 mkdir -p "$VM"
 
 running() { [ -f "$VM/qemu.pid" ] && kill -0 "$(cat "$VM/qemu.pid")" 2>/dev/null; }
@@ -137,9 +140,11 @@ run_qemu() {
   case $ARCH in
   # virt-11.0: from 11.1 on, virt under HVF uses the in-kernel GICv3, where resolute's AAVMF hangs before its boot
   # manager runs. 11.0 keeps QEMU's emulated GICv2.
-  arm64) set -- qemu-system-aarch64 -machine virt-11.0 -accel hvf -cpu host \
-    -drive "if=pflash,format=raw,readonly=on,file=$(qopt "$VM/fw/$CODE")" \
-    -drive "if=pflash,format=raw,file=$(qopt "$VM/vars.fd")" "$@" ;;
+  arm64) set -- -drive "if=pflash,format=raw,readonly=on,file=$(qopt "$VM/fw/$CODE")" \
+      -drive "if=pflash,format=raw,file=$(qopt "$VM/vars.fd")" "$@"
+    if [ -n "$EMULATED" ]; then set -- -machine virt -accel tcg,thread=multi -cpu neoverse-n1 "$@"
+    else set -- -machine virt-11.0 -accel hvf -cpu host "$@"; fi
+    set -- qemu-system-aarch64 "$@" ;;
   # SeaBIOS is QEMU's default x86 firmware: only a uefi install leaves a vars.fd. The Secure Boot build of OVMF needs SMM,
   # and keeps its variables from everything outside it. KVM where the host has it (Linux CI), else TCG. The i6300esb is
   # amd64's only: arm64 virt has no watchdog device, so that VM boots the seed's softdog fallback (ARCHITECTURE §3.3)
@@ -167,7 +172,7 @@ install)
   case $MODE in *boot=auto*) FW=${VM_BOOT:-uefi} ;; *boot=bios*) FW=bios ;; *) FW=uefi ;; esac
   case $FW in
   bios) ARCH=amd64 DISKBUS=${DISKBUS:-sata} T=14400 ;;
-  uefi) ARCH=$UEFI DISKBUS=${DISKBUS:-nvme} T=5400 ;;
+  uefi) ARCH=$UEFI DISKBUS=${DISKBUS:-nvme} T=5400; [ -z "$EMULATED" ] || T=19000 ;;
   *) die "VM_BOOT must be uefi or bios" ;;
   esac
   case $ARCH in arm64) CONSOLES=ttyAMA0 ;; *) CONSOLES=ttyS0 ;; esac

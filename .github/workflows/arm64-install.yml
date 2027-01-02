@@ -1,0 +1,45 @@
+# The install gate on arm64, UEFI with Secure Boot on: hack/gate.sh none. GitHub's arm64 machines have no KVM, so QEMU
+# emulates the PC's processor there (hack/vm.sh), and the run takes about 3 hours. It is the only VM gate that CI runs on
+# arm64: every suite of hack/suites.json runs on amd64 (gates.yml). Weekly, and by hand for a branch:
+#   gh workflow run arm64-install.yml --ref <branch>
+# No pull request starts it: each would wait 3 hours.
+name: arm64-install
+on:
+  schedule:
+    - cron: '23 11 * * 6' # Saturday, hours after host-gates
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  none:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 355 # under the hosted runner's 6 h cap
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: go.mod, cache: false}
+      - run: hack/ci-apt.sh qemu-system-arm qemu-utils ipxe-qemu swtpm xorriso minisign libslirp-dev libglib2.0-dev pkgconf netcat-openbsd
+      - run: |
+          f=ubuntu-26.04.1-live-server-arm64.iso
+          mkdir -p .vm
+          curl -fsSL --retry 3 -o ".vm/$f" "https://cdimage.ubuntu.com/releases/26.04.1/release/$f" ||
+            curl -fsSL --retry 3 -o ".vm/$f" "https://old-releases.ubuntu.com/releases/26.04.1/$f"
+      # Ubuntu's installer can give up on this slow PC while it sets up the network, minutes after its start (#1161). Only
+      # then the gate runs once more: after any other failure the grep finds no line, and that ends the step.
+      - name: hack/gate.sh none
+        run: |
+          if hack/gate.sh none; then exit; fi
+          grep -a '^agentbox: the install failed at subiquity/Network/' .vm/install.log
+          hack/gate.sh none
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arm64-install-none
+          retention-days: 30
+          include-hidden-files: true # .vm is a dot dir; only these logs go up, never .vm/keys or .vm/id_vm
+          path: |
+            .vm/gate-*.txt
+            .vm/gate-*.log
+            .vm/install.log
+            .vm/boot-*.log
