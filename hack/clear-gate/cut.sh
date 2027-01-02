@@ -52,4 +52,4 @@ check "no task block is left, and no copy beside the workspace" 'within 60 tidy 
 ! by "$WROTE2" || by "$PURGED" || check "the second fact is there, and its text in a file of memory/" 'f=$(fact $GONE); echo "$f"; [ "$f" = "quarantined 0 $TEXT2" ] && stored "$TEXT2"'
 ! by "$PURGED" || check "the second fact is purged: its text is in no file of memory/, where the first one's is" \
   'f=$(fact $GONE) && x=$(rowst $PURGE) && echo "$x: $f" && [ "$x" = executed ] && [ -z "$f" ] && absent "$TEXT2" && stored "$TEXT1"'
-check "the next attach of cu's workspace asks for nothing" 'within 120 unfenced && visit cu'
+check "the next attach of cu's workspace asks for nothing" 'within 120 unfenced && loads cu && visit cu'

@@ -13,8 +13,8 @@
 # port 7900+ID) and the proxy gate's npm registry (hack/proxy-gate/registry, 7950+ID), and with deps among them the Go cache gate's
 # fake proxy.golang.org and sum.golang.org (hack/gocache-gate/upstream, 7800+ID and 7850+ID). One gate-dns answers for the names of
 # all. Each stage has agents of its own. Its tasks start with no launch (AGENTBOX_TEST_NO_LAUNCH), as the workspace gate's,
-# but for those of deps, npm, npm-push, branches and history, which run in containers. These, and the attach sessions of ack and
-# holders, run the task image that the box builds itself (#970); the session of cuts runs the release's stub image.
+# but for those of deps, npm, npm-push, branches and history, which run in containers. These, and the attach sessions of ack,
+# holders and cuts, run the task image that the box builds itself (#970).
 # review     A task taints a workspace and a review with no clear before it lists all of it, against the empty tree. Signed, the
 #            next task is clean, and its own taint.clear is UNKNOWN_OP. It taints itself, plants a file and takes a snapshot of
 #            its own. The next review names the first one's snapshot as its base, lists the planted file and not one that
@@ -83,7 +83,8 @@
 #            whole, the audit log verifies, the clear is there as a whole or not at all, and all that was answered by then is there
 #            (hack/clear-gate/cut.sh). The next attach compares with the clear's snapshot, or still with that of the attach before.
 #            One disk at least has the clear's INTENT and ends it failed, and one ends it executed. It comes last, since it leaves
-#            the box off. It needs 25 GiB free, and the podman machine on a Mac or sudo podman on Linux.
+#            the box off. It needs 62 GiB free, as the disk holds the task image (hack/powercut.sh room), and the podman machine
+#            on a Mac or sudo podman on Linux.
 #            The box needs a virtio disk: DISKBUS=virtio for its install. Only there does a flush follow each write that must be on
 #            the disk at once (hack/powercut.sh). With NVMe the last flush before an answer would miss that answer's last write.
 #            Not covered: writes that reach the disk in another order, and an answer that only a flush of another program made last.
@@ -129,7 +130,7 @@ EOF
   W=$(box "wsub $1") && [ -n "$W" ] || die "no workspace of $1; see $LOG"
 }
 # imaged: one of these stages needs the box's own task image
-imaged() { case $STAGES in *" ack "*|*" holders "*|*" deps "*|*" npm "*|*" npm-push "*|*" branches "*|*" history "*) ;; *) return 1 ;; esac; }
+imaged() { case $STAGES in *" ack "*|*" holders "*|*" cuts "*|*" deps "*|*" npm "*|*" npm-push "*|*" branches "*|*" history "*) ;; *) return 1 ;; esac; }
 # ready: once per run, the stand-ins and the laptop on the host, and a new boot that reaches them
 ready() {
   [ -z "${CHECKED:-}" ] || return 0
@@ -945,6 +946,9 @@ cuts)
   [ "$(cat "$VM/diskbus")" = virtio ] || die "cuts: the box needs a virtio disk: DISKBUS=virtio hack/clear-gate.sh install cuts"
   r=$(hack/powercut.sh room 2>&1) || die "cuts: $r"
   begin cu cv cw
+  vcheck "cuts: each of them has its copy of the box's task image, so that no box after a cut loads one, and rootd still starts tasks with no launch" <<'EOF'
+sessions cu cv cw
+EOF
   vcheck "cuts: a person accepts the .mcp.json of $W in an attach, and the box keeps the snapshot of that attach, which has no row" <<'EOF'
 runuser -u ag-cu -- mkdir $WS/cu/d && put cu a zero && put cu b zero && put cu d/c zero && put cu .mcp.json '{}' && barred cu .mcp.json &&
   visit cu "$(grep -o -e '--ack-control-changes=[0-9a-f]\{64\}' $G/at.out | tail -n 1)" && s=$(accepted cu) && echo "$s" && [ -n "$s" ] && [ -d "$AG/cu/snapshots/$s" ] && r=$(srow "$s") && [ -z "$r" ]
