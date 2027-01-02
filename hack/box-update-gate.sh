@@ -92,11 +92,13 @@ gens() { { ls /bootpart/agentbox/gens; btrfs subvolume list / | sed -n 's/.* pat
 # within SECONDS CMD ARGS: until CMD succeeds, for at most SECONDS
 within() { e=$(( $(date +%s) + $1 )); shift; until "$@"; do [ "$(date +%s)" -lt $e ] || return 1; sleep 3; done; }
 unarmed() { [ ! -e $A/os/pending.json ]; }
+# unheld: no row of rootd's holds the OS. A failed trial's row does until its system is deleted and the quota counts are checked
+unheld() { [ "$(sql leave "select count(*) from os_lock")" = "(0,)" ]; }
 only() { [ "$(gens)" = "$1" ]; }
 # update [BROKEN-UNIT]: what a command for updates will do up to the restart. rootd builds a clone of this system and arms it. The
 # clone is the new release's, and pending.json says so. Its name is in $N/m
 update() {
-  $B os apply --reinstall --install hostname --no-reboot && m=$(sed -n 's/.*"gen":"\(gen-[0-9]*\)".*/\1/p' $A/os/pending.json) && [ -n "$m" ] || return
+  within 600 unheld && $B os apply --reinstall --install hostname --no-reboot && m=$(sed -n 's/.*"gen":"\(gen-[0-9]*\)".*/\1/p' $A/os/pending.json) && [ -n "$m" ] || return
   t=/run/box-update; mkdir -p $t && mount -o subvolid=5 "$(findmnt -n -v -o SOURCE /)" $t && echo $NEW > $t/@$m/etc/agentbox-release && { [ $# = 0 ] || ln -sf /dev/null "$t/@$m/etc/systemd/system/$1"; } && umount $t &&
     sed -i "s/}\$/,\"release\":\"$NEW\"}/" $A/os/pending.json && cat $A/os/pending.json && echo $m > $N/m && sync
 }
