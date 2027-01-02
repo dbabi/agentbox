@@ -46,10 +46,11 @@ func TestBeforeUpdate(t *testing.T) {
 	look("an import runs", UpdateState{Busy: "an agentbox import isn't finished", Tasks: 2})
 	os.Remove(m.s.importDir())
 
-	id := m.askFor(t, "claude", "hello")
+	m.free, m.bootFree = 50<<30, 3<<30
+	id := m.askFor(t, "claude", "hello") // whose task runs too
 	m.during = func(string) { m.s.stopping.Store(true) }
 	m.approve(t, id)
-	look("a build", UpdateState{Busy: id + " holds the OS lock for gen-4 (built)", LastGen: 4, Tasks: 2})
+	look("a build", UpdateState{Busy: id + " holds the OS lock for gen-4 (built)", LastGen: 4, Tasks: 3})
 
 	none := filepath.Join(m.dir, "none.db")
 	if u, err := BeforeUpdate(none); err == nil || !strings.Contains(err.Error(), none) {
