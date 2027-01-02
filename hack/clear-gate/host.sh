@@ -42,8 +42,10 @@ pick() {
 "; done
   P=${p# } N=${typed%?}
 }
-# policy AGENT: the remote AGENT-origin of AGENT's repo app, the stand-in's private acme/pp, with a push policy that the laptop signed
+# policy AGENT: the remote AGENT-origin of AGENT's repo app, the stand-in's private acme/pp, with a push policy that the laptop signed.
+# While a new agent's copy of the task image loads, a slow disk can take more time for an audit record than rootd waits: so the copy first
 policy() {
+  box "! built || { loads $1 && echo \"$1 has its copy of the image\"; }" >> "$LOG" || :
   P=$(box "\$B remote set --id $1-origin --agent $1 --project app --url https://github.com/acme/pp >&2 && \$B remote push-policy --id $1-origin --policy allow |
     sed -n 's/.*\"pending\":\"\\(pnd_[0-9A-Z]*\\)\".*/\\1/p'") || :
   hcheck "$S: a push policy for the private remote of $1, signed on the laptop" laptop "$P" "$1-origin"
