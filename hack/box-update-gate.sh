@@ -44,7 +44,7 @@ vcheck() {
   grep '^ENV ' "$VM/guest.out" | while IFS= read -r l; do log "$l"; done
 }
 # again CMD: CMD on the VM as root, then a reboot
-again() { old=$(bootid); { echo ". $N/lib.sh"; echo "$1"; echo 'systemctl reboot'; } | root >>"$LOG" 2>&1 || :; wait_boot "$old"; }
+again() { old=$(bootid); { echo ". $N/lib.sh"; printf '%s\n' "$1" 'systemctl reboot'; } | root >>"$LOG" 2>&1 || :; wait_boot "$old"; }
 
 setup() {
   running || { hack/vm.sh boot >>"$LOG" 2>&1 & }
