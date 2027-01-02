@@ -202,7 +202,8 @@ func (m *taskImages) run(ctx context.Context) {
 		}
 		t := time.NewTimer(wait)
 		select {
-		case <-ctx.Done():
+		case <-ctx.Done(): // no last pass: it would hash the archive and start a load that nothing waits for
+			return
 		case <-recheck:
 		case <-t.C:
 		}
@@ -217,7 +218,8 @@ func (m *taskImages) set(state, why string, wait time.Duration) {
 }
 
 // ensure is one pass: the release's context checked against its SHA256SUMS before anything is written, its image built
-// and recorded unless the recorded one is it, byte for byte, and that image in each agent's podman.
+// and recorded unless the recorded one is it, byte for byte, and that image in each agent's podman. It is errHeld when the
+// quota fence kept the image out of one of them.
 func (m *taskImages) ensure(ctx context.Context) error {
 	rel, err := m.release()
 	if err != nil {
@@ -255,18 +257,23 @@ func (m *taskImages) ensure(ctx context.Context) error {
 	if err != nil {
 		log.Printf("task image: the agents: %v", err) // no failed build: each agent's next start loads it
 	}
+	var held error
 	for _, n := range names {
 		a, err := m.t.cfg.Accounts.Lookup(n)
 		if err != nil {
 			continue // removed meanwhile
 		}
+		l := m.load(a)
 		select {
-		case <-m.load(a).done: // it logs its own failure, and the agent's next start tries again
+		case <-l.done: // it logs its own failure, and the agent's next start tries again
+			if errors.Is(l.err, errHeld) {
+				held = errHeld
+			}
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
-	return nil
+	return held
 }
 
 // recorded is the image tasks run: the last one built. So the image of the release before serves until this one's is

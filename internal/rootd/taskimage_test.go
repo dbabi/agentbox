@@ -809,6 +809,26 @@ func TestTaskImageHeld(t *testing.T) {
 	if rep := r.begin("claude"); rep["reason"] != "quota_fence" || len(r.podman()) != 0 {
 		t.Errorf("a start under the fence: %v", rep)
 	}
+	// an image that the fence keeps out of an agent's podman is tried again soon too, not a day later
+	passes, release := 0, r.m.release
+	r.m.release = func() (string, error) { passes++; return release() }
+	ctx, cancel = context.WithCancel(context.Background())
+	done = make(chan struct{})
+	go func() { r.m.run(ctx); close(done) }()
+	st := r.until(t, "held")
+	next, err := time.Parse(time.RFC3339, fmt.Sprint(st["nextTry"]))
+	if must(t, err); time.Until(next) > imageRetry || fmt.Sprint(st["agents"]) != "[]" {
+		t.Errorf("a load under the fence: %v", st)
+	}
+	cancel()
+	if <-done; passes != 1 {
+		t.Errorf("%d passes: the loop's end begins another one", passes)
+	}
+	r.t.fenced = func() bool { return false }
+	if r.ensure(t); fmt.Sprint(r.m.status()["agents"]) != "[claude]" {
+		t.Errorf("once the fence is down: %v", r.m.status())
+	}
+	r.t.fenced = func() bool { return true }
 	// a unit the fence froze until its time ended fails the build with an error of its own
 	r.touch(t)
 	r.sums(t)
