@@ -21,7 +21,7 @@ The build plan also uses the word "gate" for the set of tests that ends a milest
 | Disk question gate | `hack/gate.sh ask [uefi\|bios]` | Apple Silicon Mac | like the install gate |
 | Disk guard gate | `hack/gate.sh dup-serial` | Apple Silicon Mac | about 1.5 min |
 | Failed install gate | `hack/archive-gate.sh [seed\|cut ...]` | Apple Silicon Mac | about 30 min: `seed` about 8 min, `cut` about 23 min |
-| Box update gate | `hack/box-update-gate.sh [uefi\|bios] [install\|refuse\|data ...]` | Apple Silicon Mac | @@MIN@@ |
+| Box update gate | `hack/box-update-gate.sh [uefi\|bios] [install\|refuse\|data ...]` | Apple Silicon Mac | about 25 min on a GitHub runner, with the `none` install |
 | `os.apply` gates | `hack/apply-gate.sh none\|tpm2\|tpm2+tang [uefi\|bios] [scenario ...]` | Apple Silicon Mac | about 90 min for all five scenarios on arm64 |
 | Service state gate (milestone 7) | `hack/service-state-gate.sh none [uefi\|bios] [install\|fallback\|cuts\|commit\|phone\|update ...]` | Apple Silicon Mac, with internet for the Ubuntu archive, Tailscale's package repository and ntfy's release on GitHub | about 1 h on a GitHub runner, with the `none` install |
 | Update gate (milestone 7) | `hack/update-gate.sh [install\|policy\|agent\|busy\|nightly\|floor\|held\|window ...]` | Apple Silicon Mac, with internet for the Ubuntu archive and Tailscale's package repository | about 50 min on a GitHub runner, with the `none` install |
