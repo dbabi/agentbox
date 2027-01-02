@@ -321,11 +321,17 @@ In each boot, `agentbox-release.service` runs before every other unit of the rel
 
 On every box of today both files name the same release, because firstboot installs the only one.
 
-The script also holds the part of a release update that runs at boot. No command starts an update yet. This is what the script does for one:
+The script also holds the part of a release update that runs at boot. No command starts an update yet. This is what happens in one:
 
 1. The update puts the new release into a new OS generation, which starts once, on trial. In that start the script first copies the data to `/var/lib/agentbox/os/before`.
 2. If the trial fails, the older generation starts again. The script puts the copies back before any service starts.
-3. If the trial goes well, the box keeps the new release and deletes the copies. If a power cut leaves some of them, the script deletes those at the next start.
+3. If the trial goes well, the box keeps the new release. It deletes the older generations, the older release and the copies, so there is no way back from then on. If a power cut leaves some of the copies, the script deletes those at the next start.
+
+While the new release is on trial, which takes about two minutes, the box takes nothing new. A failed trial would undo it without a word. `agentbox status` and the login banner say so, and a command that would change something is refused:
+
+```text
+agentbox 0.0.2 is on trial after the update, and takes nothing new until it is kept: try again in two minutes
+```
 
 ### Check the installed release
 

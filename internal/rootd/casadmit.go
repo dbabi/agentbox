@@ -119,7 +119,7 @@ func (s *server) casFull() {
 
 // collectCAS is the store's Collect after each expiry tick (§5.2 CAS cleanup), one at a time.
 func (s *server) collectCAS() {
-	if s.cas == nil || !s.casMu.TryLock() {
+	if s.cas == nil || s.trial() || !s.casMu.TryLock() {
 		return
 	}
 	defer s.casMu.Unlock()
@@ -132,7 +132,7 @@ func (s *server) collectCAS() {
 
 // sweepCAS is the store's Sweep: before rootd listens and on the hourly sweep timer.
 func (s *server) sweepCAS() {
-	if s.cas == nil {
+	if s.cas == nil || s.trial() {
 		return
 	}
 	s.casMu.Lock()

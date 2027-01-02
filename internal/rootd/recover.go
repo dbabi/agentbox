@@ -165,6 +165,9 @@ func (s *server) sweepLoop(ctx context.Context) {
 			return true
 		}
 	}
+	if !s.untilKept(ctx) { // what was approved for the older release is still its own
+		return
+	}
 	var next time.Time
 	for end := time.Now().Add(gitWait); time.Now().Before(end); {
 		if !time.Now().Before(next) {
