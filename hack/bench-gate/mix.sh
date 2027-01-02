@@ -152,7 +152,9 @@ EOF
   put "$D/work.sh" /run/bench/work.sh 0644
   must 'the plain Ubuntu runs, with the network of the box' <<EOF
 launches && podman load -q -i "\$M/data/images/task/\$(own id).tar" &&
-  podman run -d --name plain --network host -v /run/bench/work.sh:/workspace/work.sh:ro -e GHT=$GHT -e PORT=18080 "\$(own image)" sleep infinity
+  cat /etc/ssl/certs/ca-certificates.crt /run/gc/ca.pem > /run/bench/ca.crt &&
+  podman run -d --name plain --network host -v /run/bench/work.sh:/workspace/work.sh:ro -v /run/bench/ca.crt:/etc/ssl/certs/ca-certificates.crt:ro \\
+    -e GHT=$GHT -e PORT=18080 "\$(own image)" sleep infinity
 EOF
 }
 # must NAME: as vcheck, and without it there is no use to go on
