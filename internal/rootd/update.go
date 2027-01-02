@@ -67,8 +67,8 @@ func (b *osBox) failedUpdate() string {
 	if kept, _ := gens.GenNum(g); last <= kept {
 		return ""
 	}
-	f, err := b.failed(gens.Gen(last))
-	if err != nil || f == nil {
+	f, _ := b.failed(gens.Gen(last))
+	if f == nil { // none, or one that can't be read
 		return ""
 	}
 	to, ok := strings.CutPrefix(f.Plan, gens.UpdatePlan)

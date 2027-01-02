@@ -21,8 +21,9 @@ import (
 )
 
 // newUpdateBox is a stand-in box that runs agentbox 0.3.0, healthy, with no task, for a program of release 0.4.0. Its dir has
-// the files that the stand-ins read and write: minisign prints the file says, and exits with code-minisign; systemd-run writes
-// argv and group, and exits with code-systemd-run. said is what updateUnit has said, by call.
+// the files that the stand-ins read and write: minisign first empties the file that swap names, prints the file says, and exits
+// with code-minisign; systemd-run writes argv and group, and exits with code-systemd-run. said is what updateUnit has said, by
+// call, the last of it once journalSync has run.
 func newUpdateBox(t *testing.T) (dir string, said *[]string) {
 	t.Helper()
 	dir = t.TempDir()
@@ -31,12 +32,12 @@ func newUpdateBox(t *testing.T) (dir string, said *[]string) {
 			t.Fatal(err)
 		}
 	}
-	put("bin/minisign", "#!/bin/sh\n[ \"$1 $3 $4\" = '-QVm -P RWkey' ] && [ -s \"$2.minisig\" ] || exit 9\ncat \"$BOX/says\"; exit \"$(cat \"$BOX/code-minisign\")\"\n", 0o755)
+	put("bin/minisign", "#!/bin/sh\n[ ! -e \"$BOX/swap\" ] || : > \"$(cat \"$BOX/swap\")\"\n[ \"$1 $3 $4\" = '-QVm -P RWkey' ] && [ -s \"$2\" ] && [ -s \"$2.minisig\" ] || exit 9\ncat \"$BOX/says\"; exit \"$(cat \"$BOX/code-minisign\")\"\n", 0o755)
 	put("bin/systemd-run", "#!/bin/sh\necho \"$*\" > \"$BOX/argv\"; ps -o pgid= -p $$ > \"$BOX/group\"; exit \"$(cat \"$BOX/code-systemd-run\")\"\n", 0o755)
 	put("code-minisign", "0", 0o644)
 	put("code-systemd-run", "0", 0o644)
 	put("says", "agentbox 0.4.0\n", 0o644)
-	put("env", "AGENTBOX_RELEASE_URL=https://releases.example.com/ab.tgz\nAGENTBOX_MINISIGN_PUBKEY=RWkey\n", 0o644)
+	put("env", "AGENTBOX_RELEASE_URL=https://releases.example.com/ab.tgz\n#AGENTBOX_MINISIGN_PUBKEY=RWold\nAGENTBOX_MINISIGN_PUBKEY=RWkey\n", 0o644)
 	put("done", "", 0o644)
 	if err := os.Symlink("releases/0.3.0", filepath.Join(dir, "current")); err != nil {
 		t.Fatal(err)
@@ -64,18 +65,19 @@ func newUpdateBox(t *testing.T) (dir string, said *[]string) {
 	updateBox.before = func(string) (rootd.UpdateState, error) { return rootd.UpdateState{LastGen: 7}, nil }
 	systemctl = func(...string) ([]byte, error) { return nil, errors.New("exit status 3") } // no update is under way
 	said = &[]string{"os: an earlier update\n"}
+	synced := false
 	unitJournal = func(unit, cursor string) ([]byte, error) {
 		if unit != updateUnit || filepath.Dir(cursor) == dir {
 			t.Errorf("the journal of %q from %q", unit, cursor)
 		}
-		if len(*said) == 0 {
+		if len(*said) == 0 || len(*said) == 1 && !synced {
 			return nil, nil
 		}
 		s := (*said)[0]
 		*said = (*said)[1:]
 		return []byte(s), nil
 	}
-	journalSync = func() {}
+	journalSync = func() { synced = true }
 	return dir, said
 }
 
@@ -138,6 +140,13 @@ func TestUpdate(t *testing.T) {
 		{"with no question", []string{file, "--yes"}, nil, "update apply DIR --yes"},
 		{"the flag first", []string{"--yes", file}, nil, "update apply DIR --yes"},
 		{"from a release candidate", []string{file}, runs("0.4.0-rc1"), "update apply DIR"},
+		{"a file that somebody changes meanwhile", []string{file}, func() func() {
+			p := filepath.Join(dir, "swap")
+			if err := os.WriteFile(p, []byte(file), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return func() { os.Remove(p); os.WriteFile(file, tgz.Bytes(), 0o644) }
+		}, "update apply DIR"},
 		{"no file", nil, nil, "update: give one file, the release's agentbox-VERSION.tgz, not 0. Its .minisig is found beside it"},
 		{"both files", []string{file, file + ".minisig"}, nil, "not 2. Its .minisig is found beside it"},
 		{"not as root", []string{file}, func() func() {
@@ -168,7 +177,9 @@ func TestUpdate(t *testing.T) {
 		{"a laptop's program", []string{file}, write("says", "agentbox-cli 0.4.0 darwin/arm64\n"), file + ` is "agentbox-cli 0.4.0 darwin/arm64": take agentbox-VERSION.tgz, the box's own file`},
 		{"the release that runs", []string{file}, runs("0.4.0"), "this box runs agentbox 0.4.0 already"},
 		{"an older release", []string{file}, runs("0.10.0"), "this box runs agentbox 0.10.0, which is not older than 0.4.0: an update can't go back"},
+		{"the same release, named otherwise", []string{file}, runs("0.4"), "this box runs agentbox 0.4, which is not older than 0.4.0: an update can't go back"},
 		{"a build of one's own", []string{file}, runs("dev"), `it can't be told which is newer, agentbox "dev" on this box or "0.4.0"`},
+		{"to a build of one's own", []string{file}, write("says", "agentbox mine\n"), `it can't be told which is newer, agentbox "0.3.0" on this box or "mine"`},
 		{"no release runs", []string{file}, func() func() {
 			os.Remove(currentLink)
 			return func() { os.Symlink("releases/0.3.0", currentLink) }
@@ -370,44 +381,32 @@ func TestUpdateApplyFolder(t *testing.T) {
 	}
 }
 
-// TestUpdateStopped: a Ctrl-C before the unit has the folder deletes it, and one after that doesn't.
+// TestUpdateStopped: a Ctrl-C while either program checks something deletes the folder, and one once the unit has it doesn't.
 func TestUpdateStopped(t *testing.T) {
-	if dir := os.Getenv("UPDATE_FOLDER"); dir != "" {
-		keep := ownFolder(dir)
-		if os.Getenv("UPDATE_KEEPS") != "" {
-			keep()
-			keep()
+	const ctrlC = "#!/bin/sh\nkill -INT $PPID\nexec sleep 10\n"
+	if at := os.Getenv("UPDATE_STOPS_AT"); at != "" {
+		dir, _ := newUpdateBox(t)
+		file, body := filepath.Join(dir, "agentbox-0.4.0.tgz"), "exit 0\n"
+		if at == "install.sh" {
+			body = ctrlC
 		}
-		fmt.Println("ready")
-		time.Sleep(time.Minute)
-		return
+		if err := errors.Join(os.WriteFile(file, []byte("x"), 0o600), os.WriteFile(file+".minisig", []byte("x"), 0o600), os.WriteFile(filepath.Join(dir, "bin", at), []byte(ctrlC), 0o755)); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"update", file}
+		if at != "minisign" {
+			args = []string{"update", "apply", updateFolder(t, body), "--yes"}
+		}
+		t.Fatalf("no signal has ended it: %v", run(args))
 	}
-	for _, keeps := range []string{"", "1"} {
-		dir := filepath.Join(t.TempDir(), "folder")
-		if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o700); err != nil {
-			t.Fatal(err)
-		}
+	for at, stays := range map[string]bool{"minisign": false, "install.sh": false, "systemd-run": true} {
+		tmp := t.TempDir()
 		cmd := exec.Command(os.Args[0], "-test.run=^TestUpdateStopped$")
-		cmd.Env = append(os.Environ(), "UPDATE_FOLDER="+dir, "UPDATE_KEEPS="+keeps)
-		out, err := cmd.StdoutPipe()
-		if err == nil {
-			err = cmd.Start()
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if b := make([]byte, 6); true {
-			if _, err := out.Read(b); err != nil || string(b) != "ready\n" {
-				t.Errorf("read %q, %v", b, err)
-			}
-		}
-		cmd.Process.Signal(syscall.SIGINT)
-		err = cmd.Wait()
-		_, serr := os.Stat(dir)
-		if keeps == "" && (cmd.ProcessState.ExitCode() != 130 || !errors.Is(serr, os.ErrNotExist)) {
-			t.Errorf("a Ctrl-C: %v, and the folder: %v", err, serr)
-		} else if keeps != "" && (cmd.ProcessState.Success() || serr != nil) {
-			t.Errorf("a Ctrl-C once the unit has the folder: %v, and the folder: %v", err, serr)
+		cmd.Env = append(os.Environ(), "UPDATE_STOPS_AT="+at, "TMPDIR="+tmp)
+		err := cmd.Run()
+		got, _ := filepath.Glob(filepath.Join(tmp, "*", "*", "update-*"))
+		if code := cmd.ProcessState.ExitCode(); (code == 130) == stays || code == 0 || (len(got) == 1) != stays {
+			t.Errorf("a Ctrl-C at %s: %v, and the folder: %q", at, err, got)
 		}
 	}
 }

@@ -233,7 +233,9 @@ func TestSameButRelease(t *testing.T) {
 			[]string{"ssh.socket was enabled by sockets.target.wants/ssh.socket and ssh.service.requires/ssh.socket and is now masked"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := SameButRelease(read(t, gen(t, c.base...)), read(t, gen(t, slices.Concat(c.base, c.gen)...)))
+			base, now := read(t, gen(t, c.base...)), read(t, gen(t, slices.Concat(c.base, c.gen)...))
+			SameButRelease(base, now) // leaves both as they are
+			got := SameButRelease(base, now)
 			if !slices.Equal(got, c.want) {
 				t.Errorf("SameButRelease:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(c.want, "\n"))
 			}

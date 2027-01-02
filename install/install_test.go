@@ -272,17 +272,17 @@ func TestInto(t *testing.T) {
 // TestCheck: before an update install.sh says what Ubuntu packages are missing, or that the local LLM's is another version, and
 // changes nothing, whatever the answer. --into asks the same, and then the clone stays as it is (#1167).
 func TestCheck(t *testing.T) {
-	lacks := `case $1 in -s) case $2 in crun|git) ;; *) echo "Status: install ok installed" ;; esac ;; *) echo arm64 ;; esac`
+	lacks := `case $1 in -s) case $2 in crun) ;; git) echo "Status: deinstall ok config-files" ;; *) echo "Status: install ok installed" ;; esac ;; *) echo arm64 ;; esac`
 	for name, tc := range map[string]struct {
 		stubs  map[string]string
 		noNtfy bool
 		want   string
 	}{
-		"all there":              {nil, false, ""},
-		"two packages missing":   {map[string]string{"dpkg": lacks}, false, "install.sh: this box lacks Ubuntu packages that agentbox 1.0.0 needs: crun git. The release's notes say how to get them\n"},
-		"no ntfy user":           {nil, true, "install.sh: the ntfy package made no _ntfy user\n"},
-		"another llama.cpp":      {map[string]string{"dpkg-query": "echo 9000+dfsg-1"}, false, "install.sh: llama.cpp-tools is not 8681, the version whose llama-server flags the local LLM units fix\n"},
-		"no program for its CPU": {map[string]string{"dpkg": `[ "$1" = -s ] && echo "Status: install ok installed" || echo riscv64`}, false, "install.sh: the release has no linux-riscv64 binary\n"},
+		"all there":                        {nil, false, ""},
+		"one never installed, one removed": {map[string]string{"dpkg": lacks}, false, "install.sh: this box lacks Ubuntu packages that agentbox 1.0.0 needs: crun git. The release's notes say how to get them\n"},
+		"no ntfy user":                     {nil, true, "install.sh: the ntfy package made no _ntfy user\n"},
+		"another llama.cpp":                {map[string]string{"dpkg-query": "echo 9000+dfsg-1"}, false, "install.sh: llama.cpp-tools is not 8681, the version whose llama-server flags the local LLM units fix\n"},
+		"no program for its CPU":           {map[string]string{"dpkg": `[ "$1" = -s ] && echo "Status: install ok installed" || echo riscv64`}, false, "install.sh: the release has no linux-riscv64 binary\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, mode := range []string{"--check", "--into"} {
@@ -314,6 +314,7 @@ func TestCheck(t *testing.T) {
 func TestUsage(t *testing.T) {
 	for _, args := range [][]string{{}, {""}, {"--into"}, {"--into", ""}, {"--into", "/a", "/b"}, {"--check", "/a"}, {"--from-firstboot", "/a"}, {"--other"}, {"--into", "/nowhere"}} {
 		c, box, trace := stage(t, nil)
+		older(t, box) // with no ROOT it would be the box itself that gets the release
 		c.Args = append(c.Args[:2], args...)
 		was := tree(t, box)
 		if out, err := c.CombinedOutput(); err == nil || !strings.HasPrefix(string(out), "install.sh: ") {

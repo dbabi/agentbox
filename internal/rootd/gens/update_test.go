@@ -368,6 +368,11 @@ func TestArmUpdate(t *testing.T) {
 	for _, last := range []int{0, 2, 4} { // what rootd counted: a build that it discarded has used a number too
 		b, u := newRelease(t, "")
 		u.LastGen = last
+		name := filepath.Join(b.top, "@gen-1/etc/agentbox-release")
+		if last == 4 {
+			b.write(name, "0\n") // it says already whose it is
+		}
+		Hold = func(point string) { b.log("hold " + point) }
 		Alert = func(_, _, msg string) { t.Errorf("an alert: %s", msg) }
 		asked := 0
 		u.Busy = func() error { asked++; return nil }
@@ -393,6 +398,12 @@ func TestArmUpdate(t *testing.T) {
 		if d := b.disk(); !slices.Equal(d, []string{"gen-1", "gen-2", m}) {
 			t.Errorf("the generations %q", d)
 		}
+		if last == 4 {
+			if r, err := os.ReadFile(name); string(r) != "0\n" {
+				t.Errorf("gen-1, which has a release, is for %q now, %v", r, err)
+			}
+			b.write(name, "A\n")
+		}
 		b.checked("gen-1", "gen-2")
 		if r, err := os.ReadFile(filepath.Join(b.top, "@"+m, "etc/agentbox-release")); string(r) != "B\n" {
 			t.Errorf("the clone is for %q, %v", r, err)
@@ -401,7 +412,7 @@ func TestArmUpdate(t *testing.T) {
 		enable := func(g string) string {
 			return "systemctl_--root=" + filepath.Join(b.top, "@"+g) + "_enable_agentbox-release.service"
 		}
-		if i := slices.Index(c, "snapshot_@"+m); i < 0 || len(c) < i+6 || !slices.Equal(c[i:i+5], []string{"snapshot_@" + m, "install.sh_--into_@" + m, enable("gen-1"), enable("gen-2"), "grub-mkconfig"}) {
+		if i := slices.Index(c, "snapshot_@"+m); i < 0 || len(c) < i+7 || !slices.Equal(c[i:i+6], []string{"snapshot_@" + m, "install.sh_--into_@" + m, enable("gen-1"), enable("gen-2"), "hold_arm", "grub-mkconfig"}) {
 			t.Errorf("calls %q", c)
 		}
 		if asked != 2 {
