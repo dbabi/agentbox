@@ -449,7 +449,7 @@ func Run(cfg Config) error {
 		s.tasks.wake = ob.wake // a witness check's alert (#355) and a task's end alert (#136), each queued in its own transaction
 	}
 	s.tasks.over = s.overQuota
-	if cfg.Tasks.Image == "" {
+	if !cfg.Tasks.NoImage {
 		s.tasks.images = s.newTaskImages()
 	}
 	svc.TaskAgents = s.tasks.agentsOf // before the accept loops start, so every resolve request sees it
@@ -462,8 +462,7 @@ func Run(cfg Config) error {
 		log.Printf("what an export of an earlier rootd left: %v", err)
 	}
 	if s.cfg.Attach == nil {
-		t := s.tasks.cfg
-		s.cfg.Attach = attach.Podman{Seccomp: t.Seccomp, Image: t.Image, HostUsr: t.HostUsr, Ensure: s.tasks.ensureAttach}
+		s.cfg.Attach = attach.Podman{Seccomp: cfg.Tasks.Seccomp, Ensure: s.tasks.ensureAttach}
 	}
 	s.sweepSessions() // after the Runner: it stops the sessions an earlier rootd left
 	s.startQuota()

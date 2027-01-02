@@ -525,7 +525,7 @@ func TestAuditExport(t *testing.T) {
 // #736: status on rootd-admin.sock replies {ok, release: {version, registryDigest}}, agentbox status's first section:
 // the release this rootd runs and the digest of the registry it checked at start. #755 adds its onfailure section: the
 // triage agent, none until onfailure.set names one. #31 adds decide's: its socket, here off. #29 adds the OS lock's. #757
-// adds the task image's: here a test box's own. #122 adds the agent CLIs': their floors, and here no task ran one yet. #116
+// adds the task image's: here none. #122 adds the agent CLIs': their floors, and here no task ran one yet. #116
 // adds the kernel's. #951 adds each agent's taint, once the box has an agent, and #963 its facts, if there is anything to say of them.
 // #975 adds the agents near a cap on asks, here none. #983 adds to decide's what agentboxd, here not there to ask, knows of the box's speed. #1014 adds the removed agents that
 // aren't cleaned up after yet, if there are any.
@@ -541,12 +541,12 @@ func TestStatusReply(t *testing.T) {
 	committedEntry = func() (string, error) { return gens.Entry("gen-3", genKernel), nil }
 	units := func(args ...string) ([]byte, error) { return []byte("ActiveState=inactive\n"), nil }
 	sock := filepath.Join(t.TempDir(), "llama.sock")
-	s := &server{cfg: Config{Version: "0.7.0", Model: filepath.Join(t.TempDir(), "none.gguf"), Systemctl: units, DecideSock: sock, Tasks: TaskConfig{Image: "stub"}}, db: db}
+	s := &server{cfg: Config{Version: "0.7.0", Model: filepath.Join(t.TempDir(), "none.gguf"), Systemctl: units, DecideSock: sock}, db: db}
 	rep := s.admin(request{Op: "status"}, peer{})
 	b, _ := json.Marshal(rep)
 	model := `{"bytes":675710816,"decide":"inactive","name":"Qwen2.5-0.5B-Instruct Q8_0","sha256":"` + llm.ModelSHA256 + `","state":"missing","task":"inactive","url":"` + llm.ModelURL + `"}`
 	clis := `{"claude":{"floor":"` + taskrun.CLIFloors["claude"] + `","state":"not seen"},"codex":{"floor":"` + taskrun.CLIFloors["codex"] + `","state":"not seen"},"opencode":{"floor":"` + taskrun.CLIFloors["opencode"] + `","state":"not seen"}}`
-	if want := `{"clis":` + clis + `,"decide":{"socket":"` + sock + `","speed":"unknown: agentboxd gave no answer: service not installed","state":"off","why":"its socket is missing"},"image":{"image":"stub","state":"test image"},"kernel":{"agents":"may start","floor":"` +
+	if want := `{"clis":` + clis + `,"decide":{"socket":"` + sock + `","speed":"unknown: agentboxd gave no answer: service not installed","state":"off","why":"its socket is missing"},"image":{"state":"off"},"kernel":{"agents":"may start","floor":"` +
 		kernelfloor.Minimum + `","lists":"none read","running":"` + genKernel + `"},"model":` + model + `,"ok":true,"onfailure":{"agent":"none"},"os":{"lock":"free"},"release":{"registryDigest":"` +
 		ops.Digest() + `","version":"0.7.0"}}`; string(b) != want {
 		t.Errorf("status: %s, want %s", b, want)

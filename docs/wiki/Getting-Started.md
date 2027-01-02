@@ -257,7 +257,7 @@ Do this first, while the VM runs as in step 8:
    ```sh
    printf '\nHost box\n  HostName 127.0.0.1\n  Port 2222\n  User boxadmin\n  IdentityFile "%s/.vm/id_vm"\n  UserKnownHostsFile "%s/.vm/known_hosts"\n' "$PWD" "$PWD" >> ~/.ssh/config
    ```
-2. Let the box build its real task image. The gate had told it to use a small stub. In the VM:
+2. Let the box build its task image. The gate had turned that off. In the VM:
    ```sh
    sudo sh -c 'rm /etc/systemd/system/agentbox-rootd.service.d/50-gate.conf && systemctl daemon-reload && systemctl restart agentbox-rootd'
    ```

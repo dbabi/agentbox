@@ -63,7 +63,7 @@ func imageRigOn(t *testing.T, on *rig, names ...string) *imageRig {
 	for i, n := range names {
 		r.agents[n] = uint32(70001 + i)
 	}
-	r.t.cfg.Accounts, r.t.cfg.Image = r.agents, ""
+	r.t.cfg.Accounts = r.agents
 	src := filepath.Join("..", "..", build.Dir)
 	if err := os.CopyFS(filepath.Join(r.rel, build.Dir), os.DirFS(src)); err != nil {
 		t.Fatal(err)
@@ -239,18 +239,6 @@ func patience(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { imageWait = saved })
 }
 
-// Which image a box's tasks run (#757): its own build, with nothing of the host's, unless a test box asked for the stub.
-func TestStubImage(t *testing.T) {
-	c := DefaultTaskConfig()
-	if c.Image != "" || c.HostUsr != nil || c.EnsureImage != nil { // Run builds the image only for the empty name
-		t.Errorf("a box runs image %q, with the host's %q, loaded by rootd %v", c.Image, c.HostUsr, c.EnsureImage != nil)
-	}
-	c.StubImage()
-	if c.Image != task.Image() || len(c.HostUsr) == 0 || !slices.Equal(c.HostUsr, task.HostUsr()) || c.EnsureImage == nil {
-		t.Errorf("a test box runs image %q, with the host's %q, loaded by rootd %v", c.Image, c.HostUsr, c.EnsureImage != nil)
-	}
-}
-
 // #757's gate: before the box has its first image, task.start answers task_image_pending with nothing registered, and
 // the admin's request stays good for the next try. Then a task runs the recorded image by its config digest, never
 // pulls, and mounts no host /usr.
@@ -284,6 +272,34 @@ func TestTaskImagePending(t *testing.T) {
 	r.ensure(t)
 	if es, _ := os.ReadDir(r.m.dir); r.builds != 1 || len(es) != 1 || es[0].Name() != im.ID+".tar" {
 		t.Errorf("%d builds, the image dir holds %v", r.builds, es)
+	}
+}
+
+// #970: a test box with AGENTBOX_TEST_NO_IMAGE_BUILD=1 has no image, and says so. Each start that would run a container is
+// refused with nothing registered, and its error names the setting: a box whose first build still runs gives the same word.
+// A start with no launch works. An attach always runs a container (TestAttachImagePending).
+func TestNoTaskImage(t *testing.T) {
+	r := newRig(t)
+	r.t.cfg.NoImage = true
+	s := &server{db: r.db, tasks: r.t}
+	if got := jsonOf(s.imageStatus()); got != `{"state":"off"}` {
+		t.Errorf("status %s", got)
+	}
+	rep := r.t.start(ids.New(ids.Task), "claude", "daemon")
+	if rep["reason"] != "task_image_pending" || !strings.Contains(fmt.Sprint(rep["error"]), "AGENTBOX_TEST_NO_IMAGE_BUILD") {
+		t.Errorf("a start: %v", rep)
+	}
+	var rows int
+	must(t, r.db.QueryRow(`SELECT count(*) FROM task_registry`).Scan(&rows))
+	if rows != 0 || len(r.launch) != 0 || len(r.recs()) != 0 || len(r.calls) != 0 {
+		t.Errorf("the refused start left %d rows, launches %q, records %v, calls %q", rows, r.launch, r.recs(), r.calls)
+	}
+	r.t.cfg.NoLaunch = true
+	if rep := r.t.start(ids.New(ids.Task), "claude", "daemon"); rep["ok"] != true || len(r.launch) != 0 {
+		t.Errorf("a start with no launch: %v, launches %q", rep, r.launch)
+	}
+	if _, rep := s.benchAgent("workbench.plan", "claude"); rep["ok"] != false || !strings.Contains(fmt.Sprint(rep["error"]), "AGENTBOX_TEST_NO_IMAGE_BUILD") {
+		t.Errorf("a workbench: %v", rep)
 	}
 }
 
@@ -813,6 +829,31 @@ func TestTaskImageHeld(t *testing.T) {
 	r.m.run(ctx)
 	if a := r.alerts(); ctx.Err() != nil || len(a) != 0 {
 		t.Errorf("a build that the shutdown stopped: %v, alerts %v", ctx.Err(), a)
+	}
+}
+
+// #217: a build reads the files of one release, though an upgrade moves current while it runs.
+func TestTaskImageOneRelease(t *testing.T) {
+	r := newImageRig(t)
+	rel, err := filepath.EvalSymlinks(r.rel)
+	must(t, err)
+	link := filepath.Join(r.dir, "current")
+	must(t, os.Symlink(r.rel, link))
+	r.m.release = func() (string, error) { return releaseNow(link) }
+	builds, got := r.m.build, ""
+	r.m.build = func(ctx context.Context, from string, c *build.Context) (build.Image, error) {
+		// install.sh: ln -sfn releases/NEXT .current.new && mv -T .current.new current
+		must(t, os.Symlink(t.TempDir(), link+".new"), os.Rename(link+".new", link))
+		got, err = filepath.EvalSymlinks(from)
+		must(t, err)
+		return builds(ctx, from, c)
+	}
+	must(t, r.m.ensure(context.Background()))
+	if got != rel {
+		t.Errorf("the build reads %s, and its checked files are %s's", got, rel)
+	}
+	if _, err := releaseNow(filepath.Join(r.dir, "none")); err == nil {
+		t.Error("no release: no error")
 	}
 }
 

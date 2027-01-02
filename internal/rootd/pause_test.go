@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"agentbox/internal/ids"
-	"agentbox/internal/image"
 	"agentbox/internal/rootd/accounts"
 )
 
@@ -108,22 +107,22 @@ func TestCheckPause(t *testing.T) {
 }
 
 // ensurePodman runs before every launch: a stale pause.pid is audited, and the setup call runs unless the pause
-// process is live (#149), then the image check; podman's "cannot set user namespace" is the typed reason podman_userns
-// (#125), and an image.Refused carries its code.
+// process is live (#149); podman's "cannot set user namespace" is the typed reason podman_userns (#125).
 func TestEnsurePodman(t *testing.T) {
 	r := newRig(t)
 	var steps []string
-	why, imgErr := "", error(nil)
+	why, failed := "", error(nil)
 	r.t.cfg.Pause = func(Account) (string, error) { return why, nil }
-	r.t.cfg.Setup = func(Account) error { steps = append(steps, "setup"); return nil }
-	r.t.cfg.EnsureImage = func(Account) error { steps = append(steps, "image"); return imgErr }
+	r.t.cfg.Setup = func(Account) error { steps = append(steps, "setup"); return failed }
+	r.t.cfg.Launch = func([]string) error { steps = append(steps, "launch"); return nil }
+	r.t.podmanReset = func(Account) error { return nil }
 	for _, w := range []string{PauseAbsent, "", "dead", ""} {
 		why = w
 		if rep := r.t.start(ids.New(ids.Task), "claude", "daemon"); rep["ok"] != true {
 			t.Fatalf("pause %q: %v", w, rep)
 		}
 	}
-	if want := []string{"setup", "image", "image", "setup", "image", "image"}; !slices.Equal(steps, want) {
+	if want := []string{"setup", "launch", "launch", "setup", "launch", "launch"}; !slices.Equal(steps, want) {
 		t.Errorf("steps %q, want %q", steps, want)
 	}
 	n := 0
@@ -138,18 +137,13 @@ func TestEnsurePodman(t *testing.T) {
 	if n != 1 {
 		t.Errorf("%d PAUSE_PID_STALE records, want 1 (none for an absent file)", n)
 	}
-	why, imgErr = "dead", errors.New("exit status 125: Error: cannot set user namespace")
+	why, failed = "dead", errors.New("exit status 125: Error: cannot set user namespace")
 	if rep := r.t.start(ids.New(ids.Task), "claude", "daemon"); rep["reason"] != "podman_userns" || !strings.Contains(rep["error"].(string), "user namespace") {
 		t.Errorf("userns failure: %v", rep)
 	}
-	why, imgErr = "", errors.New("exit status 1")
+	failed = errors.New("exit status 1")
 	if rep := r.t.start(ids.New(ids.Task), "claude", "daemon"); rep["reason"] != "launch_failed" {
 		t.Errorf("other failure: %v", rep)
-	}
-	// a refused task image is a typed reply (#102, #109)
-	imgErr = &image.Refused{Code: image.BlobMismatch, Detail: "x"}
-	if rep := r.t.start(ids.New(ids.Task), "claude", "daemon"); rep["reason"] != "image_refused" || rep["code"] != image.BlobMismatch {
-		t.Errorf("image refusal: %v", rep)
 	}
 }
 

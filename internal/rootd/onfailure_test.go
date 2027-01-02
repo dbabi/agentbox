@@ -43,7 +43,7 @@ func newOnfRig(t *testing.T) *onfRig {
 	tk := r.s.tasks
 	tk.audit, tk.budgets = r.s.audit, func() (budgets.Budgets, error) { return budgets.Read(r.budgets) }
 	tk.cfg = TaskConfig{Accounts: fakeAccounts{}, Now: clock, Cgroup: filepath.Join(dir, "cg"), Exports: filepath.Join(dir, "exports"),
-		EgressDir: filepath.Join(dir, "egress"), WitnessRoot: dir, Seccomp: "/s.json", Image: "img",
+		EgressDir: filepath.Join(dir, "egress"), WitnessRoot: dir, Seccomp: "/s.json",
 		Launch:  func([]string) error { r.launches.Add(1); return nil },
 		RunAs:   func(uint32, []string, ...string) error { return nil },
 		MakeDir: func(string, string, uint32) error { return nil },
