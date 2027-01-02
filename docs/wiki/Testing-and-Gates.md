@@ -494,9 +494,9 @@ This gate tests [an update of agentbox](Release-Pipeline.md#8-update-the-release
 - **`data`** plays the failed trial of an update on the real disk, with the unit that the release ships. The data is copied, the new release changes it, and the older release gets it back. Each file must come back with its mode, owner, time and content. This runs twice, the second time with the disk quota of the git repos used up.
 - **`update`** runs `agentbox update` on the box, with real restarts. The gate builds the newer release from the same commit, with one unit and one user more.
   - A file with one byte more must be refused. An answer other than `yes` must change nothing.
-  - In the first update a service of the new release can't start. While that release is on trial, the box must take nothing new and say so. Then the older release must come back by itself, with its data. `agentbox status` and the audit log must name the update that failed.
+  - In the first update a service of the new release can't start. While that release is on trial, the box must have the new unit and user, and no longer a unit that only the older release had. It must take nothing new and say so. Then the older release must come back by itself, with its data. `agentbox status` and the audit log must name the update that failed.
   - In the second one the terminal goes while the new system is being built, and the update must go on. The new release must be kept, although somebody made a subvolume in the older system, which btrfs then can't delete. The box must say so, and that system must not be in GRUB's menu any more.
-  - The box must then have the new unit and the new user, and no longer a unit that only the older release had. Once the older system is deleted by hand, nothing of the older release may be left. The box must take new things again.
+  - Once that system is deleted by hand, nothing of the older release may be left. The box must take new things again.
 
 The `PASS` and `FAIL` lines go to `.vm/box-update-gate.txt`.
 
