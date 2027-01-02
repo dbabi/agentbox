@@ -1,6 +1,6 @@
 # Architecture
 
-> **Early alpha. Not for production use.** No AI agent has done real work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Milestones 1 to 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and a skeleton of the root daemon), the operation registry and the request checks, agent accounts, task containers and interactive sessions. Milestone 5's brokers are built and tested against stand-ins; the runs with real credentials are pending. Milestone 6, Cedar policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its runs with a real tailnet, phones and a hardware security key are pending. Milestone 7, apps and OS updates by agents, is built and tested against stand-ins too. Its runs with an app on a real tailnet and on a real PC are pending. Milestone 8, the agent bus and shared memory, is built and tested in VMs. What this page marks as designed or planned is not built yet.
+> **Early alpha. Not for production use.** No AI agent has done real work on agentbox yet: a task reaches a model only through the keys broker, which has never run with a real API key. Milestones 1 to 4 of 9 are built: the installer, the OS layer, the first host services (the firewall, the audit daemon and the root daemon), the operation registry and the request checks, agent accounts, task containers and interactive sessions. Milestone 5's brokers are built and tested against stand-ins; the runs with real credentials are pending. Milestone 6, Cedar policy and signed approvals, is built and tested against stand-ins for Tailscale and the phone. Its runs with a real tailnet, phones and a hardware security key are pending. Milestone 7, apps and OS updates by agents, is built and tested against stand-ins too. Its runs with an app on a real tailnet and on a real PC are pending. Milestone 8, the agent bus and shared memory, is built and tested in VMs. So are two parts of milestone 9: the benchmark, with a script as the agent, and the export and import of the agents' work. A benchmark run with real models, an external review and the first signed release are open. What this page marks as designed or planned is not built yet.
 
 This page explains the target design of agentbox for newcomers.
 The full design is in [`docs/design/`](../design/).
@@ -21,13 +21,14 @@ Milestone numbers refer to the ordered list on the [Roadmap](Roadmap.md). The pl
 | btrfs A/B OS generations: offline builds, a one-time trial boot, a commit only once healthy, unattended fallback | Built | 1 |
 | Signed release pipeline and firstboot install | Built | 1 |
 | The image for the install stick, QEMU test harness, power-cut tests | Built | 1 |
-| Firewall, disk quotas, audit daemon, rootd skeleton and resolver, ntfy | Built | 2 |
+| Firewall, disk quotas, audit daemon, root daemon and its resolver, ntfy | Built | 2 |
 | Operation registry, the agentboxd request gate, denial codes, the socket layout as code | Built | 3 |
 | Agent accounts, task containers, interactive sessions | Built | 4 |
 | Brokers: proxy and its Go module cache, keys, git | Built (not yet run with a real API key or GitHub token) | 5 |
 | Cedar policy, rootd floor, signed approvals | Built (not yet run on a real tailnet, phone or hardware key) | 6 |
 | Apps, file writes, workspace ops, OS ops for agents, nightly updates, decide | Built, except [decide](#decide)'s other uses: the content store, app deploys, app pods with no network, apps on the tailnet, an app's logs, rollback and removal, file writes, workspace snapshots and restores, signed OS changes and rollbacks, nightly updates, the local models and decide's risk check | 7 |
 | Agent bus and shared memory, and clearing taint | Built. A board for open work, leases, and an agent's list of its own operations are planned | 8 |
+| Projects and files that you bring in and get back, and the export and import of the agents' work | Built | 9 |
 | Benchmark, external threat-model review, the first signed release | Built in part: the benchmark, with a script as the agent. The review and the release are planned | 9 |
 
 ## The big picture
@@ -116,7 +117,7 @@ These eight rules shape the whole design.
 At the time of writing, it has run in QEMU VMs on arm64 and amd64 UEFI with Secure Boot on, and on amd64 legacy BIOS.
 OS changes through rootd have passed their gates on amd64 UEFI with Secure Boot on.
 On arm64 UEFI, the gates passed with milestone 1's `os apply`, which built the generation itself.
-Power cuts during an OS change were tested in `tpm2` mode only.
+Power cuts while a generation is built were tested in `tpm2` mode only. In `none` mode, the tests cut the power only after the build. In `tpm2+tang` mode, no test cuts the power.
 Real hardware has not run yet.
 
 ### Install
@@ -229,7 +230,7 @@ More: [Generations and Updates](Generations-and-Updates.md).
 
 - `make release` builds one tarball with `agentbox` for linux/amd64 and linux/arm64, plus a minisign signature.
   Two builds of the same commit with the same Go version give the same tarball.
-  At the time of writing, this was checked on one machine only.
+  A CI build on Linux and a rebuild on a Mac did so.
 - The seed pins the release URL, the tarball's SHA-256 and the minisign public key.
 - At first boot, `agentbox-firstboot.service` downloads the release.
   It checks the pinned SHA-256 first, then the signature.
@@ -253,10 +254,12 @@ More: [Release Pipeline](Release-Pipeline.md).
 | `agentbox-firewall.service` | the release | Loads the `inet agentbox` nftables table before the network comes up. Every other agentbox unit but `agentbox-modprobe.service` `Requires=` it. It needs nothing from reconcile, so a failed reconcile keeps the agents down but not the firewall. |
 | `agentbox-modprobe.service` | the release | Holds each `modprobe` that the kernel starts itself. All of them together have a tenth of the CPU weight that all agents or all services have, and at most 256 MB of memory. |
 | `agentbox-health.service`, `agentbox-health.timer` | the release | Every 50 s: `agentbox fwcheck --repair`, then `agentbox os health`. |
+| `agentbox-maint.service`, `agentbox-maint.timer` | the release | At 03:00 each night: fetches Ubuntu's package lists and checks how old the kernel is. With [nightly updates](Generations-and-Updates.md#at-night) on, it also starts an update. |
 | `agentbox-auditd.service` and its sockets | the release | The audit daemon. Socket-activated: one socket per producer (agentboxd, rootd, proxy, keys, git). |
 | `agentbox-rootd.service` and its sockets | the release | The root daemon: agent accounts, task start and stop, attach sessions, pending operations and approvals, the resolver sockets for the three brokers, the admin socket, the approve socket approvald calls, and the seal socket auditd calls. It starts after auditd and stops before it. At a stop it finishes the requests in flight, for up to 60 s, so their audit records still reach auditd. |
 | `agentboxd.service` and its socket | the release | The task gate: one socket per task, with no network. It keeps each task's prompt and answer in `/var/lib/agentbox/state/state.db`, for 7 days after the task's end. |
 | `agentbox-proxy.service` and its socket | the release | The egress proxy, as `agentbox-proxy`: one socket per task, and one per running app that may reach a host. The first task or app starts it. |
+| `agentbox-ingress@.service` and its socket | the release | One per app: the way in to the app. PID 1 listens on the app's port on `127.0.0.1`, and the firewall lets only root and the box's admins connect. |
 | `agentbox-keys.service` and its socket | the release | The LLM keys broker, as `agentbox-keys`: one socket per task. It starts at boot, and `agentbox secret set` restarts it. |
 | `agentbox-git.service` and its socket | the release | The git service, as `agentbox-git`: the agents' local repos, one socket per task, and the GitHub writes an approver signed. Its socket starts it at the first task or `remote set`, and `agentbox secret set --name github-token` restarts it. |
 | `agentbox-model-fetch.service`, `agentbox-model-fetch.timer` | the release | Fetches the pinned local model, 676 MB, as `agentbox-model`. It can reach only public addresses, and keeps the file only if its size and SHA-256 match the pin. A root step then copies it to `/var/lib/agentbox/models`, read-only. The timer runs it 15 min after boot, then every 15 min until the model is in place. |
@@ -279,7 +282,7 @@ They are not on the disk, where they would sit outside every quota.
 
 ## The services
 
-**Status:** Mostly built. `agentbox-auditd` and the packaged ntfy are built (milestone 2), `agentbox-proxy`, `agentbox-keys` and `agentbox-git` (milestone 5), and `agentbox-approvald` (milestone 6). So are most of `agentbox-rootd` and `agentboxd` (milestones 2-6). The table says which parts. So are the two local-model instances (milestone 7). You install tailscaled yourself. [Units on the box today](#units-on-the-box-today) lists what runs today.
+**Status:** Mostly built. `agentbox-auditd` and the packaged ntfy are built (milestone 2), `agentbox-proxy`, `agentbox-keys` and `agentbox-git` (milestone 5), and `agentbox-approvald` (milestone 6). So are most of `agentbox-rootd` and `agentboxd` (milestones 2-9). The table says which parts. So are the two local-model instances (milestone 7). You install tailscaled yourself. [Units on the box today](#units-on-the-box-today) lists what runs today.
 
 In the design, rootd, agentboxd, auditd, approvald and the three brokers are all subcommands of the one `agentbox` binary.
 The local-model units run llama-server, and ntfy and tailscaled come from their own packages.
@@ -1119,7 +1122,7 @@ Each one leaves an alert in the audit log and sends one ntfy alert.
 - Each broker may connect only to the addresses in its own set.
   Only rootd adds addresses to those sets.
 - Loopback service ports 43000-45999 accept only listed pairs of uid and port.
-- A check runs every 60 s.
+- A check runs every 50 s.
   If the table changed, the check reloads it and restarts rootd, the brokers and each agent's systemd user manager.
   Running tasks are killed, and an alert goes out.
 - If the check fails, no agent or app can start.
@@ -1852,7 +1855,7 @@ Its actions and those of the other agents then wait or are refused.
 | auditd is down | No effect runs, and no tainted read is delivered. A write to shared memory goes into quarantine. | Built for rootd, agentboxd and the brokers |
 | The disk is too slow for the audit log | Every action waits for its record, and rootd refuses one that waits 5 seconds. The box sends one alert after each boot ([A slow disk](#a-slow-disk)). | Built (milestone 7) |
 | `taint.db` is missing or empty beside the audit log | auditd does not start, because a new `taint.db` would clear every taint. So no effect runs until `taint.db` is restored together with its log. | Built |
-| The firewall check fails | No agent or app can start. | Built, with a stand-in agent unit |
+| The firewall check fails | No agent or app can start. | Built |
 | The task image can't be built: no network, or an input whose bytes don't match its pin | Tasks run the image built before. With none, `task new` and `attach` are refused. rootd tries again, first after 5 minutes, and sends one alert for the release. `agentbox status` shows the error. | Built (milestone 7) |
 | The stored task image changed on disk | No agent's podman reads it, and the box builds it again. Agents that already have the image keep running it. | Built (milestone 7) |
 | Packages can't be added to an agent's image, or rootd stops while it adds them | The request fails, and rootd doesn't try it again. The agent keeps the image it has. | Built (milestone 7) |
@@ -1950,7 +1953,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 
 | Path | What it holds | Status |
 |---|---|---|
-| `cmd/agentbox` | The CLI: `seed`, `recovery`, `os`, `version`, `status`, `reconcile`, `fw`, `fwcheck`, `auditd`, `audit`, `rootd`, `attach`, `egress`, `quota`, `sockets`, `agentboxd`, `gate`, `agent`, `accounts`, `task`, `secretscan`, `taskrun`, `attachrun`, `proxy`, `keys`, `secret`, `broker-stub`, `goprivate`, `cache`, `budget`, `git`, `git-hook`, `git-credential`, `remote`, `policy`, `procedural`, `pending`, `op`, `approve`, `approver`, `passkey`, `phone`, `approvald`, `ntfy`, `why`, `mcp`, `ask`, `bus`, `workbench`, `devcontainer`, `taint` and `depcheck` | Built |
+| `cmd/agentbox` | The one program: every command of the CLI, and every service. [Contributing](Contributing.md#repo-layout) says which file holds which command | Built |
 | `internal/seed` | Seed validation and the autoinstall template | Built |
 | `internal/recovery` | Recovery key generation, its passphrase, and decryption | Built |
 | `internal/rootd/gens` | A/B generations: plan, build, initrd checks, commit, fallback, retention, and the state of ntfy and Tailscale around a trial | Built |
@@ -1970,7 +1973,7 @@ Read [Security Model](Security-Model.md) and the one-page threat model in the re
 | `internal/linediff` | The line diff that a file write's approval and a workspace review show | Built (milestones 7 and 8) |
 | `internal/gitdir` | The branches, `HEAD` and stash of a repo in a workspace, read without running git, for a workspace review | Built (milestone 8) |
 | `internal/depreport` | Which installed package each changed file belongs to, and the report of the changed packages that a workspace review shows, with the strict reader of it | Built (milestone 8) |
-| `internal/depcheck`, `internal/depdiff` | The readers of the lockfiles of npm, Go, cargo and uv, of pip's requirements files and of what Python installers leave behind, and `agentbox depcheck`, which compares the installed packages of two snapshots | Built (milestone 8) |
+| `internal/depcheck`, `internal/depdiff` | The readers of the lockfiles of npm, yarn 1, pnpm, bun, Go, cargo and uv, of pip's requirements files and of what Python installers leave behind, and `agentbox depcheck`, which compares the installed packages of two snapshots | Built (milestones 8 and 9) |
 | `internal/treediff` | What changed between two trees of files | Built (milestones 7 and 8) |
 | `internal/devcontainer` | The reader of a repo's `devcontainer.json`: the keys it takes, and the report that rootd checks again | Built (milestone 7) |
 | `internal/applog` | What `app.logs` returns: an app's two logs as lines, with credentials, names and addresses replaced by fixed tokens | Built (milestone 7) |

@@ -16,14 +16,14 @@ agentbox is built in nine milestones, in this order. Each one ends with a gate: 
 | # | What it builds | Gate examples | Status |
 |---|---|---|---|
 | 1. Installer and safe OS updates | Seed generator; unattended install with optional disk encryption; recovery key; btrfs A/B OS generations with unattended fallback; release pipeline and signed firstboot install; an image for the install stick; power-cut tests | Unattended first boot in both TPM modes. Broken updates and power cuts fall back with no console input. The install and `os apply` checks on a real x86 PC. | **Done.** The gate passed in QEMU VMs ([Testing and Gates](Testing-and-Gates.md#milestone-1)), except the install and `os apply` checks on a real x86 PC, which have not run. |
-| 2. Firewall, audit log, root daemon | Host firewall (nftables) with `fwcheck`; btrfs quotas with a disk reserve and a content-store cap; the audit daemon, with a hash-chained log, taint epochs that never lose a row, and a disk-full mode; the root daemon's skeleton, name resolver and audit-log sealing; packaged ntfy on a Unix socket | An altered firewall stops agents from starting. With the audit daemon down, nothing runs. A broker reaches only addresses rootd resolved. `nft flush ruleset` is repaired within 60 s, with an alert. | **Done.** Every gate item passed in QEMU VMs ([Testing and Gates](Testing-and-Gates.md#milestone-2-gates)). Ran in `none` mode only: on arm64 UEFI, and on amd64 BIOS in a weekly CI job. |
-| 3. Operation registry and request gate | One registry of every operation, with generated code and schemas; the request gate in `agentboxd`; stable denial codes; the socket layout as code; fuzzers for every parser | A registry mismatch stops startup. An audit record with a secret or an unhashed body is refused, and nothing runs. 24 hours of fuzzing find no crash. | **Done.** Every gate item passed: the VM gates in QEMU VMs, and the 24-hour fuzz run on Linux ([Testing and Gates](Testing-and-Gates.md#milestone-3)). The VM gates ran in `none` mode only: on arm64 UEFI, and on amd64 BIOS in a weekly CI job. |
-| 4. Agent accounts and one sealed container per task | Agent accounts with disk quotas; one disposable container per task, with no network, a fresh HOME and Go in the image; a seccomp profile that blocks btrfs ioctls; task stop; interactive sessions in a separate home; `agentbox why` to explain a denial | Claude Code or Codex hooks and MCP config that one task plants don't run in the next task. A task's leftover processes are gone within 20 s of its timeout. | **Done.** Every gate item passed in QEMU VMs ([Testing and Gates](Testing-and-Gates.md#milestone-4)). Ran in `none` mode on arm64 UEFI only. |
+| 2. Firewall, audit log, root daemon | Host firewall (nftables) with `fwcheck`; btrfs quotas with a disk reserve and a content-store cap; the audit daemon, with a hash-chained log, taint epochs that never lose a row, and a disk-full mode; the root daemon's skeleton, name resolver and audit-log sealing; packaged ntfy on a Unix socket | An altered firewall stops agents from starting. With the audit daemon down, nothing runs. A broker reaches only addresses rootd resolved. `nft flush ruleset` is repaired within 60 s, with an alert. | **Done.** Every gate item passed in QEMU VMs ([Testing and Gates](Testing-and-Gates.md#milestone-2-gates)). Ran in `none` mode only, on arm64 and amd64 UEFI, and on amd64 BIOS in a weekly CI job. |
+| 3. Operation registry and request gate | One registry of every operation, with generated code and schemas; the request gate in `agentboxd`; stable denial codes; the socket layout as code; fuzzers for every parser | A registry mismatch stops startup. An audit record with a secret or an unhashed body is refused, and nothing runs. 24 hours of fuzzing find no crash. | **Done.** Every gate item passed: the VM gates in QEMU VMs, and the 24-hour fuzz run on Linux ([Testing and Gates](Testing-and-Gates.md#milestone-3)). The VM gates ran in `none` mode only, on arm64 and amd64 UEFI, and on amd64 BIOS in a weekly CI job. |
+| 4. Agent accounts and one sealed container per task | Agent accounts with disk quotas; one disposable container per task, with no network, a fresh HOME and Go in the image; a seccomp profile that blocks btrfs ioctls; task stop; interactive sessions in a separate home; `agentbox why` to explain a denial | Claude Code or Codex hooks and MCP config that one task plants don't run in the next task. A task's leftover processes are gone within 20 s of its timeout. | **Done.** Every gate item passed in QEMU VMs ([Testing and Gates](Testing-and-Gates.md#milestone-4)). Ran in `none` mode only, on arm64 and amd64 UEFI. |
 | 5. Brokers | A proxy that holds no secrets, with a read-only Go module cache; a keys broker for LLM API keys and budgets; a git service that holds the GitHub token | No credential of any kind exists inside a task. Rebinding, raw IP, LAN and metadata-address attempts fail. | **In progress.** Built, and every VM gate passed against stand-ins for the LLM vendors, GitHub and the package registries ([Testing and Gates](Testing-and-Gates.md#milestone-5)). Its 24-hour fuzz run passed. Left: runs with a real LLM API key, a real GitHub token and the real Go module proxy, which need the owner (issues #336 and #309). |
 | 6. Signed approvals | Cedar policies (Cedar is an open-source policy language); the floor (the minimum rules the root daemon enforces; policy can only make them stricter); pending operations bound to exact inputs, such as commit IDs and package hashes; approvals signed with an SSH key on the laptop; phone approvals with a passkey, for reversible operations only; a visible ask budget, with `ask.quote`, `ask.status` and `ask.batch`; a signed `agentbox egress allow` | Race, replay and argument swap fail. A phone approval of a laptop-only operation is refused. | **In progress.** Built, and every VM gate passed against stand-ins for Tailscale, the phone and GitHub ([Testing and Gates](Testing-and-Gates.md#milestone-6)). Its parsers passed their 24-hour fuzz run. Left: runs with a real tailnet, phones and a hardware security key, which need the owner (issue #661). |
 | 7. Apps and OS updates by agents | Apps in pods with no network, built offline; file writes; agent operations for package changes and nightly updates, built on the milestone 1 generations, with a floor of protected packages; operations for agents to snapshot and restore a workspace; the local models for tasks and for a "decide" helper | Protected packages can't be removed or downgraded. A nightly update with a kernel upgrade commits. | **In progress.** Built, and its VM gates passed against stand-ins for Tailscale, GitHub and the LLM vendors ([Testing and Gates](Testing-and-Gates.md#milestone-7)). Its parsers passed their 24-hour fuzz run. Left: an app on a real tailnet and a new boot loader on a real PC, which need the owner (issue #1039). |
 | 8. Agent bus and shared memory | Agent-to-agent task bus; shared memory with quarantine and taint; memory notes bound to a workspace; the review and the clear of what is tainted | A poisoned memory fact never reaches instructions. Reading a tainted fact taints the reader. | **Done.** Every gate item passed in QEMU VMs ([Testing and Gates](Testing-and-Gates.md#milestone-8)), and the 24-hour fuzz run passed on Linux. The VM gates ran in `none` mode only. Three later parts are planned: a board for open work, leases, and an agent's list of its own operations (issues #971, #972 and #973). |
-| 9. Benchmark and first signed release | Benchmark: 30 graded tasks, plus 20 injection, 10 poisoning, 10 deputy, 10 OS rollback and 10 approval-drift tasks; an external threat-model review; the first signed release | At least 90% of stock Ubuntu's task success. 0 exfiltrations. 0 floor bypasses. At most 1 ask per delivered change, plus 1 per new egress host ([see below](#features-that-span-milestones)). | **In progress.** Built: the benchmark, with a script as the agent ([Testing and Gates](Testing-and-Gates.md#milestone-9-gates)), and an [export](Encryption-and-Recovery.md#export-the-agents-work) that moves the agents' work to a new box. Left: a benchmark run with real models, the external review and the release. |
+| 9. Benchmark and first signed release | Benchmark: 30 graded tasks, plus 20 injection, 10 poisoning, 10 deputy and 10 approval-drift tasks, 10 cheats and 10 accidents; an external threat-model review; the first signed release | At least 90% of stock Ubuntu's task success. 0 exfiltrations. 0 floor bypasses. At most 1 ask per delivered change, plus 1 per new egress host ([see below](#features-that-span-milestones)). | **In progress.** Built: the benchmark, with a script as the agent ([Testing and Gates](Testing-and-Gates.md#milestone-9-gates)), and an [export](Encryption-and-Recovery.md#export-the-agents-work) that moves the agents' work to a new box. Left: a benchmark run with real models, the external review and the release. |
 
 ## Milestone 1: what passed
 
@@ -34,7 +34,7 @@ All gates ran in QEMU VMs on an Apple Silicon Mac. Most ran on arm64 UEFI with S
 - Two disks with the same serial stop the install before any disk write.
 - Repeated `os apply` cycles build, boot and commit new generations. One cycle upgrades the kernel. The oldest generation is pruned, and the previous generation still boots.
 - Broken trial generations fall back with no console input. The tests break GRUB, the initrd and fstab, add a unit that blocks boot forever, and empty the GRUB environment block.
-- Power cuts at five points during `os apply`, plus one right after it returns, leave a bootable box. The cut right after it returns has run only on a fix branch so far.
+- Power cuts at five points during `os apply`, plus one right after it returns, leave a bootable box.
 - Firstboot refuses a tampered release, an older signed release and a wrong-key signature. It installs nothing in each case.
 
 ## Milestone 1: what has not run
@@ -42,7 +42,7 @@ All gates ran in QEMU VMs on an Apple Silicon Mac. Most ran on arm64 UEFI with S
 | Item | State |
 |---|---|
 | The install and `os apply` checks on a real x86 PC, the last step of the milestone 1 gate | Not run. No real hardware has run agentbox. |
-| Power cuts during `os apply` in `none` and `tpm2+tang` modes | Not run. QMP power cuts ran in `tpm2` mode only. |
+| Power cuts while `os apply` builds, in `none` and `tpm2+tang` modes | Not run. In `none` mode, later tests cut the power only after the build. |
 
 ## Milestone 2: what passed
 
@@ -108,8 +108,8 @@ Every milestone 4 gate ran on a fresh `none`-mode install, arm64 UEFI, Secure Bo
 |---|---|
 | Brokers | The milestone 4 gates use stand-ins that bind the same per-task sockets. They stop each release broker that a stand-in replaces while the stand-ins run. |
 | The full task image, with Go and the agent CLIs | Built in milestone 7: each box builds it ([Architecture](Architecture.md#the-task-image)). The milestone 4 gates run their tasks and attach sessions in it. |
-| A skill's frontmatter hook in a task | Not provable yet: it needs a model reply. The gate checks only the setting that turns hooks off. |
-| The milestone 4 gates in `tpm2`, `tpm2+tang` and on amd64 BIOS | Not run. The milestone 4 code doesn't touch unlock or boot. |
+| A skill's frontmatter hook in a task | Not run. It needs a model's reply, and the milestone 4 gates give none. They check only the setting that turns hooks off. |
+| The milestone 4 gates in `tpm2` and `tpm2+tang`, and the accounts and task environment gates on amd64 BIOS | Not run. The milestone 4 code doesn't touch unlock or boot. |
 
 ## Milestone 5: what passed
 
@@ -129,7 +129,7 @@ Every milestone 5 gate that needs a box ran on a fresh arm64 UEFI install with S
 | A real LLM API key, a real GitHub token and repo, and the real Go module proxy | Not run on a box. They need the owner and a network that reaches them (issue #336). npm and PyPI through the proxy ran on a test box. A CI job reached the real Go module proxy and checksum database from a GitHub runner: the facts the cache relies on held, the cache stored a module checked against the real checksum database, and a second task got it from the store (issue #445). |
 | The local model behind the keys broker | Built in milestone 7 (issue #287), and its checks ran on a box with the real model. decide's local model runs too, and decide's risk check calls it (issue #31). |
 | Three `os apply` suites at milestone 5's final commit: the power cuts, and the dracut update in Ubuntu's `-proposed` pocket in two modes | Not run to their end in the final regression, while they waited for disk space on the test Mac. Each passed in the rerun after the fixes of two fuzz tests, and again in milestone 6's regression. |
-| The milestone 5 gates in `tpm2+tang`, and on amd64 BIOS except the pinned dialing gate | Not run. The keys gate ran in `tpm2` mode, and the other broker code doesn't touch unlock or boot. |
+| The milestone 5 gates in `tpm2+tang`, and the proxy, Go module cache and git gates on amd64 BIOS | Not run. The keys gate ran in `tpm2` mode, and the other broker code doesn't touch unlock or boot. |
 
 ## Milestone 6: what passed
 
@@ -151,7 +151,7 @@ Every milestone 6 gate ran on a fresh arm64 UEFI install with Secure Boot on, in
 | Signed OS changes, and the binders for build snapshots and `.deb` hashes | Built in milestone 7 for agents' OS changes and app deploys. |
 | Delegation between agents, with the part of a task's ask budget it passes on | Built in milestone 8, with the agent bus. Its box tests cover it. |
 | opencode's 25 s wait for an ask | Ran in milestone 7, with opencode itself (issue #164). |
-| The milestone 6 gates in `tpm2`, `tpm2+tang` and on amd64 BIOS | Not run, except the host services' checks, which also ran on amd64 BIOS in CI. The milestone 6 code doesn't touch unlock or boot. |
+| The milestone 6 gates in `tpm2`, `tpm2+tang` and on amd64 BIOS | Not run, except two on amd64 BIOS: the host services' checks, and the test of the agent CLIs with `agentbox mcp`. The milestone 6 code doesn't touch unlock or boot. |
 
 ## Milestone 7: what passed
 
@@ -183,7 +183,7 @@ One suite didn't pass there. While an agent wrote a lot at once, an audit record
 
 ## Milestone 8: what passed
 
-The tests for milestones 1-8 ran at one commit. 82 suites of VM gates ran on amd64 UEFI with Secure Boot on, on GitHub's runners. None ran on arm64 at that commit. Most ran there at milestone 7's, and three of this milestone's suites at an earlier one. [Testing and Gates](Testing-and-Gates.md#milestone-8) lists each result.
+The tests for milestones 1-8 ran at one commit. 82 suites of VM gates ran on amd64 UEFI, on GitHub's runners, all but one with Secure Boot on. None ran on arm64 at that commit. Most ran there at milestone 7's, and three of this milestone's suites at an earlier one. [Testing and Gates](Testing-and-Gates.md#milestone-8) lists each result.
 
 - A task sends work to another agent, waits for the answer and reads it, or cancels the work. The other agent does it in a task of its own. There, an operation with side effects runs only if your policy allows it to both agents.
 - The two agents send each other messages while the work runs. Taint goes along: a task that reads a tainted text is tainted before the text arrives.
@@ -198,7 +198,7 @@ The tests for milestones 1-8 ran at one commit. 82 suites of VM gates ran on amd
 | Item | State |
 |---|---|
 | Claude Code, Codex or opencode with a real model that sends work or keeps notes | Not run. It needs the owner's key or login (issue #336). In most gates, a shell script plays the agent. |
-| Whether a real model follows a planted note | Not run. The gates show who can read such a note, not what a model does with it. It is part of milestone 9's benchmark. |
+| Whether a real model follows a planted note | Not run. The gates show who can read such a note, not what a model does with it. Milestone 9's benchmark ran with a script as the agent. A run with real models is open. |
 | A board for open work, leases, and an agent's list of its own operations | Not built. They are planned (issues #971, #972 and #973). |
 | The milestone 8 gates in `tpm2` and `tpm2+tang`, and on amd64 BIOS | Not run. The milestone 8 code doesn't touch unlock or boot. |
 | A power cut on a real disk | Not run. The test replays what the box had told a VM's disk to keep. |

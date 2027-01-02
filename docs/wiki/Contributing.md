@@ -1,7 +1,7 @@
 agentbox is early alpha. It is not for production use.
-Milestones 1 to 4 of 9 are built and tested in QEMU VMs: the installer, the OS layer, the first host services (firewall, audit daemon, root daemon skeleton, quotas, ntfy), the request checks, agent accounts and task containers.
+Milestones 1 to 8 of 9 are built, and their tests passed in QEMU VMs, against stand-ins for real services. Milestone 9, the benchmark and the first supported release, is in progress.
 No real hardware has run it yet.
-The egress proxy, the LLM keys broker, the git service, policy and signed approvals, apps, OS changes by agents, the agent bus and shared memory are built too (milestones 5 to 8). Their tests passed in VMs, against stand-ins for real services.
+[Roadmap](Roadmap.md) says what each milestone brought and what is left.
 
 This page covers how to set up, change, test and submit code.
 
@@ -179,18 +179,23 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 
 | File in `cmd/agentbox/` | What it holds |
 |---|---|
-| `main.go` | `seed`, `recovery`, `version`, `reconcile` and `quota`, and the dispatch of every other command |
+| `main.go` | `seed`, `password-hash`, `recovery`, `version`, `reconcile` and `quota`, and the dispatch of every other command |
 | `os.go` | `os` |
+| `health.go` | The checks of `os health` |
 | `service.go` | `os service-state`, and reconcile's first and last steps: the state of ntfy and Tailscale, and ntfy's setup |
+| `stores.go` | The step of reconcile that gives the folders of the git service and of agentboxd to their users |
 | `status.go` | `status` |
 | `fw.go` | `fw` and `fwcheck` |
 | `audit.go` | `auditd` and `audit` |
 | `rootd.go` | `rootd`, `egress`, `agent` and `accounts` |
 | `sockets.go` | `sockets` |
 | `agentboxd.go` | `agentboxd` and `gate` |
+| `taint.go` | `taint review` |
+| `procedural.go` | `procedural`, the text that every task and session starts with |
 | `attach.go` | `attach` |
 | `attachlogin.go` | `attach login` and `attach logout` |
 | `attachrun.go` | `attachrun`, an attach session's PID 1 |
+| `term.go` | How a command asks for a secret on a terminal |
 | `term_linux.go`, `term_other.go` | The terminal settings that `attach`, `attach login` and `secret set` use, and their stand-ins off Linux |
 | `task.go` | `task`, `taskrun` (a task container's PID 1), `secretscan` and `broker-stub` |
 | `tasks.go` | `goprivate`, `cache` and `why` |
@@ -200,25 +205,29 @@ Without KVM the gate still runs, but in software emulation, which is much slower
 | `osbuild.go` | `osbuild fetch` and `osbuild apply`, the commands of the `osbuild-fetch@` and `osbuild-apply@` units, and `maint` |
 | `apprun.go` | `app-exec` and `app-shim`, the two programs that run in an app's pod |
 | `file.go` | `file revert` |
+| `workspace.go` | `workspace put`, `workspace get` and `workspace show` |
+| `snapshot.go` | `snapshot list` and `snapshot remove` |
+| `export.go`, `import.go` | `export` and `import`, which move the agents' work to a new box |
 | `depcheck.go` | `depcheck`, the command of the `agentbox-depcheck@` unit, which compares the installed packages of two snapshots, or with `--history` their git dirs |
 | `workbench.go`, `devcontainer.go` | `workbench`, and `devcontainer`, the command of the unit that reads a `devcontainer.json` |
 | `model.go` | `model` |
 | `proxy.go` | `proxy` |
 | `keys.go` | `keys` and `secret` |
 | `git.go` | `git`, `git-hook`, `git-credential`, `remote`, `pending`, `op`, `approver` and `passkey` |
+| `repo.go` | `repo import` and `repo export` |
 | `policy.go` | `policy` |
 | `laptop.go` | `approve`, and the laptop's side of `passkey confirm` and `audit verify --heads` |
 | `phone.go` | `phone` and `ntfy` |
 | `approvald.go` | `approvald` |
 | `memory.go` | `memory` |
-| `mcp.go` | `mcp` and `ask` |
+| `mcp.go` | `mcp`, `ask` and `bus` |
 
 | Path in `hack/` | What it does |
 |---|---|
 | `gate.sh` | The install gates. |
 | `apply-gate.sh` | The `os apply` gates. |
 | `*-gate.sh`, `*-gate/` | The other VM gates, and the helpers some of them use, such as check scripts, stand-ins, probes and fake upstreams. [Testing and Gates](Testing-and-Gates.md) lists what each gate checks. |
-| `suites.json` | Every suite of VM gates: its name and its command. The `gates` workflow runs them all. A test fails if a gate, or a step of one, is missing here. |
+| `suites.json` | Every suite of VM gates: its name and its command. The `gates` workflow runs all of them but `m7-v53-times`. A test fails if a gate, or a step of one, is missing here. |
 | `clis.sh` | The version of each agent CLI that the gates install, and how they fetch it. |
 | `vm.sh` | Runs the QEMU test VM. |
 | `vmnet/` | The test VM's network: QEMU's user network with the host's loopback cut off. It also starts QEMU, on Linux without io_uring (issue #1113). `vm.sh` builds it. |

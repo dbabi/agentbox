@@ -340,7 +340,7 @@ It runs at every boot, so whichever generation boots gets the same setup. Every 
 | `agentbox-modprobe.service` | the release | Has the kernel run each `modprobe` in this unit, with a small share of the CPU and a memory limit. See [Architecture](Architecture.md). |
 | `agentbox-health.timer` | the release | Starts `agentbox-health.service` 1 minute after the timer starts (at boot, or at firstboot's step 8), then every 50 seconds. |
 | `agentbox-health.service` | the release | Runs `agentbox fwcheck --repair`, then `agentbox os health`. See [Generations and Updates](Generations-and-Updates.md). |
-| `agentbox-auditd.service`, `agentbox-rootd.service` and their sockets | the release | The audit daemon and the root daemon skeleton. See [Architecture](Architecture.md). |
+| `agentbox-auditd.service`, `agentbox-rootd.service` and their sockets | the release | The audit daemon and the root daemon. See [Architecture](Architecture.md). |
 | `ntfy.service` | the `ntfy` package | `install.sh` installs the package, with its postinst start held back; reconcile configures and enables it. |
 
 ## Testing in a VM

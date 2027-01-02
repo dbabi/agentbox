@@ -33,10 +33,10 @@ Recorded live on a QEMU VM. A recording script types the commands. A shell scrip
 
 Where it has run, all in QEMU:
 
-- arm64 UEFI with Secure Boot on: every part but the package changes and updates that you sign. Those ran on amd64 only.
+- arm64 UEFI with Secure Boot on: most parts, some of them only in an earlier version. Nightly updates, the benchmark, and the projects and files that you bring in have run on amd64 only. So have most tests of shared memory and of clearing a marked workspace.
 - amd64 UEFI with Secure Boot on: every part. Many of these machines were too slow for decide's local model, so decide was off there.
 - amd64 legacy BIOS: the install, OS changes, the host services, the request checks and the brokers' connection code.
-- Encrypted installs: the install and OS changes in `tpm2` and `tpm2+tang` modes, and the keys broker in `tpm2` mode.
+- Encrypted installs: the install and OS changes in `tpm2` and `tpm2+tang` modes. The keys broker, rollbacks, and the export and import of the agents' work ran in `tpm2` mode.
 - Real hardware: not run.
 
 [Testing and gates](docs/wiki/Testing-and-Gates.md#where-each-part-has-run) says what ran where, at which commit.
@@ -141,8 +141,9 @@ On a new box, [Your first task][first] sets a limit for the day, stores an API k
 | Request checks | `agentboxd` checks each task request's caller and arguments before anything privileged runs. A refusal gets a stable denial code. |
 | Agent accounts and sealed tasks | One Linux account per agent. Each task runs in a disposable rootless container with no network, no capabilities and a fresh home. The box builds the container's image itself, offline, from pinned downloads. With your signature, it adds the Ubuntu packages that an agent asks for, or that a repo's `devcontainer.json` lists, to that agent's image. `agentbox task undo` restores the workspace once you sign it. |
 | Files in and out | You can put files of your laptop into an agent's workspace, look at what is there, and get files back, over SSH. What you put there marks the workspace (below). See [Files in and out][files]. |
+| Export of the agents' work | `agentbox export` writes the agents' work into one encrypted file. On a new box, `agentbox import` takes it in. See [Encryption and recovery][enc]. |
 | Interactive sessions | `agentbox attach` runs an agent CLI or a shell in a sealed container, with filtered output and a home that persists. Claude Code there can use your own Claude subscription. |
-| Brokers | The egress proxy carries a task's HTTPS to its allowed hosts. The keys broker adds the API key to model requests, and fronts a small local model that has no network. The git service hosts each agent's git repos on the box and holds the GitHub token. See [Git and GitHub][git]. |
+| Brokers | The egress proxy carries a task's HTTPS to its allowed hosts. The keys broker adds the API key to model requests, and fronts a small local model that has no network. The git service hosts each agent's git repos on the box and holds the GitHub token. You can bring in a project from your own clone, and get the work back into it. See [Git and GitHub][git]. |
 | Policy and signed approvals | Cedar policies decide run, ask or deny. An ask waits for your SSH signature, and the box runs exactly what you signed. See [Approvals][appr]. |
 | Phone approvals | A passkey on your phone can approve two reversible requests, on a page served only on your Tailscale network: an agent's restore of a clean workspace snapshot, and an agent's write that replaces one of its app's files. See [Phone][phone]. |
 | Review of what is marked | Once a task has read untrusted content, its workspace and the branches it pushes are marked, and almost everything later tasks ask for needs your signature. `agentbox taint review` shows what changed there. Your signature then clears the mark. See [Clearing taint][clear]. |
