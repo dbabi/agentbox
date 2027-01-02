@@ -620,19 +620,24 @@ func PruneGens(top string) error {
 
 // dropGens deletes the generations drop of all, as PruneGens says.
 func dropGens(top string, all, drop []int) error {
-	if err := stillBound(top, all, drop); err != nil {
-		return err
+	ids, err := deleteGens(top, all, drop)
+	return errors.Join(err, afterDelete(ids...))
+}
+
+// deleteGens is dropGens without the qgroup check, which the caller has afterDelete run with ids.
+func deleteGens(top string, all, drop []int) (ids []string, err error) {
+	if err := stillBound(top, all, drop); err != nil || len(drop) == 0 {
+		return nil, err
 	}
-	var ids []string
 	for _, d := range drop {
 		logf("prune %s", Gen(d))
 		id, err := discard(top, Gen(d))
 		if err != nil {
-			return errors.Join(err, afterDelete(ids...))
+			return ids, err
 		}
 		ids = append(ids, id)
 	}
-	return errors.Join(UpdateGrub(), afterDelete(ids...))
+	return ids, UpdateGrub()
 }
 
 // stillBound is the retention guard: an error if the fstab of a generation in all but not in drop binds the boot dir
@@ -804,9 +809,10 @@ func dryRun(entry string) error {
 
 // Commit makes gen, the booted trial, the default (§3.3 step 6), after checking that it is the pending one and really
 // booted, and dryRun. In order: grubenv's saved_entry; the committed file and grub.cfg; the boot loader, if the trial's
-// plan or an earlier one's changed it (bootChain, #742); and the snapshots that a fallback would have restored, of which
-// one that stays only takes space, as no pending trial names it any more and the next build deletes it. pending.json goes
-// last, so a cut anywhere before runs the commit again.
+// plan or an earlier one's changed it (bootChain, #742); the snapshots that a fallback would have restored, of which
+// one that stays only takes space, as no pending trial names it any more and the next build deletes it; and, if the trial
+// is an update's, what is left of the older release (keepRelease, #1167). pending.json goes last, so a cut anywhere before
+// runs the commit again.
 func Commit(gen, top string) error {
 	p, err := ReadPending()
 	if err != nil {
@@ -859,6 +865,11 @@ func Commit(gen, top string) error {
 	if derr != nil {
 		fmt.Fprintf(os.Stderr, "agentbox: ALERT: %s is committed, but not all of its service snapshots went: %v\n", p.Entry, derr)
 		alert("", "agentbox: os apply", "the new generation is committed, but not all of the service snapshots from before it could be deleted: they take space until the next build deletes them")
+	}
+	old, err := keepRelease(p, top)
+	ids = append(ids, old...)
+	if err != nil {
+		return errors.Join(err, afterDelete(ids...))
 	}
 	if err := os.Remove(filepath.Join(StateDir, "pending.json")); err != nil {
 		return err

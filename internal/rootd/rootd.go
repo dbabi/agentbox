@@ -700,6 +700,7 @@ type server struct {
 	// sweep last alerted that a trial waits for its reboot
 	osb     *osBox
 	armedAt time.Time
+	kept    atomic.Bool // no update is on trial, or no more (trial.go, #1167)
 	// osUnit runs one osbuild-apply@ unit that no row's own build starts at a time, and guards tendFailed: the last of
 	// tendOS's failed (osadmin.go, #740)
 	osUnit     sync.Mutex
@@ -1350,15 +1351,20 @@ func (s *server) export(c net.Conn) {
 func (s *server) line(name string, b []byte) []byte { return s.lineFrom(name, peer{}, b) }
 
 func (s *server) lineFrom(name string, p peer, b []byte) []byte {
+	var r request
 	if name == sockApprove {
+		if rep := s.closed(name, r); rep != nil {
+			return encode(rep)
+		}
 		return encode(s.approveLine(b))
 	}
-	var r request
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	rep := fail("bad_request")
 	if dec.Decode(&r) == nil {
-		rep = s.handle(name, p, r)
+		if rep = s.closed(name, r); rep == nil {
+			rep = s.handle(name, p, r)
+		}
 	}
 	return encode(rep)
 }
@@ -1390,18 +1396,9 @@ func (s *server) answer(c net.Conn, name string, p peer, line []byte) error {
 }
 
 // stopped is the reply to a gate or admin request that comes while rootd stops: nothing ran, and the client may send it
-// again once rootd is back. A task op gets BUSY, a typed denial that agentboxd relays and that never names its reason
-// (§5.6).
+// again once rootd is back.
 func stopped(name string, r request) reply {
-	if name == sockApprove {
-		return fail("refused") // approve.sock replies hold fixed words only
-	}
-	if name == sockGate && r.Op == "task.op" {
-		rep := deny(floor(ops.Busy, "", r.Name), "floor.stopping")
-		rep["reason"] = "stopping"
-		return rep
-	}
-	return reply{"ok": false, "reason": "stopping", "error": "rootd is stopping, so nothing ran: send it again once rootd is back"}
+	return notYet(name, r, "stopping", "rootd is stopping, so nothing ran: send it again once rootd is back")
 }
 
 // taskAdmin is the human side (§4.2): `agentbox task new` records a request and passes it to agentboxd, which starts

@@ -376,7 +376,7 @@ func (s *server) startPlanner() {
 	s.osp.kernelIndex = s.cfg.TestKernelIndex
 	removeWork("os plan", s.osp.work)
 	s.osp.load()
-	if keep := s.boundSnapshots(); keep != nil {
+	if keep := s.boundSnapshots(); keep != nil && !s.trial() {
 		s.osp.prune(keep)
 	}
 }
