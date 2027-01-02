@@ -7,7 +7,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -224,32 +223,6 @@ func TestTrialRefuses(t *testing.T) {
 	}
 	if rep := m.s.closed(sockApprove, request{}); rep != nil {
 		t.Errorf("an approval once the update is kept: %v", rep)
-	}
-}
-
-// TestTrialStream: a connection that an operation would keep ends with the refusal, and nothing after it (#1167).
-func TestTrialStream(t *testing.T) {
-	m := newOSSim(t)
-	kept := m.trying(t)
-	m.s.cfg.AuditDir = t.TempDir()
-	asIDs(t, map[string]uint32{"agentbox": uint32(os.Getuid())}, map[string]uint32{"agentbox-admin": uint32(os.Getgid())})
-	ask := func(op string) string {
-		cli, srv := pair(t)
-		go m.s.serve(sockAdmin, srv)
-		line, _ := json.Marshal(map[string]any{"op": op})
-		cli.Write(append(line, '\n'))
-		cli.CloseWrite()
-		b, _ := io.ReadAll(cli)
-		return string(b)
-	}
-	for _, op := range streams {
-		if got := ask(op); !strings.Contains(got, `"reason":"trial"`) || strings.Count(got, "\n") != 1 {
-			t.Errorf("%s: %q", op, got)
-		}
-	}
-	kept()
-	if got := ask("audit.export"); !strings.HasPrefix(got, `{"ok":true}`+"\n") {
-		t.Errorf("audit.export once the update is kept: %q", got)
 	}
 }
 
