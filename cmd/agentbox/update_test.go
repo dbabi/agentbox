@@ -157,10 +157,14 @@ func TestUpdate(t *testing.T) {
 			firstbootEnv += "x"
 			return func() { firstbootEnv = strings.TrimSuffix(firstbootEnv, "x") }
 		}, "envx: no such file or directory"},
-		{"a bad signature", []string{file}, func() func() {
-			a, b := write("says", "Signature verification failed\n")(), write("code-minisign", "1")()
+		{"a bad signature, of which minisign -Q says nothing", []string{file}, func() func() {
+			a, b := write("says", "")(), write("code-minisign", "1")()
 			return func() { a(); b() }
-		}, file + " has no good signature by the key in " + firstbootEnv + ": exit status 1: Signature verification failed. Nothing has changed"},
+		}, file + " has no good signature by the key in " + firstbootEnv + ": minisign: exit status 1. Nothing has changed"},
+		{"a signature by another key", []string{file}, func() func() {
+			a, b := write("says", "Signature key id in F is A\nbut the key id in the public key is B\n")(), write("code-minisign", "1")()
+			return func() { a(); b() }
+		}, ": minisign: Signature key id in F is A but the key id in the public key is B. Nothing has changed"},
 		{"a laptop's program", []string{file}, write("says", "agentbox-cli 0.4.0 darwin/arm64\n"), file + ` is "agentbox-cli 0.4.0 darwin/arm64": take agentbox-VERSION.tgz, the box's own file`},
 		{"the release that runs", []string{file}, runs("0.4.0"), "this box runs agentbox 0.4.0 already"},
 		{"an older release", []string{file}, runs("0.10.0"), "this box runs agentbox 0.10.0, which is not older than 0.4.0: an update can't go back"},

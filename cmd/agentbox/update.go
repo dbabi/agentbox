@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"flag"
 	"fmt"
@@ -126,7 +127,7 @@ func unpackRelease(file, dir string) (to string, err error) {
 	key, _, _ = strings.Cut(key, "\n")
 	out, err := exec.Command("minisign", "-QVm", tgz, "-P", key).CombinedOutput() // prints the comment that the signature covers
 	if err != nil {
-		return "", fmt.Errorf("%s has no good signature by the key in %s: %v: %s", file, firstbootEnv, err, bytes.TrimSpace(out))
+		return "", fmt.Errorf("%s has no good signature by the key in %s: minisign: %s", file, firstbootEnv, cmp.Or(strings.Join(strings.Fields(string(out)), " "), err.Error()))
 	}
 	what, to, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
 	if what != "agentbox" {
