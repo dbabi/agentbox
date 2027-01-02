@@ -832,6 +832,31 @@ func TestTaskImageHeld(t *testing.T) {
 	}
 }
 
+// #217: a build reads the files of one release, though an upgrade moves current while it runs.
+func TestTaskImageOneRelease(t *testing.T) {
+	r := newImageRig(t)
+	rel, err := filepath.EvalSymlinks(r.rel)
+	must(t, err)
+	link := filepath.Join(r.dir, "current")
+	must(t, os.Symlink(r.rel, link))
+	r.m.release = func() (string, error) { return releaseNow(link) }
+	builds, got := r.m.build, ""
+	r.m.build = func(ctx context.Context, from string, c *build.Context) (build.Image, error) {
+		// install.sh: ln -sfn releases/NEXT .current.new && mv -T .current.new current
+		must(t, os.Symlink(t.TempDir(), link+".new"), os.Rename(link+".new", link))
+		got, err = filepath.EvalSymlinks(from)
+		must(t, err)
+		return builds(ctx, from, c)
+	}
+	must(t, r.m.ensure(context.Background()))
+	if got != rel {
+		t.Errorf("the build reads %s, and its checked files are %s's", got, rel)
+	}
+	if _, err := releaseNow(filepath.Join(r.dir, "none")); err == nil {
+		t.Error("no release: no error")
+	}
+}
+
 // The status names the image, its release and the agents whose podman has it.
 func TestTaskImageStatus(t *testing.T) {
 	r := newImageRig(t, "claude", "codex")

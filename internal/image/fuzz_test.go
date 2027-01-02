@@ -16,8 +16,8 @@ import (
 	"testing"
 )
 
-// Fuzz targets for the checks rootd runs on the release's task image before podman load (#270): the archive's tar,
-// its index, manifest, config and layers, and the release's SHA256SUMS.
+// Fuzz targets for the checks rootd runs on an image archive before podman load (#270): its tar, index, manifest, config
+// and layers.
 
 // refused reports whether err is a refusal, and fails t on an untyped error: rootd's reply names the code.
 func refused(t *testing.T, err error) bool {
