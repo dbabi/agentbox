@@ -1,7 +1,8 @@
 #!/bin/sh
 # Box update gate (#1167; ARCHITECTURE.md §3.2, Whose data it is) on the local QEMU VM, none mode. No command updates agentbox on
-# an installed box yet, so this tests what each boot does for that: it finds out whose data is on the disk.
-#   hack/box-update-gate.sh [uefi|bios] [install|refuse|data ...]   default: all three, in order
+# an installed box yet, so this tests what each boot does for that: it finds out whose data is on the disk. In its last stage the
+# gate does by hand what that command will do up to the restart.
+#   hack/box-update-gate.sh [uefi|bios] [install|refuse|data|update ...]   default: all four, in order
 # install  hack/gate.sh none: the unattended install and the release pipeline. It leaves two releases on the disk, 0.0.0-gate and
 #          0.0.1-gate, and the system is for 0.0.1-gate.
 # refuse   the record says that the data is 0.0.0-gate's. The boot ends, SSH answers and the firewall is up. No service that opens
@@ -12,6 +13,12 @@
 #          the data, so the gate can play both releases. A trial's first start copies the data, and the way back brings each file back
 #          with its mode, owner, time and content, also a row that only SQLite's log had. git/ and its copy stay in quota group 2/0,
 #          and the kernel doesn't have to count the groups anew. Then once more with that group over its limit.
+# update   two updates of a box that runs 0.0.0-gate to 0.0.1-gate, with real systems and restarts. The new system is a clone that
+#          rootd builds and arms, and the gate makes it the new release's. In the first one agentbox-keys doesn't start. While
+#          that is on trial, rootd takes nothing new, and the nightly run does nothing. The boot deadline then brings back the
+#          older release with its data. The gate cuts the 15 minutes of that wait short. The second update is kept, although
+#          somebody made a subvolume in the older system, which btrfs doesn't delete then. Once that is gone by hand, nothing
+#          of the older release is left, and rootd takes new things again. So this stage goes last.
 # PASS/FAIL lines go to .vm/box-update-gate.txt, command output to .vm/box-update-gate.log; exit 1 on any FAIL.
 # AGENTBOX_VM_ID and AGENTBOX_ISO_DIR pass through to vm.sh and gate.sh. Test VMs only (password "x").
 set -eu
@@ -20,7 +27,7 @@ cd "$ROOT"
 VM="$ROOT/.vm"
 BOOT=uefi; case ${1:-} in uefi|bios) BOOT=$1; shift ;; esac
 G=none; [ "$BOOT" = uefi ] || G=none-bios # gate.sh writes .vm/gate-$G.txt
-[ $# -gt 0 ] || set -- install refuse data
+[ $# -gt 0 ] || set -- install refuse data update
 OUT="$VM/box-update-gate.txt" LOG="$VM/box-update-gate.log"
 N=/var/lib/agentbox/box-update # the box half's dir, which a reboot keeps
 mkdir -p "$VM"
@@ -44,8 +51,10 @@ vcheck() {
   cat "$VM/guest.out" >>"$LOG"; log "$r $1"
   grep '^ENV ' "$VM/guest.out" | while IFS= read -r l; do log "$l"; done
 }
-# again CMD: CMD on the VM as root, then a reboot
-again() { old=$(bootid); { echo ". $N/lib.sh"; printf '%s\n' "$1" 'systemctl reboot'; } | root >>"$LOG" 2>&1 || :; wait_boot "$old"; }
+# boots CMD: CMD on the VM as root, which restarts it. again CMD: CMD, then a restart
+boots() { old=$(bootid); { echo ". $N/lib.sh"; printf '%s\n' "$1"; } | root >>"$LOG" 2>&1 || :; wait_boot "$old"; }
+again() { boots "$1
+systemctl reboot"; }
 
 setup() {
   running || { hack/vm.sh boot >>"$LOG" 2>&1 & }
@@ -69,11 +78,29 @@ idle() { services; [ "$(services)" = "$IDLE" ] && ! ls -l /proc/[0-9]*/fd 2>/dev
 never() { ! journalctl -b -u agentbox-reconcile.service -u agentbox-health.service -o cat | grep '^Starting'; }
 # refused: how often the check has found another release's data in this boot
 refused() { journalctl -b -u agentbox-release.service -o cat | grep -c '^agentbox-release: The data is'; }
-# well: the whole box runs, also what no call would start, and no text on the screen says anything else
-well() {
-  systemctl --failed --no-pager --plain --no-legend
+# runs RELEASE: the whole box runs with that release's programs, also what no call would start
+runs() {
+  systemctl --failed --no-pager --plain --no-legend; p=$(readlink "/proc/$(systemctl show -P MainPID agentbox-rootd.service)/exe"); echo "rootd is $p"
   [ "$(systemctl is-system-running)" = running ] && [ "$(systemctl is-active agentbox-release agentbox-reconcile agentbox-rootd agentboxd agentbox-auditd agentbox-keys ntfy agentbox-health.timer | sort -u)" = active ] &&
-    [ ! -e $ISSUE ] && [ ! -e $A/os/before ] && $B audit verify && $B agent list | grep -q box-update
+    [ "$p" = $A/releases/$1/bin/agentbox ] && [ "$(readlink $A/current)" = releases/$1 ] && $B audit verify && $B agent list | grep -q box-update
+}
+# well: it runs with the programs of this system's release, and no text on the screen says anything else
+well() { runs "$(cat /etc/agentbox-release)" && [ ! -e $ISSUE ] && [ ! -e $A/os/before ]; }
+# gen: the system that runs. gens: all that the disk or GRUB's menu has
+gen() { findmnt -no FSROOT / | tr -d /@; }
+gens() { { ls /bootpart/agentbox/gens; btrfs subvolume list / | sed -n 's/.* path @\(gen-[0-9]*\)$/\1/p'; grep -o 'agentbox-gen-[0-9]*' /boot/grub/grub.cfg | cut -d- -f2-; } | sort -u | xargs; }
+# within SECONDS CMD ARGS: until CMD succeeds, for at most SECONDS
+within() { e=$(( $(date +%s) + $1 )); shift; until "$@"; do [ "$(date +%s)" -lt $e ] || return 1; sleep 3; done; }
+unarmed() { [ ! -e $A/os/pending.json ]; }
+# unheld: no row of rootd's holds the OS. A failed trial's row does until its system is deleted and the quota counts are checked
+unheld() { [ "$(sql leave "select count(*) from os_lock")" = "(0,)" ]; }
+only() { [ "$(gens)" = "$1" ]; }
+# update [BROKEN-UNIT]: what a command for updates will do up to the restart. rootd builds a clone of this system and arms it. The
+# clone is the new release's, and pending.json says so. Its name is in $N/m
+update() {
+  within 600 unheld && $B os apply --reinstall --install hostname --no-reboot && m=$(sed -n 's/.*"gen":"\(gen-[0-9]*\)".*/\1/p' $A/os/pending.json) && [ -n "$m" ] || return
+  t=/run/box-update; mkdir -p $t && mount -o subvolid=5 "$(findmnt -n -v -o SOURCE /)" $t && echo $NEW > $t/@$m/etc/agentbox-release && { [ $# = 0 ] || ln -sf /dev/null "$t/@$m/etc/systemd/system/$1"; } && umount $t &&
+    sed -i "s/}\$/,\"release\":\"$NEW\"}/" $A/os/pending.json && cat $A/os/pending.json && echo $m > $N/m && sync
 }
 # files DIR: each file of the data below DIR, with its kind, mode, owner, time and content. The tasks' seccomp profile is the
 # running release's, and rootd.db-shm is made anew
@@ -181,6 +208,68 @@ EOF
   again 'btrfs qgroup limit none 2/0 $A; sql close "drop table box_update"; rm -rf $A/git/box-update.git $A/control/box-update $A/os/pending.json; systemctl enable agentbox-health.timer; data_is $NEW; root_is $NEW'
   vcheck "with the right record all runs again" <<'EOF'
 well
+EOF
+  ;;
+update)
+  setup
+  again 'data_is $OLD; root_is $OLD'
+  vcheck "a box of the older release, whose database has a row of its own" <<'EOF'
+well && [ "$($B version)" = $OLD ] && $B maint | grep '"lists":"refreshed"' && sql close "create table box_update(x)" "insert into box_update values ('old')"
+EOF
+  vcheck "an update is built and armed. In the new release's system agentbox-keys can't start" <<'EOF'
+update agentbox-keys.service && gens
+EOF
+  again :
+  vcheck "its first boot runs the new release on the older one's data, which it has copied" <<'EOF'
+m=$(cat $N/m); cat $A/os/data-release; readlink $A/current; [ "$(gen)" = "$m" ] && [ "$(cat $A/os/data-release)" = "release=$NEW
+from=$OLD
+gen=$m" ] && [ "$(readlink $A/current)" = releases/$NEW ] && [ "$($B version)" = $NEW ] && [ "$(systemctl is-active agentbox-rootd agentboxd | sort -u)" = active ] && [ "$(sql leave "select x from box_update")" = "('old',)" ] &&
+for s in state memory git; do [ "$(btrfs property get -ts $A/os/before/$s ro)" = ro=true ] || exit 1; done
+EOF
+  vcheck "  ... rootd takes nothing new, and says why and for how long" <<'EOF'
+refuses() { o=$("$@" 2>&1 < /dev/null); r=$?; echo "$r $o"; [ $r = 1 ] && case $o in *"agentbox $NEW is on trial after the update, and takes nothing new until it is kept: try again in two minutes"*) ;; *) return 1 ;; esac; }
+refuses $B agent add --name late && refuses $B agent remove --name box-update && refuses $B policy set --file /dev/null && refuses sh -c "echo hello | $B task new --agent box-update" && refuses $B os apply --install hello --no-reboot
+EOF
+  vcheck "  ... status, the login banner and the lists answer, and the nightly run does nothing and ends well" <<'EOF'
+for o in "$($B status)" "$(/etc/update-motd.d/60-agentbox)"; do echo "$o" | grep "agentbox $NEW is on trial after the update, and takes nothing new until it is kept" || exit 1; done
+$B agent list | grep box-update && $B task list && systemctl start agentbox-maint.service && journalctl -b -u agentbox-maint.service -o cat | grep '"lists":"none".*"os":"busy"'
+EOF
+  vcheck "  ... the new release changes the data, and health doesn't keep it" <<'EOF'
+sql close "create table of_the_new_release(x)" "update box_update set x = 'new'" && echo new > $A/keys/new && within 120 sh -c 'journalctl -b -u agentbox-health.service -o cat | grep "trial .* not committed yet"' && ! unarmed
+EOF
+  boots 'pkill -x -P "$(systemctl show -P MainPID agentbox-boot-deadline.service)" sleep' # the deadline's wait
+  vcheck "the boot deadline brings the older release back, with its data from before the update" <<'EOF'
+cat $A/os/data-release; x=$(sql leave "pragma integrity_check" "select x from box_update" "select count(*) from sqlite_master where name = 'of_the_new_release'"); echo "$x"
+[ "$(gen)" = gen-1 ] && runs $OLD && [ "$(cat $A/os/data-release)" = release=$OLD ] && [ "$x" = "('ok',)
+('old',)
+(0,)" ] && [ ! -e $A/keys/new ] && [ ! -e $A/os/before ]
+EOF
+  vcheck "  ... the PC's screen says so, the failed system goes, and rootd takes new things" <<'EOF'
+cat $ISSUE; grep -qxF "The update to agentbox $NEW failed." $ISSUE && grep -qxF "agentbox $OLD runs again, with its data." $ISSUE && within 300 unarmed && within 300 only gen-1 && within 300 $B agent add --name later
+EOF
+  vcheck "a second update is built and armed. Somebody has made a subvolume in the older system" <<'EOF'
+btrfs subvolume create /root/mine && echo mine > /root/mine/file && update && gens
+EOF
+  again :
+  vcheck "health finds the new release well, and it is kept" <<'EOF'
+m=$(cat $N/m); within 300 unarmed; journalctl -b -u "osbuild-apply@$m.service" -o cat | tail -n 30; unarmed && [ "$(gen)" = "$m" ] && [ "$(cat /bootpart/agentbox/committed)" = "agentbox-$m-$K" ]
+EOF
+  vcheck "  ... the older system can't start any more: GRUB doesn't list it. btrfs can't delete it with that subvolume in it, and the box says so" <<'EOF'
+m=$(cat $N/m); [ "$(grep -o 'agentbox-gen-[0-9]*' /boot/grub/grub.cfg | sort -u)" = "agentbox-$m" ] && [ "$(ls /bootpart/agentbox/gens)" = "$m" ] && btrfs subvolume list / | grep -q 'path @gen-1$' &&
+journalctl -b -u "osbuild-apply@$m.service" -o cat | grep "ALERT: gen-1 can't start any more, but it could not be deleted" && [ -e /run/agentbox-alerts/left-gen-1 ]
+EOF
+  vcheck "  ... its owner deletes both by hand" <<'EOF'
+t=/run/box-update; mkdir -p $t && mount -o subvolid=5 "$(findmnt -n -v -o SOURCE /)" $t && [ "$(cat $t/@gen-1/root/mine/file)" = mine ] && btrfs subvolume delete $t/@gen-1/root/mine && btrfs subvolume delete $t/@gen-1 && umount $t
+EOF
+  vcheck "  ... nothing of the older release is left but the data: no system, no program, no copy" <<'EOF'
+gens; ls $A/releases; cat $A/os/data-release; only "$(cat $N/m)" && [ "$(ls $A/releases)" = $NEW ] && [ ! -e $A/os/before ] && [ "$(cat $A/os/data-release)" = release=$NEW ] && [ "$(sql leave "select x from box_update")" = "('old',)" ]
+EOF
+  vcheck "  ... rootd takes new things again" <<'EOF'
+within 300 $B agent add --name last && $B agent list | grep last
+EOF
+  again :
+  vcheck "the next boot is as any other" <<'EOF'
+well && [ "$(gen)" = "$(cat $N/m)" ] && within 300 counted
 EOF
   ;;
 *) die "unknown stage $s" ;;

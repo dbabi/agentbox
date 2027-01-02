@@ -33,6 +33,7 @@ var healthReads = struct {
 	unitDir   func() (string, error)
 	stopped   func() ([]string, error) // the services that rootd stopped for a reboot into a trial
 	space     func() (size, free uint64, err error)
+	fits      func() error
 	budgets   string
 	net       func() gens.Net
 	unitWait  time.Duration
@@ -44,15 +45,16 @@ var healthReads = struct {
 		defer cancel()
 		return exec.CommandContext(ctx, "systemctl", args...).Output()
 	},
-	releaseUnitDir, rootd.StoppedUnits, quota.Space, budgets.Path, rootd.ReadNet, time.Second, readRoot,
+	releaseUnitDir, rootd.StoppedUnits, quota.Space, quota.Fits, budgets.Path, rootd.ReadNet, time.Second, readRoot,
 	func() ([]byte, error) { return exec.Command("dmesg").Output() },
 }
 
 // boxHealth is what is wrong with the box (§3.3): the boot itself, the units, the firewall, the free space, the phone path
 // (Tailscale and its serve config, #344), what keeps ntfy or Tailscale down (#573), and what the network gave the base of
-// the trial that runs but not the trial. trial is nil on any other boot.
+// the trial that runs but not the trial. An update's trial also needs its databases to fit their limits (#1167). trial is nil
+// on any other boot.
 func boxHealth(trial *gens.Pending) []string {
-	return slices.Concat(gens.Health(), unitHealth(trial != nil), fwHealth(trial != nil), spaceHealth(), netHealth(trial), phoneHealth(), serviceHealth())
+	return slices.Concat(gens.Health(), unitHealth(trial != nil), fwHealth(trial != nil), spaceHealth(), updateHealth(trial), netHealth(trial), phoneHealth(), serviceHealth())
 }
 
 // unitHealth is what is wrong with the units (#741): one that the release ships and that is not loaded, or is masked, an
@@ -192,6 +194,18 @@ func spaceHealth() []string {
 	}
 	if reserve := b.Get("disk.reserve_bytes"); free < uint64(reserve) {
 		return []string{fmt.Sprintf("%d bytes free, less than budgets.toml's disk.reserve_bytes (%d)", free, reserve)}
+	}
+	return nil
+}
+
+// updateHealth holds the trial of an update to what its commit brings: the copies of the older release's data go, and the
+// databases count in full again.
+func updateHealth(trial *gens.Pending) []string {
+	if trial == nil || trial.Release == "" {
+		return nil
+	}
+	if err := healthReads.fits(); err != nil {
+		return []string{"the databases after the update: " + err.Error()}
 	}
 	return nil
 }

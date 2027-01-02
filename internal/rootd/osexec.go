@@ -866,6 +866,9 @@ func noteOf(q rowQuerier, b *osBox) (osNote, error) {
 	if bg, _, err := booted(); err == nil && bg == gen {
 		n.warning = "edits in /etc and manual apt runs made now are lost if " + gen + " falls back"
 	}
+	if rel, err := b.trialRelease(); err == nil && rel != "" {
+		n.warning = "agentbox " + rel + " is on trial after the update, and takes nothing new until it is kept; " + n.warning
+	}
 	return n, nil
 }
 

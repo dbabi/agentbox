@@ -144,6 +144,7 @@ func healthStandIn(t *testing.T) *fakeSystemctl {
 	healthReads.space = func() (uint64, uint64, error) { return 100 << 30, 50 << 30, nil }
 	healthReads.budgets = filepath.Join(t.TempDir(), "budgets.toml")
 	healthReads.net = func() gens.Net { t.Error("the network was read"); return gens.Net{} }
+	healthReads.fits = func() error { t.Error("the databases' sizes were read"); return nil }
 	healthReads.root = func() (bool, string, time.Duration, error) { return false, "boot", time.Hour, nil }
 	return f
 }
@@ -322,6 +323,34 @@ func TestHealthNetwork(t *testing.T) {
 		healthReads.net = func() gens.Net { return tc.now }
 		if bad := netHealth(&gens.Pending{Base: &tc.base}); !slices.Equal(bad, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.name, bad, tc.want)
+		}
+	}
+}
+
+// #1167: in an update's trial the databases share their data with the copies from before it, so none of them is at its limit. Each
+// has to fit without that too, or the commit would stop its service. No other trial is held to this, and no other boot.
+func TestHealthUpdate(t *testing.T) {
+	healthStandIn(t)
+	saved := fwCheck
+	defer func() { fwCheck = saved }()
+	fwCheck = func(bool) ([]string, error) { return nil, nil }
+	fakeAdmin(t, `{"ok":true,"state":"off"}`)
+	healthReads.net = func() gens.Net { return gens.Net{} }
+	big := errors.New("state/ is too big")
+	for _, tc := range []struct {
+		name  string
+		trial *gens.Pending
+		fits  error
+		bad   bool
+	}{
+		{"no trial", nil, big, false},
+		{"another change's trial", &gens.Pending{Base: &gens.Net{}}, big, false},
+		{"an update's trial, and all fits", &gens.Pending{Base: &gens.Net{}, Release: "0.4.0"}, nil, false},
+		{"an update's trial, and something doesn't fit", &gens.Pending{Base: &gens.Net{}, Release: "0.4.0"}, big, true},
+	} {
+		healthReads.fits = func() error { return tc.fits }
+		if bad := boxHealth(tc.trial); slices.Contains(bad, "the databases after the update: state/ is too big") != tc.bad {
+			t.Errorf("%s: %q", tc.name, bad)
 		}
 	}
 }

@@ -79,7 +79,7 @@ func newBox(t *testing.T) *box {
 	b := &box{t: t, dir: t.TempDir()}
 	b.top = filepath.Join(b.dir, "top")
 	savedV := []*string{&GensDir, &Committed, &GrubDir, &StateDir, &procDir, &lockPath, &SnapshotsDir, &restoreTop, &reconciled, &dpkgStatus,
-		&espDir, &shimDir, &grubLib, &firmwareDir, &bootDiskFile}
+		&espDir, &shimDir, &grubLib, &firmwareDir, &bootDiskFile, &releasesDir, &currentLink}
 	old := make([]string, len(savedV))
 	for i, v := range savedV {
 		old[i] = *v
@@ -99,6 +99,7 @@ func newBox(t *testing.T) *box {
 	firmwareDir, bootDiskFile = filepath.Join(b.dir, "firmware"), filepath.Join(b.dir, "boot-disk")
 	SnapshotsDir, restoreTop, reconciled = filepath.Join(b.top, "@snapshots"), b.top, filepath.Join(b.dir, "reconciled")
 	dpkgStatus = filepath.Join(b.dir, "status")
+	releasesDir, currentLink = filepath.Join(b.dir, "releases"), filepath.Join(b.dir, "current")
 	b.write(dpkgStatus, "")
 	os.MkdirAll(SnapshotsDir, 0o755)
 	b.write(filepath.Join(b.dir, "uuids"), "0\n")

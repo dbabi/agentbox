@@ -109,10 +109,15 @@ func uefiBox(t *testing.T, m BootMarks) (*box, *[]string) {
 	return b, b.records()
 }
 
-// records collects the audit log's ALERT records, by reason and generation. Each comes with one alert to the human.
+// records collects the audit log's ALERT records, by reason and generation, each of which comes with one alert to the human,
+// and the alert of a system that can't be deleted, which has no record.
 func (b *box) records() *[]string {
 	recs, sent := new([]string), 0
 	Alert = func(key, _, msg string) {
+		if strings.HasPrefix(key, "left-") {
+			*recs = append(*recs, key)
+			return
+		}
 		if sent++; key != "" || msg == "" {
 			b.t.Errorf("alert %q %q", key, msg)
 		}
@@ -229,8 +234,8 @@ func TestBootChain(t *testing.T) {
 			[]string{"bootchain_retired 2"}, []string{"gen-2", "gen-3"}, []int{3}, ""},
 		{"it refuses another, and there is no previous shim", signed, func(b *box) { revoke(b, "gen-2") }, updated, "written gen-3 boot-2",
 			[]string{"bootchain_retired 2"}, []string{"gen-2", "gen-3"}, []int{3}, ""},
-		{"it refuses another, whose snapshot can't be deleted", signed, func(b *box) { revoke(b, "gen-2"); b.write(filepath.Join(b.dir, "fails-@gen-2"), "") }, stock, "failed gen-3",
-			[]string{"bootchain_retired 2", "bootchain_failed"}, []string{"gen-2", "gen-3"}, nil, "btrfs"},
+		{"it refuses another, whose snapshot can't be deleted", signed, func(b *box) { revoke(b, "gen-2"); b.write(filepath.Join(b.dir, "fails-@gen-2"), "") }, updated, "written gen-3 boot-2",
+			[]string{"bootchain_retired 2", "left-gen-2"}, []string{"gen-2", "gen-3"}, nil, ""},
 		{"it refuses another, and the previous shim can't be read", signed, func(b *box) {
 			revoke(b, "gen-2")
 			os.Mkdir(filepath.Join(shimDir, "shim"+efiArch+".efi.signed.previous"), 0o755)

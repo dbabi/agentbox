@@ -547,6 +547,29 @@ func checkOwned(qs map[string]Qgroup, rootID func(string) (string, error)) error
 	return nil
 }
 
+// Fits is an error if a store with a limit of its own holds too much for it once no snapshot shares its data. The limit
+// counts what the store holds alone, and an update's trial keeps a copy of each until its commit (#1167).
+func Fits() error {
+	qs, err := Show()
+	if err != nil {
+		return err
+	}
+	return fits(qs, rootID)
+}
+
+func fits(qs map[string]Qgroup, rootID func(string) (string, error)) error {
+	for _, o := range owned {
+		id, err := rootID(o.dir)
+		if err != nil {
+			return err
+		}
+		if n := qs[id].Rfer; n >= o.max {
+			return fmt.Errorf("quota: %s holds %d bytes with what a snapshot shares, and its limit is %d", o.dir, n, o.max)
+		}
+	}
+	return nil
+}
+
 // Qgroup is one row of `btrfs qgroup show`. A zero limit means none.
 type Qgroup struct {
 	Rfer, Excl, MaxRfer, MaxExcl uint64
